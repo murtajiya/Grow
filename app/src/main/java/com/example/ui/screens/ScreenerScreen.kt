@@ -829,25 +829,6 @@ fun ScreenerScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = marketColors.subtleText
                     )
-                    if (onOpenSettingsSync != null) {
-                        Button(
-                            onClick = {
-                                showSyncDialog = false
-                                onOpenSettingsSync()
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("open_github_sync_from_cloud_dialog")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Settings,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Sync to GitHub Gist & Settings")
-                        }
-                    }
                 }
             },
             confirmButton = {
@@ -1078,11 +1059,11 @@ fun ScreenerScreen(
                         onClick = onOpenSettingsSync,
                         modifier = Modifier
                             .size(26.dp)
-                            .testTag("settings_github_sync_button")
+                            .testTag("app_settings_button")
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Settings,
-                            contentDescription = "Settings & GitHub Sync",
+                            contentDescription = "App Settings",
                             tint = marketColors.subtleText,
                             modifier = Modifier.size(15.dp)
                         )

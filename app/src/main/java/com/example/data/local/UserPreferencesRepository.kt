@@ -39,6 +39,31 @@ private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(
 
 class UserPreferencesRepository(private val context: Context) {
 
+    private val fastStore = FastLocalStateStore(context)
+
+    val appContext: Context
+        get() = context.applicationContext
+
+    fun getCachedDarkThemeSync(): Boolean = fastStore.getDarkTheme(defaultValue = true)
+
+    fun getCachedWatchlistSymbolsSync(): Set<String> =
+        fastStore.getWatchlistSymbols() ?: DEFAULT_WATCHLIST_SYMBOLS
+
+    fun getCachedNewStocksWatchlistSync(): List<NewDetectedStockEntry> =
+        fastStore.getNewStocksWatchlist()
+
+    fun getCachedNewStockAlertHistorySync(): List<NewStockAlertNotificationItem> =
+        fastStore.getNewStockAlertHistory()
+
+    fun getCachedPortfolioHoldingsSync(): List<PortfolioHolding> =
+        fastStore.getPortfolioHoldings()
+
+    fun getCachedSavedScreenersSync(): List<SavedScreener> =
+        fastStore.getSavedScreeners()
+
+    fun getCachedBuiltInConfigsSync(): Map<GrowwScreenerTab, SavedScreener> =
+        fastStore.getBuiltInConfigs()
+
     private val safePrefsData: Flow<Preferences> = context.dataStore.data
         .catch { err ->
             if (err is IOException) {
@@ -77,11 +102,26 @@ class UserPreferencesRepository(private val context: Context) {
     }
 
     val watchlistSymbols: Flow<Set<String>> = safePrefsData.map { prefs ->
-        prefs[Keys.WATCHLIST_SYMBOLS] ?: setOf("RELIANCE.NS", "HDFCBANK.NS", "TCS.NS", "TATAMOTORS.NS")
+        val fromDs = prefs[Keys.WATCHLIST_SYMBOLS]
+        when {
+            fromDs != null -> {
+                val cached = fastStore.getWatchlistSymbols()
+                if (fromDs.isEmpty() && !cached.isNullOrEmpty()) {
+                    cached
+                } else {
+                    fastStore.saveWatchlistSymbols(fromDs)
+                    fromDs
+                }
+            }
+            fastStore.hasWatchlistSymbols() -> fastStore.getWatchlistSymbols() ?: DEFAULT_WATCHLIST_SYMBOLS
+            else -> DEFAULT_WATCHLIST_SYMBOLS
+        }
     }
 
     val isDarkTheme: Flow<Boolean> = safePrefsData.map { prefs ->
-        prefs[Keys.DARK_THEME] ?: true
+        val value = prefs[Keys.DARK_THEME] ?: fastStore.getDarkTheme(defaultValue = true)
+        fastStore.saveDarkTheme(value)
+        value
     }
 
     val chartStyle: Flow<ChartStyle> = safePrefsData.map { prefs ->
@@ -99,11 +139,25 @@ class UserPreferencesRepository(private val context: Context) {
     }
 
     val savedScreeners: Flow<List<SavedScreener>> = safePrefsData.map { prefs ->
-        decodeSavedScreeners(prefs[Keys.SAVED_SCREENERS_JSON])
+        val raw = prefs[Keys.SAVED_SCREENERS_JSON]
+        val decoded = decodeSavedScreeners(raw)
+        if (raw == null) {
+            fastStore.getSavedScreeners()
+        } else {
+            fastStore.saveSavedScreeners(decoded)
+            decoded
+        }
     }.flowOn(Dispatchers.Default)
 
     val builtInScreenerConfigs: Flow<Map<GrowwScreenerTab, SavedScreener>> = safePrefsData.map { prefs ->
-        decodeBuiltInConfigs(prefs[Keys.BUILT_IN_CONFIGS_JSON])
+        val raw = prefs[Keys.BUILT_IN_CONFIGS_JSON]
+        val decoded = decodeBuiltInConfigs(raw)
+        if (raw == null) {
+            fastStore.getBuiltInConfigs()
+        } else {
+            fastStore.saveBuiltInConfigs(decoded)
+            decoded
+        }
     }.flowOn(Dispatchers.Default)
 
     val deletedBuiltInTabs: Flow<Set<GrowwScreenerTab>> = safePrefsData.map { prefs ->
@@ -112,7 +166,14 @@ class UserPreferencesRepository(private val context: Context) {
     }.flowOn(Dispatchers.Default)
 
     val portfolioHoldings: Flow<List<PortfolioHolding>> = safePrefsData.map { prefs ->
-        decodePortfolioHoldings(prefs[Keys.PORTFOLIO_HOLDINGS_JSON])
+        val raw = prefs[Keys.PORTFOLIO_HOLDINGS_JSON]
+        val decoded = decodePortfolioHoldings(raw)
+        if (raw == null && fastStore.hasPortfolioHoldings()) {
+            fastStore.getPortfolioHoldings()
+        } else {
+            if (raw != null) fastStore.savePortfolioHoldings(decoded)
+            decoded
+        }
     }.flowOn(Dispatchers.Default)
 
     val priceAlerts: Flow<List<StockPriceAlert>> = safePrefsData.map { prefs ->
@@ -148,21 +209,55 @@ class UserPreferencesRepository(private val context: Context) {
     }.flowOn(Dispatchers.Default)
 
     val newStocksWatchlist: Flow<List<NewDetectedStockEntry>> = safePrefsData.map { prefs ->
-        decodeNewStocksWatchlist(prefs[Keys.NEW_STOCKS_WATCHLIST_JSON])
+        val raw = prefs[Keys.NEW_STOCKS_WATCHLIST_JSON]
+        val decoded = decodeNewStocksWatchlist(raw)
+        when {
+            raw == null && fastStore.hasNewStocksWatchlist() -> fastStore.getNewStocksWatchlist()
+            decoded.isEmpty() && raw == null -> fastStore.getNewStocksWatchlist()
+            else -> {
+                val cached = fastStore.getNewStocksWatchlist()
+                if (decoded.isEmpty() && cached.isNotEmpty() && raw.isNullOrBlank()) {
+                    cached
+                } else {
+                    fastStore.saveNewStocksWatchlist(decoded)
+                    decoded
+                }
+            }
+        }
     }.flowOn(Dispatchers.Default)
 
     val newStockAlertHistory: Flow<List<NewStockAlertNotificationItem>> = safePrefsData.map { prefs ->
-        decodeNewStockAlertHistory(prefs[Keys.NEW_STOCK_ALERT_HISTORY_JSON])
+        val raw = prefs[Keys.NEW_STOCK_ALERT_HISTORY_JSON]
+        val decoded = decodeNewStockAlertHistory(raw)
+        when {
+            raw == null && fastStore.hasAlertHistory() -> fastStore.getNewStockAlertHistory()
+            decoded.isEmpty() && raw == null -> fastStore.getNewStockAlertHistory()
+            else -> {
+                val cached = fastStore.getNewStockAlertHistory()
+                if (decoded.isEmpty() && cached.isNotEmpty() && raw.isNullOrBlank()) {
+                    cached
+                } else {
+                    fastStore.saveNewStockAlertHistory(decoded)
+                    decoded
+                }
+            }
+        }
     }.flowOn(Dispatchers.Default)
 
     suspend fun toggleWatchlist(symbol: String) {
+        val currentCached = getCachedWatchlistSymbolsSync()
+        val optimisticNext = if (symbol in currentCached) currentCached - symbol else currentCached + symbol
+        fastStore.saveWatchlistSymbols(optimisticNext)
         context.dataStore.edit { prefs ->
-            val current = prefs[Keys.WATCHLIST_SYMBOLS] ?: setOf("RELIANCE.NS", "HDFCBANK.NS", "TCS.NS", "TATAMOTORS.NS")
-            prefs[Keys.WATCHLIST_SYMBOLS] = if (symbol in current) current - symbol else current + symbol
+            val current = prefs[Keys.WATCHLIST_SYMBOLS] ?: currentCached
+            val updated = if (symbol in current) current - symbol else current + symbol
+            prefs[Keys.WATCHLIST_SYMBOLS] = updated
+            fastStore.saveWatchlistSymbols(updated)
         }
     }
 
     suspend fun setDarkTheme(enabled: Boolean) {
+        fastStore.saveDarkTheme(enabled)
         context.dataStore.edit { prefs ->
             prefs[Keys.DARK_THEME] = enabled
         }
@@ -232,6 +327,7 @@ class UserPreferencesRepository(private val context: Context) {
                 existing + screener
             }
             prefs[Keys.SAVED_SCREENERS_JSON] = json.encodeToString(updated)
+            fastStore.saveSavedScreeners(updated)
         }
     }
 
@@ -240,6 +336,7 @@ class UserPreferencesRepository(private val context: Context) {
             val existing = decodeSavedScreeners(prefs[Keys.SAVED_SCREENERS_JSON])
             val updated = existing.filterNot { it.id == id }
             prefs[Keys.SAVED_SCREENERS_JSON] = json.encodeToString(updated)
+            fastStore.saveSavedScreeners(updated)
             val currentAlerts = prefs[Keys.SCREENER_ALERT_IDS] ?: emptySet()
             if (id in currentAlerts) {
                 prefs[Keys.SCREENER_ALERT_IDS] = currentAlerts - id
@@ -292,25 +389,37 @@ class UserPreferencesRepository(private val context: Context) {
 
     suspend fun addNewDetectedStocks(entries: List<NewDetectedStockEntry>) {
         if (entries.isEmpty()) return
+        val optimisticMerged = ScreenerNewStockAlertTracker.mergeNewDetectedWatchlist(
+            existing = fastStore.getNewStocksWatchlist(),
+            additions = entries
+        )
+        fastStore.saveNewStocksWatchlist(optimisticMerged)
         context.dataStore.edit { prefs ->
-            val current = decodeNewStocksWatchlist(prefs[Keys.NEW_STOCKS_WATCHLIST_JSON])
+            val fromDs = decodeNewStocksWatchlist(prefs[Keys.NEW_STOCKS_WATCHLIST_JSON])
+            val base = if (fromDs.isEmpty()) fastStore.getNewStocksWatchlist() else fromDs
             val merged = ScreenerNewStockAlertTracker.mergeNewDetectedWatchlist(
-                existing = current,
+                existing = base,
                 additions = entries
             )
             prefs[Keys.NEW_STOCKS_WATCHLIST_JSON] = json.encodeToString(merged)
+            fastStore.saveNewStocksWatchlist(merged)
         }
     }
 
     suspend fun removeNewDetectedStock(symbol: String) {
+        val optimistic = fastStore.getNewStocksWatchlist()
+            .filterNot { it.symbol.equals(symbol, ignoreCase = true) }
+        fastStore.saveNewStocksWatchlist(optimistic)
         context.dataStore.edit { prefs ->
             val current = decodeNewStocksWatchlist(prefs[Keys.NEW_STOCKS_WATCHLIST_JSON])
             val updated = current.filterNot { it.symbol.equals(symbol, ignoreCase = true) }
             prefs[Keys.NEW_STOCKS_WATCHLIST_JSON] = json.encodeToString(updated)
+            fastStore.saveNewStocksWatchlist(updated)
         }
     }
 
     suspend fun clearNewDetectedStocks() {
+        fastStore.saveNewStocksWatchlist(emptyList())
         context.dataStore.edit { prefs ->
             prefs[Keys.NEW_STOCKS_WATCHLIST_JSON] = json.encodeToString(emptyList<NewDetectedStockEntry>())
         }
@@ -318,37 +427,57 @@ class UserPreferencesRepository(private val context: Context) {
 
     suspend fun recordNewStockAlertNotifications(items: List<NewStockAlertNotificationItem>) {
         if (items.isEmpty()) return
+        val optimisticUpdated = ScreenerNewStockAlertTracker.appendNotificationHistory(
+            existing = fastStore.getNewStockAlertHistory(),
+            additions = items
+        )
+        fastStore.saveNewStockAlertHistory(optimisticUpdated)
         context.dataStore.edit { prefs ->
-            val current = decodeNewStockAlertHistory(prefs[Keys.NEW_STOCK_ALERT_HISTORY_JSON])
+            val fromDs = decodeNewStockAlertHistory(prefs[Keys.NEW_STOCK_ALERT_HISTORY_JSON])
+            val base = if (fromDs.isEmpty()) fastStore.getNewStockAlertHistory() else fromDs
             val updated = ScreenerNewStockAlertTracker.appendNotificationHistory(
-                existing = current,
+                existing = base,
                 additions = items
             )
             prefs[Keys.NEW_STOCK_ALERT_HISTORY_JSON] = json.encodeToString(updated)
+            fastStore.saveNewStockAlertHistory(updated)
         }
     }
 
     suspend fun markNewStockAlertRead(alertId: String) {
+        val optimistic = fastStore.getNewStockAlertHistory().map { item ->
+            if (item.id == alertId && !item.isRead) item.copy(isRead = true) else item
+        }
+        fastStore.saveNewStockAlertHistory(optimistic)
         context.dataStore.edit { prefs ->
             val current = decodeNewStockAlertHistory(prefs[Keys.NEW_STOCK_ALERT_HISTORY_JSON])
-            val updated = current.map { item ->
+            val base = if (current.isEmpty()) optimistic else current
+            val updated = base.map { item ->
                 if (item.id == alertId && !item.isRead) item.copy(isRead = true) else item
             }
             prefs[Keys.NEW_STOCK_ALERT_HISTORY_JSON] = json.encodeToString(updated)
+            fastStore.saveNewStockAlertHistory(updated)
         }
     }
 
     suspend fun markAllNewStockAlertsRead() {
+        val optimistic = fastStore.getNewStockAlertHistory().map { item ->
+            if (!item.isRead) item.copy(isRead = true) else item
+        }
+        fastStore.saveNewStockAlertHistory(optimistic)
         context.dataStore.edit { prefs ->
             val current = decodeNewStockAlertHistory(prefs[Keys.NEW_STOCK_ALERT_HISTORY_JSON])
-            val updated = current.map { item ->
+            val base = if (current.isEmpty()) optimistic else current
+            val updated = base.map { item ->
                 if (!item.isRead) item.copy(isRead = true) else item
             }
             prefs[Keys.NEW_STOCK_ALERT_HISTORY_JSON] = json.encodeToString(updated)
+            fastStore.saveNewStockAlertHistory(updated)
         }
     }
 
     suspend fun clearNewStockAlertHistory() {
+        fastStore.saveNewStockAlertHistory(emptyList())
         context.dataStore.edit { prefs ->
             prefs[Keys.NEW_STOCK_ALERT_HISTORY_JSON] = json.encodeToString(emptyList<NewStockAlertNotificationItem>())
         }
@@ -359,6 +488,7 @@ class UserPreferencesRepository(private val context: Context) {
             val current = decodeBuiltInConfigs(prefs[Keys.BUILT_IN_CONFIGS_JSON]).toMutableMap()
             current[tab] = config
             prefs[Keys.BUILT_IN_CONFIGS_JSON] = json.encodeToString(current.values.toList())
+            fastStore.saveBuiltInConfigs(current)
         }
     }
 
@@ -367,6 +497,7 @@ class UserPreferencesRepository(private val context: Context) {
             val current = decodeBuiltInConfigs(prefs[Keys.BUILT_IN_CONFIGS_JSON]).toMutableMap()
             current.remove(tab)
             prefs[Keys.BUILT_IN_CONFIGS_JSON] = json.encodeToString(current.values.toList())
+            fastStore.saveBuiltInConfigs(current)
         }
     }
 
@@ -391,6 +522,10 @@ class UserPreferencesRepository(private val context: Context) {
     }
 
     suspend fun replaceWatchlistFromCloud(symbols: Set<String>) {
+        // Protect user-added local watchlist symbols from being wiped by an empty/stale cloud snapshot
+        val localCached = fastStore.getWatchlistSymbols()
+        if (symbols.isEmpty() && !localCached.isNullOrEmpty()) return
+        fastStore.saveWatchlistSymbols(symbols)
         context.dataStore.edit { prefs ->
             prefs[Keys.WATCHLIST_SYMBOLS] = symbols
         }
@@ -400,6 +535,8 @@ class UserPreferencesRepository(private val context: Context) {
         saved: List<SavedScreener>,
         builtIns: Map<GrowwScreenerTab, SavedScreener>
     ) {
+        fastStore.saveSavedScreeners(saved)
+        fastStore.saveBuiltInConfigs(builtIns)
         context.dataStore.edit { prefs ->
             prefs[Keys.SAVED_SCREENERS_JSON] = json.encodeToString(saved)
             prefs[Keys.BUILT_IN_CONFIGS_JSON] = json.encodeToString(builtIns.values.toList())
@@ -423,6 +560,7 @@ class UserPreferencesRepository(private val context: Context) {
                 }
             }
             prefs[Keys.PORTFOLIO_HOLDINGS_JSON] = json.encodeToString(current)
+            fastStore.savePortfolioHoldings(current)
         }
     }
 
@@ -431,10 +569,12 @@ class UserPreferencesRepository(private val context: Context) {
             val updated = decodePortfolioHoldings(prefs[Keys.PORTFOLIO_HOLDINGS_JSON])
                 .filterNot { it.symbol.equals(symbol, ignoreCase = true) }
             prefs[Keys.PORTFOLIO_HOLDINGS_JSON] = json.encodeToString(updated)
+            fastStore.savePortfolioHoldings(updated)
         }
     }
 
     suspend fun replacePortfolioFromCloud(holdings: List<PortfolioHolding>) {
+        fastStore.savePortfolioHoldings(holdings)
         context.dataStore.edit { prefs ->
             prefs[Keys.PORTFOLIO_HOLDINGS_JSON] = json.encodeToString(holdings)
         }
@@ -643,5 +783,14 @@ class UserPreferencesRepository(private val context: Context) {
             json.decodeFromString<List<NewStockAlertNotificationItem>>(raw)
                 .sortedByDescending { it.detectedAtMillis }
         }.getOrDefault(emptyList())
+    }
+
+    companion object {
+        val DEFAULT_WATCHLIST_SYMBOLS: Set<String> = setOf(
+            "RELIANCE.NS",
+            "HDFCBANK.NS",
+            "TCS.NS",
+            "TATAMOTORS.NS"
+        )
     }
 }

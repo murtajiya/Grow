@@ -14,6 +14,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import com.example.chartink.AtlasLiveAlertStore
+import com.example.data.local.FastLocalStateStore
 import com.example.data.local.MarketDatabase
 import com.example.data.local.SwotCacheStore
 import com.example.data.local.UserPreferencesRepository
@@ -57,7 +59,7 @@ fun configureAppCheck(context: Context, intent: Intent?) {
                 )
                 prefs.edit()
                     .putString(DEBUG_SECRET_KEY, debugToken)
-                    .commit()
+                    .apply()
                 Log.d(APP_CHECK_TAG, "App Check debug secret configured successfully.")
             } else {
                 Log.w(APP_CHECK_TAG, "No debug token found in Intent extra.")
@@ -98,6 +100,8 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch(Dispatchers.IO) {
             runCatching { PriceAlertNotifier.ensureChannel(applicationContext) }
             runCatching { ScreenerAlertNotifier.ensureChannel(applicationContext) }
+            runCatching { AtlasLiveAlertStore.initIfNeeded(applicationContext) }
+            runCatching { FastLocalStateStore.clearLegacyGitHubGistPrefs(applicationContext) }
         }
         pendingAlertSymbolState.value = intent?.getStringExtra(PriceAlertNotifier.EXTRA_ALERT_SYMBOL)
         enableEdgeToEdge()
@@ -129,7 +133,8 @@ class MainActivity : ComponentActivity() {
                     cacheStore = SwotCacheStore(applicationContext)
                 )
             }
-            val isDarkTheme by prefsRepository.isDarkTheme.collectAsStateWithLifecycle(initialValue = true)
+            val initialDarkTheme = remember(prefsRepository) { prefsRepository.getCachedDarkThemeSync() }
+            val isDarkTheme by prefsRepository.isDarkTheme.collectAsStateWithLifecycle(initialValue = initialDarkTheme)
             val scope = rememberCoroutineScope()
             var pendingAlertSymbol by remember { pendingAlertSymbolState }
 

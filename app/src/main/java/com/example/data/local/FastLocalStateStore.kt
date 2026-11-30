@@ -1,0 +1,162 @@
+package com.example.data.local
+
+import android.content.Context
+import com.example.domain.model.GrowwScreenerTab
+import com.example.domain.model.PortfolioHolding
+import com.example.domain.model.SavedScreener
+import com.example.notifications.NewDetectedStockEntry
+import com.example.notifications.NewStockAlertNotificationItem
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+
+/**
+ * Synchronous, low-latency SharedPreferences JSON mirror for critical user state and cached
+ * market snapshots so:
+ * 1) Cold-start frame 1 hydrates portfolio, watchlist, saved screeners, notification bell logs,
+ *    and last viewed market quotes instantaneously with zero blank/loading flash.
+ * 2) Triggered alert logs (Notification Bell), New Stocks Watchlist, and user-pinned Watchlist
+ *    symbols are persisted immediately upon capture and never wiped across restarts or sync races.
+ */
+class FastLocalStateStore(context: Context) {
+
+    private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+        coerceInputValues = true
+    }
+
+    fun getDarkTheme(defaultValue: Boolean = true): Boolean =
+        prefs.getBoolean(KEY_DARK_THEME, defaultValue)
+
+    fun saveDarkTheme(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_DARK_THEME, enabled).apply()
+    }
+
+    fun hasWatchlistSymbols(): Boolean = prefs.getBoolean(KEY_HAS_WATCHLIST, false)
+
+    fun getWatchlistSymbols(): Set<String>? {
+        if (!hasWatchlistSymbols()) return null
+        val raw = prefs.getString(KEY_WATCHLIST_JSON, null) ?: return null
+        return runCatching { json.decodeFromString<List<String>>(raw).toSet() }.getOrNull()
+    }
+
+    fun saveWatchlistSymbols(symbols: Set<String>) {
+        val encoded = runCatching { json.encodeToString(symbols.toList()) }.getOrNull() ?: return
+        prefs.edit()
+            .putBoolean(KEY_HAS_WATCHLIST, true)
+            .putString(KEY_WATCHLIST_JSON, encoded)
+            .apply()
+    }
+
+    fun hasNewStocksWatchlist(): Boolean = prefs.getBoolean(KEY_HAS_NEW_STOCKS_WATCHLIST, false)
+
+    fun getNewStocksWatchlist(): List<NewDetectedStockEntry> {
+        val raw = prefs.getString(KEY_NEW_STOCKS_WATCHLIST_JSON, null) ?: return emptyList()
+        return runCatching { json.decodeFromString<List<NewDetectedStockEntry>>(raw) }
+            .getOrElse { emptyList() }
+    }
+
+    fun saveNewStocksWatchlist(entries: List<NewDetectedStockEntry>) {
+        val encoded = runCatching { json.encodeToString(entries) }.getOrNull() ?: return
+        prefs.edit()
+            .putBoolean(KEY_HAS_NEW_STOCKS_WATCHLIST, true)
+            .putString(KEY_NEW_STOCKS_WATCHLIST_JSON, encoded)
+            .apply()
+    }
+
+    fun hasAlertHistory(): Boolean = prefs.getBoolean(KEY_HAS_ALERT_HISTORY, false)
+
+    fun getNewStockAlertHistory(): List<NewStockAlertNotificationItem> {
+        val raw = prefs.getString(KEY_ALERT_HISTORY_JSON, null) ?: return emptyList()
+        return runCatching { json.decodeFromString<List<NewStockAlertNotificationItem>>(raw) }
+            .getOrElse { emptyList() }
+    }
+
+    fun saveNewStockAlertHistory(items: List<NewStockAlertNotificationItem>) {
+        val encoded = runCatching { json.encodeToString(items) }.getOrNull() ?: return
+        prefs.edit()
+            .putBoolean(KEY_HAS_ALERT_HISTORY, true)
+            .putString(KEY_ALERT_HISTORY_JSON, encoded)
+            .apply()
+    }
+
+    fun hasPortfolioHoldings(): Boolean = prefs.getBoolean(KEY_HAS_PORTFOLIO_HOLDINGS, false)
+
+    fun getPortfolioHoldings(): List<PortfolioHolding> {
+        val raw = prefs.getString(KEY_PORTFOLIO_HOLDINGS_JSON, null) ?: return emptyList()
+        return runCatching { json.decodeFromString<List<PortfolioHolding>>(raw) }
+            .getOrElse { emptyList() }
+    }
+
+    fun savePortfolioHoldings(holdings: List<PortfolioHolding>) {
+        val encoded = runCatching { json.encodeToString(holdings) }.getOrNull() ?: return
+        prefs.edit()
+            .putBoolean(KEY_HAS_PORTFOLIO_HOLDINGS, true)
+            .putString(KEY_PORTFOLIO_HOLDINGS_JSON, encoded)
+            .apply()
+    }
+
+    fun getSavedScreeners(): List<SavedScreener> {
+        val raw = prefs.getString(KEY_SAVED_SCREENERS_JSON, null) ?: return emptyList()
+        return runCatching { json.decodeFromString<List<SavedScreener>>(raw) }
+            .getOrElse { emptyList() }
+    }
+
+    fun saveSavedScreeners(screeners: List<SavedScreener>) {
+        val encoded = runCatching { json.encodeToString(screeners) }.getOrNull() ?: return
+        prefs.edit().putString(KEY_SAVED_SCREENERS_JSON, encoded).apply()
+    }
+
+    fun getBuiltInConfigs(): Map<GrowwScreenerTab, SavedScreener> {
+        val raw = prefs.getString(KEY_BUILT_IN_CONFIGS_JSON, null) ?: return emptyMap()
+        val list = runCatching { json.decodeFromString<List<SavedScreener>>(raw) }
+            .getOrElse { emptyList() }
+        return list.associateBy { it.screenerTab }
+    }
+
+    fun saveBuiltInConfigs(configs: Map<GrowwScreenerTab, SavedScreener>) {
+        val encoded = runCatching { json.encodeToString(configs.values.toList()) }.getOrNull() ?: return
+        prefs.edit().putString(KEY_BUILT_IN_CONFIGS_JSON, encoded).apply()
+    }
+
+    fun getLastMarketSnapshot(): LastViewedMarketSnapshot? {
+        val raw = prefs.getString(KEY_LAST_MARKET_SNAPSHOT_JSON, null) ?: return null
+        return runCatching { json.decodeFromString<LastViewedMarketSnapshot>(raw) }.getOrNull()
+    }
+
+    fun saveLastMarketSnapshot(snapshot: LastViewedMarketSnapshot) {
+        val encoded = runCatching { json.encodeToString(snapshot) }.getOrNull() ?: return
+        prefs.edit().putString(KEY_LAST_MARKET_SNAPSHOT_JSON, encoded).apply()
+    }
+
+    companion object {
+        private const val PREFS_NAME = "grow_fast_local_state_v1"
+        private const val KEY_DARK_THEME = "dark_theme"
+        private const val KEY_HAS_WATCHLIST = "has_watchlist"
+        private const val KEY_WATCHLIST_JSON = "watchlist_symbols_json"
+        private const val KEY_HAS_NEW_STOCKS_WATCHLIST = "has_new_stocks_watchlist"
+        private const val KEY_NEW_STOCKS_WATCHLIST_JSON = "new_stocks_watchlist_json"
+        private const val KEY_HAS_ALERT_HISTORY = "has_alert_history"
+        private const val KEY_ALERT_HISTORY_JSON = "alert_history_json"
+        private const val KEY_HAS_PORTFOLIO_HOLDINGS = "has_portfolio_holdings"
+        private const val KEY_PORTFOLIO_HOLDINGS_JSON = "portfolio_holdings_json"
+        private const val KEY_SAVED_SCREENERS_JSON = "saved_screeners_json"
+        private const val KEY_BUILT_IN_CONFIGS_JSON = "built_in_configs_json"
+        private const val KEY_LAST_MARKET_SNAPSHOT_JSON = "last_market_snapshot_json"
+
+        /**
+         * Cleans up any legacy GitHub Gist SharedPreferences file left over from earlier versions.
+         */
+        fun clearLegacyGitHubGistPrefs(context: Context) {
+            runCatching {
+                context.applicationContext
+                    .getSharedPreferences("grow_github_gist_sync_prefs", Context.MODE_PRIVATE)
+                    .edit()
+                    .clear()
+                    .apply()
+            }
+        }
+    }
+}

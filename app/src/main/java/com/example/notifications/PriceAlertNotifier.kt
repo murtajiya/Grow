@@ -78,6 +78,7 @@ object PriceAlertNotifier {
         livePrice: Double
     ) {
         ensureChannel(context)
+        ScreenerAlertNotifier.playAlertSoundWithFocus(context)
         if (!hasNotificationPermission(context)) return
 
         val actionWord = if (alert.alertType == PriceAlertType.BUY) "BUY Target Hit" else "SELL Target Hit"

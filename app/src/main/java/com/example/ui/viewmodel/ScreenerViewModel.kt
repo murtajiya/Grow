@@ -23,13 +23,17 @@ import com.example.data.repository.StockEnrichmentRepository
 import com.example.domain.indicator.ExchangeDeduplicator
 import com.example.domain.indicator.ScreenerCriteria
 import com.example.domain.indicator.ScreenerEvaluator
+import com.example.domain.indicator.TechnicalIndicators
 import com.example.domain.indicator.defaultCriteriaForTab
 import com.example.domain.indicator.toCriteria
 import com.example.domain.model.ChangePercentFilter
 import com.example.domain.model.ChartTimeframe
 import com.example.domain.model.ConditionLogic
 import com.example.domain.model.ConditionMatchMode
+import com.example.domain.model.FundamentalMetrics
+import com.example.domain.model.FundamentalSummary
 import com.example.domain.model.GrowwScreenerTab
+import com.example.domain.model.IntradaySignal
 import com.example.domain.model.IntradayStock
 import com.example.domain.model.MacdSignalFilter
 import com.example.domain.model.MarketCapCategory
@@ -46,6 +50,8 @@ import com.example.domain.model.ScreenerPreset
 import com.example.domain.model.ScreenerViewMode
 import com.example.domain.model.ShareholdingPdfMetric
 import com.example.domain.model.SortOption
+import com.example.domain.model.StockMetadata
+import com.example.domain.model.TechnicalSummary
 import com.example.domain.model.VolumeWeekAvgFilter
 import com.example.domain.model.Week52HighFilter
 import com.example.domain.model.Week52LowFilter
@@ -191,16 +197,77 @@ class ScreenerViewModel(
     private val enrichmentRepository: StockEnrichmentRepository? = null
 ) : ViewModel() {
 
-    private val filterFlow = MutableStateFlow(ScreenerCriteria())
+    private val cachedSyncSnapshot: LastViewedMarketSnapshot? =
+        runCatching { marketDataCacheStore?.getCachedSnapshotSync() }.getOrNull()
+    private val initialWatchlistSync: Set<String> =
+        runCatching { prefsRepository.getCachedWatchlistSymbolsSync() }
+            .getOrElse { UserPreferencesRepository.DEFAULT_WATCHLIST_SYMBOLS }
+    private val initialSavedScreenersSync: List<SavedScreener> =
+        runCatching { prefsRepository.getCachedSavedScreenersSync() }.getOrElse { emptyList() }
+    private val initialBuiltInConfigsSync: Map<GrowwScreenerTab, SavedScreener> =
+        runCatching { prefsRepository.getCachedBuiltInConfigsSync() }.getOrElse { emptyMap() }
+    private val initialNewStocksWatchlistSync: List<NewDetectedStockEntry> =
+        runCatching { prefsRepository.getCachedNewStocksWatchlistSync() }.getOrElse { emptyList() }
+    private val initialAlertHistorySync: List<NewStockAlertNotificationItem> =
+        runCatching { prefsRepository.getCachedNewStockAlertHistorySync() }.getOrElse { emptyList() }
+    private val initialSyncStocks: List<IntradayStock> =
+        cachedSyncSnapshot?.toDomainStocks().orEmpty()
+    private val initialSyncIndices: List<MarketIndex> =
+        cachedSyncSnapshot?.toDomainIndices().orEmpty()
+    private val initialRestoredCustom: SavedScreener? =
+        cachedSyncSnapshot?.activeSavedScreenerId?.let { id ->
+            initialSavedScreenersSync.firstOrNull { it.id == id }
+        }
+    private val initialSyncCriteria: ScreenerCriteria = run {
+        if (initialRestoredCustom != null) {
+            initialRestoredCustom.toCriteria()
+                .copy(timeframe = cachedSyncSnapshot?.resolvedTimeframe() ?: ChartTimeframe.M5)
+        } else {
+            val tab = cachedSyncSnapshot?.resolvedTab() ?: GrowwScreenerTab.INTRADAY
+            val base = initialBuiltInConfigsSync[tab]?.toCriteria() ?: defaultCriteriaForTab(tab)
+            if (cachedSyncSnapshot != null) base.copy(timeframe = cachedSyncSnapshot.resolvedTimeframe()) else base
+        }
+    }
+    private val initialScreenerUiState: ScreenerUiState = run {
+        val pinned = initialSyncStocks.filter { it.metadata.symbol in initialWatchlistSync }
+        val filtered = if (initialSyncStocks.isNotEmpty()) {
+            runCatching {
+                ScreenerEvaluator.filterAndSort(initialSyncStocks, initialSyncCriteria, alreadyDeduplicated = true)
+            }.getOrElse { initialSyncStocks }
+        } else {
+            emptyList()
+        }
+        ScreenerUiState(
+            isLoading = initialSyncStocks.isEmpty(),
+            isLiveFeed = false,
+            lastSyncedMillis = cachedSyncSnapshot?.cachedAtMillis ?: 0L,
+            cachedScreenerSyncedMillis = cachedSyncSnapshot?.cachedAtMillis ?: 0L,
+            indices = initialSyncIndices,
+            allStocks = initialSyncStocks,
+            filteredStocks = filtered,
+            growScreenerStocks = filtered,
+            availableSectors = initialSyncStocks.map { it.metadata.sector }.filter { it.isNotBlank() }.distinct().sorted(),
+            watchlistStocks = pinned,
+            watchlistSymbols = initialWatchlistSync,
+            filters = initialSyncCriteria,
+            savedScreeners = initialSavedScreenersSync,
+            builtInConfigs = initialBuiltInConfigsSync,
+            activeSavedScreenerId = initialRestoredCustom?.id,
+            newStocksWatchlist = initialNewStocksWatchlistSync,
+            newStockAlertHistory = initialAlertHistorySync
+        )
+    }
+
+    private val filterFlow = MutableStateFlow(initialSyncCriteria)
     val liveFilters: StateFlow<ScreenerCriteria> = filterFlow.asStateFlow()
     private val syncMetaFlow = MutableStateFlow(SyncMeta())
     private val viewModeFlow = MutableStateFlow(ScreenerViewMode.CARDS)
-    private val activeSavedIdFlow = MutableStateFlow<String?>(null)
+    private val activeSavedIdFlow = MutableStateFlow<String?>(initialRestoredCustom?.id)
     private val atlasLiveSelectedFlow = MutableStateFlow(false)
-    private var latestSavedScreeners: List<SavedScreener> = emptyList()
-    private var latestBuiltInConfigs: Map<GrowwScreenerTab, SavedScreener> = emptyMap()
+    private var latestSavedScreeners: List<SavedScreener> = initialSavedScreenersSync
+    private var latestBuiltInConfigs: Map<GrowwScreenerTab, SavedScreener> = initialBuiltInConfigsSync
     private var latestDeletedBuiltInTabs: Set<GrowwScreenerTab> = emptySet()
-    private var latestWatchlistSymbols: Set<String> = emptySet()
+    private var latestWatchlistSymbols: Set<String> = initialWatchlistSync
     private var latestPortfolioSymbols: Set<String> = emptySet()
     private var latestAlertSymbols: Set<String> = emptySet()
     @Volatile
@@ -222,9 +289,12 @@ class ScreenerViewModel(
     private val pendingBuiltInUpserts = ConcurrentHashMap<GrowwScreenerTab, SavedScreener>()
     private val pendingSavedDeletes: MutableSet<String> = Collections.synchronizedSet(HashSet())
     private val pendingBuiltInResets: MutableSet<GrowwScreenerTab> = Collections.synchronizedSet(HashSet())
+    private val pendingWatchlistAdds: MutableSet<String> = Collections.synchronizedSet(HashSet())
+    private val pendingWatchlistRemoves: MutableSet<String> = Collections.synchronizedSet(HashSet())
 
     private val dataStoreMarketFlow: Flow<LastViewedMarketSnapshot?> =
-        marketDataCacheStore?.cachedMarketSnapshot ?: flowOf(null)
+        (marketDataCacheStore?.cachedMarketSnapshot ?: flowOf(null))
+            .onStart { emit(cachedSyncSnapshot) }
 
     private val recentSearchesFlow: Flow<List<RecentSearchEntity>> =
         searchHistoryRepository?.recentSearches?.onStart { emit(emptyList()) } ?: flowOf(emptyList())
@@ -262,8 +332,8 @@ class ScreenerViewModel(
 
     private val newStockAlertsBundleFlow = combine(
         prefsRepository.activeScreenerNewStockAlertsEnabled.onStart { emit(false) },
-        prefsRepository.newStocksWatchlist.onStart { emit(emptyList()) },
-        prefsRepository.newStockAlertHistory.onStart { emit(emptyList()) },
+        prefsRepository.newStocksWatchlist.onStart { emit(initialNewStocksWatchlistSync) },
+        prefsRepository.newStockAlertHistory.onStart { emit(initialAlertHistorySync) },
         prefsRepository.deletedBuiltInTabs.onStart { emit(emptySet()) }
     ) { activeEnabled, newWatchlist, alertHistory, deletedBuiltIns ->
         latestDeletedBuiltInTabs = deletedBuiltIns
@@ -276,11 +346,11 @@ class ScreenerViewModel(
     }
 
     private val marketAndPrefsFlow = combine(
-        marketRepository.observeIndices().onStart { emit(emptyList()) },
-        marketRepository.observeStocks().onStart { emit(emptyList()) },
-        prefsRepository.watchlistSymbols,
-        prefsRepository.savedScreeners,
-        prefsRepository.builtInScreenerConfigs
+        marketRepository.observeIndices().onStart { emit(initialSyncIndices) },
+        marketRepository.observeStocks().onStart { emit(initialSyncStocks) },
+        prefsRepository.watchlistSymbols.onStart { emit(initialWatchlistSync) },
+        prefsRepository.savedScreeners.onStart { emit(initialSavedScreenersSync) },
+        prefsRepository.builtInScreenerConfigs.onStart { emit(initialBuiltInConfigsSync) }
     ) { indices, stocks, watchlist, savedScreeners, builtInConfigs ->
         latestWatchlistSymbols = watchlist
         latestSavedScreeners = savedScreeners
@@ -504,7 +574,7 @@ class ScreenerViewModel(
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5000),
-            initialValue = ScreenerUiState()
+            initialValue = initialScreenerUiState
         )
 
     init {
@@ -803,6 +873,21 @@ class ScreenerViewModel(
                             )
                         }.getOrElse { emptyList() }
                         matchedStocks.addAll(fetched)
+                        val resolvedNorms = fetched.mapTo(HashSet()) {
+                            ExchangeDeduplicator.normalizeTicker(it.metadata.ticker, it.metadata.symbol)
+                        }
+                        for (sym in missingNseSymbols) {
+                            val normTicker = ExchangeDeduplicator.normalizeTicker(sym.substringBefore('.'), sym)
+                            if (normTicker.isNotEmpty() && normTicker !in resolvedNorms) {
+                                matchedStocks.add(
+                                    createMinimalDetectedAtlasStock(
+                                        symbol = sym,
+                                        ticker = normTicker,
+                                        detectedAtMillis = atlasEvent.detectedAtMillis
+                                    )
+                                )
+                            }
+                        }
                     }
 
                     if (matchedStocks.isEmpty()) return@collect
@@ -1315,9 +1400,20 @@ class ScreenerViewModel(
                         }
                     }
                     .collect { cloudSymbols ->
-                        if (cloudSymbols != latestWatchlistSymbols) {
-                            latestWatchlistSymbols = cloudSymbols
-                            runCatching { prefsRepository.replaceWatchlistFromCloud(cloudSymbols) }
+                        val pendingAddsSnapshot = synchronized(pendingWatchlistAdds) { pendingWatchlistAdds.toSet() }
+                        val pendingRemovesSnapshot = synchronized(pendingWatchlistRemoves) { pendingWatchlistRemoves.toSet() }
+                        // Reconcile pending local mutations so in-flight toggles are never overwritten by stale cloud snapshots
+                        val reconciled = (cloudSymbols + pendingAddsSnapshot) - pendingRemovesSnapshot
+                        if (reconciled.isEmpty() && latestWatchlistSymbols.isNotEmpty() && pendingRemovesSnapshot.isEmpty()) {
+                            // Never wipe non-empty local watchlist with an empty cloud snapshot
+                            syncMetaFlow.update { it.copy(isCloudSynced = true, cloudSyncError = null) }
+                            return@collect
+                        }
+                        synchronized(pendingWatchlistAdds) { pendingWatchlistAdds.removeAll(cloudSymbols) }
+                        synchronized(pendingWatchlistRemoves) { pendingWatchlistRemoves.removeAll { it !in cloudSymbols } }
+                        if (reconciled != latestWatchlistSymbols) {
+                            latestWatchlistSymbols = reconciled
+                            runCatching { prefsRepository.replaceWatchlistFromCloud(reconciled) }
                                 .onFailure { if (it is CancellationException) throw it }
                         }
                         syncMetaFlow.update { it.copy(isCloudSynced = true, cloudSyncError = null) }
@@ -2449,14 +2545,24 @@ class ScreenerViewModel(
     fun toggleWatchlist(symbol: String) {
         viewModelScope.launch {
             try {
-                val currentWatchlist = prefsRepository.watchlistSymbols.first()
+                val currentWatchlist = prefsRepository.getCachedWatchlistSymbolsSync()
                 val nextPinned = symbol !in currentWatchlist
+                if (nextPinned) {
+                    synchronized(pendingWatchlistRemoves) { pendingWatchlistRemoves.remove(symbol) }
+                    synchronized(pendingWatchlistAdds) { pendingWatchlistAdds.add(symbol) }
+                } else {
+                    synchronized(pendingWatchlistAdds) { pendingWatchlistAdds.remove(symbol) }
+                    synchronized(pendingWatchlistRemoves) { pendingWatchlistRemoves.add(symbol) }
+                }
+                latestWatchlistSymbols = if (nextPinned) currentWatchlist + symbol else currentWatchlist - symbol
                 prefsRepository.toggleWatchlist(symbol)
                 val syncRepo = cloudSyncRepository
                 val uid = currentUserId
                 if (syncRepo != null && uid != null) {
                     try {
                         syncRepo.setWatchlistSymbol(uid, symbol, nextPinned)
+                        synchronized(pendingWatchlistAdds) { pendingWatchlistAdds.remove(symbol) }
+                        synchronized(pendingWatchlistRemoves) { pendingWatchlistRemoves.remove(symbol) }
                         syncMetaFlow.update { it.copy(isCloudSynced = true, cloudSyncError = null) }
                     } catch (e: CancellationException) {
                         throw e
@@ -2473,6 +2579,71 @@ class ScreenerViewModel(
                 Log.w("ScreenerViewModel", "Failed to toggle watchlist: ${e.message}", e)
             }
         }
+    }
+
+    private fun createMinimalDetectedAtlasStock(
+        symbol: String,
+        ticker: String,
+        detectedAtMillis: Long
+    ): IntradayStock {
+        val fm = FundamentalMetrics(
+            qoqGrowthPct = 0.0,
+            qoqYoyGrowthPct = 0.0,
+            ttmGrowthPct = 0.0,
+            yoyGrowthPct = 0.0,
+            peRatio = 0.0,
+            roePct = 0.0
+        )
+        return IntradayStock(
+            metadata = StockMetadata(
+                symbol = symbol,
+                ticker = ticker,
+                companyName = ticker,
+                sector = "NSE",
+                marketCapCategory = MarketCapCategory.MID,
+                marketCapCr = 0L,
+                fundamentals = fm,
+                exchange = "NSE"
+            ),
+            lastPrice = 0.0,
+            previousClose = 0.0,
+            openPrice = 0.0,
+            dayHigh = 0.0,
+            dayLow = 0.0,
+            week52High = 0.0,
+            week52Low = 0.0,
+            volume = 0L,
+            weekAvgVolume = 0L,
+            volumeVsWeekAvgPercent = 0.0,
+            downFrom52WHighPercent = 0.0,
+            upFrom52WLowPercent = 0.0,
+            change = 0.0,
+            changePercent = 0.0,
+            candles = emptyList(),
+            technicals = TechnicalSummary(
+                rsi14 = 50.0,
+                macdLine = 0.0,
+                macdSignal = 0.0,
+                macdHistogram = 0.0,
+                isMacdBullish = false,
+                vwap = 0.0,
+                vwapSeries = emptyList(),
+                ema20Series = emptyList(),
+                ema50Series = emptyList(),
+                volumeRatio = 1.0,
+                pivots = TechnicalIndicators.computePivots(0.0, 0.0, 0.0),
+                primarySignal = IntradaySignal.CONSOLIDATING,
+                technicalScore = 0,
+                technicalRating = ScoreRating.NEUTRAL
+            ),
+            fundamentalSummary = FundamentalSummary(
+                metrics = fm,
+                fundamentalScore = 0,
+                fundamentalRating = ScoreRating.NEUTRAL
+            ),
+            lastUpdatedMillis = detectedAtMillis,
+            isFromCache = false
+        )
     }
 
     fun recordSearchQuery(query: String) {

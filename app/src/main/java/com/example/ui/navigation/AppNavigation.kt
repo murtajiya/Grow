@@ -75,7 +75,6 @@ import androidx.navigation.toRoute
 import com.example.R
 import com.example.data.local.MarketDataCacheStore
 import com.example.data.local.UserPreferencesRepository
-import com.example.data.remote.GitHubGistSyncRepository
 import com.example.data.repository.CloudSyncRepository
 import com.example.data.repository.MarketRepository
 import com.example.data.repository.PortfolioPdfRepository
@@ -88,7 +87,7 @@ import com.example.domain.model.StockPriceAlert
 import com.example.notifications.PriceAlertNotifier
 import com.example.notifications.ScreenerAlertNotifier
 import com.example.notifications.ScreenerAlertScheduler
-import com.example.ui.components.GitHubSyncSettingsDialog
+import com.example.ui.components.AppSettingsDialog
 import com.example.ui.components.OfficialChartinkAtlasView
 import com.example.ui.screens.GoogleAuthScreen
 import com.example.ui.screens.MarketSectorsScreen
@@ -288,14 +287,7 @@ fun IntradayPulseApp(
     val sharedSwotRepo = remember(swotRepository, sharedEnrichmentRepo) {
         swotRepository ?: SwotAnalysisRepository(enrichmentRepository = sharedEnrichmentRepo)
     }
-    val gitHubSyncRepository = remember(context, prefsRepository, cloudSyncRepository) {
-        GitHubGistSyncRepository(
-            context = context.applicationContext,
-            prefsRepository = prefsRepository,
-            cloudSyncRepository = cloudSyncRepository
-        )
-    }
-    var showSettingsSyncDialog by remember { mutableStateOf(false) }
+    var showSettingsDialog by remember { mutableStateOf(false) }
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = backStackEntry?.destination
@@ -408,7 +400,8 @@ fun IntradayPulseApp(
     LaunchedEffect(hasActiveBackgroundAlerts, context) {
         ScreenerAlertScheduler.syncSchedule(
             context = context.applicationContext,
-            hasActiveAlerts = hasActiveBackgroundAlerts
+            hasActiveAlerts = hasActiveBackgroundAlerts,
+            triggerExpeditedIfMarketOpen = true
         )
     }
 
@@ -493,9 +486,8 @@ fun IntradayPulseApp(
     val isChartinkAtlasActive = currentDestination?.hasRoute<ChartinkAtlasRoute>() == true
     var hasVisitedChartinkAtlas by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
-        // Pre-warm Chartink Atlas behind NavHost after Grow renders its first frame so opening
-        // the Chartink tab is instant (0ms cold start) while keeping startup responsive.
-        kotlinx.coroutines.delay(350L)
+        // Defer Chromium WebView initialization until after frame-1 cold start settles so UI opens instantaneously.
+        kotlinx.coroutines.delay(1500L)
         hasVisitedChartinkAtlas = true
     }
     LaunchedEffect(isChartinkAtlasActive) {
@@ -703,7 +695,7 @@ fun IntradayPulseApp(
                             onDeleteBuiltInScreener = screenerViewModel::deleteBuiltInScreener,
                             onRestoreBuiltInScreeners = screenerViewModel::restoreBuiltInScreeners,
                             liveConditionConfig = liveScreenerFilters.conditionConfig,
-                            onOpenSettingsSync = { showSettingsSyncDialog = true },
+                            onOpenSettingsSync = { showSettingsDialog = true },
                             onSelectAtlasLive = screenerViewModel::selectAtlasLiveTab
                         )
                     }
@@ -741,7 +733,7 @@ fun IntradayPulseApp(
                             onAddExtractedPdfStocks = portfolioViewModel::addExtractedPdfStocks,
                             onDismissPdfExtractionPreview = portfolioViewModel::dismissPdfExtractionPreview,
                             onAnalyzeStockSwot = portfolioViewModel::analyzeStockSwot,
-                            onOpenSettingsSync = { showSettingsSyncDialog = true }
+                            onOpenSettingsSync = { showSettingsDialog = true }
                         )
                     }
 
@@ -952,17 +944,15 @@ fun IntradayPulseApp(
         }
     }
 
-    if (showSettingsSyncDialog) {
-        GitHubSyncSettingsDialog(
-            syncRepository = gitHubSyncRepository,
-            currentUserId = currentUserId,
+    if (showSettingsDialog) {
+        AppSettingsDialog(
             userEmail = userEmail,
             isCloudSynced = screenerState.isCloudSynced || portfolioState.isCloudSynced,
             cloudSyncError = screenerState.cloudSyncError ?: portfolioState.cloudSyncError,
             isDarkTheme = isDarkTheme,
             onToggleTheme = onToggleTheme,
             onSignOut = onSignOut,
-            onDismiss = { showSettingsSyncDialog = false }
+            onDismiss = { showSettingsDialog = false }
         )
     }
 }

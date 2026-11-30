@@ -5,7 +5,10 @@ import android.util.Log
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.OutOfQuotaPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
@@ -226,12 +229,18 @@ class ScreenerAlertWorker(
 
 object ScreenerAlertScheduler {
     const val UNIQUE_WORK_NAME = "grow_screener_new_stock_alert_work"
+    private const val EXPEDITED_WORK_NAME = "grow_screener_new_stock_alert_expedited"
 
-    fun syncSchedule(context: Context, hasActiveAlerts: Boolean) {
+    fun syncSchedule(
+        context: Context,
+        hasActiveAlerts: Boolean,
+        triggerExpeditedIfMarketOpen: Boolean = false
+    ) {
         runCatching {
             val workManager = WorkManager.getInstance(context.applicationContext)
             if (!hasActiveAlerts) {
                 workManager.cancelUniqueWork(UNIQUE_WORK_NAME)
+                workManager.cancelUniqueWork(EXPEDITED_WORK_NAME)
                 return
             }
             val constraints = Constraints.Builder()
@@ -249,12 +258,36 @@ object ScreenerAlertScheduler {
                 ExistingPeriodicWorkPolicy.KEEP,
                 request
             )
+            if (triggerExpeditedIfMarketOpen && MarketHoursUtil.isIndianMarketOpen()) {
+                enqueueExpeditedCheckIfMarketOpen(context)
+            }
+        }
+    }
+
+    fun enqueueExpeditedCheckIfMarketOpen(context: Context) {
+        if (!MarketHoursUtil.isIndianMarketOpen()) return
+        runCatching {
+            val workManager = WorkManager.getInstance(context.applicationContext)
+            val constraints = Constraints.Builder()
+                .setRequiredNetworkType(NetworkType.CONNECTED)
+                .build()
+            val expeditedRequest = OneTimeWorkRequestBuilder<ScreenerAlertWorker>()
+                .setConstraints(constraints)
+                .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+                .build()
+            workManager.enqueueUniqueWork(
+                EXPEDITED_WORK_NAME,
+                ExistingWorkPolicy.KEEP,
+                expeditedRequest
+            )
         }
     }
 
     fun cancel(context: Context) {
         runCatching {
-            WorkManager.getInstance(context.applicationContext).cancelUniqueWork(UNIQUE_WORK_NAME)
+            val wm = WorkManager.getInstance(context.applicationContext)
+            wm.cancelUniqueWork(UNIQUE_WORK_NAME)
+            wm.cancelUniqueWork(EXPEDITED_WORK_NAME)
         }
     }
 }

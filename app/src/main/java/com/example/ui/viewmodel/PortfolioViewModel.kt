@@ -38,6 +38,7 @@ import com.example.domain.model.StockDeepFinancialData
 import com.example.domain.model.StockSwotAnalysis
 import com.example.domain.model.SwotUiState
 import com.example.util.MarketHoursUtil
+import com.example.widget.PortfolioWidgetDataStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -188,8 +189,40 @@ class PortfolioViewModel(
     private var liveQuotePollingJob: Job? = null
     private var pnlHistorySyncJob: Job? = null
 
+    private val initialHoldingsSync: List<PortfolioHolding> =
+        runCatching { prefsRepository.getCachedPortfolioHoldingsSync() }.getOrElse { emptyList() }
+
+    private val initialPortfolioUiState: PortfolioUiState = run {
+        if (initialHoldingsSync.isEmpty()) {
+            PortfolioUiState(isMarketLoading = false)
+        } else {
+            val widgetSnap = runCatching {
+                PortfolioWidgetDataStore.loadSnapshot(prefsRepository.appContext)
+            }.getOrNull()
+            val items = initialHoldingsSync.map { holding ->
+                PortfolioHoldingUi(
+                    holding = holding,
+                    stock = null
+                )
+            }
+            val totalInv = items.sumOf { it.investedValue }
+            val totalCur = widgetSnap?.totalValue?.takeIf { it.isFinite() && it > 0.0 } ?: items.sumOf { it.currentValue }
+            val totalPnl = totalCur - totalInv
+            val totalPnlPct = if (totalInv > 0.0) (totalPnl / totalInv) * 100.0 else 0.0
+            PortfolioUiState(
+                isMarketLoading = false,
+                holdings = items,
+                portfolioSymbols = initialHoldingsSync.mapTo(HashSet()) { it.symbol.uppercase() },
+                totalInvested = totalInv,
+                totalCurrentValue = totalCur,
+                totalPnl = totalPnl,
+                totalPnlPercent = totalPnlPct
+            )
+        }
+    }
+
     @Volatile
-    private var latestHoldings: List<PortfolioHolding> = emptyList()
+    private var latestHoldings: List<PortfolioHolding> = initialHoldingsSync
     @Volatile
     private var latestStocks: List<IntradayStock> = emptyList()
 
@@ -337,7 +370,7 @@ class PortfolioViewModel(
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5000),
-            initialValue = PortfolioUiState()
+            initialValue = initialPortfolioUiState
         )
 
     init {

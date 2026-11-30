@@ -246,10 +246,14 @@ data class LastViewedMarketSnapshot(
  */
 class MarketDataCacheStore(private val context: Context) {
 
+    private val fastStore = FastLocalStateStore(context)
+
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
     }
+
+    fun getCachedSnapshotSync(): LastViewedMarketSnapshot? = fastStore.getLastMarketSnapshot()
 
     private object Keys {
         val LAST_MARKET_SNAPSHOT_JSON = stringPreferencesKey("last_viewed_market_snapshot_json")
@@ -375,6 +379,7 @@ class MarketDataCacheStore(private val context: Context) {
             }
         )
 
+        fastStore.saveLastMarketSnapshot(snapshot)
         val encoded = json.encodeToString(snapshot)
         context.marketCacheDataStore.edit { prefs ->
             prefs[Keys.LAST_MARKET_SNAPSHOT_JSON] = encoded

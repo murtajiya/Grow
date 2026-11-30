@@ -2,6 +2,7 @@ package com.example.widget
 
 import android.content.Context
 import android.util.Log
+import androidx.glance.appwidget.updateAll
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.Data
@@ -47,7 +48,7 @@ class PortfolioWidgetRefreshWorker(
                     applicationContext,
                     PortfolioWidgetSnapshot(updatedAtMillis = nowMillis)
                 )
-                PortfolioHoldingsWidgetProvider.updateAllWidgets(applicationContext)
+                runCatching { PortfolioGlanceWidget().updateAll(applicationContext) }
                 return Result.success()
             }
 
@@ -80,11 +81,11 @@ class PortfolioWidgetRefreshWorker(
                 nowMillis = nowMillis
             )
             PortfolioWidgetDataStore.saveSnapshot(applicationContext, snapshot)
-            PortfolioHoldingsWidgetProvider.updateAllWidgets(applicationContext)
+            runCatching { PortfolioGlanceWidget().updateAll(applicationContext) }
             Result.success()
         } catch (e: Exception) {
             Log.w(TAG, "Portfolio widget refresh failed: ${e.message}")
-            PortfolioHoldingsWidgetProvider.updateAllWidgets(applicationContext)
+            runCatching { PortfolioGlanceWidget().updateAll(applicationContext) }
             Result.retry()
         }
     }

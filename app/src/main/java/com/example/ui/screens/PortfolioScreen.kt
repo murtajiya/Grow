@@ -112,6 +112,7 @@ import com.example.ui.components.EditHoldingDialog
 import com.example.ui.components.Formatters
 import com.example.ui.components.PortfolioHoldingCard
 import com.example.ui.components.PortfolioAssetAllocationCard
+import com.example.ui.components.PortfolioMarketPulseCard
 import com.example.ui.components.PortfolioPnlGrowthChartCard
 import com.example.ui.components.PortfolioSummaryAndAiReviewCard
 import com.example.ui.components.StockSortBar
@@ -392,11 +393,11 @@ fun PortfolioScreen(
                             onClick = onOpenSettingsSync,
                             modifier = Modifier
                                 .size(24.dp)
-                                .testTag("portfolio_settings_github_sync_button")
+                                .testTag("portfolio_app_settings_button")
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Settings,
-                                contentDescription = "Settings & GitHub Sync",
+                                contentDescription = "App Settings",
                                 tint = marketColors.subtleText,
                                 modifier = Modifier.size(14.dp)
                             )
@@ -730,6 +731,10 @@ fun PortfolioScreen(
 
                 item(key = "portfolio_asset_allocation") {
                     PortfolioAssetAllocationCard(uiState = uiState)
+                }
+
+                item(key = "portfolio_market_pulse") {
+                    PortfolioMarketPulseCard(holdings = uiState.holdings)
                 }
 
                 item(key = "portfolio_sort_bar") {
