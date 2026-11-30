@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8" standalone="no"?>
+<resources>
+    <string name="firestore_database_id" translatable="false">ai-studio-android-chartink-c8948c40-1a02-4226-b41b-59980dca6055</string>
+    <string name="recaptcha_site_key" translatable="false">6LcWHCsuAAAAAIyik7j5nMEOniqToWZswwvEH0_1</string>
+</resources>

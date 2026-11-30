@@ -1,0 +1,260 @@
+package com.example.notifications
+
+import android.content.Context
+import android.util.Log
+import androidx.work.Constraints
+import androidx.work.CoroutineWorker
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.WorkerParameters
+import com.example.data.local.MarketDatabase
+import com.example.data.local.UserPreferencesRepository
+import com.example.data.remote.NetworkModule
+import com.example.data.repository.MarketRepository
+import com.example.domain.indicator.ExchangeDeduplicator
+import com.example.domain.indicator.FinancialAnalysisCalculator
+import com.example.domain.indicator.ScreenerCriteria
+import com.example.domain.indicator.ScreenerEvaluator
+import com.example.domain.indicator.defaultCriteriaForTab
+import com.example.domain.indicator.toCriteria
+import com.example.domain.model.GrowwScreenerTab
+import com.example.domain.model.IntradayStock
+import com.example.util.MarketHoursUtil
+import kotlinx.coroutines.flow.first
+import java.util.concurrent.TimeUnit
+
+/**
+ * Battery-aware periodic background worker (Android WorkManager, minimum 15-minute interval)
+ * that checks genuine live market data during NSE/BSE market hours (09:00–15:30 IST) and posts
+ * audible phone notifications when:
+ * 1) NEW stocks enter any monitored screener, or
+ * 2) Custom user Buy/Sell price threshold alerts hit their target price.
+ */
+class ScreenerAlertWorker(
+    appContext: Context,
+    params: WorkerParameters
+) : CoroutineWorker(appContext, params) {
+
+    override suspend fun doWork(): Result {
+        val nowMillis = System.currentTimeMillis()
+        // Respect market hours: avoid unnecessary network/battery use when NSE/BSE is closed.
+        if (!MarketHoursUtil.isIndianMarketOpen(nowMillis)) {
+            return Result.success()
+        }
+
+        val prefs = UserPreferencesRepository(applicationContext)
+        val alertIds = prefs.screenerAlertIds.first()
+        val savedScreeners = prefs.savedScreeners.first()
+        val builtInConfigs = prefs.builtInScreenerConfigs.first()
+        val deletedBuiltIns = prefs.deletedBuiltInTabs.first()
+        val activePriceAlerts = prefs.priceAlerts.first().filter { it.isEnabled && !it.isTriggered }
+
+        data class MonitoredTarget(
+            val id: String,
+            val name: String,
+            val criteria: ScreenerCriteria
+        )
+
+        val monitoredTargets = buildList {
+            for (tab in GrowwScreenerTab.entries) {
+                if (tab in deletedBuiltIns) continue
+                val builtInId = ScreenerNewStockAlertTracker.builtInAlertId(tab)
+                if (builtInId in alertIds) {
+                    val customConfig = builtInConfigs[tab]
+                    val name = customConfig?.name?.trim()?.takeIf { it.isNotEmpty() } ?: tab.label
+                    val criteria = customConfig?.toCriteria() ?: defaultCriteriaForTab(tab)
+                    add(MonitoredTarget(builtInId, name, criteria))
+                }
+            }
+            for (saved in savedScreeners) {
+                if (saved.id in alertIds) {
+                    add(MonitoredTarget(saved.id, saved.name, saved.toCriteria()))
+                }
+            }
+        }
+
+        if (monitoredTargets.isEmpty() && activePriceAlerts.isEmpty()) {
+            ScreenerAlertScheduler.cancel(applicationContext)
+            return Result.success()
+        }
+
+        return try {
+            val db = MarketDatabase.getInstance(applicationContext)
+            val marketRepository = MarketRepository(
+                api = NetworkModule.yahooFinanceApi,
+                dao = db.stockSnapshotDao(),
+                offlineCacheDao = db.offlineCacheDao()
+            )
+
+            val priceAlertSymbols = activePriceAlerts.mapTo(HashSet(activePriceAlerts.size)) { it.symbol }
+
+            // 1. Evaluate monitored screeners when any screener alert is enabled
+            var liveUniverseStocks: List<IntradayStock> = emptyList()
+            if (monitoredTargets.isNotEmpty()) {
+                // Fetch genuine market data; do not fire alerts on cached/stale fallback data.
+                marketRepository.refreshMarket(
+                    timeframe = monitoredTargets.first().criteria.timeframe,
+                    prioritySymbols = priceAlertSymbols
+                )
+                val rawStocks = marketRepository.observeStocks().first()
+                if (rawStocks.isNotEmpty() && rawStocks.any { !it.isFromCache }) {
+                    liveUniverseStocks = rawStocks
+                    val dedupedStocks = ExchangeDeduplicator.deduplicateDomainStocks(rawStocks)
+                    val seenBaselines = prefs.screenerAlertSeenBaselines.first().toMutableMap()
+                    var baselinesChanged = false
+                    val allWatchlistAdditions = ArrayList<NewDetectedStockEntry>()
+                    val allHistoryAdditions = ArrayList<NewStockAlertNotificationItem>()
+                    val canNotify = ScreenerAlertNotifier.hasNotificationPermission(applicationContext)
+
+                    for (target in monitoredTargets) {
+                        val matches = runCatching {
+                            ScreenerEvaluator.filterAndSort(dedupedStocks, target.criteria, alreadyDeduplicated = true)
+                        }.getOrElse { emptyList() }
+                        val diff = ScreenerNewStockAlertTracker.diffNewStocks(
+                            currentMatches = matches,
+                            previousBaseline = seenBaselines[target.id],
+                            nowMillis = nowMillis,
+                            criteriaHash = target.criteria.hashCode()
+                        )
+                        seenBaselines[target.id] = diff.updatedBaseline
+                        baselinesChanged = true
+
+                        if (diff.newMatches.isNotEmpty()) {
+                            allWatchlistAdditions.addAll(
+                                ScreenerNewStockAlertTracker.toDetectedWatchlistEntries(
+                                    screenerId = target.id,
+                                    screenerName = target.name,
+                                    newStocks = diff.newMatches,
+                                    detectedAtMillis = nowMillis
+                                )
+                            )
+                            allHistoryAdditions.addAll(
+                                ScreenerNewStockAlertTracker.toNotificationHistoryItems(
+                                    screenerId = target.id,
+                                    screenerName = target.name,
+                                    newStocks = diff.newMatches,
+                                    detectedAtMillis = nowMillis
+                                )
+                            )
+                            if (canNotify) {
+                                ScreenerAlertNotifier.showNewStockAlerts(
+                                    context = applicationContext,
+                                    screenerId = target.id,
+                                    screenerName = target.name,
+                                    newStocks = diff.newMatches,
+                                    detectedAtMillis = nowMillis
+                                )
+                            }
+                        }
+                    }
+
+                    if (allWatchlistAdditions.isNotEmpty()) {
+                        prefs.addNewDetectedStocks(allWatchlistAdditions)
+                    }
+                    if (allHistoryAdditions.isNotEmpty()) {
+                        prefs.recordNewStockAlertNotifications(allHistoryAdditions)
+                    }
+                    if (baselinesChanged) {
+                        val validIds = monitoredTargets.mapTo(HashSet()) { it.id }
+                        seenBaselines.keys.retainAll(validIds)
+                        prefs.saveScreenerAlertSeenBaselines(seenBaselines)
+                    }
+                }
+            }
+
+            // 2. Evaluate custom price threshold alerts (BUY <= target, SELL >= target) on live quotes
+            if (activePriceAlerts.isNotEmpty()) {
+                val alertStocksBySymbol = HashMap<String, IntradayStock>(priceAlertSymbols.size * 2)
+                if (liveUniverseStocks.isNotEmpty()) {
+                    val neededUpper = priceAlertSymbols.mapTo(HashSet(priceAlertSymbols.size * 2)) { it.uppercase() }
+                    for (stock in liveUniverseStocks) {
+                        if (!stock.isFromCache && stock.metadata.symbol.uppercase() in neededUpper) {
+                            alertStocksBySymbol[stock.metadata.symbol] = stock
+                        }
+                    }
+                }
+                val missingSymbols = priceAlertSymbols.filter { sym ->
+                    alertStocksBySymbol.keys.none { it.equals(sym, ignoreCase = true) }
+                }.toSet()
+                if (missingSymbols.isNotEmpty()) {
+                    val fastFetched = runCatching {
+                        marketRepository.refreshSymbolsFast(
+                            symbols = missingSymbols,
+                            forceRefresh = true
+                        )
+                    }.getOrElse { emptyList() }
+                    for (stock in fastFetched) {
+                        if (!stock.isFromCache) {
+                            alertStocksBySymbol[stock.metadata.symbol] = stock
+                        }
+                    }
+                }
+
+                if (alertStocksBySymbol.isNotEmpty()) {
+                    val triggered = FinancialAnalysisCalculator.evaluateTriggeredAlerts(
+                        alerts = activePriceAlerts,
+                        stocksBySymbol = alertStocksBySymbol
+                    )
+                    if (triggered.isNotEmpty()) {
+                        // Persist triggered state immediately to prevent duplicate notification spam.
+                        prefs.markAlertsTriggered(
+                            triggered = triggered,
+                            triggeredAtMillis = nowMillis
+                        )
+                        if (PriceAlertNotifier.hasNotificationPermission(applicationContext)) {
+                            triggered.forEach { (alert, livePrice) ->
+                                PriceAlertNotifier.showAlertTriggeredNotification(
+                                    context = applicationContext,
+                                    alert = alert,
+                                    livePrice = livePrice
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Result.success()
+        } catch (e: Exception) {
+            Log.w("ScreenerAlertWorker", "Background alert check failed: ${e.message}")
+            Result.retry()
+        }
+    }
+}
+
+object ScreenerAlertScheduler {
+    const val UNIQUE_WORK_NAME = "grow_screener_new_stock_alert_work"
+
+    fun syncSchedule(context: Context, hasActiveAlerts: Boolean) {
+        runCatching {
+            val workManager = WorkManager.getInstance(context.applicationContext)
+            if (!hasActiveAlerts) {
+                workManager.cancelUniqueWork(UNIQUE_WORK_NAME)
+                return
+            }
+            val constraints = Constraints.Builder()
+                .setRequiredNetworkType(NetworkType.CONNECTED)
+                .setRequiresBatteryNotLow(true)
+                .build()
+            val request = PeriodicWorkRequestBuilder<ScreenerAlertWorker>(
+                repeatInterval = 15L,
+                repeatIntervalTimeUnit = TimeUnit.MINUTES
+            )
+                .setConstraints(constraints)
+                .build()
+            workManager.enqueueUniquePeriodicWork(
+                UNIQUE_WORK_NAME,
+                ExistingPeriodicWorkPolicy.KEEP,
+                request
+            )
+        }
+    }
+
+    fun cancel(context: Context) {
+        runCatching {
+            WorkManager.getInstance(context.applicationContext).cancelUniqueWork(UNIQUE_WORK_NAME)
+        }
+    }
+}

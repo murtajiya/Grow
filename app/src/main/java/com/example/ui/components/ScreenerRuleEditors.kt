@@ -1,0 +1,2482 @@
+package com.example.ui.components
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ArrowDropDown
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.domain.model.ChartTimeframe
+import com.example.domain.model.ConditionLogic
+import com.example.domain.model.ConditionMatchMode
+import com.example.domain.model.FundamentalGrowthConditionRule
+import com.example.domain.model.FundamentalGrowthMetric
+import com.example.domain.model.FundamentalQualityTier
+import com.example.domain.model.MaCrossConditionRule
+import com.example.domain.model.MarketCapConditionRule
+import com.example.domain.model.MovingAverageType
+import com.example.domain.model.PriceComparisonOperator
+import com.example.domain.model.PriceIndicatorConditionRule
+import com.example.domain.model.PriceIndicatorLookback
+import com.example.domain.model.PriceIndicatorOperand
+import com.example.domain.model.PriceIndicatorSource
+import com.example.domain.model.PriceIndicatorTimeframe
+import com.example.domain.model.PriceMaOperand
+import com.example.domain.model.PriceVsMaConditionRule
+import com.example.domain.model.RuleComparisonOperator
+import com.example.domain.model.ScoreRating
+import com.example.domain.model.ScreenerConditionConfig
+import com.example.domain.model.TechnicalScoreConditionRule
+import com.example.domain.model.VolumeConditionRule
+import com.example.domain.model.Week52ConditionRule
+import com.example.domain.model.defaultDown52WHighRules
+import com.example.domain.model.defaultMarketCapRules
+import com.example.domain.model.defaultUp52WLowRules
+import com.example.ui.theme.LocalMarketColors
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
+
+private const val MAX_RULES_PER_SECTION = 20
+private val ruleIdCounter = AtomicInteger(100)
+internal fun nextRuleId(prefix: String): String = "${prefix}_${System.currentTimeMillis()}_${ruleIdCounter.incrementAndGet()}"
+
+private inline fun <T> List<T>.updateRuleById(
+    targetId: String,
+    idOf: (T) -> String,
+    transform: (T) -> T
+): List<T> = map { item -> if (idOf(item) == targetId) transform(item) else item }
+
+private inline fun <T> List<T>.insertRuleAfterId(
+    afterId: String,
+    newItem: T,
+    idOf: (T) -> String
+): List<T> {
+    if (size >= MAX_RULES_PER_SECTION) return this
+    val index = indexOfFirst { idOf(it) == afterId }
+    val mutable = toMutableList()
+    if (index in indices) {
+        mutable.add(index + 1, newItem)
+    } else {
+        mutable.add(newItem)
+    }
+    return mutable
+}
+
+private fun <T> List<T>.appendRuleCapped(newItem: T): List<T> =
+    if (size >= MAX_RULES_PER_SECTION) this else this + newItem
+
+internal val compactRuleTimeframes: List<ChartTimeframe> = listOf(
+    ChartTimeframe.M5,
+    ChartTimeframe.M15,
+    ChartTimeframe.M30,
+    ChartTimeframe.H1,
+    ChartTimeframe.D1
+)
+
+internal fun ChartTimeframe.compactLabel(): String = when (this) {
+    ChartTimeframe.M1 -> "1m"
+    ChartTimeframe.M5 -> "5m"
+    ChartTimeframe.M15 -> "15m"
+    ChartTimeframe.M30 -> "30m"
+    ChartTimeframe.H1 -> "1h"
+    ChartTimeframe.D1 -> "Daily"
+    ChartTimeframe.W1 -> "Weekly"
+}
+
+internal fun PriceIndicatorTimeframe.compactLabel(): String = when (this) {
+    PriceIndicatorTimeframe.M5 -> "5m"
+    PriceIndicatorTimeframe.M15 -> "15m"
+    PriceIndicatorTimeframe.M30 -> "30m"
+    PriceIndicatorTimeframe.H1 -> "1h"
+    PriceIndicatorTimeframe.D1 -> "Daily"
+    PriceIndicatorTimeframe.W1 -> "Weekly"
+    PriceIndicatorTimeframe.MO1 -> "Monthly"
+}
+
+internal fun formatCompactNumber(value: Double): String {
+    if (!value.isFinite()) return "0"
+    val asLong = value.toLong()
+    return if (kotlin.math.abs(value - asLong.toDouble()) < 1e-6) {
+        asLong.toString()
+    } else {
+        String.format(Locale.US, "%.2f", value).trimEnd('0').trimEnd('.')
+    }
+}
+
+@Composable
+internal fun GroupLogicBar(
+    matchMode: ConditionMatchMode?,
+    minMatchCount: Int,
+    conditionCount: Int,
+    onSelectMatchAll: () -> Unit,
+    onSelectMatchAnyN: (Int) -> Unit,
+    onAddRule: () -> Unit,
+    addButtonLabel: String = "Add",
+    testTagPrefix: String
+) {
+    val marketColors = LocalMarketColors.current
+    val focusManager = LocalFocusManager.current
+    val effectiveMode = matchMode ?: ConditionMatchMode.ALL
+    val maxN = conditionCount.coerceAtLeast(1)
+    val isMatchAnyActive = effectiveMode == ConditionMatchMode.AT_LEAST_N || effectiveMode == ConditionMatchMode.ANY
+    val activeN = if (effectiveMode == ConditionMatchMode.ANY) {
+        1
+    } else {
+        minMatchCount.coerceIn(1, maxN)
+    }
+    var matchAnyMenuExpanded by remember("${testTagPrefix}_match_any_n") { mutableStateOf(false) }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Group:",
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                color = marketColors.subtleText
+            )
+            CompactTogglePill(
+                label = "Match ALL (AND)",
+                selected = effectiveMode == ConditionMatchMode.ALL,
+                onClick = onSelectMatchAll,
+                testTag = "${testTagPrefix}_mode_all"
+            )
+            Box {
+                Surface(
+                    shape = RoundedCornerShape(7.dp),
+                    color = if (isMatchAnyActive) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(
+                        1.dp,
+                        if (isMatchAnyActive) MaterialTheme.colorScheme.primary else marketColors.cardBorder
+                    ),
+                    onClick = {
+                        focusManager.clearFocus(force = true)
+                        matchAnyMenuExpanded = true
+                    },
+                    modifier = Modifier
+                        .height(26.dp)
+                        .semantics { this.selected = isMatchAnyActive }
+                        .testTag("${testTagPrefix}_mode_any")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(1.dp),
+                        modifier = Modifier.padding(start = 7.dp, end = 3.dp)
+                    ) {
+                        Text(
+                            text = if (isMatchAnyActive) "Match Any $activeN" else "Match Any N",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            fontWeight = if (isMatchAnyActive) FontWeight.Bold else FontWeight.Medium,
+                            color = if (isMatchAnyActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.ArrowDropDown,
+                            contentDescription = "Select minimum matching conditions",
+                            tint = if (isMatchAnyActive) MaterialTheme.colorScheme.primary else marketColors.subtleText,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                }
+                DropdownMenu(
+                    expanded = matchAnyMenuExpanded,
+                    onDismissRequest = { matchAnyMenuExpanded = false }
+                ) {
+                    (1..maxN).forEach { n ->
+                        val isSelectedOption = isMatchAnyActive && activeN == n
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = "Match Any $n",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = if (isSelectedOption) FontWeight.Bold else FontWeight.Normal
+                                )
+                            },
+                            trailingIcon = if (isSelectedOption) {
+                                { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(15.dp)) }
+                            } else null,
+                            onClick = {
+                                matchAnyMenuExpanded = false
+                                onSelectMatchAnyN(n)
+                            },
+                            modifier = Modifier.testTag("${testTagPrefix}_mode_any_$n")
+                        )
+                    }
+                }
+            }
+        }
+        Surface(
+            shape = RoundedCornerShape(7.dp),
+            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
+            onClick = onAddRule,
+            modifier = Modifier
+                .height(26.dp)
+                .testTag("${testTagPrefix}_add_rule")
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                modifier = Modifier.padding(horizontal = 7.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Add,
+                    contentDescription = "Add condition",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(13.dp)
+                )
+                Text(
+                    text = addButtonLabel,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun CompactTogglePill(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    testTag: String
+) {
+    val marketColors = LocalMarketColors.current
+    Surface(
+        shape = RoundedCornerShape(7.dp),
+        color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+        border = BorderStroke(
+            1.dp,
+            if (selected) MaterialTheme.colorScheme.primary else marketColors.cardBorder
+        ),
+        onClick = onClick,
+        modifier = Modifier
+            .height(26.dp)
+            .semantics { this.selected = selected }
+            .testTag(testTag)
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.padding(horizontal = 7.dp)
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
+internal fun <T> CompactDropdownPill(
+    selectedLabel: String,
+    options: List<Pair<T, String>>,
+    onSelect: (T) -> Unit,
+    modifier: Modifier = Modifier,
+    accent: Boolean = false,
+    testTag: String
+) {
+    val marketColors = LocalMarketColors.current
+    val focusManager = LocalFocusManager.current
+    var expanded by remember(testTag) { mutableStateOf(false) }
+
+    Box(modifier = modifier) {
+        Surface(
+            shape = RoundedCornerShape(7.dp),
+            color = if (accent) {
+                MaterialTheme.colorScheme.secondaryContainer
+            } else {
+                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+            },
+            border = BorderStroke(
+                1.dp,
+                if (accent) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f) else marketColors.cardBorder
+            ),
+            onClick = {
+                focusManager.clearFocus(force = true)
+                expanded = true
+            },
+            modifier = Modifier
+                .height(28.dp)
+                .testTag(testTag)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(1.dp),
+                modifier = Modifier.padding(start = 7.dp, end = 3.dp)
+            ) {
+                Text(
+                    text = selectedLabel,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (accent) {
+                        MaterialTheme.colorScheme.onSecondaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Icon(
+                    imageVector = Icons.Rounded.ArrowDropDown,
+                    contentDescription = "Select $selectedLabel",
+                    tint = if (accent) MaterialTheme.colorScheme.primary else marketColors.subtleText,
+                    modifier = Modifier.size(15.dp)
+                )
+            }
+        }
+
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false }
+        ) {
+            options.forEach { (value, label) ->
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = if (label == selectedLabel) FontWeight.Bold else FontWeight.Normal
+                        )
+                    },
+                    trailingIcon = if (label == selectedLabel) {
+                        { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(15.dp)) }
+                    } else null,
+                    onClick = {
+                        expanded = false
+                        onSelect(value)
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun CompactNumberBox(
+    value: Double,
+    allowDecimal: Boolean,
+    allowNegative: Boolean = false,
+    minWidth: Dp = 44.dp,
+    maxWidth: Dp = 74.dp,
+    suffix: String? = null,
+    onValueChanged: (Double) -> Unit,
+    testTag: String
+) {
+    val marketColors = LocalMarketColors.current
+    val safeValue = if (value.isFinite()) value else 0.0
+    val formatted = remember(safeValue) { formatCompactNumber(safeValue) }
+    var text by remember(testTag) { mutableStateOf(formatted) }
+    var isFocused by remember(testTag) { mutableStateOf(false) }
+
+    LaunchedEffect(formatted, isFocused) {
+        if (!isFocused) {
+            val currentParsed = text.toDoubleOrNull()
+            if (currentParsed == null || kotlin.math.abs(currentParsed - safeValue) > 1e-6 || text.isEmpty()) {
+                text = formatted
+            }
+        }
+    }
+
+    val safeMinWidth = minWidth.coerceAtLeast(32.dp)
+    val safeMaxWidth = maxWidth.coerceAtLeast(safeMinWidth)
+    val fieldMaxWidth = (safeMaxWidth - if (suffix != null) 22.dp else 10.dp).coerceAtLeast(24.dp)
+
+    Surface(
+        shape = RoundedCornerShape(7.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
+        modifier = Modifier
+            .height(28.dp)
+            .widthIn(min = safeMinWidth, max = safeMaxWidth)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+            modifier = Modifier.padding(horizontal = 5.dp)
+        ) {
+            BasicTextField(
+                value = text,
+                onValueChange = { raw ->
+                    val filtered = buildString {
+                        var hasDot = false
+                        raw.forEachIndexed { idx, ch ->
+                            when {
+                                ch.isDigit() -> append(ch)
+                                allowDecimal && ch == '.' && !hasDot -> {
+                                    hasDot = true
+                                    append(ch)
+                                }
+                                allowNegative && ch == '-' && idx == 0 -> append(ch)
+                            }
+                        }
+                    }.take(9)
+                    text = filtered
+                    val parsed = filtered.toDoubleOrNull()
+                    if (parsed != null && parsed.isFinite()) {
+                        onValueChanged(parsed.coerceIn(-1e12, 1e12))
+                    }
+                },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = if (allowDecimal) KeyboardType.Decimal else KeyboardType.Number
+                ),
+                textStyle = TextStyle(
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center
+                ),
+                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                modifier = Modifier
+                    .widthIn(min = 24.dp, max = fieldMaxWidth)
+                    .onFocusChanged { focusState ->
+                        isFocused = focusState.isFocused
+                    }
+                    .testTag(testTag)
+            )
+            if (suffix != null) {
+                Text(
+                    text = suffix,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    color = marketColors.subtleText,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun CompactIntBox(
+    value: Int,
+    minValue: Int = 1,
+    maxValue: Int = 500,
+    minWidth: Dp = 38.dp,
+    onValueChanged: (Int) -> Unit,
+    testTag: String
+) {
+    val lo = minOf(minValue, maxValue)
+    val hi = maxOf(minValue, maxValue)
+    CompactNumberBox(
+        value = value.coerceIn(lo, hi).toDouble(),
+        allowDecimal = false,
+        minWidth = minWidth,
+        maxWidth = 58.dp,
+        onValueChanged = { d ->
+            if (d.isFinite()) {
+                val clamped = d.toLong().coerceIn(lo.toLong(), hi.toLong()).toInt()
+                onValueChanged(clamped)
+            }
+        },
+        testTag = testTag
+    )
+}
+
+@Composable
+internal fun RuleRowActions(
+    onDuplicate: () -> Unit,
+    onAddBelow: () -> Unit,
+    onDelete: () -> Unit,
+    canDelete: Boolean,
+    testTagPrefix: String
+) {
+    val marketColors = LocalMarketColors.current
+    val focusManager = LocalFocusManager.current
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        // Duplicate / Copy (=) button
+        Surface(
+            shape = RoundedCornerShape(6.dp),
+            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+            onClick = {
+                focusManager.clearFocus(force = true)
+                onDuplicate()
+            },
+            modifier = Modifier
+                .size(26.dp)
+                .testTag("${testTagPrefix}_duplicate")
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Rounded.ContentCopy,
+                    contentDescription = "Duplicate condition below",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(13.dp)
+                )
+            }
+        }
+        // Add (+) button
+        Surface(
+            shape = RoundedCornerShape(6.dp),
+            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+            onClick = {
+                focusManager.clearFocus(force = true)
+                onAddBelow()
+            },
+            modifier = Modifier
+                .size(26.dp)
+                .testTag("${testTagPrefix}_add")
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Rounded.Add,
+                    contentDescription = "Add condition",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(14.dp)
+                )
+            }
+        }
+        // Delete (×) button
+        Surface(
+            shape = RoundedCornerShape(6.dp),
+            color = if (canDelete) {
+                MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f)
+            } else {
+                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+            },
+            border = BorderStroke(
+                1.dp,
+                if (canDelete) MaterialTheme.colorScheme.error.copy(alpha = 0.4f) else marketColors.cardBorder
+            ),
+            onClick = {
+                if (canDelete) {
+                    focusManager.clearFocus(force = true)
+                    onDelete()
+                }
+            },
+            modifier = Modifier
+                .size(26.dp)
+                .testTag("${testTagPrefix}_delete")
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Delete condition",
+                    tint = if (canDelete) MaterialTheme.colorScheme.error else marketColors.subtleText,
+                    modifier = Modifier.size(13.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun CompactRuleCard(
+    enabled: Boolean,
+    onToggleEnabled: () -> Unit,
+    summaryLabel: String,
+    actions: @Composable () -> Unit,
+    testTag: String,
+    content: @Composable () -> Unit
+) {
+    val marketColors = LocalMarketColors.current
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = if (enabled) {
+            MaterialTheme.colorScheme.surface
+        } else {
+            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+        },
+        border = BorderStroke(
+            1.dp,
+            if (enabled) MaterialTheme.colorScheme.primary.copy(alpha = 0.32f) else marketColors.cardBorder
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag(testTag)
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable(onClick = onToggleEnabled)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(16.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(
+                                if (enabled) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.surfaceVariant
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (enabled) {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = "Rule active",
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(11.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        text = summaryLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (enabled) MaterialTheme.colorScheme.primary else marketColors.subtleText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(modifier = Modifier.width(6.dp))
+                actions()
+            }
+            content()
+        }
+    }
+}
+
+@Composable
+internal fun FormulaTokenText(text: String) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier.height(28.dp)
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+// =========================================================================================
+// 1. MARKET CAP EDITOR: Market Cap [between / > / <] [x] (and [y]) Cr
+// =========================================================================================
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun MarketCapSectionEditor(
+    cfg: ScreenerConditionConfig,
+    onUpdate: ((ScreenerConditionConfig) -> ScreenerConditionConfig) -> Unit
+) {
+    val rules = cfg.marketCapRules.ifEmpty { defaultMarketCapRules() }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        GroupLogicBar(
+            matchMode = cfg.marketCapMatchMode,
+            minMatchCount = cfg.marketCapMinMatchCount,
+            conditionCount = rules.size,
+            onSelectMatchAll = {
+                onUpdate { it.copy(marketCapEnabled = true, marketCapMatchMode = ConditionMatchMode.ALL) }
+            },
+            onSelectMatchAnyN = { n ->
+                onUpdate {
+                    it.copy(
+                        marketCapEnabled = true,
+                        marketCapMatchMode = ConditionMatchMode.AT_LEAST_N,
+                        marketCapMinMatchCount = n.coerceIn(1, rules.size.coerceAtLeast(1))
+                    )
+                }
+            },
+            onAddRule = {
+                val newRule = MarketCapConditionRule(
+                    id = nextRuleId("mcap"),
+                    operator = RuleComparisonOperator.BETWEEN,
+                    minCr = 1000.0,
+                    maxCr = 50000.0
+                )
+                onUpdate { c ->
+                    val live = c.marketCapRules.ifEmpty { defaultMarketCapRules() }
+                    c.copy(marketCapEnabled = true, marketCapRules = live.appendRuleCapped(newRule))
+                }
+            },
+            testTagPrefix = "mcap_group"
+        )
+
+        rules.forEach { rule ->
+            key(rule.id) {
+                val summary = when (rule.operator) {
+                    RuleComparisonOperator.BETWEEN ->
+                        "MCap between ${formatCompactNumber(rule.minCr)} and ${formatCompactNumber(rule.maxCr)} Cr"
+                    RuleComparisonOperator.GREATER_THAN ->
+                        "MCap > ₹${formatCompactNumber(rule.minCr)} Cr"
+                    RuleComparisonOperator.LESS_THAN ->
+                        "MCap < ₹${formatCompactNumber(rule.minCr)} Cr"
+                }
+                CompactRuleCard(
+                    enabled = rule.enabled,
+                    onToggleEnabled = {
+                        onUpdate { c ->
+                            val live = c.marketCapRules.ifEmpty { defaultMarketCapRules() }
+                            c.copy(
+                                marketCapEnabled = true,
+                                marketCapRules = live.updateRuleById(rule.id, { it.id }) { it.copy(enabled = !it.enabled) }
+                            )
+                        }
+                    },
+                    summaryLabel = summary,
+                    actions = {
+                        RuleRowActions(
+                            onDuplicate = {
+                                val clone = rule.copy(id = nextRuleId("mcap"))
+                                onUpdate { c ->
+                                    val live = c.marketCapRules.ifEmpty { defaultMarketCapRules() }
+                                    c.copy(
+                                        marketCapEnabled = true,
+                                        marketCapRules = live.insertRuleAfterId(rule.id, clone) { it.id }
+                                    )
+                                }
+                            },
+                            onAddBelow = {
+                                val fresh = MarketCapConditionRule(
+                                    id = nextRuleId("mcap"),
+                                    operator = RuleComparisonOperator.BETWEEN,
+                                    minCr = 1000.0,
+                                    maxCr = 50000.0
+                                )
+                                onUpdate { c ->
+                                    val live = c.marketCapRules.ifEmpty { defaultMarketCapRules() }
+                                    c.copy(
+                                        marketCapEnabled = true,
+                                        marketCapRules = live.insertRuleAfterId(rule.id, fresh) { it.id }
+                                    )
+                                }
+                            },
+                            onDelete = {
+                                onUpdate { c ->
+                                    val live = c.marketCapRules.ifEmpty { defaultMarketCapRules() }
+                                    val remaining = live.filterNot { it.id == rule.id }
+                                    val nextRules = remaining.ifEmpty { defaultMarketCapRules() }
+                                    c.copy(
+                                        marketCapEnabled = remaining.isNotEmpty(),
+                                        marketCapRules = nextRules,
+                                        marketCapMinMatchCount = c.marketCapMinMatchCount.coerceIn(1, nextRules.size.coerceAtLeast(1))
+                                    )
+                                }
+                            },
+                            canDelete = rules.size > 1,
+                            testTagPrefix = "mcap_rule_${rule.id}"
+                        )
+                    },
+                    testTag = "mcap_rule_card_${rule.id}"
+                ) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        FormulaTokenText("Market Cap")
+                        CompactDropdownPill(
+                            selectedLabel = rule.operator.symbol,
+                            options = listOf(
+                                RuleComparisonOperator.GREATER_THAN to ">",
+                                RuleComparisonOperator.LESS_THAN to "<",
+                                RuleComparisonOperator.BETWEEN to "between"
+                            ),
+                            onSelect = { op ->
+                                onUpdate { c ->
+                                    val live = c.marketCapRules.ifEmpty { defaultMarketCapRules() }
+                                    c.copy(
+                                        marketCapEnabled = true,
+                                        marketCapRules = live.updateRuleById(rule.id, { it.id }) { it.copy(operator = op) }
+                                    )
+                                }
+                            },
+                            accent = true,
+                            testTag = "mcap_op_${rule.id}"
+                        )
+                        CompactNumberBox(
+                            value = rule.minCr,
+                            allowDecimal = true,
+                            minWidth = 54.dp,
+                            maxWidth = 86.dp,
+                            onValueChanged = { v ->
+                                onUpdate { c ->
+                                    val live = c.marketCapRules.ifEmpty { defaultMarketCapRules() }
+                                    c.copy(
+                                        marketCapEnabled = true,
+                                        marketCapRules = live.updateRuleById(rule.id, { it.id }) {
+                                            it.copy(minCr = v.coerceAtLeast(0.0))
+                                        }
+                                    )
+                                }
+                            },
+                            testTag = "mcap_min_${rule.id}"
+                        )
+                        if (rule.operator == RuleComparisonOperator.BETWEEN) {
+                            FormulaTokenText("and")
+                            CompactNumberBox(
+                                value = rule.maxCr,
+                                allowDecimal = true,
+                                minWidth = 54.dp,
+                                maxWidth = 86.dp,
+                                onValueChanged = { v ->
+                                    onUpdate { c ->
+                                        val live = c.marketCapRules.ifEmpty { defaultMarketCapRules() }
+                                        c.copy(
+                                            marketCapEnabled = true,
+                                            marketCapRules = live.updateRuleById(rule.id, { it.id }) {
+                                                it.copy(maxCr = v.coerceAtLeast(0.0))
+                                            }
+                                        )
+                                    }
+                                },
+                                testTag = "mcap_max_${rule.id}"
+                            )
+                        }
+                        FormulaTokenText("Cr")
+                    }
+                }
+            }
+        }
+    }
+}
+
+// =========================================================================================
+// 2. VOLUME EDITOR: [Timeframe] Volume [> / <] (SMA [x]) * [y]
+// =========================================================================================
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun VolumeSectionEditor(
+    cfg: ScreenerConditionConfig,
+    onUpdate: ((ScreenerConditionConfig) -> ScreenerConditionConfig) -> Unit
+) {
+    val rules = cfg.volumeRules.ifEmpty { com.example.domain.model.defaultVolumeConditionRules() }
+    val offsetOptions = listOf(0 to "Curr", 1 to "1 ago", 2 to "2 ago", 3 to "3 ago", 5 to "5 ago")
+
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        GroupLogicBar(
+            matchMode = cfg.volumeRulesMatchMode,
+            minMatchCount = cfg.volumeRulesMinMatchCount,
+            conditionCount = rules.size,
+            onSelectMatchAll = {
+                onUpdate { c ->
+                    val live = c.volumeRules.ifEmpty { com.example.domain.model.defaultVolumeConditionRules() }
+                    c.copy(volumeEnabled = true, volumeRules = live, volumeRulesMatchMode = ConditionMatchMode.ALL)
+                }
+            },
+            onSelectMatchAnyN = { n ->
+                onUpdate { c ->
+                    val live = c.volumeRules.ifEmpty { com.example.domain.model.defaultVolumeConditionRules() }
+                    c.copy(
+                        volumeEnabled = true,
+                        volumeRules = live,
+                        volumeRulesMatchMode = ConditionMatchMode.AT_LEAST_N,
+                        volumeRulesMinMatchCount = n.coerceIn(1, live.size.coerceAtLeast(1))
+                    )
+                }
+            },
+            onAddRule = {
+                val newRule = VolumeConditionRule(
+                    id = nextRuleId("vol"),
+                    candlesAgo = 1,
+                    smaPeriod = 20,
+                    multiplier = 2.0,
+                    timeframe = ChartTimeframe.D1,
+                    operator = RuleComparisonOperator.GREATER_THAN
+                )
+                onUpdate { c ->
+                    val live = c.volumeRules.ifEmpty { com.example.domain.model.defaultVolumeConditionRules() }
+                    c.copy(volumeEnabled = true, volumeRules = live.appendRuleCapped(newRule))
+                }
+            },
+            testTagPrefix = "vol_group"
+        )
+
+        rules.forEach { rule ->
+            key(rule.id) {
+                val opSym = if (rule.operator == RuleComparisonOperator.LESS_THAN) "<" else ">"
+                val summary = "${rule.timeframe.compactLabel()} Vol $opSym (SMA ${rule.smaPeriod}) * ${formatCompactNumber(rule.multiplier)}"
+                CompactRuleCard(
+                    enabled = rule.enabled,
+                    onToggleEnabled = {
+                        onUpdate { c ->
+                            val live = c.volumeRules.ifEmpty { com.example.domain.model.defaultVolumeConditionRules() }
+                            c.copy(
+                                volumeEnabled = true,
+                                volumeRules = live.updateRuleById(rule.id, { it.id }) { it.copy(enabled = !it.enabled) }
+                            )
+                        }
+                    },
+                    summaryLabel = summary,
+                    actions = {
+                        RuleRowActions(
+                            onDuplicate = {
+                                val clone = rule.copy(id = nextRuleId("vol"))
+                                onUpdate { c ->
+                                    val live = c.volumeRules.ifEmpty { com.example.domain.model.defaultVolumeConditionRules() }
+                                    c.copy(
+                                        volumeEnabled = true,
+                                        volumeRules = live.insertRuleAfterId(rule.id, clone) { it.id }
+                                    )
+                                }
+                            },
+                            onAddBelow = {
+                                val fresh = VolumeConditionRule(
+                                    id = nextRuleId("vol"),
+                                    candlesAgo = 1,
+                                    smaPeriod = 20,
+                                    multiplier = 2.0,
+                                    timeframe = ChartTimeframe.D1
+                                )
+                                onUpdate { c ->
+                                    val live = c.volumeRules.ifEmpty { com.example.domain.model.defaultVolumeConditionRules() }
+                                    c.copy(
+                                        volumeEnabled = true,
+                                        volumeRules = live.insertRuleAfterId(rule.id, fresh) { it.id }
+                                    )
+                                }
+                            },
+                            onDelete = {
+                                onUpdate { c ->
+                                    val live = c.volumeRules.ifEmpty { com.example.domain.model.defaultVolumeConditionRules() }
+                                    val remaining = live.filterNot { it.id == rule.id }
+                                    val nextRules = remaining.ifEmpty {
+                                        com.example.domain.model.defaultVolumeConditionRules()
+                                    }
+                                    c.copy(
+                                        volumeEnabled = remaining.isNotEmpty(),
+                                        volumeRules = nextRules,
+                                        volumeRulesMinMatchCount = c.volumeRulesMinMatchCount.coerceIn(1, nextRules.size.coerceAtLeast(1))
+                                    )
+                                }
+                            },
+                            canDelete = rules.size > 1,
+                            testTagPrefix = "vol_rule_${rule.id}"
+                        )
+                    },
+                    testTag = "vol_rule_card_${rule.id}"
+                ) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        CompactDropdownPill(
+                            selectedLabel = rule.timeframe.compactLabel(),
+                            options = compactRuleTimeframes.map { it to it.compactLabel() },
+                            onSelect = { tf ->
+                                onUpdate { c ->
+                                    val live = c.volumeRules.ifEmpty { com.example.domain.model.defaultVolumeConditionRules() }
+                                    c.copy(
+                                        volumeEnabled = true,
+                                        volumeRules = live.updateRuleById(rule.id, { it.id }) { it.copy(timeframe = tf) }
+                                    )
+                                }
+                            },
+                            accent = true,
+                            testTag = "vol_tf_${rule.id}"
+                        )
+                        FormulaTokenText("Vol")
+                        CompactDropdownPill(
+                            selectedLabel = opSym,
+                            options = listOf(
+                                RuleComparisonOperator.GREATER_THAN to ">",
+                                RuleComparisonOperator.LESS_THAN to "<"
+                            ),
+                            onSelect = { op ->
+                                onUpdate { c ->
+                                    val live = c.volumeRules.ifEmpty { com.example.domain.model.defaultVolumeConditionRules() }
+                                    c.copy(
+                                        volumeEnabled = true,
+                                        volumeRules = live.updateRuleById(rule.id, { it.id }) { it.copy(operator = op) }
+                                    )
+                                }
+                            },
+                            accent = true,
+                            testTag = "vol_op_${rule.id}"
+                        )
+                        FormulaTokenText("(SMA")
+                        CompactIntBox(
+                            value = rule.smaPeriod,
+                            minValue = 1,
+                            maxValue = 200,
+                            onValueChanged = { p ->
+                                onUpdate { c ->
+                                    val live = c.volumeRules.ifEmpty { com.example.domain.model.defaultVolumeConditionRules() }
+                                    c.copy(
+                                        volumeEnabled = true,
+                                        volumeRules = live.updateRuleById(rule.id, { it.id }) { it.copy(smaPeriod = p) }
+                                    )
+                                }
+                            },
+                            testTag = "vol_sma_${rule.id}"
+                        )
+                        FormulaTokenText(") *")
+                        CompactNumberBox(
+                            value = rule.multiplier,
+                            allowDecimal = true,
+                            minWidth = 42.dp,
+                            maxWidth = 64.dp,
+                            onValueChanged = { m ->
+                                onUpdate { c ->
+                                    val live = c.volumeRules.ifEmpty { com.example.domain.model.defaultVolumeConditionRules() }
+                                    c.copy(
+                                        volumeEnabled = true,
+                                        volumeRules = live.updateRuleById(rule.id, { it.id }) {
+                                            it.copy(multiplier = m.coerceAtLeast(0.1))
+                                        }
+                                    )
+                                }
+                            },
+                            testTag = "vol_mult_${rule.id}"
+                        )
+                        CompactDropdownPill(
+                            selectedLabel = offsetOptions.firstOrNull { it.first == rule.candlesAgo }?.second
+                                ?: "${rule.candlesAgo} ago",
+                            options = offsetOptions,
+                            onSelect = { ago ->
+                                onUpdate { c ->
+                                    val live = c.volumeRules.ifEmpty { com.example.domain.model.defaultVolumeConditionRules() }
+                                    c.copy(
+                                        volumeEnabled = true,
+                                        volumeRules = live.updateRuleById(rule.id, { it.id }) { it.copy(candlesAgo = ago) }
+                                    )
+                                }
+                            },
+                            testTag = "vol_offset_${rule.id}"
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+// =========================================================================================
+// 3. TECHNICAL SCORE EDITOR (Compact dropdowns replacing bulky 9-button grid)
+// =========================================================================================
+private enum class TechScoreTargetOption(
+    val label: String,
+    val ratings: List<ScoreRating>,
+    val isNumericScore: Boolean = false
+) {
+    STRONG_BUY("Strong Buy", listOf(ScoreRating.STRONG_BUY)),
+    BUY("Buy", listOf(ScoreRating.BUY)),
+    BUY_OR_SB("Buy / Strong Buy", listOf(ScoreRating.STRONG_BUY, ScoreRating.BUY)),
+    BUY_SB_NEUTRAL("Buy / SB / Neutral", listOf(ScoreRating.STRONG_BUY, ScoreRating.BUY, ScoreRating.NEUTRAL)),
+    NEUTRAL("Neutral", listOf(ScoreRating.NEUTRAL)),
+    SELL("Sell", listOf(ScoreRating.SELL)),
+    STRONG_SELL("Strong Sell", listOf(ScoreRating.STRONG_SELL)),
+    NUMERIC_SCORE("Score (0–100)", emptyList(), isNumericScore = true)
+}
+
+private fun TechnicalScoreConditionRule.resolveTargetOption(): TechScoreTargetOption {
+    if (minScore != null) return TechScoreTargetOption.NUMERIC_SCORE
+    val set = ratings.toSet()
+    return TechScoreTargetOption.entries.firstOrNull {
+        !it.isNumericScore && it.ratings.toSet() == set
+    } ?: TechScoreTargetOption.BUY_SB_NEUTRAL
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun TechnicalScoreSectionEditor(
+    cfg: ScreenerConditionConfig,
+    onUpdate: ((ScreenerConditionConfig) -> ScreenerConditionConfig) -> Unit
+) {
+    val rules = cfg.technicalScoreRules.ifEmpty { listOf(TechnicalScoreConditionRule(id = "ts_1")) }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        GroupLogicBar(
+            matchMode = cfg.technicalScoreMatchMode,
+            minMatchCount = cfg.technicalScoreMinMatchCount,
+            conditionCount = rules.size,
+            onSelectMatchAll = {
+                onUpdate { it.copy(technicalScoreEnabled = true, technicalScoreMatchMode = ConditionMatchMode.ALL) }
+            },
+            onSelectMatchAnyN = { n ->
+                onUpdate {
+                    it.copy(
+                        technicalScoreEnabled = true,
+                        technicalScoreMatchMode = ConditionMatchMode.AT_LEAST_N,
+                        technicalScoreMinMatchCount = n.coerceIn(1, rules.size.coerceAtLeast(1))
+                    )
+                }
+            },
+            onAddRule = {
+                val newRule = TechnicalScoreConditionRule(
+                    id = nextRuleId("ts"),
+                    timeframe = ChartTimeframe.M15,
+                    ratings = listOf(ScoreRating.STRONG_BUY, ScoreRating.BUY)
+                )
+                onUpdate { c ->
+                    c.copy(
+                        technicalScoreEnabled = true,
+                        technicalScoreRules = c.technicalScoreRules.appendRuleCapped(newRule)
+                    )
+                }
+            },
+            testTagPrefix = "ts_group"
+        )
+
+        rules.forEach { rule ->
+            key(rule.id) {
+                val targetOption = rule.resolveTargetOption()
+                val opSym = if (rule.operator == RuleComparisonOperator.LESS_THAN) "<" else ">"
+                val summary = if (rule.minScore != null) {
+                    "${rule.timeframe.compactLabel()} Tech Score $opSym ${rule.minScore}"
+                } else {
+                    "${rule.timeframe.compactLabel()} TS: ${targetOption.label}"
+                }
+
+                CompactRuleCard(
+                    enabled = rule.enabled,
+                    onToggleEnabled = {
+                        onUpdate { c ->
+                            c.copy(
+                                technicalScoreEnabled = true,
+                                technicalScoreRules = c.technicalScoreRules.updateRuleById(rule.id, { it.id }) {
+                                    it.copy(enabled = !it.enabled)
+                                }
+                            )
+                        }
+                    },
+                    summaryLabel = summary,
+                    actions = {
+                        RuleRowActions(
+                            onDuplicate = {
+                                val clone = rule.copy(id = nextRuleId("ts"))
+                                onUpdate { c ->
+                                    c.copy(
+                                        technicalScoreEnabled = true,
+                                        technicalScoreRules = c.technicalScoreRules.insertRuleAfterId(rule.id, clone) { it.id }
+                                    )
+                                }
+                            },
+                            onAddBelow = {
+                                val fresh = TechnicalScoreConditionRule(
+                                    id = nextRuleId("ts"),
+                                    timeframe = ChartTimeframe.D1,
+                                    ratings = listOf(ScoreRating.STRONG_BUY, ScoreRating.BUY)
+                                )
+                                onUpdate { c ->
+                                    c.copy(
+                                        technicalScoreEnabled = true,
+                                        technicalScoreRules = c.technicalScoreRules.insertRuleAfterId(rule.id, fresh) { it.id }
+                                    )
+                                }
+                            },
+                            onDelete = {
+                                onUpdate { c ->
+                                    val remaining = c.technicalScoreRules.filterNot { it.id == rule.id }
+                                    val nextRules = remaining.ifEmpty {
+                                        listOf(TechnicalScoreConditionRule(id = "ts_1"))
+                                    }
+                                    c.copy(
+                                        technicalScoreEnabled = remaining.isNotEmpty(),
+                                        technicalScoreRules = nextRules,
+                                        technicalScoreMinMatchCount = c.technicalScoreMinMatchCount.coerceIn(1, nextRules.size.coerceAtLeast(1))
+                                    )
+                                }
+                            },
+                            canDelete = rules.size > 1,
+                            testTagPrefix = "ts_rule_${rule.id}"
+                        )
+                    },
+                    testTag = "ts_rule_card_${rule.id}"
+                ) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        CompactDropdownPill(
+                            selectedLabel = rule.timeframe.compactLabel(),
+                            options = compactRuleTimeframes.map { it to it.compactLabel() },
+                            onSelect = { tf ->
+                                onUpdate { c ->
+                                    c.copy(
+                                        technicalScoreEnabled = true,
+                                        technicalScoreRules = c.technicalScoreRules.updateRuleById(rule.id, { it.id }) {
+                                            it.copy(timeframe = tf)
+                                        }
+                                    )
+                                }
+                            },
+                            accent = true,
+                            testTag = "ts_tf_${rule.id}"
+                        )
+                        CompactDropdownPill(
+                            selectedLabel = targetOption.label,
+                            options = TechScoreTargetOption.entries.map { it to it.label },
+                            onSelect = { chosen ->
+                                onUpdate { c ->
+                                    c.copy(
+                                        technicalScoreEnabled = true,
+                                        technicalScoreRules = c.technicalScoreRules.updateRuleById(rule.id, { it.id }) {
+                                            if (chosen.isNumericScore) {
+                                                it.copy(minScore = it.minScore ?: 60, ratings = emptyList())
+                                            } else {
+                                                it.copy(minScore = null, ratings = chosen.ratings)
+                                            }
+                                        }
+                                    )
+                                }
+                            },
+                            testTag = "ts_target_${rule.id}"
+                        )
+                        if (rule.minScore != null) {
+                            CompactDropdownPill(
+                                selectedLabel = opSym,
+                                options = listOf(
+                                    RuleComparisonOperator.GREATER_THAN to ">",
+                                    RuleComparisonOperator.LESS_THAN to "<"
+                                ),
+                                onSelect = { op ->
+                                    onUpdate { c ->
+                                        c.copy(
+                                            technicalScoreEnabled = true,
+                                            technicalScoreRules = c.technicalScoreRules.updateRuleById(rule.id, { it.id }) {
+                                                it.copy(operator = op)
+                                            }
+                                        )
+                                    }
+                                },
+                                accent = true,
+                                testTag = "ts_op_${rule.id}"
+                            )
+                            CompactIntBox(
+                                value = rule.minScore,
+                                minValue = 0,
+                                maxValue = 100,
+                                onValueChanged = { score ->
+                                    onUpdate { c ->
+                                        c.copy(
+                                            technicalScoreEnabled = true,
+                                            technicalScoreRules = c.technicalScoreRules.updateRuleById(rule.id, { it.id }) {
+                                                it.copy(minScore = score)
+                                            }
+                                        )
+                                    }
+                                },
+                                testTag = "ts_score_${rule.id}"
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// =========================================================================================
+// 4. FUNDAMENTAL SCORE EDITOR (Compact Tier Dropdown + Dynamic Growth Formula Rows)
+// =========================================================================================
+private enum class FundamentalTierPreset(
+    val label: String,
+    val tiers: List<FundamentalQualityTier>
+) {
+    ANY("Any Tier", emptyList()),
+    ABOVE_AVG_PLUS("Above Avg & Better", listOf(FundamentalQualityTier.ABOVE_AVERAGE, FundamentalQualityTier.GOOD, FundamentalQualityTier.VERY_GOOD, FundamentalQualityTier.EXCELLENT)),
+    GOOD_PLUS("Good & Better", listOf(FundamentalQualityTier.GOOD, FundamentalQualityTier.VERY_GOOD, FundamentalQualityTier.EXCELLENT)),
+    VERY_GOOD_PLUS("Very Good & Excellent", listOf(FundamentalQualityTier.VERY_GOOD, FundamentalQualityTier.EXCELLENT)),
+    EXCELLENT_ONLY("Excellent Only", listOf(FundamentalQualityTier.EXCELLENT)),
+    GOOD_ONLY("Good Only", listOf(FundamentalQualityTier.GOOD)),
+    ABOVE_AVG_ONLY("Above Average Only", listOf(FundamentalQualityTier.ABOVE_AVERAGE))
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun FundamentalScoreSectionEditor(
+    cfg: ScreenerConditionConfig,
+    onUpdate: ((ScreenerConditionConfig) -> ScreenerConditionConfig) -> Unit
+) {
+    val marketColors = LocalMarketColors.current
+    val currentTierSet = cfg.fundamentalTiers.toSet()
+    val matchedPreset = FundamentalTierPreset.entries.firstOrNull { it.tiers.toSet() == currentTierSet }
+        ?: FundamentalTierPreset.ABOVE_AVG_PLUS
+    val growthRules = cfg.fundamentalGrowthRules
+
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        // Quality Tier compact dropdown + tier match mode
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                FormulaTokenText("Quality Tier:")
+                CompactDropdownPill(
+                    selectedLabel = matchedPreset.label,
+                    options = FundamentalTierPreset.entries.map { it to it.label },
+                    onSelect = { preset ->
+                        onUpdate {
+                            it.copy(
+                                fundamentalScoreEnabled = true,
+                                fundamentalTiers = preset.tiers
+                            )
+                        }
+                    },
+                    accent = true,
+                    testTag = "fs_tier_dropdown"
+                )
+            }
+        }
+
+        GroupLogicBar(
+            matchMode = cfg.fundamentalGrowthMatchMode,
+            minMatchCount = cfg.fundamentalGrowthMinMatchCount,
+            conditionCount = growthRules.size,
+            onSelectMatchAll = {
+                onUpdate { it.copy(fundamentalScoreEnabled = true, fundamentalGrowthMatchMode = ConditionMatchMode.ALL) }
+            },
+            onSelectMatchAnyN = { n ->
+                onUpdate {
+                    it.copy(
+                        fundamentalScoreEnabled = true,
+                        fundamentalGrowthMatchMode = ConditionMatchMode.AT_LEAST_N,
+                        fundamentalGrowthMinMatchCount = n.coerceIn(1, growthRules.size.coerceAtLeast(1))
+                    )
+                }
+            },
+            onAddRule = {
+                val newRule = FundamentalGrowthConditionRule(
+                    id = nextRuleId("fg"),
+                    metric = FundamentalGrowthMetric.TTM,
+                    minGrowthPercent = 10.0,
+                    enabled = true,
+                    operator = RuleComparisonOperator.GREATER_THAN
+                )
+                onUpdate { c ->
+                    c.copy(
+                        fundamentalScoreEnabled = true,
+                        fundamentalGrowthRules = c.fundamentalGrowthRules.appendRuleCapped(newRule)
+                    )
+                }
+            },
+            testTagPrefix = "fs_group"
+        )
+
+        growthRules.forEach { rule ->
+            key(rule.id) {
+                val summary = when (rule.operator) {
+                    RuleComparisonOperator.BETWEEN ->
+                        "${rule.metric.shortLabel} between ${formatCompactNumber(rule.minGrowthPercent)}% & ${formatCompactNumber(rule.maxGrowthPercent)}%"
+                    RuleComparisonOperator.LESS_THAN ->
+                        "${rule.metric.shortLabel} < ${formatCompactNumber(rule.minGrowthPercent)}%"
+                    RuleComparisonOperator.GREATER_THAN ->
+                        "${rule.metric.shortLabel} > ${formatCompactNumber(rule.minGrowthPercent)}%"
+                }
+                CompactRuleCard(
+                    enabled = rule.enabled,
+                    onToggleEnabled = {
+                        onUpdate { c ->
+                            c.copy(
+                                fundamentalScoreEnabled = true,
+                                fundamentalGrowthRules = c.fundamentalGrowthRules.updateRuleById(rule.id, { it.id }) {
+                                    it.copy(enabled = !it.enabled)
+                                }
+                            )
+                        }
+                    },
+                    summaryLabel = summary,
+                    actions = {
+                        RuleRowActions(
+                            onDuplicate = {
+                                val clone = rule.copy(id = nextRuleId("fg"), enabled = true)
+                                onUpdate { c ->
+                                    c.copy(
+                                        fundamentalScoreEnabled = true,
+                                        fundamentalGrowthRules = c.fundamentalGrowthRules.insertRuleAfterId(rule.id, clone) { it.id }
+                                    )
+                                }
+                            },
+                            onAddBelow = {
+                                val fresh = FundamentalGrowthConditionRule(
+                                    id = nextRuleId("fg"),
+                                    metric = FundamentalGrowthMetric.YOY,
+                                    minGrowthPercent = 15.0,
+                                    enabled = true
+                                )
+                                onUpdate { c ->
+                                    c.copy(
+                                        fundamentalScoreEnabled = true,
+                                        fundamentalGrowthRules = c.fundamentalGrowthRules.insertRuleAfterId(rule.id, fresh) { it.id }
+                                    )
+                                }
+                            },
+                            onDelete = {
+                                onUpdate { c ->
+                                    val remaining = c.fundamentalGrowthRules.filterNot { it.id == rule.id }
+                                    c.copy(
+                                        fundamentalGrowthRules = remaining,
+                                        fundamentalGrowthMinMatchCount = c.fundamentalGrowthMinMatchCount.coerceIn(1, remaining.size.coerceAtLeast(1))
+                                    )
+                                }
+                            },
+                            canDelete = growthRules.size > 1,
+                            testTagPrefix = "fg_rule_${rule.id}"
+                        )
+                    },
+                    testTag = "fg_rule_card_${rule.id}"
+                ) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        CompactDropdownPill(
+                            selectedLabel = rule.metric.shortLabel,
+                            options = FundamentalGrowthMetric.entries.map { it to "${it.shortLabel} (${it.periodHint})" },
+                            onSelect = { metric ->
+                                onUpdate { c ->
+                                    c.copy(
+                                        fundamentalScoreEnabled = true,
+                                        fundamentalGrowthRules = c.fundamentalGrowthRules.updateRuleById(rule.id, { it.id }) {
+                                            it.copy(metric = metric, enabled = true)
+                                        }
+                                    )
+                                }
+                            },
+                            accent = true,
+                            testTag = "fg_metric_${rule.id}"
+                        )
+                        CompactDropdownPill(
+                            selectedLabel = rule.operator.symbol,
+                            options = listOf(
+                                RuleComparisonOperator.GREATER_THAN to ">",
+                                RuleComparisonOperator.LESS_THAN to "<",
+                                RuleComparisonOperator.BETWEEN to "between"
+                            ),
+                            onSelect = { op ->
+                                onUpdate { c ->
+                                    c.copy(
+                                        fundamentalScoreEnabled = true,
+                                        fundamentalGrowthRules = c.fundamentalGrowthRules.updateRuleById(rule.id, { it.id }) {
+                                            it.copy(operator = op, enabled = true)
+                                        }
+                                    )
+                                }
+                            },
+                            accent = true,
+                            testTag = "fg_op_${rule.id}"
+                        )
+                        CompactNumberBox(
+                            value = rule.minGrowthPercent,
+                            allowDecimal = true,
+                            allowNegative = true,
+                            suffix = "%",
+                            onValueChanged = { v ->
+                                onUpdate { c ->
+                                    c.copy(
+                                        fundamentalScoreEnabled = true,
+                                        fundamentalGrowthRules = c.fundamentalGrowthRules.updateRuleById(rule.id, { it.id }) {
+                                            it.copy(minGrowthPercent = v, enabled = true)
+                                        }
+                                    )
+                                }
+                            },
+                            testTag = "fg_min_${rule.id}"
+                        )
+                        if (rule.operator == RuleComparisonOperator.BETWEEN) {
+                            FormulaTokenText("and")
+                            CompactNumberBox(
+                                value = rule.maxGrowthPercent,
+                                allowDecimal = true,
+                                allowNegative = true,
+                                suffix = "%",
+                                onValueChanged = { v ->
+                                    onUpdate { c ->
+                                        c.copy(
+                                            fundamentalScoreEnabled = true,
+                                            fundamentalGrowthRules = c.fundamentalGrowthRules.updateRuleById(rule.id, { it.id }) {
+                                                it.copy(maxGrowthPercent = v, enabled = true)
+                                            }
+                                        )
+                                    }
+                                },
+                                testTag = "fg_max_${rule.id}"
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        Text(
+            text = "Uses genuine company financials (Sales, Profit, EPS, EBITDA). Unavailable (N/A) data is excluded—never treated as 0%.",
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+            color = marketColors.subtleText
+        )
+    }
+}
+
+// =========================================================================================
+// 5 & 6. 52-WEEK HIGH / LOW EDITOR: [Timeframe] Down 52W H / Up 52W L [> / < / between] [x]%
+// =========================================================================================
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun Week52SectionEditor(
+    isDownFromHigh: Boolean,
+    cfg: ScreenerConditionConfig,
+    onUpdate: ((ScreenerConditionConfig) -> ScreenerConditionConfig) -> Unit
+) {
+    val rules = if (isDownFromHigh) {
+        cfg.downFrom52WHighRules.ifEmpty { defaultDown52WHighRules() }
+    } else {
+        cfg.upFrom52WLowRules.ifEmpty { defaultUp52WLowRules() }
+    }
+    val matchMode = if (isDownFromHigh) cfg.downFrom52WHighMatchMode else cfg.upFrom52WLowMatchMode
+    val minMatchCount = if (isDownFromHigh) cfg.downFrom52WHighMinMatchCount else cfg.upFrom52WLowMinMatchCount
+    val metricLabel = if (isDownFromHigh) "Down 52W High" else "Up 52W Low"
+    val prefix = if (isDownFromHigh) "h52" else "l52"
+    val defaultPct = if (isDownFromHigh) 5.0 else 15.0
+
+    fun mutateRules(
+        enableWhenEmpty: Boolean = true,
+        transform: (List<Week52ConditionRule>) -> List<Week52ConditionRule>
+    ) {
+        onUpdate { c ->
+            val current = if (isDownFromHigh) {
+                c.downFrom52WHighRules.ifEmpty { defaultDown52WHighRules() }
+            } else {
+                c.upFrom52WLowRules.ifEmpty { defaultUp52WLowRules() }
+            }
+            val next = transform(current)
+            val nextEnabled = if (enableWhenEmpty) true else next.isNotEmpty()
+            val safeNext = next.ifEmpty {
+                if (isDownFromHigh) defaultDown52WHighRules() else defaultUp52WLowRules()
+            }
+            if (isDownFromHigh) {
+                c.copy(
+                    downFrom52WHighEnabled = nextEnabled,
+                    downFrom52WHighRules = safeNext,
+                    downFrom52WHighMinMatchCount = c.downFrom52WHighMinMatchCount.coerceIn(1, safeNext.size.coerceAtLeast(1)),
+                    downFrom52WHighTimeframe = safeNext.firstOrNull()?.timeframe ?: c.downFrom52WHighTimeframe
+                )
+            } else {
+                c.copy(
+                    upFrom52WLowEnabled = nextEnabled,
+                    upFrom52WLowRules = safeNext,
+                    upFrom52WLowMinMatchCount = c.upFrom52WLowMinMatchCount.coerceIn(1, safeNext.size.coerceAtLeast(1)),
+                    upFrom52WLowTimeframe = safeNext.firstOrNull()?.timeframe ?: c.upFrom52WLowTimeframe
+                )
+            }
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        GroupLogicBar(
+            matchMode = matchMode,
+            minMatchCount = minMatchCount,
+            conditionCount = rules.size,
+            onSelectMatchAll = {
+                onUpdate { c ->
+                    if (isDownFromHigh) {
+                        c.copy(downFrom52WHighEnabled = true, downFrom52WHighMatchMode = ConditionMatchMode.ALL)
+                    } else {
+                        c.copy(upFrom52WLowEnabled = true, upFrom52WLowMatchMode = ConditionMatchMode.ALL)
+                    }
+                }
+            },
+            onSelectMatchAnyN = { n ->
+                onUpdate { c ->
+                    val clamped = n.coerceIn(1, rules.size.coerceAtLeast(1))
+                    if (isDownFromHigh) {
+                        c.copy(
+                            downFrom52WHighEnabled = true,
+                            downFrom52WHighMatchMode = ConditionMatchMode.AT_LEAST_N,
+                            downFrom52WHighMinMatchCount = clamped
+                        )
+                    } else {
+                        c.copy(
+                            upFrom52WLowEnabled = true,
+                            upFrom52WLowMatchMode = ConditionMatchMode.AT_LEAST_N,
+                            upFrom52WLowMinMatchCount = clamped
+                        )
+                    }
+                }
+            },
+            onAddRule = {
+                val fresh = Week52ConditionRule(
+                    id = nextRuleId(prefix),
+                    timeframe = ChartTimeframe.D1,
+                    operator = RuleComparisonOperator.GREATER_THAN,
+                    thresholdPercent = defaultPct,
+                    maxThresholdPercent = defaultPct * 4.0
+                )
+                mutateRules { it.appendRuleCapped(fresh) }
+            },
+            testTagPrefix = "${prefix}_group"
+        )
+
+        rules.forEach { rule ->
+            key(rule.id) {
+                val summary = when (rule.operator) {
+                    RuleComparisonOperator.BETWEEN ->
+                        "${rule.timeframe.compactLabel()} $metricLabel ${formatCompactNumber(rule.thresholdPercent)}%–${formatCompactNumber(rule.maxThresholdPercent)}%"
+                    RuleComparisonOperator.LESS_THAN ->
+                        "${rule.timeframe.compactLabel()} $metricLabel < ${formatCompactNumber(rule.thresholdPercent)}%"
+                    RuleComparisonOperator.GREATER_THAN ->
+                        "${rule.timeframe.compactLabel()} $metricLabel > ${formatCompactNumber(rule.thresholdPercent)}%"
+                }
+                CompactRuleCard(
+                    enabled = rule.enabled,
+                    onToggleEnabled = {
+                        mutateRules { live -> live.updateRuleById(rule.id, { it.id }) { it.copy(enabled = !it.enabled) } }
+                    },
+                    summaryLabel = summary,
+                    actions = {
+                        RuleRowActions(
+                            onDuplicate = {
+                                val clone = rule.copy(id = nextRuleId(prefix))
+                                mutateRules { live -> live.insertRuleAfterId(rule.id, clone) { it.id } }
+                            },
+                            onAddBelow = {
+                                val fresh = Week52ConditionRule(
+                                    id = nextRuleId(prefix),
+                                    timeframe = rule.timeframe,
+                                    operator = RuleComparisonOperator.GREATER_THAN,
+                                    thresholdPercent = defaultPct,
+                                    maxThresholdPercent = defaultPct * 4.0
+                                )
+                                mutateRules { live -> live.insertRuleAfterId(rule.id, fresh) { it.id } }
+                            },
+                            onDelete = {
+                                mutateRules(enableWhenEmpty = false) { live -> live.filterNot { it.id == rule.id } }
+                            },
+                            canDelete = rules.size > 1,
+                            testTagPrefix = "${prefix}_rule_${rule.id}"
+                        )
+                    },
+                    testTag = "${prefix}_rule_card_${rule.id}"
+                ) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        CompactDropdownPill(
+                            selectedLabel = rule.timeframe.compactLabel(),
+                            options = compactRuleTimeframes.map { it to it.compactLabel() },
+                            onSelect = { tf ->
+                                mutateRules { live -> live.updateRuleById(rule.id, { it.id }) { it.copy(timeframe = tf) } }
+                            },
+                            accent = true,
+                            testTag = "${prefix}_tf_${rule.id}"
+                        )
+                        FormulaTokenText(metricLabel)
+                        CompactDropdownPill(
+                            selectedLabel = rule.operator.symbol,
+                            options = listOf(
+                                RuleComparisonOperator.GREATER_THAN to ">",
+                                RuleComparisonOperator.LESS_THAN to "<",
+                                RuleComparisonOperator.BETWEEN to "between"
+                            ),
+                            onSelect = { op ->
+                                mutateRules { live -> live.updateRuleById(rule.id, { it.id }) { it.copy(operator = op) } }
+                            },
+                            accent = true,
+                            testTag = "${prefix}_op_${rule.id}"
+                        )
+                        CompactNumberBox(
+                            value = rule.thresholdPercent,
+                            allowDecimal = true,
+                            suffix = "%",
+                            onValueChanged = { v ->
+                                mutateRules { live ->
+                                    live.updateRuleById(rule.id, { it.id }) { it.copy(thresholdPercent = v.coerceAtLeast(0.0)) }
+                                }
+                            },
+                            testTag = "${prefix}_min_${rule.id}"
+                        )
+                        if (rule.operator == RuleComparisonOperator.BETWEEN) {
+                            FormulaTokenText("and")
+                            CompactNumberBox(
+                                value = rule.maxThresholdPercent,
+                                allowDecimal = true,
+                                suffix = "%",
+                                onValueChanged = { v ->
+                                    mutateRules { live ->
+                                        live.updateRuleById(rule.id, { it.id }) { it.copy(maxThresholdPercent = v.coerceAtLeast(0.0)) }
+                                    }
+                                },
+                                testTag = "${prefix}_max_${rule.id}"
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// =========================================================================================
+// 7. PRICE / MOVING AVERAGE EDITOR: [Timeframe] Close [> / <] ([EMA/SMA] [x]) * [y]
+// =========================================================================================
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun PriceVsMaSectionEditor(
+    cfg: ScreenerConditionConfig,
+    onUpdate: ((ScreenerConditionConfig) -> ScreenerConditionConfig) -> Unit
+) {
+    val rules = cfg.priceVsMaRules.ifEmpty { listOf(PriceVsMaConditionRule(id = "pma_1")) }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        GroupLogicBar(
+            matchMode = cfg.priceVsMaMatchMode,
+            minMatchCount = cfg.priceVsMaMinMatchCount,
+            conditionCount = rules.size,
+            onSelectMatchAll = {
+                onUpdate { it.copy(priceVsMaEnabled = true, priceVsMaMatchMode = ConditionMatchMode.ALL) }
+            },
+            onSelectMatchAnyN = { n ->
+                onUpdate {
+                    it.copy(
+                        priceVsMaEnabled = true,
+                        priceVsMaMatchMode = ConditionMatchMode.AT_LEAST_N,
+                        priceVsMaMinMatchCount = n.coerceIn(1, rules.size.coerceAtLeast(1))
+                    )
+                }
+            },
+            onAddRule = {
+                val newRule = PriceVsMaConditionRule(
+                    id = nextRuleId("pma"),
+                    timeframe = ChartTimeframe.D1,
+                    maType = MovingAverageType.EMA,
+                    period = 20,
+                    leftOperand = PriceMaOperand.CURRENT_CLOSE,
+                    rightOperand = PriceMaOperand.CURRENT_MA,
+                    operator = RuleComparisonOperator.GREATER_THAN,
+                    multiplier = 1.0
+                )
+                onUpdate { c ->
+                    c.copy(priceVsMaEnabled = true, priceVsMaRules = c.priceVsMaRules.appendRuleCapped(newRule))
+                }
+            },
+            testTagPrefix = "pma_group"
+        )
+
+        rules.forEach { rule ->
+            key(rule.id) {
+                val opSym = if (rule.operator == RuleComparisonOperator.LESS_THAN) "<" else ">"
+                val multSuffix = if (kotlin.math.abs(rule.multiplier - 1.0) > 1e-6) {
+                    " * ${formatCompactNumber(rule.multiplier)}"
+                } else {
+                    ""
+                }
+                val summary = "${rule.timeframe.compactLabel()} ${rule.leftOperand.displayLabel(rule.maType, rule.period)} $opSym (${rule.rightOperand.displayLabel(rule.maType, rule.period)})$multSuffix"
+
+                CompactRuleCard(
+                    enabled = rule.enabled,
+                    onToggleEnabled = {
+                        onUpdate { c ->
+                            c.copy(
+                                priceVsMaEnabled = true,
+                                priceVsMaRules = c.priceVsMaRules.updateRuleById(rule.id, { it.id }) {
+                                    it.copy(enabled = !it.enabled)
+                                }
+                            )
+                        }
+                    },
+                    summaryLabel = summary,
+                    actions = {
+                        RuleRowActions(
+                            onDuplicate = {
+                                val clone = rule.copy(id = nextRuleId("pma"))
+                                onUpdate { c ->
+                                    c.copy(
+                                        priceVsMaEnabled = true,
+                                        priceVsMaRules = c.priceVsMaRules.insertRuleAfterId(rule.id, clone) { it.id }
+                                    )
+                                }
+                            },
+                            onAddBelow = {
+                                val fresh = PriceVsMaConditionRule(
+                                    id = nextRuleId("pma"),
+                                    timeframe = rule.timeframe,
+                                    maType = rule.maType,
+                                    period = rule.period,
+                                    leftOperand = PriceMaOperand.CURRENT_CLOSE,
+                                    rightOperand = PriceMaOperand.CURRENT_MA,
+                                    operator = RuleComparisonOperator.GREATER_THAN,
+                                    multiplier = 1.0
+                                )
+                                onUpdate { c ->
+                                    c.copy(
+                                        priceVsMaEnabled = true,
+                                        priceVsMaRules = c.priceVsMaRules.insertRuleAfterId(rule.id, fresh) { it.id }
+                                    )
+                                }
+                            },
+                            onDelete = {
+                                onUpdate { c ->
+                                    val remaining = c.priceVsMaRules.filterNot { it.id == rule.id }
+                                    val nextRules = remaining.ifEmpty {
+                                        listOf(PriceVsMaConditionRule(id = "pma_1"))
+                                    }
+                                    c.copy(
+                                        priceVsMaEnabled = remaining.isNotEmpty(),
+                                        priceVsMaRules = nextRules,
+                                        priceVsMaMinMatchCount = c.priceVsMaMinMatchCount.coerceIn(1, nextRules.size.coerceAtLeast(1))
+                                    )
+                                }
+                            },
+                            canDelete = rules.size > 1,
+                            testTagPrefix = "pma_rule_${rule.id}"
+                        )
+                    },
+                    testTag = "pma_rule_card_${rule.id}"
+                ) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        CompactDropdownPill(
+                            selectedLabel = rule.timeframe.compactLabel(),
+                            options = compactRuleTimeframes.map { it to it.compactLabel() },
+                            onSelect = { tf ->
+                                onUpdate { c ->
+                                    c.copy(
+                                        priceVsMaEnabled = true,
+                                        priceVsMaRules = c.priceVsMaRules.updateRuleById(rule.id, { it.id }) {
+                                            it.copy(timeframe = tf)
+                                        }
+                                    )
+                                }
+                            },
+                            accent = true,
+                            testTag = "pma_tf_${rule.id}"
+                        )
+                        CompactDropdownPill(
+                            selectedLabel = rule.leftOperand.shortLabel,
+                            options = PriceMaOperand.entries.map { it to it.shortLabel },
+                            onSelect = { leftOp ->
+                                onUpdate { c ->
+                                    c.copy(
+                                        priceVsMaEnabled = true,
+                                        priceVsMaRules = c.priceVsMaRules.updateRuleById(rule.id, { it.id }) {
+                                            it.copy(leftOperand = leftOp)
+                                        }
+                                    )
+                                }
+                            },
+                            testTag = "pma_left_${rule.id}"
+                        )
+                        CompactDropdownPill(
+                            selectedLabel = opSym,
+                            options = listOf(
+                                RuleComparisonOperator.GREATER_THAN to ">",
+                                RuleComparisonOperator.LESS_THAN to "<"
+                            ),
+                            onSelect = { op ->
+                                onUpdate { c ->
+                                    c.copy(
+                                        priceVsMaEnabled = true,
+                                        priceVsMaRules = c.priceVsMaRules.updateRuleById(rule.id, { it.id }) {
+                                            it.copy(operator = op)
+                                        }
+                                    )
+                                }
+                            },
+                            accent = true,
+                            testTag = "pma_op_${rule.id}"
+                        )
+                        CompactDropdownPill(
+                            selectedLabel = rule.rightOperand.shortLabel,
+                            options = PriceMaOperand.entries.map { it to it.shortLabel },
+                            onSelect = { rightOp ->
+                                onUpdate { c ->
+                                    c.copy(
+                                        priceVsMaEnabled = true,
+                                        priceVsMaRules = c.priceVsMaRules.updateRuleById(rule.id, { it.id }) {
+                                            it.copy(rightOperand = rightOp)
+                                        }
+                                    )
+                                }
+                            },
+                            testTag = "pma_right_${rule.id}"
+                        )
+                        FormulaTokenText("(")
+                        CompactDropdownPill(
+                            selectedLabel = rule.maType.label,
+                            options = MovingAverageType.entries.map { it to it.label },
+                            onSelect = { ma ->
+                                onUpdate { c ->
+                                    c.copy(
+                                        priceVsMaEnabled = true,
+                                        priceVsMaRules = c.priceVsMaRules.updateRuleById(rule.id, { it.id }) {
+                                            it.copy(maType = ma)
+                                        }
+                                    )
+                                }
+                            },
+                            testTag = "pma_type_${rule.id}"
+                        )
+                        CompactIntBox(
+                            value = rule.period,
+                            minValue = 1,
+                            maxValue = 500,
+                            onValueChanged = { p ->
+                                onUpdate { c ->
+                                    c.copy(
+                                        priceVsMaEnabled = true,
+                                        priceVsMaRules = c.priceVsMaRules.updateRuleById(rule.id, { it.id }) {
+                                            it.copy(period = p)
+                                        }
+                                    )
+                                }
+                            },
+                            testTag = "pma_period_${rule.id}"
+                        )
+                        FormulaTokenText(") *")
+                        CompactNumberBox(
+                            value = rule.multiplier,
+                            allowDecimal = true,
+                            minWidth = 42.dp,
+                            maxWidth = 64.dp,
+                            onValueChanged = { m ->
+                                onUpdate { c ->
+                                    c.copy(
+                                        priceVsMaEnabled = true,
+                                        priceVsMaRules = c.priceVsMaRules.updateRuleById(rule.id, { it.id }) {
+                                            it.copy(multiplier = m.coerceAtLeast(0.01))
+                                        }
+                                    )
+                                }
+                            },
+                            testTag = "pma_mult_${rule.id}"
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+// =========================================================================================
+// 8. EMA / SMA CROSSOVER EDITOR: [Timeframe] ([EMA/SMA] [x]) [> / <] ([EMA/SMA] [y])
+// =========================================================================================
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun MaCrossSectionEditor(
+    cfg: ScreenerConditionConfig,
+    onUpdate: ((ScreenerConditionConfig) -> ScreenerConditionConfig) -> Unit
+) {
+    val rules = cfg.maCrossRules.ifEmpty {
+        listOf(
+            MaCrossConditionRule(
+                id = "mac_1",
+                leftMaType = MovingAverageType.EMA,
+                leftPeriod = 5,
+                rightMaType = MovingAverageType.EMA,
+                rightPeriod = 10
+            )
+        )
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        GroupLogicBar(
+            matchMode = cfg.maCrossMatchMode,
+            minMatchCount = cfg.maCrossMinMatchCount,
+            conditionCount = rules.size,
+            onSelectMatchAll = {
+                onUpdate { it.copy(maCrossEnabled = true, maCrossMatchMode = ConditionMatchMode.ALL) }
+            },
+            onSelectMatchAnyN = { n ->
+                onUpdate {
+                    it.copy(
+                        maCrossEnabled = true,
+                        maCrossMatchMode = ConditionMatchMode.AT_LEAST_N,
+                        maCrossMinMatchCount = n.coerceIn(1, rules.size.coerceAtLeast(1))
+                    )
+                }
+            },
+            onAddRule = {
+                val newRule = MaCrossConditionRule(
+                    id = nextRuleId("mac"),
+                    timeframe = ChartTimeframe.D1,
+                    leftMaType = MovingAverageType.EMA,
+                    leftPeriod = 5,
+                    operator = RuleComparisonOperator.GREATER_THAN,
+                    rightMaType = MovingAverageType.EMA,
+                    rightPeriod = 10,
+                    enabled = true
+                )
+                onUpdate { c ->
+                    c.copy(maCrossEnabled = true, maCrossRules = c.maCrossRules.appendRuleCapped(newRule))
+                }
+            },
+            testTagPrefix = "mac_group"
+        )
+
+        rules.forEach { rule ->
+            key(rule.id) {
+                // Convert any legacy rule smoothly into editable dynamic fields
+                val leftType = if (rule.isDynamicFormula()) rule.leftMaType else rule.maType
+                val leftP = rule.leftPeriod ?: rule.pairs.firstOrNull()?.fast?.period ?: 5
+                val rightType = if (rule.isDynamicFormula()) rule.rightMaType else rule.maType
+                val rightP = rule.rightPeriod ?: rule.pairs.firstOrNull()?.slow?.period ?: 10
+                val opSym = if (rule.operator == RuleComparisonOperator.LESS_THAN) "<" else ">"
+                val summary = "${rule.timeframe.compactLabel()} (${leftType.label} $leftP) $opSym (${rightType.label} $rightP)"
+
+                fun updateRule(transform: (MaCrossConditionRule) -> MaCrossConditionRule) {
+                    onUpdate { c ->
+                        c.copy(
+                            maCrossEnabled = true,
+                            maCrossRules = c.maCrossRules.updateRuleById(rule.id, { it.id }) { currentRule ->
+                                val curLeftType = if (currentRule.isDynamicFormula()) currentRule.leftMaType else currentRule.maType
+                                val curLeftP = currentRule.leftPeriod ?: currentRule.pairs.firstOrNull()?.fast?.period ?: 5
+                                val curRightType = if (currentRule.isDynamicFormula()) currentRule.rightMaType else currentRule.maType
+                                val curRightP = currentRule.rightPeriod ?: currentRule.pairs.firstOrNull()?.slow?.period ?: 10
+                                transform(
+                                    currentRule.copy(
+                                        leftMaType = curLeftType,
+                                        leftPeriod = curLeftP,
+                                        rightMaType = curRightType,
+                                        rightPeriod = curRightP
+                                    )
+                                )
+                            }
+                        )
+                    }
+                }
+
+                CompactRuleCard(
+                    enabled = rule.enabled,
+                    onToggleEnabled = { updateRule { it.copy(enabled = !it.enabled) } },
+                    summaryLabel = summary,
+                    actions = {
+                        RuleRowActions(
+                            onDuplicate = {
+                                val clone = rule.copy(
+                                    id = nextRuleId("mac"),
+                                    leftMaType = leftType,
+                                    leftPeriod = leftP,
+                                    rightMaType = rightType,
+                                    rightPeriod = rightP
+                                )
+                                onUpdate { c ->
+                                    c.copy(
+                                        maCrossEnabled = true,
+                                        maCrossRules = c.maCrossRules.insertRuleAfterId(rule.id, clone) { it.id }
+                                    )
+                                }
+                            },
+                            onAddBelow = {
+                                val fresh = MaCrossConditionRule(
+                                    id = nextRuleId("mac"),
+                                    timeframe = rule.timeframe,
+                                    leftMaType = MovingAverageType.EMA,
+                                    leftPeriod = 10,
+                                    operator = RuleComparisonOperator.GREATER_THAN,
+                                    rightMaType = MovingAverageType.EMA,
+                                    rightPeriod = 20,
+                                    enabled = true
+                                )
+                                onUpdate { c ->
+                                    c.copy(
+                                        maCrossEnabled = true,
+                                        maCrossRules = c.maCrossRules.insertRuleAfterId(rule.id, fresh) { it.id }
+                                    )
+                                }
+                            },
+                            onDelete = {
+                                onUpdate { c ->
+                                    val remaining = c.maCrossRules.filterNot { it.id == rule.id }
+                                    val nextRules = remaining.ifEmpty {
+                                        listOf(
+                                            MaCrossConditionRule(
+                                                id = "mac_1",
+                                                leftMaType = MovingAverageType.EMA,
+                                                leftPeriod = 5,
+                                                rightMaType = MovingAverageType.EMA,
+                                                rightPeriod = 10
+                                            )
+                                        )
+                                    }
+                                    c.copy(
+                                        maCrossEnabled = remaining.isNotEmpty(),
+                                        maCrossRules = nextRules,
+                                        maCrossMinMatchCount = c.maCrossMinMatchCount.coerceIn(1, nextRules.size.coerceAtLeast(1))
+                                    )
+                                }
+                            },
+                            canDelete = rules.size > 1,
+                            testTagPrefix = "mac_rule_${rule.id}"
+                        )
+                    },
+                    testTag = "mac_rule_card_${rule.id}"
+                ) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        CompactDropdownPill(
+                            selectedLabel = rule.timeframe.compactLabel(),
+                            options = compactRuleTimeframes.map { it to it.compactLabel() },
+                            onSelect = { tf -> updateRule { it.copy(timeframe = tf) } },
+                            accent = true,
+                            testTag = "mac_tf_${rule.id}"
+                        )
+                        FormulaTokenText("(")
+                        CompactDropdownPill(
+                            selectedLabel = leftType.label,
+                            options = MovingAverageType.entries.map { it to it.label },
+                            onSelect = { ma -> updateRule { it.copy(leftMaType = ma, maType = ma) } },
+                            testTag = "mac_left_type_${rule.id}"
+                        )
+                        CompactIntBox(
+                            value = leftP,
+                            minValue = 1,
+                            maxValue = 500,
+                            onValueChanged = { p -> updateRule { it.copy(leftPeriod = p) } },
+                            testTag = "mac_left_period_${rule.id}"
+                        )
+                        FormulaTokenText(")")
+                        CompactDropdownPill(
+                            selectedLabel = opSym,
+                            options = listOf(
+                                RuleComparisonOperator.GREATER_THAN to ">",
+                                RuleComparisonOperator.LESS_THAN to "<"
+                            ),
+                            onSelect = { op -> updateRule { it.copy(operator = op) } },
+                            accent = true,
+                            testTag = "mac_op_${rule.id}"
+                        )
+                        FormulaTokenText("(")
+                        CompactDropdownPill(
+                            selectedLabel = rightType.label,
+                            options = MovingAverageType.entries.map { it to it.label },
+                            onSelect = { ma -> updateRule { it.copy(rightMaType = ma) } },
+                            testTag = "mac_right_type_${rule.id}"
+                        )
+                        CompactIntBox(
+                            value = rightP,
+                            minValue = 1,
+                            maxValue = 500,
+                            onValueChanged = { p -> updateRule { it.copy(rightPeriod = p) } },
+                            testTag = "mac_right_period_${rule.id}"
+                        )
+                        FormulaTokenText(")")
+                    }
+                }
+            }
+        }
+    }
+}
+
+// =========================================================================================
+// 9. PRICE INDICATORS EDITOR (Compact dropdowns + Duplicate/Delete/Add + Nested AND/OR)
+// =========================================================================================
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun PriceIndicatorsSectionEditor(
+    cfg: ScreenerConditionConfig,
+    onUpdate: ((ScreenerConditionConfig) -> ScreenerConditionConfig) -> Unit
+) {
+    val rules = cfg.priceIndicatorRules.ifEmpty { listOf(PriceIndicatorConditionRule(id = "pi_1")) }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        // Candle completion compact toggle + quick presets dropdown
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                CompactTogglePill(
+                    label = "Completed",
+                    selected = !cfg.priceIndicatorsIncludeIncomplete,
+                    onClick = { onUpdate { it.copy(priceIndicatorsIncludeIncomplete = false) } },
+                    testTag = "price_indicators_completed_only"
+                )
+                CompactTogglePill(
+                    label = "Live Candle",
+                    selected = cfg.priceIndicatorsIncludeIncomplete,
+                    onClick = { onUpdate { it.copy(priceIndicatorsIncludeIncomplete = true) } },
+                    testTag = "price_indicators_include_incomplete"
+                )
+            }
+            CompactDropdownPill(
+                selectedLabel = "Quick Preset",
+                options = listOf(
+                    "d_close_gt_hl2" to "Daily Close > HL2",
+                    "d_close_gt_prev_close" to "Daily Close > Prev Close (1D)",
+                    "d_close_gt_prev_hl2" to "Daily Close > Prev HL2 (1D)",
+                    "m15_hl2_gt_ohlc4" to "15m HL2 > 15m OHLC4",
+                    "d_close_gt_20hl2" to "Daily Close > 20p HL2"
+                ),
+                onSelect = { key ->
+                    val presetRule = when (key) {
+                        "d_close_gt_prev_close" -> PriceIndicatorConditionRule(
+                            id = nextRuleId("pi"),
+                            left = PriceIndicatorOperand(PriceIndicatorSource.CLOSE, PriceIndicatorTimeframe.D1, 1),
+                            operator = PriceComparisonOperator.GREATER_THAN,
+                            right = PriceIndicatorOperand(PriceIndicatorSource.CLOSE, PriceIndicatorTimeframe.D1, 1, PriceIndicatorLookback.ONE_DAY_AGO)
+                        )
+                        "d_close_gt_prev_hl2" -> PriceIndicatorConditionRule(
+                            id = nextRuleId("pi"),
+                            left = PriceIndicatorOperand(PriceIndicatorSource.CLOSE, PriceIndicatorTimeframe.D1, 1),
+                            operator = PriceComparisonOperator.GREATER_THAN,
+                            right = PriceIndicatorOperand(PriceIndicatorSource.HL2, PriceIndicatorTimeframe.D1, 1, PriceIndicatorLookback.ONE_DAY_AGO)
+                        )
+                        "m15_hl2_gt_ohlc4" -> PriceIndicatorConditionRule(
+                            id = nextRuleId("pi"),
+                            left = PriceIndicatorOperand(PriceIndicatorSource.HL2, PriceIndicatorTimeframe.M15, 1),
+                            operator = PriceComparisonOperator.GREATER_THAN,
+                            right = PriceIndicatorOperand(PriceIndicatorSource.OHLC4, PriceIndicatorTimeframe.M15, 1)
+                        )
+                        "d_close_gt_20hl2" -> PriceIndicatorConditionRule(
+                            id = nextRuleId("pi"),
+                            left = PriceIndicatorOperand(PriceIndicatorSource.CLOSE, PriceIndicatorTimeframe.D1, 1),
+                            operator = PriceComparisonOperator.GREATER_THAN,
+                            right = PriceIndicatorOperand(PriceIndicatorSource.HL2, PriceIndicatorTimeframe.D1, 20)
+                        )
+                        else -> PriceIndicatorConditionRule(
+                            id = nextRuleId("pi"),
+                            left = PriceIndicatorOperand(PriceIndicatorSource.CLOSE, PriceIndicatorTimeframe.D1, 1),
+                            operator = PriceComparisonOperator.GREATER_THAN,
+                            right = PriceIndicatorOperand(PriceIndicatorSource.HL2, PriceIndicatorTimeframe.D1, 1)
+                        )
+                    }
+                    onUpdate { c ->
+                        c.copy(
+                            priceIndicatorsEnabled = true,
+                            priceIndicatorRules = c.priceIndicatorRules.appendRuleCapped(presetRule)
+                        )
+                    }
+                },
+                testTag = "pi_quick_preset_dropdown"
+            )
+        }
+
+        GroupLogicBar(
+            matchMode = cfg.priceIndicatorsMatchMode,
+            minMatchCount = cfg.priceIndicatorsMinMatchCount,
+            conditionCount = rules.size,
+            onSelectMatchAll = {
+                onUpdate { it.copy(priceIndicatorsEnabled = true, priceIndicatorsMatchMode = ConditionMatchMode.ALL) }
+            },
+            onSelectMatchAnyN = { n ->
+                onUpdate {
+                    it.copy(
+                        priceIndicatorsEnabled = true,
+                        priceIndicatorsMatchMode = ConditionMatchMode.AT_LEAST_N,
+                        priceIndicatorsMinMatchCount = n.coerceIn(1, rules.size.coerceAtLeast(1))
+                    )
+                }
+            },
+            onAddRule = {
+                val fresh = PriceIndicatorConditionRule(id = nextRuleId("pi"))
+                onUpdate { c ->
+                    c.copy(
+                        priceIndicatorsEnabled = true,
+                        priceIndicatorRules = c.priceIndicatorRules.appendRuleCapped(fresh)
+                    )
+                }
+            },
+            testTagPrefix = "pi_group"
+        )
+
+        rules.forEach { rule ->
+            key(rule.id) {
+                val summary = "${rule.left.displayLabel()} ${rule.operator.symbol} ${rule.right.displayLabel()}"
+                CompactRuleCard(
+                    enabled = rule.enabled,
+                    onToggleEnabled = {
+                        onUpdate { c ->
+                            c.copy(
+                                priceIndicatorsEnabled = true,
+                                priceIndicatorRules = c.priceIndicatorRules.updateRuleById(rule.id, { it.id }) {
+                                    it.copy(enabled = !it.enabled)
+                                }
+                            )
+                        }
+                    },
+                    summaryLabel = summary,
+                    actions = {
+                        RuleRowActions(
+                            onDuplicate = {
+                                val clone = rule.copy(id = nextRuleId("pi"))
+                                onUpdate { c ->
+                                    c.copy(
+                                        priceIndicatorsEnabled = true,
+                                        priceIndicatorRules = c.priceIndicatorRules.insertRuleAfterId(rule.id, clone) { it.id }
+                                    )
+                                }
+                            },
+                            onAddBelow = {
+                                val fresh = PriceIndicatorConditionRule(id = nextRuleId("pi"))
+                                onUpdate { c ->
+                                    c.copy(
+                                        priceIndicatorsEnabled = true,
+                                        priceIndicatorRules = c.priceIndicatorRules.insertRuleAfterId(rule.id, fresh) { it.id }
+                                    )
+                                }
+                            },
+                            onDelete = {
+                                onUpdate { c ->
+                                    val remaining = c.priceIndicatorRules.filterNot { it.id == rule.id }
+                                    val nextRules = remaining.ifEmpty {
+                                        listOf(PriceIndicatorConditionRule(id = "pi_1"))
+                                    }
+                                    c.copy(
+                                        priceIndicatorsEnabled = remaining.isNotEmpty(),
+                                        priceIndicatorRules = nextRules,
+                                        priceIndicatorsMinMatchCount = c.priceIndicatorsMinMatchCount.coerceIn(1, nextRules.size.coerceAtLeast(1))
+                                    )
+                                }
+                            },
+                            canDelete = rules.size > 1,
+                            testTagPrefix = "pi_rule_${rule.id}"
+                        )
+                    },
+                    testTag = "pi_rule_card_${rule.id}"
+                ) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        CompactOperandRow(
+                            operand = rule.left,
+                            onUpdateOperand = { nextOp ->
+                                onUpdate { c ->
+                                    c.copy(
+                                        priceIndicatorsEnabled = true,
+                                        priceIndicatorRules = c.priceIndicatorRules.updateRuleById(rule.id, { it.id }) {
+                                            it.copy(left = nextOp)
+                                        }
+                                    )
+                                }
+                            },
+                            testTagPrefix = "pi_l_${rule.id}"
+                        )
+                        CompactDropdownPill(
+                            selectedLabel = rule.operator.symbol,
+                            options = PriceComparisonOperator.entries.map { it to "${it.symbol} ${it.label}" },
+                            onSelect = { op ->
+                                onUpdate { c ->
+                                    c.copy(
+                                        priceIndicatorsEnabled = true,
+                                        priceIndicatorRules = c.priceIndicatorRules.updateRuleById(rule.id, { it.id }) {
+                                            it.copy(operator = op)
+                                        }
+                                    )
+                                }
+                            },
+                            accent = true,
+                            testTag = "pi_op_${rule.id}"
+                        )
+                        CompactOperandRow(
+                            operand = rule.right,
+                            onUpdateOperand = { nextOp ->
+                                onUpdate { c ->
+                                    c.copy(
+                                        priceIndicatorsEnabled = true,
+                                        priceIndicatorRules = c.priceIndicatorRules.updateRuleById(rule.id, { it.id }) {
+                                            it.copy(right = nextOp)
+                                        }
+                                    )
+                                }
+                            },
+                            testTagPrefix = "pi_r_${rule.id}"
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CompactOperandRow(
+    operand: PriceIndicatorOperand,
+    onUpdateOperand: (PriceIndicatorOperand) -> Unit,
+    testTagPrefix: String
+) {
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        CompactDropdownPill(
+            selectedLabel = operand.timeframe.compactLabel(),
+            options = PriceIndicatorTimeframe.entries.map { it to it.compactLabel() },
+            onSelect = { tf -> onUpdateOperand(operand.copy(timeframe = tf)) },
+            accent = true,
+            testTag = "${testTagPrefix}_tf"
+        )
+        CompactDropdownPill(
+            selectedLabel = operand.source.label,
+            options = PriceIndicatorSource.entries.map { it to "${it.label} ${it.formulaLabel}" },
+            onSelect = { src -> onUpdateOperand(operand.copy(source = src)) },
+            testTag = "${testTagPrefix}_src"
+        )
+        CompactDropdownPill(
+            selectedLabel = operand.lookback.shortLabel.ifEmpty { "Curr" },
+            options = PriceIndicatorLookback.entries.map { it to it.label },
+            onSelect = { lb -> onUpdateOperand(operand.copy(lookback = lb)) },
+            testTag = "${testTagPrefix}_lb"
+        )
+        CompactIntBox(
+            value = operand.period,
+            minValue = 1,
+            maxValue = 200,
+            minWidth = 34.dp,
+            onValueChanged = { p -> onUpdateOperand(operand.copy(period = p)) },
+            testTag = "${testTagPrefix}_p"
+        )
+    }
+}

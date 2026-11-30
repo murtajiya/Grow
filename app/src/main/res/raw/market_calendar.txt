@@ -1,0 +1,25 @@
+# NSE equity-segment market calendar used ONLY to decide when the 30-second auto refresh runs.
+# Regular session (built in): Mon-Fri 09:15-15:30 IST.
+#
+# Format (one entry per line, '#' starts a comment):
+#   HOLIDAY yyyy-MM-dd <name>                     weekday closure
+#   SPECIAL yyyy-MM-dd HH:mm HH:mm <name>         replaces that day's session (any weekday/weekend)
+#
+# 2026 weekday holidays per NSE's published list (verify against nseindia.com each year).
+# Muhurat session (Sun 2026-11-08) has passed; add a SPECIAL line when NSE announces future ones.
+# For years with no entries below the app falls back to plain Mon-Fri hours.
+HOLIDAY 2026-01-26 Republic Day
+HOLIDAY 2026-03-03 Holi
+HOLIDAY 2026-03-26 Shri Ram Navami
+HOLIDAY 2026-03-31 Shri Mahavir Jayanti
+HOLIDAY 2026-04-03 Good Friday
+HOLIDAY 2026-04-14 Dr. Baba Saheb Ambedkar Jayanti
+HOLIDAY 2026-05-01 Maharashtra Day
+HOLIDAY 2026-05-28 Bakri Id
+HOLIDAY 2026-06-26 Muharram
+HOLIDAY 2026-09-14 Ganesh Chaturthi
+HOLIDAY 2026-10-02 Mahatma Gandhi Jayanti
+HOLIDAY 2026-10-20 Dussehra
+HOLIDAY 2026-11-10 Diwali-Balipratipada
+HOLIDAY 2026-11-24 Prakash Gurpurb Sri Guru Nanak Dev
+HOLIDAY 2026-12-25 Christmas

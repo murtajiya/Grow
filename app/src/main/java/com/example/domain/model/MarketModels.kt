@@ -1,0 +1,1325 @@
+package com.example.domain.model
+
+import kotlinx.serialization.Serializable
+
+enum class GrowwScreenerTab(val label: String, val subtitle: String) {
+    INTRADAY("Intraday", "NSE intraday setups & scanners"),
+    MOST_BOUGHT("Most Bought", "Most bought stocks on Groww"),
+    MTF_MOST_TRADED("MTF Most Traded", "Top Margin Trading Facility stocks"),
+    VOLUME_SHOCKERS("Volume Shockers", "Unusual volume spikes vs 1W avg")
+}
+
+enum class MarketCapCategory(val label: String) {
+    LARGE("Large Cap"),
+    MID("Mid Cap"),
+    SMALL("Small Cap")
+}
+
+enum class MarketCapMinFilter(val label: String, val minCrores: Long) {
+    ALL("Any Market Cap", 0L),
+    ABOVE_1000_CR("MCap > ₹1,000 Cr", 1_000L),
+    ABOVE_25000_CR("MCap > ₹25,000 Cr", 25_000L),
+    ABOVE_100000_CR("MCap > ₹1,00,000 Cr", 100_000L)
+}
+
+enum class ConditionLogic(val label: String, val shortLabel: String) {
+    AND("AND (Match All Conditions)", "AND"),
+    OR("OR (Match Any Condition)", "OR")
+}
+
+enum class ConditionMatchMode(val label: String, val shortLabel: String) {
+    ALL("Match ALL", "ALL"),
+    ANY("Match ANY", "ANY"),
+    AT_LEAST_N("At least N", "ANY N")
+}
+
+@Serializable
+enum class RuleComparisonOperator(val symbol: String, val label: String) {
+    GREATER_THAN(">", ">"),
+    LESS_THAN("<", "<"),
+    BETWEEN("between", "between")
+}
+
+@Serializable
+enum class PdfComparisonOperator(val symbol: String, val label: String) {
+    GREATER_THAN_OR_EQUAL("≥", "≥"),
+    GREATER_THAN(">", ">"),
+    LESS_THAN_OR_EQUAL("≤", "≤"),
+    LESS_THAN("<", "<")
+}
+
+@Serializable
+data class ShareholdingPdfMetric(
+    val latestPdfPct: Double,
+    val previousPdfPct: Double,
+    val qoqChangePct: Double,
+    val promoterLatestPct: Double? = null,
+    val fiiLatestPct: Double? = null,
+    val diiLatestPct: Double? = null,
+    val promoterPreviousPct: Double? = null,
+    val fiiPreviousPct: Double? = null,
+    val diiPreviousPct: Double? = null,
+    val promoterQoqPct: Double? = null,
+    val fiiQoqPct: Double? = null,
+    val diiQoqPct: Double? = null,
+    val latestQuarterLabel: String? = null,
+    val previousQuarterLabel: String? = null,
+    val fetchedAtMillis: Long = 0L
+)
+
+@Serializable
+enum class ShareholdingScoreRating(val label: String, val shortCode: String) {
+    STRONG("Strong", "S"),
+    GOOD("Good", "G"),
+    CAUTION("Caution", "C"),
+    WEAK("Weak", "W")
+}
+
+@Serializable
+data class ShareholdingScoreSummary(
+    val score: Int = 50,
+    val rating: ShareholdingScoreRating = ShareholdingScoreRating.CAUTION,
+    val promoterLatestPct: Double? = null,
+    val promoterQoqPct: Double? = null,
+    val fiiLatestPct: Double? = null,
+    val fiiQoqPct: Double? = null,
+    val diiLatestPct: Double? = null,
+    val diiQoqPct: Double? = null,
+    val pdfLatestPct: Double? = null,
+    val pdfQoqPct: Double? = null,
+    val latestQuarterLabel: String? = null,
+    val previousQuarterLabel: String? = null,
+    val hasData: Boolean = false
+)
+
+@Serializable
+enum class MarginScoreRating(val label: String, val shortCode: String) {
+    STRONG("Strong", "S"),
+    GOOD("Good", "G"),
+    MODERATE("Moderate", "M"),
+    WEAK("Weak", "W")
+}
+
+@Serializable
+data class MarginScoreSummary(
+    val score: Int = 50,
+    val rating: MarginScoreRating = MarginScoreRating.MODERATE,
+    val opmPct: Double? = null,
+    val npmPct: Double? = null,
+    val ebitdaMarginPct: Double? = null,
+    val marginDeltaPct: Double? = null,
+    val sectorAvgOpmPct: Double? = null,
+    val opmVsSectorPct: Double? = null,
+    val hasData: Boolean = false
+)
+
+@Serializable
+enum class ShareholdingQoqMetric(val label: String, val shortLabel: String) {
+    FII_QOQ("QoQ FII%", "FII"),
+    DII_QOQ("QoQ DII%", "DII"),
+    PROMOTER_QOQ("QoQ PR%", "PR"),
+    PDF_F_PCT("F% (P+F+D)", "F%")
+}
+
+@Serializable
+data class ShareholdingQoqConditionRule(
+    val id: String,
+    val metric: ShareholdingQoqMetric,
+    val operator: PdfComparisonOperator = PdfComparisonOperator.GREATER_THAN_OR_EQUAL,
+    val thresholdPct: Double = 0.0,
+    val enabled: Boolean = false
+)
+
+fun defaultShareholdingQoqRules(): List<ShareholdingQoqConditionRule> = listOf(
+    ShareholdingQoqConditionRule(
+        id = "sh_fii_qoq",
+        metric = ShareholdingQoqMetric.FII_QOQ,
+        operator = PdfComparisonOperator.GREATER_THAN,
+        thresholdPct = 0.0,
+        enabled = false
+    ),
+    ShareholdingQoqConditionRule(
+        id = "sh_dii_qoq",
+        metric = ShareholdingQoqMetric.DII_QOQ,
+        operator = PdfComparisonOperator.GREATER_THAN,
+        thresholdPct = 0.0,
+        enabled = false
+    ),
+    ShareholdingQoqConditionRule(
+        id = "sh_pr_qoq",
+        metric = ShareholdingQoqMetric.PROMOTER_QOQ,
+        operator = PdfComparisonOperator.GREATER_THAN_OR_EQUAL,
+        thresholdPct = 0.0,
+        enabled = false
+    ),
+    ShareholdingQoqConditionRule(
+        id = "sh_pdf_f_pct",
+        metric = ShareholdingQoqMetric.PDF_F_PCT,
+        operator = PdfComparisonOperator.GREATER_THAN_OR_EQUAL,
+        thresholdPct = 0.0,
+        enabled = false
+    )
+)
+
+@Serializable
+enum class MarginFilterMetric(val label: String, val shortLabel: String, val unitSuffix: String) {
+    MARGIN_SCORE("Margin Score (MS)", "MS", ""),
+    OPM_PCT("OPM%", "OPM%", "%"),
+    NPM_PCT("NPM%", "NPM%", "%"),
+    EBITDA_PCT("EBITDA%", "EBITDA%", "%"),
+    MARGIN_DELTA_PCT("Margin Δ%", "Δ%", "%")
+}
+
+@Serializable
+data class MarginScoreConditionRule(
+    val id: String,
+    val metric: MarginFilterMetric,
+    val operator: RuleComparisonOperator = RuleComparisonOperator.GREATER_THAN,
+    val threshold: Double = 60.0,
+    val enabled: Boolean = false
+)
+
+fun defaultMarginScoreRules(): List<MarginScoreConditionRule> = listOf(
+    MarginScoreConditionRule(
+        id = "ms_score",
+        metric = MarginFilterMetric.MARGIN_SCORE,
+        operator = RuleComparisonOperator.GREATER_THAN,
+        threshold = 60.0,
+        enabled = false
+    ),
+    MarginScoreConditionRule(
+        id = "ms_opm",
+        metric = MarginFilterMetric.OPM_PCT,
+        operator = RuleComparisonOperator.GREATER_THAN,
+        threshold = 15.0,
+        enabled = false
+    ),
+    MarginScoreConditionRule(
+        id = "ms_npm",
+        metric = MarginFilterMetric.NPM_PCT,
+        operator = RuleComparisonOperator.GREATER_THAN,
+        threshold = 10.0,
+        enabled = false
+    ),
+    MarginScoreConditionRule(
+        id = "ms_ebitda",
+        metric = MarginFilterMetric.EBITDA_PCT,
+        operator = RuleComparisonOperator.GREATER_THAN,
+        threshold = 18.0,
+        enabled = false
+    ),
+    MarginScoreConditionRule(
+        id = "ms_delta",
+        metric = MarginFilterMetric.MARGIN_DELTA_PCT,
+        operator = RuleComparisonOperator.GREATER_THAN,
+        threshold = 0.0,
+        enabled = false
+    )
+)
+
+@Serializable
+enum class ReturnScoreRating(val label: String, val shortCode: String) {
+    STRONG("Strong", "S"),
+    MODERATE("Moderate", "M"),
+    WEAK("Weak", "W")
+}
+
+@Serializable
+enum class ReturnPeriod(val label: String, val shortLabel: String) {
+    D1("1D%", "1D"),
+    W1("1W%", "1W"),
+    M1("1M%", "1M"),
+    M3("3M%", "3M"),
+    M6("6M%", "6M"),
+    Y1("1Y%", "1Y"),
+    Y5("5Y%", "5Y")
+}
+
+@Serializable
+data class ReturnScoreSummary(
+    val return1D: Double? = null,
+    val return1W: Double? = null,
+    val return1M: Double? = null,
+    val return3M: Double? = null,
+    val return6M: Double? = null,
+    val return1Y: Double? = null,
+    val return5Y: Double? = null,
+    val returnScore: Int = 50,
+    val rating: ReturnScoreRating = ReturnScoreRating.MODERATE,
+    val hasAnyMultiPeriodData: Boolean = false
+) {
+    fun valueFor(period: ReturnPeriod): Double? = when (period) {
+        ReturnPeriod.D1 -> return1D
+        ReturnPeriod.W1 -> return1W
+        ReturnPeriod.M1 -> return1M
+        ReturnPeriod.M3 -> return3M
+        ReturnPeriod.M6 -> return6M
+        ReturnPeriod.Y1 -> return1Y
+        ReturnPeriod.Y5 -> return5Y
+    }
+}
+
+@Serializable
+data class ReturnPeriodConditionRule(
+    val id: String,
+    val period: ReturnPeriod,
+    val operator: RuleComparisonOperator = RuleComparisonOperator.GREATER_THAN,
+    val thresholdPercent: Double = 0.0,
+    val enabled: Boolean = false
+)
+
+fun defaultReturnPeriodRules(): List<ReturnPeriodConditionRule> = listOf(
+    ReturnPeriodConditionRule(id = "ret_1d", period = ReturnPeriod.D1, operator = RuleComparisonOperator.GREATER_THAN, thresholdPercent = 0.0, enabled = false),
+    ReturnPeriodConditionRule(id = "ret_1w", period = ReturnPeriod.W1, operator = RuleComparisonOperator.GREATER_THAN, thresholdPercent = 0.0, enabled = false),
+    ReturnPeriodConditionRule(id = "ret_1m", period = ReturnPeriod.M1, operator = RuleComparisonOperator.GREATER_THAN, thresholdPercent = 0.0, enabled = false),
+    ReturnPeriodConditionRule(id = "ret_3m", period = ReturnPeriod.M3, operator = RuleComparisonOperator.GREATER_THAN, thresholdPercent = 0.0, enabled = false),
+    ReturnPeriodConditionRule(id = "ret_6m", period = ReturnPeriod.M6, operator = RuleComparisonOperator.GREATER_THAN, thresholdPercent = 0.0, enabled = false),
+    ReturnPeriodConditionRule(id = "ret_1y", period = ReturnPeriod.Y1, operator = RuleComparisonOperator.GREATER_THAN, thresholdPercent = 0.0, enabled = false),
+    ReturnPeriodConditionRule(id = "ret_5y", period = ReturnPeriod.Y5, operator = RuleComparisonOperator.GREATER_THAN, thresholdPercent = 0.0, enabled = false)
+)
+
+@Serializable
+data class MarketCapConditionRule(
+    val id: String,
+    val operator: RuleComparisonOperator = RuleComparisonOperator.GREATER_THAN,
+    val minCr: Double = 1000.0,
+    val maxCr: Double = 50000.0,
+    val joinOperator: ConditionLogic = ConditionLogic.AND,
+    val enabled: Boolean = true
+)
+
+fun defaultMarketCapRules(): List<MarketCapConditionRule> = listOf(
+    MarketCapConditionRule(
+        id = "mcap_1",
+        operator = RuleComparisonOperator.GREATER_THAN,
+        minCr = 1000.0,
+        maxCr = 50000.0,
+        joinOperator = ConditionLogic.AND,
+        enabled = true
+    )
+)
+
+@Serializable
+data class Week52ConditionRule(
+    val id: String,
+    val timeframe: ChartTimeframe = ChartTimeframe.D1,
+    val operator: RuleComparisonOperator = RuleComparisonOperator.GREATER_THAN,
+    val thresholdPercent: Double = 5.0,
+    val maxThresholdPercent: Double = 30.0,
+    val joinOperator: ConditionLogic = ConditionLogic.AND,
+    val enabled: Boolean = true
+)
+
+fun defaultDown52WHighRules(): List<Week52ConditionRule> = listOf(
+    Week52ConditionRule(
+        id = "h52_1",
+        timeframe = ChartTimeframe.D1,
+        operator = RuleComparisonOperator.GREATER_THAN,
+        thresholdPercent = 5.0,
+        maxThresholdPercent = 30.0,
+        joinOperator = ConditionLogic.AND,
+        enabled = true
+    )
+)
+
+fun defaultUp52WLowRules(): List<Week52ConditionRule> = listOf(
+    Week52ConditionRule(
+        id = "l52_1",
+        timeframe = ChartTimeframe.D1,
+        operator = RuleComparisonOperator.GREATER_THAN,
+        thresholdPercent = 15.0,
+        maxThresholdPercent = 60.0,
+        joinOperator = ConditionLogic.AND,
+        enabled = true
+    )
+)
+
+enum class PriceRangeFilter(
+    val label: String,
+    val minPrice: Double?,
+    val maxPrice: Double?
+) {
+    UNDER_100("Under ₹100", null, 100.0),
+    FROM_100_TO_500("₹100 – ₹500", 100.0, 500.0),
+    FROM_500_TO_1500("₹500 – ₹1,500", 500.0, 1_500.0),
+    FROM_1500_TO_5000("₹1,500 – ₹5,000", 1_500.0, 5_000.0),
+    ABOVE_5000("Above ₹5,000", 5_000.0, null)
+}
+
+enum class ScreenerPreset(val label: String) {
+    ALL_ACTIVE("All Active"),
+    TOP_GAINERS("Top Gainers"),
+    TOP_LOSERS("Top Losers"),
+    VOLUME_SHOCKERS("Volume Shockers"),
+    BREAKOUTS("Breakouts"),
+    NEAR_DAY_HIGH("Near Day High"),
+    STRONG_BUY_TS("Strong Buy (TS)"),
+    STRONG_FUNDAMENTALS("High FS"),
+    ABOVE_VWAP("Above VWAP"),
+    VWAP_BREAKOUT("VWAP Breakout"),
+    RSI_BULLISH("RSI > 60"),
+    RSI_OVERSOLD_REVERSAL("RSI < 35"),
+    MACD_BULLISH_CROSS("MACD Bullish"),
+    EMA_20_ABOVE_50("EMA 20 > 50"),
+    BULLISH_CONFLUENCE("Bullish Trio"),
+    VOLUME_VWAP_SURGE("Vol + VWAP")
+}
+
+enum class ScreenerViewMode(val label: String) {
+    CARDS("Cards"),
+    TABLE("Table")
+}
+
+enum class SortOption(val label: String) {
+    CHANGE_DESC("% Change (High-Low)"),
+    CHANGE_ASC("% Change (Low-High)"),
+    VOL_WEEK_AVG_DESC("Vol 1W% (High-Low)"),
+    TRADED_VALUE_DESC("Traded Value (High-Low)"),
+    POPULARITY_DESC("Most Bought Rank"),
+    DOWN_52W_HIGH_DESC("H% (Closest to 52W High)"),
+    UP_52W_LOW_DESC("L% (Up from 52W Low)"),
+    TECH_SCORE_DESC("TS (High-Low)"),
+    FUND_SCORE_DESC("FS (High-Low)"),
+    RETURN_SCORE_DESC("RS (High-Low)"),
+    PDF_CHANGE_DESC("F% (PDF QoQ)"),
+    VOLUME_DESC("Volume (High-Low)"),
+    RSI_DESC("RSI (High-Low)"),
+    PRICE_DESC("Price (High-Low)")
+}
+
+enum class HoldingSortField(val label: String) {
+    DEFAULT("Added"),
+    PERCENT_GAIN("% Gain"),
+    DAY_CHANGE("Day %"),
+    COMBINED_SCORE("TS+FS+RS"),
+    PRICE("Price"),
+    SYMBOL("Symbol")
+}
+
+data class HoldingSortState(
+    val field: HoldingSortField = HoldingSortField.DEFAULT,
+    val descending: Boolean = true
+) {
+    fun nextFor(clickedField: HoldingSortField): HoldingSortState {
+        if (clickedField == HoldingSortField.DEFAULT) {
+            return HoldingSortState(HoldingSortField.DEFAULT, descending = true)
+        }
+        return if (field == clickedField) {
+            copy(descending = !descending)
+        } else {
+            HoldingSortState(
+                field = clickedField,
+                descending = clickedField != HoldingSortField.SYMBOL
+            )
+        }
+    }
+}
+
+enum class ChangePercentFilter(val label: String) {
+    ALL("Any % Chg"),
+    UP_2_PLUS("> +2%"),
+    POSITIVE("> 0%"),
+    NEGATIVE("< 0%"),
+    DOWN_2_PLUS("< -2%")
+}
+
+enum class VolumeWeekAvgFilter(val label: String) {
+    ALL("Any Vol 1W%"),
+    ABOVE_AVG("> 0% (Above 1W Avg)"),
+    SURGE_50("> +50%"),
+    SURGE_100("> +100% (2x)"),
+    SURGE_200("> +200% (3x)"),
+    BELOW_AVG("< 0%")
+}
+
+enum class Week52HighFilter(val label: String) {
+    ALL("Any H%"),
+    NEAR_HIGH("Within 5% (H% >= -5%)"),
+    PULLBACK_5_15("5% to 15% Down"),
+    DEEP_DISCOUNT("> 15% Down")
+}
+
+enum class Week52LowFilter(val label: String) {
+    ALL("Any L%"),
+    NEAR_LOW("Within 15% (L% <= +15%)"),
+    RECOVERY_15_40("15% to 40% Up"),
+    STRONG_UPTREND("> 40% Up")
+}
+
+enum class ScoreRating(val shortCode: String, val label: String) {
+    STRONG_BUY("SB", "Strong Buy"),
+    BUY("B", "Buy"),
+    NEUTRAL("N", "Neutral"),
+    SELL("S", "Sell"),
+    STRONG_SELL("SS", "Strong Sell")
+}
+
+enum class ScoreFilter(val label: String) {
+    ALL("Any Score"),
+    STRONG_BUY("Strong Buy (SB)"),
+    BUY_OR_BETTER("Buy & Strong Buy (B/SB)"),
+    NEUTRAL("Neutral (N)"),
+    SELL_OR_WORSE("Sell & Strong Sell (S/SS)")
+}
+
+enum class VolumeComparisonMetric(
+    val label: String,
+    val shortLabel: String,
+    val multiplier: Double
+) {
+    TWO_X_1D_AGO("Current vol > 2× 1-day-ago vol", "> 2× 1D Ago", 2.0),
+    ONE_FIVE_X_1W_AVG("Current vol > 1.5× 1-week avg vol", "> 1.5× 1W Avg", 1.5),
+    ONE_FIVE_X_15D_AVG("Current vol > 1.5× 15-day avg vol", "> 1.5× 15D Avg", 1.5),
+    ONE_FIVE_X_1M_AVG("Current vol > 1.5× 1-month avg vol", "> 1.5× 1M Avg", 1.5),
+    SURGE_50_1W("Volume surge > +50% (1W avg)", "> +50% 1W", 1.5),
+    SURGE_100_1W("Volume surge > +100% (1W avg)", "> +100% 1W", 2.0),
+    SURGE_200_1W("Volume surge > +200% (1W avg)", "> +200% 1W", 3.0)
+}
+
+enum class FundamentalQualityTier(
+    val label: String,
+    val minScore: Int,
+    val maxScore: Int
+) {
+    ABOVE_AVERAGE("Above Average", 45, 59),
+    GOOD("Good", 60, 74),
+    VERY_GOOD("Very Good", 75, 84),
+    EXCELLENT("Excellent", 85, 100)
+}
+
+@Serializable
+enum class FundamentalGrowthMetric(
+    val label: String,
+    val shortLabel: String,
+    val periodHint: String
+) {
+    QOQ("QoQ Growth", "QoQ", "Sequential Qtr"),
+    QOQ_YOY("QOQ Growth", "QOQ (YoY)", "Same Qtr YoY"),
+    TTM("TTM Growth", "TTM", "Trailing 12M YoY"),
+    YOY("YoY Growth", "YoY", "Annual FY YoY")
+}
+
+@Serializable
+data class FundamentalGrowthConditionRule(
+    val id: String,
+    val metric: FundamentalGrowthMetric,
+    val minGrowthPercent: Double = 10.0,
+    val enabled: Boolean = false,
+    val operator: RuleComparisonOperator = RuleComparisonOperator.GREATER_THAN,
+    val maxGrowthPercent: Double = 50.0,
+    val joinOperator: ConditionLogic = ConditionLogic.AND
+)
+
+fun defaultFundamentalGrowthRules(): List<FundamentalGrowthConditionRule> = listOf(
+    FundamentalGrowthConditionRule(
+        id = "fg_qoq",
+        metric = FundamentalGrowthMetric.QOQ,
+        minGrowthPercent = 10.0,
+        enabled = false
+    ),
+    FundamentalGrowthConditionRule(
+        id = "fg_qoq_yoy",
+        metric = FundamentalGrowthMetric.QOQ_YOY,
+        minGrowthPercent = 10.0,
+        enabled = false
+    ),
+    FundamentalGrowthConditionRule(
+        id = "fg_ttm",
+        metric = FundamentalGrowthMetric.TTM,
+        minGrowthPercent = 10.0,
+        enabled = false
+    ),
+    FundamentalGrowthConditionRule(
+        id = "fg_yoy",
+        metric = FundamentalGrowthMetric.YOY,
+        minGrowthPercent = 10.0,
+        enabled = false
+    )
+)
+
+@Serializable
+data class VolumeConditionRule(
+    val id: String,
+    val candlesAgo: Int = 1,
+    val smaPeriod: Int = 20,
+    val multiplier: Double = 2.0,
+    val timeframe: ChartTimeframe = ChartTimeframe.D1,
+    val joinOperator: ConditionLogic = ConditionLogic.AND,
+    val enabled: Boolean = true,
+    val metric: VolumeComparisonMetric? = null,
+    val operator: RuleComparisonOperator = RuleComparisonOperator.GREATER_THAN
+)
+
+@Serializable
+data class TechnicalScoreConditionRule(
+    val id: String,
+    val timeframe: ChartTimeframe = ChartTimeframe.M15,
+    val ratings: List<ScoreRating> = listOf(ScoreRating.BUY, ScoreRating.STRONG_BUY, ScoreRating.NEUTRAL),
+    val minScore: Int? = null,
+    val joinOperator: ConditionLogic = ConditionLogic.OR,
+    val operator: RuleComparisonOperator = RuleComparisonOperator.GREATER_THAN,
+    val enabled: Boolean = true
+)
+
+fun defaultVolumeConditionRules(): List<VolumeConditionRule> = listOf(
+    VolumeConditionRule(
+        id = "vol_1",
+        candlesAgo = 1,
+        smaPeriod = 20,
+        multiplier = 2.0,
+        timeframe = ChartTimeframe.D1,
+        joinOperator = ConditionLogic.AND,
+        enabled = true
+    )
+)
+
+enum class MovingAverageType(val label: String) {
+    EMA("EMA"),
+    SMA("SMA")
+}
+
+enum class MovingAveragePeriod(val period: Int, val bitIndex: Int, val shortLabel: String) {
+    P5(5, 0, "5"),
+    P10(10, 1, "10"),
+    P20(20, 2, "20"),
+    P30(30, 3, "30"),
+    P50(50, 4, "50"),
+    P100(100, 5, "100"),
+    P200(200, 6, "200")
+}
+
+enum class MovingAverageCrossPair(
+    val fast: MovingAveragePeriod,
+    val slow: MovingAveragePeriod,
+    val label: String
+) {
+    P5_GT_10(MovingAveragePeriod.P5, MovingAveragePeriod.P10, "5 > 10"),
+    P10_GT_20(MovingAveragePeriod.P10, MovingAveragePeriod.P20, "10 > 20"),
+    P20_GT_30(MovingAveragePeriod.P20, MovingAveragePeriod.P30, "20 > 30"),
+    P30_GT_50(MovingAveragePeriod.P30, MovingAveragePeriod.P50, "30 > 50"),
+    P50_GT_100(MovingAveragePeriod.P50, MovingAveragePeriod.P100, "50 > 100"),
+    P100_GT_200(MovingAveragePeriod.P100, MovingAveragePeriod.P200, "100 > 200"),
+    P5_GT_20(MovingAveragePeriod.P5, MovingAveragePeriod.P20, "5 > 20"),
+    P20_GT_50(MovingAveragePeriod.P20, MovingAveragePeriod.P50, "20 > 50"),
+    P50_GT_200(MovingAveragePeriod.P50, MovingAveragePeriod.P200, "50 > 200")
+}
+
+@Serializable
+enum class PriceMaOperand(val shortLabel: String) {
+    CURRENT_CLOSE("Current Close"),
+    CURRENT_MA("Current MA"),
+    PREVIOUS_CLOSE("Previous Close"),
+    PREVIOUS_MA("Previous MA");
+
+    fun displayLabel(maType: MovingAverageType, period: Int): String = when (this) {
+        CURRENT_CLOSE -> "Current Close"
+        CURRENT_MA -> "Current ${maType.label}($period)"
+        PREVIOUS_CLOSE -> "Previous Close"
+        PREVIOUS_MA -> "Previous ${maType.label}($period)"
+    }
+}
+
+@Serializable
+data class PriceVsMaConditionRule(
+    val id: String,
+    val timeframe: ChartTimeframe = ChartTimeframe.D1,
+    val maType: MovingAverageType = MovingAverageType.EMA,
+    val period: Int = 20,
+    val leftOperand: PriceMaOperand = PriceMaOperand.CURRENT_CLOSE,
+    val rightOperand: PriceMaOperand = PriceMaOperand.CURRENT_MA,
+    val joinOperator: ConditionLogic = ConditionLogic.AND,
+    val enabled: Boolean = true,
+    val operator: RuleComparisonOperator = RuleComparisonOperator.GREATER_THAN,
+    val multiplier: Double = 1.0
+)
+
+@Serializable
+data class MaCrossConditionRule(
+    val id: String,
+    val timeframe: ChartTimeframe = ChartTimeframe.D1,
+    val maType: MovingAverageType = MovingAverageType.EMA,
+    val pairs: List<MovingAverageCrossPair> = listOf(
+        MovingAverageCrossPair.P5_GT_10,
+        MovingAverageCrossPair.P10_GT_20
+    ),
+    val innerJoin: ConditionLogic = ConditionLogic.AND,
+    val joinOperator: ConditionLogic = ConditionLogic.AND,
+    val matchMode: ConditionMatchMode? = null,
+    val minMatchCount: Int = 1,
+    val leftMaType: MovingAverageType = MovingAverageType.EMA,
+    val leftPeriod: Int? = null,
+    val operator: RuleComparisonOperator = RuleComparisonOperator.GREATER_THAN,
+    val rightMaType: MovingAverageType = MovingAverageType.EMA,
+    val rightPeriod: Int? = null,
+    val enabled: Boolean = true
+) {
+    fun isDynamicFormula(): Boolean = leftPeriod != null && rightPeriod != null
+}
+
+fun defaultPriceVsMaRules(): List<PriceVsMaConditionRule> = listOf(
+    PriceVsMaConditionRule(
+        id = "pma_1",
+        timeframe = ChartTimeframe.D1,
+        maType = MovingAverageType.EMA,
+        period = 20,
+        leftOperand = PriceMaOperand.CURRENT_CLOSE,
+        rightOperand = PriceMaOperand.CURRENT_MA,
+        joinOperator = ConditionLogic.AND,
+        enabled = true,
+        operator = RuleComparisonOperator.GREATER_THAN,
+        multiplier = 1.0
+    )
+)
+
+fun defaultMaCrossRules(): List<MaCrossConditionRule> = listOf(
+    MaCrossConditionRule(
+        id = "mac_1",
+        timeframe = ChartTimeframe.D1,
+        maType = MovingAverageType.EMA,
+        pairs = listOf(MovingAverageCrossPair.P5_GT_10),
+        innerJoin = ConditionLogic.AND,
+        joinOperator = ConditionLogic.AND,
+        leftMaType = MovingAverageType.EMA,
+        leftPeriod = 5,
+        operator = RuleComparisonOperator.GREATER_THAN,
+        rightMaType = MovingAverageType.EMA,
+        rightPeriod = 10,
+        enabled = true
+    )
+)
+
+fun defaultTechnicalScoreConditionRules(): List<TechnicalScoreConditionRule> = listOf(
+    TechnicalScoreConditionRule(
+        id = "ts_1",
+        timeframe = ChartTimeframe.M15,
+        ratings = listOf(ScoreRating.BUY, ScoreRating.STRONG_BUY, ScoreRating.NEUTRAL),
+        minScore = null,
+        joinOperator = ConditionLogic.OR
+    )
+)
+
+enum class PriceIndicatorSource(val label: String, val formulaLabel: String) {
+    HL2("HL2", "(H+L)/2"),
+    HLC3("HLC3", "(H+L+C)/3"),
+    OHLC4("OHLC4", "(O+H+L+C)/4"),
+    CLOSE("Close", "Close")
+}
+
+enum class PriceIndicatorTimeframe(
+    val label: String,
+    val shortLabel: String,
+    val bucketSeconds: Long,
+    val isIntraday: Boolean
+) {
+    M5("5-min", "5m", 300L, true),
+    M15("15-min", "15m", 900L, true),
+    M30("30-min", "30m", 1800L, true),
+    H1("1-hour", "1H", 3600L, true),
+    D1("Daily", "D", 86400L, false),
+    W1("Weekly", "W", 604800L, false),
+    MO1("Monthly", "M", 2592000L, false)
+}
+
+enum class PriceComparisonOperator(val label: String, val symbol: String) {
+    GREATER_THAN("Greater Than", ">"),
+    LESS_THAN("Less Than", "<"),
+    CROSSES_ABOVE("Crosses Above", "↗"),
+    CROSSES_BELOW("Crosses Below", "↘"),
+    EQUAL_TO("Equal To", "=")
+}
+
+enum class PriceIndicatorLookback(val label: String, val shortLabel: String) {
+    CURRENT("Current", ""),
+    ONE_DAY_AGO("1 day ago", "1D ago"),
+    ONE_WEEK_AGO("1 week ago", "1W ago")
+}
+
+@Serializable
+data class PriceIndicatorOperand(
+    val source: PriceIndicatorSource = PriceIndicatorSource.CLOSE,
+    val timeframe: PriceIndicatorTimeframe = PriceIndicatorTimeframe.D1,
+    val period: Int = 1,
+    val lookback: PriceIndicatorLookback = PriceIndicatorLookback.CURRENT
+) {
+    fun displayLabel(): String {
+        val periodPrefix = if (period > 1) "${period}p " else ""
+        return when (lookback) {
+            PriceIndicatorLookback.CURRENT -> "${timeframe.shortLabel} $periodPrefix${source.label}"
+            PriceIndicatorLookback.ONE_DAY_AGO,
+            PriceIndicatorLookback.ONE_WEEK_AGO -> {
+                val tfPrefix = if (timeframe == PriceIndicatorTimeframe.D1) "" else "${timeframe.shortLabel} "
+                "${tfPrefix}Prev $periodPrefix${source.label} (${lookback.shortLabel})"
+            }
+        }
+    }
+}
+
+@Serializable
+data class PriceIndicatorConditionRule(
+    val id: String,
+    val left: PriceIndicatorOperand = PriceIndicatorOperand(
+        source = PriceIndicatorSource.CLOSE,
+        timeframe = PriceIndicatorTimeframe.D1,
+        period = 1
+    ),
+    val operator: PriceComparisonOperator = PriceComparisonOperator.GREATER_THAN,
+    val right: PriceIndicatorOperand = PriceIndicatorOperand(
+        source = PriceIndicatorSource.HL2,
+        timeframe = PriceIndicatorTimeframe.D1,
+        period = 1
+    ),
+    val useIncompleteCandle: Boolean? = null,
+    val joinOperator: ConditionLogic = ConditionLogic.AND,
+    val enabled: Boolean = true
+)
+
+fun defaultPriceIndicatorRules(): List<PriceIndicatorConditionRule> = listOf(
+    PriceIndicatorConditionRule(
+        id = "pi_1",
+        left = PriceIndicatorOperand(
+            source = PriceIndicatorSource.CLOSE,
+            timeframe = PriceIndicatorTimeframe.D1,
+            period = 1
+        ),
+        operator = PriceComparisonOperator.GREATER_THAN,
+        right = PriceIndicatorOperand(
+            source = PriceIndicatorSource.HL2,
+            timeframe = PriceIndicatorTimeframe.D1,
+            period = 1
+        ),
+        useIncompleteCandle = null,
+        joinOperator = ConditionLogic.AND,
+        enabled = true
+    )
+)
+
+@Serializable
+data class ScreenerConditionConfig(
+    val isCustomized: Boolean = false,
+    val marketCapEnabled: Boolean = true,
+    val marketCapJoin: ConditionLogic = ConditionLogic.AND,
+    val volumeEnabled: Boolean = false,
+    val volumeJoin: ConditionLogic = ConditionLogic.AND,
+    val volumeRules: List<VolumeConditionRule> = defaultVolumeConditionRules(),
+    val technicalScoreEnabled: Boolean = false,
+    val technicalScoreJoin: ConditionLogic = ConditionLogic.AND,
+    val technicalScoreRules: List<TechnicalScoreConditionRule> = defaultTechnicalScoreConditionRules(),
+    val fundamentalScoreEnabled: Boolean = false,
+    val fundamentalScoreJoin: ConditionLogic = ConditionLogic.AND,
+    val fundamentalTiers: List<FundamentalQualityTier> = listOf(
+        FundamentalQualityTier.ABOVE_AVERAGE,
+        FundamentalQualityTier.GOOD,
+        FundamentalQualityTier.VERY_GOOD,
+        FundamentalQualityTier.EXCELLENT
+    ),
+    val fundamentalInnerJoin: ConditionLogic = ConditionLogic.OR,
+    val downFrom52WHighEnabled: Boolean = false,
+    val downFrom52WHighTimeframe: ChartTimeframe = ChartTimeframe.D1,
+    val downFrom52WHighJoin: ConditionLogic = ConditionLogic.AND,
+    val upFrom52WLowEnabled: Boolean = false,
+    val upFrom52WLowTimeframe: ChartTimeframe = ChartTimeframe.D1,
+    val upFrom52WLowJoin: ConditionLogic = ConditionLogic.AND,
+    val priceVsMaEnabled: Boolean = false,
+    val priceVsMaJoin: ConditionLogic = ConditionLogic.AND,
+    val priceVsMaMatchMode: ConditionMatchMode? = null,
+    val priceVsMaMinMatchCount: Int = 1,
+    val priceVsMaRules: List<PriceVsMaConditionRule> = defaultPriceVsMaRules(),
+    val maCrossEnabled: Boolean = false,
+    val maCrossJoin: ConditionLogic = ConditionLogic.AND,
+    val maCrossMatchMode: ConditionMatchMode? = null,
+    val maCrossMinMatchCount: Int = 1,
+    val maCrossRules: List<MaCrossConditionRule> = defaultMaCrossRules(),
+    val overallMatchMode: ConditionMatchMode = ConditionMatchMode.ALL,
+    val overallMinMatchCount: Int = 1,
+    val marketCapMin: MarketCapMinFilter = MarketCapMinFilter.ABOVE_1000_CR,
+    val marketCapCategories: List<MarketCapCategory> = emptyList(),
+    val volumeSurgeFilters: List<VolumeWeekAvgFilter> = emptyList(),
+    val volumeSurgeMatchMode: ConditionMatchMode = ConditionMatchMode.ANY,
+    val volumeSurgeMinMatchCount: Int = 1,
+    val volumeRulesMatchMode: ConditionMatchMode? = null,
+    val volumeRulesMinMatchCount: Int = 1,
+    val technicalScoreMatchMode: ConditionMatchMode? = null,
+    val technicalScoreMinMatchCount: Int = 1,
+    val fundamentalMatchMode: ConditionMatchMode? = null,
+    val fundamentalMinMatchCount: Int = 1,
+    val priceRangeEnabled: Boolean = false,
+    val priceRangeJoin: ConditionLogic = ConditionLogic.AND,
+    val priceRanges: List<PriceRangeFilter> = emptyList(),
+    val priceRangeMin: Double? = null,
+    val priceRangeMax: Double? = null,
+    val sectorEnabled: Boolean = false,
+    val sectorJoin: ConditionLogic = ConditionLogic.AND,
+    val sectors: List<String> = emptyList(),
+    val rsiEnabled: Boolean = false,
+    val rsiJoin: ConditionLogic = ConditionLogic.AND,
+    val rsiTimeframe: ChartTimeframe = ChartTimeframe.M15,
+    val rsiZones: List<RsiZone> = emptyList(),
+    val macdEnabled: Boolean = false,
+    val macdJoin: ConditionLogic = ConditionLogic.AND,
+    val macdTimeframe: ChartTimeframe = ChartTimeframe.M15,
+    val macdFilters: List<MacdSignalFilter> = emptyList(),
+    val changePercentEnabled: Boolean = false,
+    val changePercentJoin: ConditionLogic = ConditionLogic.AND,
+    val changeFilters: List<ChangePercentFilter> = emptyList(),
+    val priceIndicatorsEnabled: Boolean = false,
+    val priceIndicatorsJoin: ConditionLogic = ConditionLogic.AND,
+    val priceIndicatorsMatchMode: ConditionMatchMode? = null,
+    val priceIndicatorsMinMatchCount: Int = 1,
+    val priceIndicatorsIncludeIncomplete: Boolean = false,
+    val priceIndicatorRules: List<PriceIndicatorConditionRule> = defaultPriceIndicatorRules(),
+    val fundamentalGrowthRules: List<FundamentalGrowthConditionRule> = defaultFundamentalGrowthRules(),
+    val fundamentalGrowthMatchMode: ConditionMatchMode = ConditionMatchMode.ALL,
+    val fundamentalGrowthMinMatchCount: Int = 1,
+    val marketCapRules: List<MarketCapConditionRule> = defaultMarketCapRules(),
+    val marketCapMatchMode: ConditionMatchMode? = null,
+    val marketCapMinMatchCount: Int = 1,
+    val downFrom52WHighRules: List<Week52ConditionRule> = defaultDown52WHighRules(),
+    val downFrom52WHighMatchMode: ConditionMatchMode? = null,
+    val downFrom52WHighMinMatchCount: Int = 1,
+    val upFrom52WLowRules: List<Week52ConditionRule> = defaultUp52WLowRules(),
+    val upFrom52WLowMatchMode: ConditionMatchMode? = null,
+    val upFrom52WLowMinMatchCount: Int = 1,
+    val shareholdingPdfEnabled: Boolean = false,
+    val shareholdingPdfJoin: ConditionLogic = ConditionLogic.AND,
+    val shareholdingPdfOperator: PdfComparisonOperator = PdfComparisonOperator.GREATER_THAN_OR_EQUAL,
+    val shareholdingPdfThresholdPct: Double = 0.0,
+    val shareholdingQoqMatchMode: ConditionMatchMode = ConditionMatchMode.ALL,
+    val shareholdingQoqMinMatchCount: Int = 1,
+    val shareholdingQoqRules: List<ShareholdingQoqConditionRule> = defaultShareholdingQoqRules(),
+    val returnPeriodEnabled: Boolean = false,
+    val returnPeriodJoin: ConditionLogic = ConditionLogic.AND,
+    val returnPeriodMatchMode: ConditionMatchMode = ConditionMatchMode.ALL,
+    val returnPeriodMinMatchCount: Int = 1,
+    val returnPeriodRules: List<ReturnPeriodConditionRule> = defaultReturnPeriodRules(),
+    val marginScoreEnabled: Boolean = false,
+    val marginScoreJoin: ConditionLogic = ConditionLogic.AND,
+    val marginScoreMatchMode: ConditionMatchMode = ConditionMatchMode.ALL,
+    val marginScoreMinMatchCount: Int = 1,
+    val marginScoreRules: List<MarginScoreConditionRule> = defaultMarginScoreRules()
+) {
+    fun enabledSectionCount(): Int = listOf(
+        marketCapEnabled,
+        volumeEnabled,
+        technicalScoreEnabled,
+        fundamentalScoreEnabled,
+        downFrom52WHighEnabled,
+        upFrom52WLowEnabled,
+        priceVsMaEnabled,
+        maCrossEnabled,
+        priceIndicatorsEnabled,
+        shareholdingPdfEnabled,
+        returnPeriodEnabled,
+        marginScoreEnabled
+    ).count { it }
+
+    fun withoutRemovedConditions(): ScreenerConditionConfig = copy(
+        marketCapCategories = emptyList(),
+        priceRangeEnabled = false,
+        priceRanges = emptyList(),
+        priceRangeMin = null,
+        priceRangeMax = null,
+        sectorEnabled = false,
+        sectors = emptyList(),
+        rsiEnabled = false,
+        rsiZones = emptyList(),
+        macdEnabled = false,
+        macdFilters = emptyList(),
+        changePercentEnabled = false,
+        changeFilters = emptyList()
+    )
+}
+
+enum class RsiZone(val label: String) {
+    ALL("Any RSI"),
+    OVERSOLD("Oversold (<35)"),
+    NEUTRAL("Neutral (35-65)"),
+    BULLISH("Bullish (>60)"),
+    OVERBOUGHT("Overbought (>70)")
+}
+
+enum class MacdSignalFilter(val label: String) {
+    ALL("Any MACD"),
+    BULLISH("Bullish Cross"),
+    BEARISH("Bearish Cross")
+}
+
+enum class ChartTimeframe(
+    val label: String,
+    val interval: String,
+    val range: String,
+    val isIntraday: Boolean
+) {
+    M1("1m", "1m", "1d", true),
+    M5("5m", "5m", "5d", true),
+    M15("15m", "15m", "5d", true),
+    M30("30m", "30m", "1mo", true),
+    H1("1H", "60m", "1mo", true),
+    D1("Daily", "1d", "1y", false),
+    W1("Weekly", "1wk", "2y", false)
+}
+
+enum class ChartStyle(val label: String) {
+    CANDLE("Candles"),
+    AREA("Area")
+}
+
+enum class ChartPeriodTimeframe(
+    val label: String,
+    val interval: String,
+    val range: String,
+    val isIntraday: Boolean
+) {
+    D1("1D", "5m", "1d", true),
+    W1("1W", "15m", "5d", true),
+    M1("1M", "1h", "1mo", true),
+    M3("3M", "1d", "3mo", false),
+    M6("6M", "1d", "6mo", false),
+    Y1("1Y", "1d", "1y", false),
+    Y5("5Y", "1wk", "5y", false);
+
+    fun defaultCandleInterval(): ChartCandleInterval = when (this) {
+        D1 -> ChartCandleInterval.M5
+        W1 -> ChartCandleInterval.M15
+        M1 -> ChartCandleInterval.H1
+        M3, M6, Y1 -> ChartCandleInterval.D1
+        Y5 -> ChartCandleInterval.W1
+    }
+}
+
+enum class ChartCandleInterval(
+    val label: String,
+    val yahooInterval: String,
+    val defaultRange: String,
+    val isIntraday: Boolean,
+    val bucketSeconds: Long
+) {
+    M1("1m", "1m", "1d", true, 60L),
+    M5("5m", "5m", "5d", true, 300L),
+    M15("15m", "15m", "5d", true, 900L),
+    M30("30m", "30m", "1mo", true, 1800L),
+    H1("1h", "60m", "1mo", true, 3600L),
+    D1("1D", "1d", "1y", false, 86400L),
+    W1("1w", "1wk", "2y", false, 604800L);
+
+    fun yahooRangeFor(period: ChartPeriodTimeframe): String = when (this) {
+        M1 -> when (period) {
+            ChartPeriodTimeframe.D1 -> "1d"
+            else -> "5d"
+        }
+        M5 -> when (period) {
+            ChartPeriodTimeframe.D1 -> "1d"
+            ChartPeriodTimeframe.W1 -> "5d"
+            else -> "1mo"
+        }
+        M15 -> when (period) {
+            ChartPeriodTimeframe.D1 -> "1d"
+            ChartPeriodTimeframe.W1 -> "5d"
+            else -> "1mo"
+        }
+        M30 -> when (period) {
+            ChartPeriodTimeframe.D1 -> "1d"
+            ChartPeriodTimeframe.W1 -> "5d"
+            else -> "1mo"
+        }
+        H1 -> when (period) {
+            ChartPeriodTimeframe.D1, ChartPeriodTimeframe.W1 -> "5d"
+            ChartPeriodTimeframe.M1 -> "1mo"
+            ChartPeriodTimeframe.M3 -> "3mo"
+            ChartPeriodTimeframe.M6 -> "6mo"
+            ChartPeriodTimeframe.Y1, ChartPeriodTimeframe.Y5 -> "1y"
+        }
+        D1 -> when (period) {
+            ChartPeriodTimeframe.D1, ChartPeriodTimeframe.W1, ChartPeriodTimeframe.M1, ChartPeriodTimeframe.M3 -> "3mo"
+            ChartPeriodTimeframe.M6 -> "6mo"
+            ChartPeriodTimeframe.Y1 -> "1y"
+            ChartPeriodTimeframe.Y5 -> "5y"
+        }
+        W1 -> when (period) {
+            ChartPeriodTimeframe.Y5 -> "5y"
+            else -> "2y"
+        }
+    }
+}
+
+enum class ChartDrawingTool(val label: String) {
+    NONE("Crosshair"),
+    TRENDLINE("Trendline"),
+    HORIZONTAL_LINE("H-Line")
+}
+
+data class ChartDrawingPoint(
+    val candleIndex: Int,
+    val price: Double
+)
+
+sealed interface ChartDrawing {
+    val id: String
+
+    data class TrendLine(
+        override val id: String,
+        val start: ChartDrawingPoint,
+        val end: ChartDrawingPoint
+    ) : ChartDrawing
+
+    data class HorizontalLine(
+        override val id: String,
+        val price: Double
+    ) : ChartDrawing
+}
+
+data class PeriodReturnSummary(
+    val period: ChartPeriodTimeframe,
+    val startPrice: Double,
+    val endPrice: Double,
+    val changeAmount: Double,
+    val changePercent: Double
+)
+
+data class MacdSeriesResult(
+    val macdLine: List<Double>,
+    val signalLine: List<Double>,
+    val histogram: List<Double>
+)
+
+data class TechnicalChartAnalysis(
+    val trendVerdict: String,
+    val maAlignment: String,
+    val rsiNote: String,
+    val macdNote: String,
+    val vwapNote: String,
+    val supportLevel: Double,
+    val resistanceLevel: Double,
+    val periodHigh: Double,
+    val periodLow: Double,
+    val isBullishBias: Boolean
+)
+
+enum class IntradaySignal(val label: String, val isBullish: Boolean?) {
+    VWAP_BREAKOUT("VWAP Breakout", true),
+    MACD_BULLISH("MACD Bullish", true),
+    VOLUME_SURGE("Volume Surge", null),
+    RSI_OVERSOLD("RSI Bounce", true),
+    NEAR_HIGH("Near Day High", true),
+    BEARISH_PRESSURE("Below VWAP", false),
+    CONSOLIDATING("Consolidating", null)
+}
+
+data class OhlcCandle(
+    val timestampSec: Long,
+    val open: Double,
+    val high: Double,
+    val low: Double,
+    val close: Double,
+    val volume: Long
+)
+
+data class PivotLevels(
+    val pivot: Double,
+    val r1: Double,
+    val r2: Double,
+    val s1: Double,
+    val s2: Double,
+    val r3: Double = r2 + (r1 - pivot),
+    val s3: Double = s2 - (pivot - s1)
+)
+
+data class TechnicalSummary(
+    val rsi14: Double,
+    val macdLine: Double,
+    val macdSignal: Double,
+    val macdHistogram: Double,
+    val isMacdBullish: Boolean,
+    val vwap: Double,
+    val vwapSeries: List<Double>,
+    val ema20Series: List<Double>,
+    val ema50Series: List<Double>,
+    val volumeRatio: Double,
+    val pivots: PivotLevels,
+    val primarySignal: IntradaySignal,
+    val technicalScore: Int,
+    val technicalRating: ScoreRating
+)
+
+data class FundamentalMetrics(
+    val qoqGrowthPct: Double,
+    val qoqYoyGrowthPct: Double,
+    val ttmGrowthPct: Double,
+    val yoyGrowthPct: Double,
+    val peRatio: Double,
+    val roePct: Double,
+    val salesQoqGrowthPct: Double? = null,
+    val salesQoqYoyGrowthPct: Double? = null,
+    val salesTtmGrowthPct: Double? = null,
+    val salesYoyGrowthPct: Double? = null,
+    val profitQoqGrowthPct: Double? = null,
+    val profitQoqYoyGrowthPct: Double? = null,
+    val profitTtmGrowthPct: Double? = null,
+    val profitYoyGrowthPct: Double? = null,
+    val epsQoqGrowthPct: Double? = null,
+    val epsQoqYoyGrowthPct: Double? = null,
+    val epsTtmGrowthPct: Double? = null,
+    val epsYoyGrowthPct: Double? = null,
+    val ebitdaQoqGrowthPct: Double? = null,
+    val ebitdaQoqYoyGrowthPct: Double? = null,
+    val ebitdaTtmGrowthPct: Double? = null,
+    val ebitdaYoyGrowthPct: Double? = null,
+    val roicPct: Double? = null,
+    val debtToEquity: Double? = null,
+    val operatingMarginPct: Double? = null,
+    val netMarginPct: Double? = null,
+    val ebitdaMarginPct: Double? = null
+)
+
+data class FundamentalSummary(
+    val metrics: FundamentalMetrics,
+    val fundamentalScore: Int,
+    val fundamentalRating: ScoreRating
+)
+
+data class MarketIndex(
+    val symbol: String,
+    val displayName: String,
+    val price: Double,
+    val previousClose: Double,
+    val change: Double,
+    val changePercent: Double,
+    val lastUpdatedMillis: Long,
+    val isDelayed: Boolean = false,
+    val delayMinutes: Int = 0,
+    val dataSource: String = ""
+)
+
+data class StockMetadata(
+    val symbol: String,
+    val ticker: String,
+    val companyName: String,
+    val sector: String,
+    val marketCapCategory: MarketCapCategory,
+    val marketCapCr: Long,
+    val fundamentals: FundamentalMetrics,
+    val isGrowwMostBought: Boolean = false,
+    val mostBoughtRank: Int = Int.MAX_VALUE,
+    val mtfLeverage: Int? = null,
+    val exchange: String = "NSE"
+)
+
+@Serializable
+data class SavedScreener(
+    val id: String,
+    val name: String,
+    val screenerTab: GrowwScreenerTab = GrowwScreenerTab.INTRADAY,
+    val timeframe: ChartTimeframe = ChartTimeframe.M5,
+    val conditionLogic: ConditionLogic = ConditionLogic.AND,
+    val marketCapMin: MarketCapMinFilter = MarketCapMinFilter.ABOVE_1000_CR,
+    val selectedPresets: List<ScreenerPreset> = emptyList(),
+    val selectedCaps: List<MarketCapCategory> = emptyList(),
+    val selectedSectors: List<String> = emptyList(),
+    val selectedRsiZones: List<RsiZone> = emptyList(),
+    val selectedMacdFilters: List<MacdSignalFilter> = emptyList(),
+    val selectedChanges: List<ChangePercentFilter> = emptyList(),
+    val selectedVolWeekAvgs: List<VolumeWeekAvgFilter> = emptyList(),
+    val selected52WHighs: List<Week52HighFilter> = emptyList(),
+    val selected52WLows: List<Week52LowFilter> = emptyList(),
+    val selectedTsRatings: List<ScoreRating> = emptyList(),
+    val selectedFsRatings: List<ScoreRating> = emptyList(),
+    val sortOption: SortOption = SortOption.CHANGE_DESC,
+    val conditionConfig: ScreenerConditionConfig = ScreenerConditionConfig(),
+    val createdAtMillis: Long = 0L,
+    val conditionMatchMode: ConditionMatchMode = ConditionMatchMode.ALL,
+    val minMatchCount: Int = 1,
+    val selectedPriceRanges: List<PriceRangeFilter> = emptyList()
+)
+
+data class IntradayStock(
+    val metadata: StockMetadata,
+    val lastPrice: Double,
+    val previousClose: Double,
+    val openPrice: Double,
+    val dayHigh: Double,
+    val dayLow: Double,
+    val week52High: Double,
+    val week52Low: Double,
+    val volume: Long,
+    val weekAvgVolume: Long,
+    val volumeVsWeekAvgPercent: Double,
+    val downFrom52WHighPercent: Double,
+    val upFrom52WLowPercent: Double,
+    val change: Double,
+    val changePercent: Double,
+    val candles: List<OhlcCandle>,
+    val technicals: TechnicalSummary,
+    val fundamentalSummary: FundamentalSummary,
+    val lastUpdatedMillis: Long,
+    val isFromCache: Boolean = false,
+    val oneDayAgoVolume: Long = 0L,
+    val dailyWeekAvgVolume: Long = weekAvgVolume,
+    val fifteenDayAvgVolume: Long = weekAvgVolume,
+    val oneMonthAvgVolume: Long = weekAvgVolume,
+    val candlesByTimeframe: Map<ChartTimeframe, List<OhlcCandle>> = emptyMap(),
+    val technicalsByTimeframe: Map<ChartTimeframe, TechnicalSummary> = emptyMap(),
+    val maSignalsByTimeframe: Map<ChartTimeframe, Long> = emptyMap(),
+    val candlesByPriceTimeframe: Map<PriceIndicatorTimeframe, List<OhlcCandle>> = emptyMap(),
+    val shareholdingPdf: ShareholdingPdfMetric? = null,
+    val returnSummary: ReturnScoreSummary = ReturnScoreSummary(),
+    val marginSummary: MarginScoreSummary = MarginScoreSummary()
+)
+
+data class BrokerageBreakdown(
+    val turnover: Double,
+    val requiredMargin: Double,
+    val leverageMultiplier: Double,
+    val brokerage: Double,
+    val stt: Double,
+    val exchangeTxnCharge: Double,
+    val sebiCharges: Double,
+    val stampDuty: Double,
+    val gst: Double,
+    val totalCharges: Double,
+    val breakevenPrice: Double,
+    val grossPnl: Double,
+    val netPnl: Double,
+    val stopLossPnl: Double,
+    val riskRewardRatio: Double
+)
+
+@Serializable
+data class PortfolioHolding(
+    val symbol: String,
+    val quantity: Double = 1.0,
+    val avgBuyPrice: Double = 0.0,
+    val addedAtMillis: Long = 0L
+)
+
+@Serializable
+data class PortfolioPdfDocument(
+    val id: String,
+    val fileName: String,
+    val localFilePath: String,
+    val fileSizeBytes: Long,
+    val pageCount: Int,
+    val addedAtMillis: Long
+)
+
+data class AiStockAnalysis(
+    val symbol: String,
+    val stance: String,
+    val headline: String,
+    val technicalSummary: String,
+    val timeframeHighlights: List<String>,
+    val fundamentalSummary: String,
+    val growthDrivers: List<String>,
+    val keyRisks: List<String>,
+    val actionPlan: String,
+    val generatedAtMillis: Long
+)
+
+data class AiPortfolioReview(
+    val overallHealth: String,
+    val headline: String,
+    val sectorAndDiversification: String,
+    val multiTimeframeMomentum: String,
+    val fundamentalQualitySummary: String,
+    val topStrengths: List<String>,
+    val watchouts: List<String>,
+    val generatedAtMillis: Long
+)

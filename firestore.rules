@@ -1,0 +1,327 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidTimeframe(tf) {
+      return tf in ['M1', 'M5', 'M15', 'M30', 'H1', 'D1', 'W1'];
+    }
+
+    function isValidLogic(op) {
+      return op in ['AND', 'OR'];
+    }
+
+    function isValidMatchMode(mode) {
+      return mode in ['ALL', 'ANY', 'AT_LEAST_N'];
+    }
+
+    function isValidSyncProfile(data, userId) {
+      return data.userId == userId &&
+             data.seededFromLocal is bool &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             (!('updatedAt' in data) || (data.updatedAt is timestamp && data.updatedAt <= request.time));
+    }
+
+    function isValidWatchlistItem(data, userId) {
+      return data.userId == userId &&
+             data.symbol is string &&
+             data.symbol.size() >= 1 &&
+             data.symbol.size() <= 32 &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             (!('updatedAt' in data) || (data.updatedAt is timestamp && data.updatedAt <= request.time));
+    }
+
+    function isValidPortfolioItem(data, userId) {
+      return data.userId == userId &&
+             data.symbol is string &&
+             data.symbol.size() >= 1 &&
+             data.symbol.size() <= 32 &&
+             data.quantity is number &&
+             data.quantity >= 0 &&
+             data.avgBuyPrice is number &&
+             data.avgBuyPrice >= 0 &&
+             data.addedAtMillis is int &&
+             data.addedAtMillis >= 0 &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             (!('updatedAt' in data) || (data.updatedAt is timestamp && data.updatedAt <= request.time));
+    }
+
+    function isValidConditionConfigMap(cfg) {
+      return cfg is map &&
+             cfg.keys().hasOnly([
+               'isCustomized', 'marketCapEnabled', 'marketCapJoin',
+               'volumeEnabled', 'volumeJoin', 'volumeRules',
+               'technicalScoreEnabled', 'technicalScoreJoin', 'technicalScoreRules',
+               'fundamentalScoreEnabled', 'fundamentalScoreJoin', 'fundamentalTiers', 'fundamentalInnerJoin',
+               'downFrom52WHighEnabled', 'downFrom52WHighTimeframe', 'downFrom52WHighJoin',
+               'upFrom52WLowEnabled', 'upFrom52WLowTimeframe', 'upFrom52WLowJoin',
+               'priceVsMaEnabled', 'priceVsMaJoin', 'priceVsMaMatchMode', 'priceVsMaMinMatchCount', 'priceVsMaRules',
+               'maCrossEnabled', 'maCrossJoin', 'maCrossMatchMode', 'maCrossMinMatchCount', 'maCrossRules',
+               'overallMatchMode', 'overallMinMatchCount',
+               'marketCapMin', 'marketCapCategories',
+               'volumeSurgeFilters', 'volumeSurgeMatchMode', 'volumeSurgeMinMatchCount',
+               'volumeRulesMatchMode', 'volumeRulesMinMatchCount',
+               'technicalScoreMatchMode', 'technicalScoreMinMatchCount',
+               'fundamentalMatchMode', 'fundamentalMinMatchCount',
+               'priceRangeEnabled', 'priceRangeJoin', 'priceRanges', 'priceRangeMin', 'priceRangeMax',
+               'sectorEnabled', 'sectorJoin', 'sectors',
+               'rsiEnabled', 'rsiJoin', 'rsiTimeframe', 'rsiZones',
+               'macdEnabled', 'macdJoin', 'macdTimeframe', 'macdFilters',
+               'changePercentEnabled', 'changePercentJoin', 'changeFilters',
+               'priceIndicatorsEnabled', 'priceIndicatorsJoin', 'priceIndicatorsMatchMode',
+               'priceIndicatorsMinMatchCount', 'priceIndicatorsIncludeIncomplete', 'priceIndicatorRules',
+               'fundamentalGrowthRules', 'fundamentalGrowthMatchMode', 'fundamentalGrowthMinMatchCount',
+               'marketCapRules', 'marketCapMatchMode', 'marketCapMinMatchCount',
+               'downFrom52WHighRules', 'downFrom52WHighMatchMode', 'downFrom52WHighMinMatchCount',
+               'upFrom52WLowRules', 'upFrom52WLowMatchMode', 'upFrom52WLowMinMatchCount',
+               'shareholdingPdfEnabled', 'shareholdingPdfJoin', 'shareholdingPdfOperator', 'shareholdingPdfThresholdPct',
+               'shareholdingQoqMatchMode', 'shareholdingQoqMinMatchCount', 'shareholdingQoqRules',
+               'returnPeriodEnabled', 'returnPeriodJoin', 'returnPeriodMatchMode', 'returnPeriodMinMatchCount', 'returnPeriodRules',
+               'marginScoreEnabled', 'marginScoreJoin', 'marginScoreMatchMode', 'marginScoreMinMatchCount', 'marginScoreRules'
+             ]) &&
+             [
+               cfg.isCustomized, cfg.marketCapEnabled, cfg.volumeEnabled,
+               cfg.technicalScoreEnabled, cfg.fundamentalScoreEnabled,
+               cfg.downFrom52WHighEnabled, cfg.upFrom52WLowEnabled,
+               cfg.get('priceIndicatorsEnabled', false),
+               cfg.get('priceIndicatorsIncludeIncomplete', false),
+               cfg.get('shareholdingPdfEnabled', false),
+               cfg.get('returnPeriodEnabled', false),
+               cfg.get('marginScoreEnabled', false)
+             ].toSet().hasOnly([true, false]) &&
+             [
+               cfg.marketCapJoin, cfg.volumeJoin, cfg.technicalScoreJoin,
+               cfg.fundamentalScoreJoin, cfg.fundamentalInnerJoin,
+               cfg.downFrom52WHighJoin, cfg.upFrom52WLowJoin,
+               cfg.get('priceVsMaJoin', 'AND'),
+               cfg.get('maCrossJoin', 'AND'),
+               cfg.get('priceIndicatorsJoin', 'AND'),
+               cfg.get('shareholdingPdfJoin', 'AND'),
+               cfg.get('returnPeriodJoin', 'AND'),
+               cfg.get('marginScoreJoin', 'AND')
+             ].toSet().hasOnly(['AND', 'OR']) &&
+             [
+               cfg.downFrom52WHighTimeframe,
+               cfg.upFrom52WLowTimeframe,
+               cfg.get('rsiTimeframe', 'M15'),
+               cfg.get('macdTimeframe', 'M15')
+             ].toSet().hasOnly(['M1', 'M5', 'M15', 'M30', 'H1', 'D1', 'W1']) &&
+             [
+               cfg.get('overallMatchMode', 'ALL'),
+               cfg.get('priceVsMaMatchMode', 'ANY'),
+               cfg.get('maCrossMatchMode', 'ANY'),
+               cfg.get('volumeSurgeMatchMode', 'ANY'),
+               cfg.get('volumeRulesMatchMode', 'ANY'),
+               cfg.get('technicalScoreMatchMode', 'ANY'),
+               cfg.get('fundamentalMatchMode', 'ANY'),
+               cfg.get('priceIndicatorsMatchMode', 'ANY'),
+               cfg.get('fundamentalGrowthMatchMode', 'ALL'),
+               cfg.get('marketCapMatchMode', 'ALL'),
+               cfg.get('downFrom52WHighMatchMode', 'ALL'),
+               cfg.get('upFrom52WLowMatchMode', 'ALL'),
+               cfg.get('shareholdingQoqMatchMode', 'ALL'),
+               cfg.get('returnPeriodMatchMode', 'ALL'),
+               cfg.get('marginScoreMatchMode', 'ALL')
+             ].toSet().hasOnly(['ALL', 'ANY', 'AT_LEAST_N']) &&
+             [
+               cfg.get('overallMinMatchCount', 1),
+               cfg.get('priceVsMaMinMatchCount', 1),
+               cfg.get('maCrossMinMatchCount', 1),
+               cfg.get('volumeRulesMinMatchCount', 1),
+               cfg.get('technicalScoreMinMatchCount', 1),
+               cfg.get('priceIndicatorsMinMatchCount', 1),
+               cfg.get('fundamentalGrowthMinMatchCount', 1),
+               cfg.get('marketCapMinMatchCount', 1),
+               cfg.get('downFrom52WHighMinMatchCount', 1),
+               cfg.get('upFrom52WLowMinMatchCount', 1),
+               cfg.get('shareholdingQoqMinMatchCount', 1),
+               cfg.get('returnPeriodMinMatchCount', 1),
+               cfg.get('marginScoreMinMatchCount', 1)
+             ].toSet().hasOnly([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]) &&
+             [
+               cfg.get('volumeSurgeMinMatchCount', 1),
+               cfg.get('fundamentalMinMatchCount', 1)
+             ].toSet().hasOnly([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]) &&
+             cfg.get('shareholdingPdfOperator', 'GREATER_THAN_OR_EQUAL') in ['GREATER_THAN_OR_EQUAL', 'GREATER_THAN', 'LESS_THAN_OR_EQUAL', 'LESS_THAN'] &&
+             cfg.get('shareholdingPdfThresholdPct', 0) is number &&
+             cfg.volumeRules is list &&
+             cfg.technicalScoreRules is list &&
+             cfg.fundamentalTiers is list &&
+             cfg.get('priceVsMaRules', []) is list &&
+             cfg.get('maCrossRules', []) is list &&
+             cfg.get('volumeSurgeFilters', []) is list &&
+             cfg.get('priceRanges', []) is list &&
+             cfg.get('priceRangeMin', 0) >= 0 &&
+             cfg.get('priceRangeMax', 0) >= 0 &&
+             cfg.get('sectors', []) is list &&
+             cfg.get('rsiZones', []) is list &&
+             cfg.get('macdFilters', []) is list &&
+             cfg.get('changeFilters', []) is list &&
+             cfg.get('priceIndicatorRules', []) is list &&
+             cfg.get('fundamentalGrowthRules', []) is list &&
+             cfg.get('marketCapRules', []) is list &&
+             cfg.get('downFrom52WHighRules', []) is list &&
+             cfg.get('upFrom52WLowRules', []) is list &&
+             cfg.get('shareholdingQoqRules', []) is list &&
+             cfg.get('returnPeriodRules', []) is list &&
+             cfg.get('marginScoreRules', []) is list;
+    }
+
+    function isValidScreener(data, userId) {
+      return data.userId == userId &&
+             data.name is string &&
+             data.name.size() >= 1 &&
+             data.name.size() <= 80 &&
+             data.isBuiltIn is bool &&
+             data.screenerTab in ['INTRADAY', 'MOST_BOUGHT', 'MTF_MOST_TRADED', 'VOLUME_SHOCKERS'] &&
+             isValidTimeframe(data.timeframe) &&
+             isValidLogic(data.conditionLogic) &&
+             isValidMatchMode(data.get('conditionMatchMode', 'ALL')) &&
+             data.get('minMatchCount', 1) >= 1 &&
+             data.marketCapMin is string &&
+             data.selectedPresets is list &&
+             data.selectedCaps is list &&
+             data.selectedSectors is list &&
+             data.get('selectedPriceRanges', []) is list &&
+             data.selectedRsiZones is list &&
+             data.selectedMacdFilters is list &&
+             data.selectedChanges is list &&
+             data.selectedVolWeekAvgs is list &&
+             data.selected52WHighs is list &&
+             data.selected52WLows is list &&
+             data.selectedTsRatings is list &&
+             data.selectedFsRatings is list &&
+             data.sortOption is string &&
+             isValidConditionConfigMap(data.conditionConfig) &&
+             data.createdAtMillis is int &&
+             data.createdAtMillis >= 0 &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             (!('updatedAt' in data) || (data.updatedAt is timestamp && data.updatedAt <= request.time));
+    }
+
+    match /users/{userId}/sync_state/{docId} {
+      allow get: if isOwner(userId) && isValidId(docId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(docId) &&
+                       incoming().keys().hasAll(['userId', 'seededFromLocal', 'createdAt']) &&
+                       incoming().keys().hasOnly(['userId', 'seededFromLocal', 'createdAt', 'updatedAt']) &&
+                       isValidSyncProfile(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(docId) &&
+                       isValidSyncProfile(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['seededFromLocal', 'updatedAt']);
+
+      allow delete: if isOwner(userId) && isValidId(docId);
+    }
+
+    match /users/{userId}/watchlist/{itemId} {
+      allow get: if isOwner(userId) && isValidId(itemId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(itemId) &&
+                       incoming().keys().hasAll(['userId', 'symbol', 'createdAt']) &&
+                       incoming().keys().hasOnly(['userId', 'symbol', 'createdAt', 'updatedAt']) &&
+                       isValidWatchlistItem(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(itemId) &&
+                       isValidWatchlistItem(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['symbol', 'updatedAt']);
+
+      allow delete: if isOwner(userId) && isValidId(itemId);
+    }
+
+    match /users/{userId}/portfolio/{itemId} {
+      allow get: if isOwner(userId) && isValidId(itemId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(itemId) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'symbol', 'quantity', 'avgBuyPrice',
+                         'addedAtMillis', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidPortfolioItem(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(itemId) &&
+                       isValidPortfolioItem(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'symbol', 'quantity', 'avgBuyPrice', 'addedAtMillis', 'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(itemId);
+    }
+
+    function hasOnlyScreenerKeys(data) {
+      return data.keys().hasOnly([
+        'userId', 'name', 'isBuiltIn', 'screenerTab', 'timeframe',
+        'conditionLogic', 'conditionMatchMode', 'minMatchCount',
+        'marketCapMin', 'selectedPresets', 'selectedCaps',
+        'selectedSectors', 'selectedPriceRanges', 'selectedRsiZones', 'selectedMacdFilters',
+        'selectedChanges', 'selectedVolWeekAvgs', 'selected52WHighs',
+        'selected52WLows', 'selectedTsRatings', 'selectedFsRatings',
+        'sortOption', 'conditionConfig', 'createdAtMillis', 'createdAt', 'updatedAt'
+      ]);
+    }
+
+    match /users/{userId}/screeners/{screenerId} {
+      allow get: if isOwner(userId) && isValidId(screenerId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(screenerId) &&
+                       hasOnlyScreenerKeys(request.resource.data) &&
+                       isValidScreener(request.resource.data, userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(screenerId) &&
+                       request.resource.data.userId == resource.data.userId &&
+                       request.resource.data.createdAt == resource.data.createdAt &&
+                       !request.resource.data.diff(resource.data).affectedKeys().hasAny(['userId', 'createdAt']) &&
+                       hasOnlyScreenerKeys(request.resource.data) &&
+                       isValidScreener(request.resource.data, userId);
+
+      allow delete: if isOwner(userId) && isValidId(screenerId);
+    }
+  }
+}

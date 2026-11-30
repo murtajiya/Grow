@@ -1,0 +1,12 @@
+{
+  "name": "grow-android",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node dev-preview-server.mjs --dev",
+    "start": "node dev-preview-server.mjs",
+    "build": "node dev-preview-server.mjs --build",
+    "lint": "node --check dev-preview-server.mjs"
+  }
+}

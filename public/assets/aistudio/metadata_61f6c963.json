@@ -1,0 +1,6 @@
+{
+  "name": "Grow",
+  "description": "Indian NSE/BSE intraday stock screener with live market indices, technical indicators (RSI, MACD, VWAP, Pivots), interactive candlestick charts, and intraday margin & brokerage calculator.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,2197 @@
+package com.example.data.repository
+
+import android.content.Context
+import android.util.Log
+import android.util.Xml
+import com.example.data.remote.NetworkModule
+import com.example.data.remote.NewsSentimentRepository
+import com.example.data.remote.ScannerColumns
+import com.example.data.remote.TradingViewScanRequest
+import com.example.data.remote.TradingViewScannerApi
+import com.example.data.remote.TradingViewSymbols
+import com.example.data.remote.YahooFinanceApi
+import com.example.data.remote.YahooNewsItem
+import com.example.domain.indicator.FinancialAnalysisCalculator
+import com.example.domain.indicator.NewsSentimentAnalyzer
+import com.example.domain.model.CorporateAnnouncement
+import com.example.domain.model.FinancialPeriodPoint
+import com.example.domain.model.IntradayStock
+import com.example.domain.model.NewsFeedSourceType
+import com.example.domain.model.NewsSentimentSummary
+import com.example.domain.model.NewsSentimentUiState
+import com.example.domain.model.OtherFinancialMetrics
+import com.example.domain.model.PeerValuationSnapshot
+import com.example.domain.model.PnlGrowthRow
+import com.example.domain.model.ShareholdingPatternData
+import com.example.domain.model.ShareholdingPdfMetric
+import com.example.domain.model.ShareholdingRow
+import com.example.domain.model.StockDeepFinancialData
+import com.example.domain.model.StockNewsArticle
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.Cookie
+import okhttp3.CookieJar
+import okhttp3.HttpUrl
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONArray
+import org.json.JSONObject
+import org.json.JSONTokener
+import org.xmlpull.v1.XmlPullParser
+import java.io.StringReader
+import java.net.URLEncoder
+import java.text.SimpleDateFormat
+import java.util.Locale
+import java.util.TimeZone
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import kotlin.math.abs
+
+internal data class ParsedYahooTimeseries(
+    val seriesByType: Map<String, List<FinancialPeriodPoint>>
+)
+
+internal data class ParsedYahooQuoteStats(
+    val peRatio: Double? = null,
+    val pbRatio: Double? = null,
+    val roePct: Double? = null,
+    val opmPct: Double? = null,
+    val npmPct: Double? = null,
+    val ebitdaCr: Double? = null,
+    val totalRevenueCr: Double? = null,
+    val ebitdaMarginPct: Double? = null,
+    val evToEbitda: Double? = null,
+    val debtToEquity: Double? = null,
+    val currentRatio: Double? = null,
+    val epsTtm: Double? = null,
+    val dividendYieldPct: Double? = null,
+    val insidersHeldPct: Double? = null,
+    val institutionsHeldPct: Double? = null
+)
+
+private class InMemoryCookieJar : CookieJar {
+    private val store = ConcurrentHashMap<String, MutableList<Cookie>>()
+
+    override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
+        val host = url.host
+        val current = store.getOrPut(host) { mutableListOf() }
+        synchronized(current) {
+            for (cookie in cookies) {
+                current.removeAll { it.name == cookie.name && it.domain == cookie.domain && it.path == cookie.path }
+                if (cookie.expiresAt > System.currentTimeMillis()) {
+                    current.add(cookie)
+                }
+            }
+        }
+    }
+
+    override fun loadForRequest(url: HttpUrl): List<Cookie> {
+        val now = System.currentTimeMillis()
+        val host = url.host
+        val result = mutableListOf<Cookie>()
+        store.forEach { (domainKey, cookies) ->
+            if (host == domainKey || host.endsWith(".$domainKey")) {
+                synchronized(cookies) {
+                    cookies.removeAll { it.expiresAt <= now }
+                    result.addAll(cookies.filter { it.matches(url) })
+                }
+            }
+        }
+        return result
+    }
+}
+
+class StockEnrichmentRepository(
+    private val yahooApi: YahooFinanceApi = NetworkModule.yahooFinanceApi,
+    private val yahooFallbackApi: YahooFinanceApi = NetworkModule.yahooFinanceFallbackApi,
+    private val scannerApi: TradingViewScannerApi = NetworkModule.tradingViewScannerApi,
+    appContext: Context? = null
+) {
+    private val deepCache = ConcurrentHashMap<String, StockDeepFinancialData>()
+    private val newsCache = ConcurrentHashMap<String, Pair<Long, NewsSentimentSummary>>()
+    private val announcementsCache = ConcurrentHashMap<String, Pair<Long, List<CorporateAnnouncement>>>()
+    private val peerValuationCache = ConcurrentHashMap<String, Pair<Long, PeerValuationSnapshot>>()
+    private val pdfPrefs = appContext?.applicationContext?.getSharedPreferences(PDF_PREFS_NAME, Context.MODE_PRIVATE)
+    private val pdfDiskLock = Any()
+    private val _shareholdingPdfBySymbol = MutableStateFlow<Map<String, ShareholdingPdfMetric>>(loadPersistedPdfCache())
+    val shareholdingPdfBySymbol: StateFlow<Map<String, ShareholdingPdfMetric>> = _shareholdingPdfBySymbol.asStateFlow()
+    private val pdfAttemptedAtByTicker = ConcurrentHashMap<String, Long>()
+    private val pdfInFlightTickers: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    private val nseWarmMutex = Mutex()
+    @Volatile
+    private var lastNseWarmAtMillis: Long = 0L
+
+    private val crumbMutex = Mutex()
+    @Volatile
+    private var cachedYahooCrumb: String? = null
+    @Volatile
+    private var cachedYahooCrumbAtMillis: Long = 0L
+
+    private val cookieJar = InMemoryCookieJar()
+    private val sessionClient: OkHttpClient by lazy {
+        NetworkModule.sharedHttpClient.newBuilder()
+            .cookieJar(cookieJar)
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(8, TimeUnit.SECONDS)
+            .callTimeout(10, TimeUnit.SECONDS)
+            .build()
+    }
+    private val multiSourceNewsRepo: NewsSentimentRepository by lazy {
+        NewsSentimentRepository(
+            primaryYahooApi = yahooApi,
+            fallbackYahooApi = yahooFallbackApi,
+            rssHttpClient = NetworkModule.rssHttpClient
+        )
+    }
+
+    private fun loadPersistedPdfCache(): Map<String, ShareholdingPdfMetric> {
+        val raw = pdfPrefs?.getString(PDF_CACHE_KEY, null)?.takeIf { it.isNotBlank() } ?: return emptyMap()
+        return runCatching {
+            val root = JSONObject(raw)
+            val result = LinkedHashMap<String, ShareholdingPdfMetric>(root.length())
+            val keys = root.keys()
+            while (keys.hasNext()) {
+                val ticker = keys.next()
+                val obj = root.optJSONObject(ticker) ?: continue
+                val latest = obj.optDouble("l", Double.NaN)
+                val prev = obj.optDouble("p", Double.NaN)
+                val qoq = obj.optDouble("q", Double.NaN)
+                if (!latest.isFinite() || !prev.isFinite() || !qoq.isFinite()) continue
+                result[ticker] = ShareholdingPdfMetric(
+                    latestPdfPct = latest,
+                    previousPdfPct = prev,
+                    qoqChangePct = qoq,
+                    promoterLatestPct = obj.optDouble("pr", Double.NaN).takeIf { it.isFinite() },
+                    fiiLatestPct = obj.optDouble("fi", Double.NaN).takeIf { it.isFinite() },
+                    diiLatestPct = obj.optDouble("di", Double.NaN).takeIf { it.isFinite() },
+                    promoterPreviousPct = obj.optDouble("prp", Double.NaN).takeIf { it.isFinite() },
+                    fiiPreviousPct = obj.optDouble("fip", Double.NaN).takeIf { it.isFinite() },
+                    diiPreviousPct = obj.optDouble("dip", Double.NaN).takeIf { it.isFinite() },
+                    promoterQoqPct = obj.optDouble("prq", Double.NaN).takeIf { it.isFinite() },
+                    fiiQoqPct = obj.optDouble("fiq", Double.NaN).takeIf { it.isFinite() },
+                    diiQoqPct = obj.optDouble("diq", Double.NaN).takeIf { it.isFinite() },
+                    latestQuarterLabel = obj.optString("lq", "").takeIf { it.isNotBlank() },
+                    previousQuarterLabel = obj.optString("pq", "").takeIf { it.isNotBlank() },
+                    fetchedAtMillis = obj.optLong("t", 0L)
+                )
+            }
+            result
+        }.getOrElse { emptyMap() }
+    }
+
+    private fun persistPdfCacheSnapshot(map: Map<String, ShareholdingPdfMetric>) {
+        val prefs = pdfPrefs ?: return
+        synchronized(pdfDiskLock) {
+            runCatching {
+                val root = JSONObject()
+                val entriesToSave = if (map.size > MAX_PERSISTED_PDF_ENTRIES) {
+                    map.entries.sortedByDescending { it.value.fetchedAtMillis }.take(MAX_PERSISTED_PDF_ENTRIES)
+                } else {
+                    map.entries
+                }
+                for ((ticker, metric) in entriesToSave) {
+                    val obj = JSONObject().apply {
+                        put("l", metric.latestPdfPct)
+                        put("p", metric.previousPdfPct)
+                        put("q", metric.qoqChangePct)
+                        metric.promoterLatestPct?.let { put("pr", it) }
+                        metric.fiiLatestPct?.let { put("fi", it) }
+                        metric.diiLatestPct?.let { put("di", it) }
+                        metric.promoterPreviousPct?.let { put("prp", it) }
+                        metric.fiiPreviousPct?.let { put("fip", it) }
+                        metric.diiPreviousPct?.let { put("dip", it) }
+                        metric.promoterQoqPct?.let { put("prq", it) }
+                        metric.fiiQoqPct?.let { put("fiq", it) }
+                        metric.diiQoqPct?.let { put("diq", it) }
+                        metric.latestQuarterLabel?.let { put("lq", it) }
+                        metric.previousQuarterLabel?.let { put("pq", it) }
+                        put("t", metric.fetchedAtMillis)
+                    }
+                    root.put(ticker, obj)
+                }
+                prefs.edit().putString(PDF_CACHE_KEY, root.toString()).apply()
+            }
+        }
+    }
+
+    private fun publishShareholdingPdf(ticker: String, data: ShareholdingPatternData?, now: Long): ShareholdingPdfMetric? {
+        val key = tickerKey(ticker)
+        if (key.isEmpty() || data == null) return null
+        val metric = computeShareholdingPdfMetric(data, fetchedAtMillis = now) ?: return null
+        var updatedSnapshot: Map<String, ShareholdingPdfMetric>? = null
+        _shareholdingPdfBySymbol.update { current ->
+            val next = HashMap<String, ShareholdingPdfMetric>(current.size + 2)
+            next.putAll(current)
+            next[key] = metric
+            updatedSnapshot = next
+            next
+        }
+        updatedSnapshot?.let { persistPdfCacheSnapshot(it) }
+        return metric
+    }
+
+    suspend fun fetchShareholdingPdf(
+        symbol: String,
+        forceRefresh: Boolean = false
+    ): ShareholdingPdfMetric? = withContext(Dispatchers.IO) {
+        val key = tickerKey(symbol)
+        if (key.isEmpty()) return@withContext null
+        val now = System.currentTimeMillis()
+        val cached = _shareholdingPdfBySymbol.value[key]
+        val hasPerHolderQoq = cached?.promoterQoqPct != null
+        if (!forceRefresh && cached != null && hasPerHolderQoq && (now - cached.fetchedAtMillis) < PDF_CACHE_TTL_MS) {
+            return@withContext cached
+        }
+        val lastAttempt = pdfAttemptedAtByTicker[key]
+        if (!forceRefresh && cached == null && lastAttempt != null && (now - lastAttempt) < PDF_NEGATIVE_CACHE_TTL_MS) {
+            return@withContext null
+        }
+        if (!pdfInFlightTickers.add(key)) {
+            return@withContext cached
+        }
+        try {
+            pdfAttemptedAtByTicker[key] = now
+            val data = withTimeoutOrNull(10_500L) { fetchNseShareholding(key) }
+            publishShareholdingPdf(key, data, System.currentTimeMillis()) ?: cached
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Log.d(TAG, "Shareholding PDF fetch failed for $key: ${t.message}")
+            cached
+        } finally {
+            pdfInFlightTickers.remove(key)
+        }
+    }
+
+    suspend fun hydrateShareholdingPdfBatch(
+        symbols: List<String>,
+        maxConcurrency: Int = 5
+    ) = withContext(Dispatchers.IO) {
+        if (symbols.isEmpty()) return@withContext
+        val now = System.currentTimeMillis()
+        val currentMap = _shareholdingPdfBySymbol.value
+        val toFetch = symbols.asSequence()
+            .map { tickerKey(it) }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .filter { key ->
+                val cached = currentMap[key]
+                val freshCached = cached != null && (now - cached.fetchedAtMillis) < PDF_CACHE_TTL_MS
+                val recentMiss = cached == null &&
+                    (pdfAttemptedAtByTicker[key]?.let { (now - it) < PDF_NEGATIVE_CACHE_TTL_MS } == true)
+                !freshCached && !recentMiss && key !in pdfInFlightTickers
+            }
+            .toList()
+        if (toFetch.isEmpty()) return@withContext
+
+        ensureNseSessionWarmed()
+        val semaphore = Semaphore(maxConcurrency.coerceIn(1, 8))
+        coroutineScope {
+            toFetch.map { key ->
+                async {
+                    semaphore.withPermit {
+                        fetchShareholdingPdf(key, forceRefresh = false)
+                    }
+                }
+            }.awaitAll()
+        }
+    }
+
+    suspend fun fetchDeepFinancialData(
+        symbol: String,
+        baseStock: IntradayStock? = null,
+        forceRefresh: Boolean = false
+    ): StockDeepFinancialData = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val cached = deepCache[symbol]
+        if (!forceRefresh && cached != null && (now - cached.fetchedAtMillis) < FINANCIAL_CACHE_TTL_MS) {
+            return@withContext cached
+        }
+
+        val ticker = symbol.substringBefore('.').trim().uppercase(Locale.US)
+        val tvDeferred = async {
+            withTimeoutOrNull(6_000L) { fetchTradingViewDetailRow(symbol) }
+        }
+        val tsDeferred = async {
+            withTimeoutOrNull(8_000L) { fetchYahooTimeseries(symbol) }
+        }
+        val qSummaryDeferred = async {
+            withTimeoutOrNull(7_000L) { fetchYahooQuoteSummaryStats(symbol) }
+        }
+        val nseShareholdingDeferred = async {
+            withTimeoutOrNull(10_500L) { fetchNseShareholding(ticker) }
+        }
+
+        val tv = tvDeferred.await()
+        val ts = tsDeferred.await()
+        val qStats = qSummaryDeferred.await()
+        val nseShareholding = nseShareholdingDeferred.await()
+
+        val map = ts?.seriesByType.orEmpty()
+        val fm = baseStock?.fundamentalSummary?.metrics
+
+        val revenueRow = FinancialAnalysisCalculator.buildPnlGrowthRow(
+            metricName = "Revenue",
+            annualSeries = map["annualTotalRevenue"].orEmpty(),
+            quarterlySeries = map["quarterlyTotalRevenue"].orEmpty(),
+            fallbackQoqPct = tv?.revQoqPct ?: fm?.salesQoqGrowthPct,
+            fallbackQoyPct = tv?.revQoyPct ?: fm?.salesQoqYoyGrowthPct,
+            fallbackTtmYoyPct = tv?.revTtmPct ?: fm?.salesTtmGrowthPct
+        )
+
+        val opProfitAnnual = map["annualOperatingIncome"].orEmpty().ifEmpty { map["annualEBIT"].orEmpty() }
+        val opProfitQuarterly = map["quarterlyOperatingIncome"].orEmpty().ifEmpty { map["quarterlyEBIT"].orEmpty() }
+        val operatingProfitRow = FinancialAnalysisCalculator.buildPnlGrowthRow(
+            metricName = "Operating Profit",
+            annualSeries = opProfitAnnual,
+            quarterlySeries = opProfitQuarterly,
+            fallbackQoqPct = null,
+            fallbackQoyPct = null,
+            fallbackTtmYoyPct = null
+        )
+
+        val patRow = FinancialAnalysisCalculator.buildPnlGrowthRow(
+            metricName = "PAT",
+            annualSeries = map["annualNetIncome"].orEmpty(),
+            quarterlySeries = map["quarterlyNetIncome"].orEmpty(),
+            fallbackQoqPct = tv?.patQoqPct ?: fm?.profitQoqGrowthPct,
+            fallbackQoyPct = tv?.patQoyPct ?: fm?.profitQoqYoyGrowthPct,
+            fallbackTtmYoyPct = tv?.patTtmPct ?: fm?.profitTtmGrowthPct
+        )
+
+        val epsRow = FinancialAnalysisCalculator.buildPnlGrowthRow(
+            metricName = "Diluted EPS",
+            annualSeries = map["annualDilutedEPS"].orEmpty(),
+            quarterlySeries = map["quarterlyDilutedEPS"].orEmpty(),
+            fallbackQoqPct = tv?.epsQoqPct ?: fm?.epsQoqGrowthPct,
+            fallbackQoyPct = tv?.epsQoyPct ?: fm?.epsQoqYoyGrowthPct,
+            fallbackTtmYoyPct = tv?.epsTtmPct ?: fm?.epsTtmGrowthPct
+        )
+
+        val quarterlyTtmRevenue = sumLatestFour(map["quarterlyTotalRevenue"].orEmpty())
+        val annualLatestRevenue = map["annualTotalRevenue"]?.maxByOrNull { it.epochSeconds }?.value
+        val ttmRevenue = quarterlyTtmRevenue ?: annualLatestRevenue
+
+        val quarterlyTtmOpIncome = sumLatestFour(opProfitQuarterly)
+        val annualLatestOpIncome = opProfitAnnual.maxByOrNull { it.epochSeconds }?.value
+        val ttmOpIncome = quarterlyTtmOpIncome ?: annualLatestOpIncome
+        val computedOpm = if (ttmRevenue != null && ttmRevenue > 0.0 && ttmOpIncome != null) {
+            (ttmOpIncome / ttmRevenue) * 100.0
+        } else null
+
+        val ttmNetIncome = sumLatestFour(map["quarterlyNetIncome"].orEmpty())
+            ?: map["annualNetIncome"]?.maxByOrNull { it.epochSeconds }?.value
+        val computedNpm = if (ttmRevenue != null && ttmRevenue > 0.0 && ttmNetIncome != null) {
+            (ttmNetIncome / ttmRevenue) * 100.0
+        } else null
+
+        val depAmortQuarterly = map["quarterlyReconciledDepreciation"]
+            ?.takeIf { it.isNotEmpty() }
+            ?: map["quarterlyDepreciationAndAmortization"]?.takeIf { it.isNotEmpty() }
+            ?: map["quarterlyDepreciationAndAmortizationInIncomeStatement"].orEmpty()
+        val depAmortAnnual = map["annualReconciledDepreciation"]
+            ?.takeIf { it.isNotEmpty() }
+            ?: map["annualDepreciationAndAmortization"]?.takeIf { it.isNotEmpty() }
+            ?: map["annualDepreciationAndAmortizationInIncomeStatement"].orEmpty()
+        val quarterlyTtmDepAmort = sumLatestFour(depAmortQuarterly)
+        val annualLatestDepAmort = depAmortAnnual.maxByOrNull { it.epochSeconds }?.value
+        val ttmDepAmort = quarterlyTtmDepAmort ?: annualLatestDepAmort
+
+        val quarterlyDirectEbitda = sumLatestFour(map["quarterlyEBITDA"].orEmpty())
+        val annualDirectEbitda = map["annualEBITDA"]?.maxByOrNull { it.epochSeconds }?.value
+        val computedTtmEbitda = FinancialAnalysisCalculator.computeEbitda(
+            directEbitda = quarterlyDirectEbitda,
+            operatingProfit = quarterlyTtmOpIncome,
+            depreciationAndAmortization = quarterlyTtmDepAmort
+        )
+        val computedAnnualEbitda = FinancialAnalysisCalculator.computeEbitda(
+            directEbitda = annualDirectEbitda,
+            operatingProfit = annualLatestOpIncome,
+            depreciationAndAmortization = annualLatestDepAmort
+        )
+        val computedFallbackEbitda = FinancialAnalysisCalculator.computeEbitda(
+            directEbitda = quarterlyDirectEbitda ?: annualDirectEbitda,
+            operatingProfit = ttmOpIncome,
+            depreciationAndAmortization = ttmDepAmort
+        )
+        val computedEbitdaCr = (computedTtmEbitda ?: computedAnnualEbitda ?: computedFallbackEbitda)
+            ?.let { it / 10_000_000.0 }
+        val computedTtmEbitdaMarginPct = FinancialAnalysisCalculator.computeEbitdaMarginPct(
+            ebitda = computedTtmEbitda,
+            revenue = quarterlyTtmRevenue
+        )
+        val computedAnnualEbitdaMarginPct = FinancialAnalysisCalculator.computeEbitdaMarginPct(
+            ebitda = computedAnnualEbitda,
+            revenue = annualLatestRevenue
+        )
+        val computedFallbackEbitdaMarginPct = FinancialAnalysisCalculator.computeEbitdaMarginPct(
+            ebitda = computedFallbackEbitda,
+            revenue = ttmRevenue
+        )
+
+        val computedEpsTtm = sumLatestFour(map["quarterlyDilutedEPS"].orEmpty())
+            ?: map["annualDilutedEPS"]?.maxByOrNull { it.epochSeconds }?.value
+
+        val latestAssets = latestValue(map["quarterlyTotalAssets"].orEmpty())
+            ?: latestValue(map["annualTotalAssets"].orEmpty())
+        val latestCurrLiab = latestValue(map["quarterlyCurrentLiabilities"].orEmpty())
+            ?: latestValue(map["annualCurrentLiabilities"].orEmpty())
+        val computedRoce = if (ttmOpIncome != null && latestAssets != null && latestCurrLiab != null) {
+            val capEmployed = latestAssets - latestCurrLiab
+            if (capEmployed > 0.0) (ttmOpIncome / capEmployed) * 100.0 else null
+        } else null
+
+        val latestDebt = latestValue(map["quarterlyTotalDebt"].orEmpty())
+            ?: latestValue(map["annualTotalDebt"].orEmpty())
+        val latestEquity = latestValue(map["quarterlyStockholdersEquity"].orEmpty())
+            ?: latestValue(map["annualStockholdersEquity"].orEmpty())
+        val computedDe = if (latestDebt != null && latestEquity != null && latestEquity > 0.0) {
+            latestDebt / latestEquity
+        } else null
+
+        val effectiveRoce = computedRoce ?: tv?.roicPct ?: fm?.roicPct
+        val effectiveOpm = tv?.opmPct ?: qStats?.opmPct ?: computedOpm ?: fm?.operatingMarginPct
+        val effectiveEbitdaCr = tv?.ebitdaCr ?: qStats?.ebitdaCr ?: computedEbitdaCr
+        val effectiveRevenueCr = tv?.totalRevenueCr
+            ?: qStats?.totalRevenueCr
+            ?: ttmRevenue?.let { it / 10_000_000.0 }
+        val effectiveEbitdaMarginPct = FinancialAnalysisCalculator.computeEbitdaMarginPct(
+            ebitda = effectiveEbitdaCr,
+            revenue = effectiveRevenueCr,
+            directEbitdaMarginPct = tv?.ebitdaMarginPct
+                ?: qStats?.ebitdaMarginPct
+                ?: computedTtmEbitdaMarginPct
+                ?: computedAnnualEbitdaMarginPct
+                ?: computedFallbackEbitdaMarginPct
+                ?: fm?.ebitdaMarginPct
+        )
+        val effectivePe = tv?.peRatio ?: qStats?.peRatio ?: fm?.peRatio?.takeIf { it > 0.0 && fm.peRatio != 22.0 }
+        val effectivePb = tv?.pbRatio ?: qStats?.pbRatio
+        val effectiveRoe = tv?.roePct ?: qStats?.roePct ?: fm?.roePct?.takeIf { fm.roePct != 14.0 }
+        val effectiveDe = tv?.debtToEquity ?: qStats?.debtToEquity ?: computedDe ?: fm?.debtToEquity
+        val effectiveEps = tv?.epsDilutedTtm ?: qStats?.epsTtm ?: computedEpsTtm
+        val effectiveMarketCapCr = tv?.marketCapCr ?: baseStock?.metadata?.marketCapCr?.takeIf { it > 0L }
+        val effectiveNpm = tv?.npmPct ?: qStats?.npmPct ?: computedNpm ?: fm?.netMarginPct
+        val effectiveEvEbitda = tv?.evToEbitda ?: qStats?.evToEbitda
+        val effectiveCurrentRatio = tv?.currentRatio ?: qStats?.currentRatio
+        val effectiveDivYield = tv?.divYieldPct ?: qStats?.dividendYieldPct
+
+        val metrics = OtherFinancialMetrics(
+            opmPct = effectiveOpm,
+            ebitdaCr = effectiveEbitdaCr,
+            ebitdaMarginPct = effectiveEbitdaMarginPct,
+            peRatio = effectivePe,
+            pbRatio = effectivePb,
+            roePct = effectiveRoe,
+            rocePct = effectiveRoce,
+            debtToEquity = effectiveDe,
+            epsTtm = effectiveEps,
+            marketCapCr = effectiveMarketCapCr,
+            npmPct = effectiveNpm,
+            evToEbitda = effectiveEvEbitda,
+            currentRatio = effectiveCurrentRatio,
+            dividendYieldPct = effectiveDivYield
+        )
+
+        val shareholding = resolveShareholding(nseShareholding, qStats)
+        publishShareholdingPdf(ticker, nseShareholding, now)
+        val sources = buildList {
+            if (tv != null) add("TradingView India")
+            if (ts != null && map.isNotEmpty()) add("Yahoo Fundamentals")
+            if (nseShareholding != null) add("NSE Shareholding")
+            else if (qStats?.insidersHeldPct != null || qStats?.institutionsHeldPct != null) add("Yahoo Holders")
+        }.joinToString(" • ").ifBlank { "Live Quote Only" }
+
+        val data = StockDeepFinancialData(
+            pnlGrowthRows = listOf(revenueRow, operatingProfitRow, patRow, epsRow),
+            metrics = metrics,
+            shareholding = shareholding,
+            sourceNote = sources,
+            fetchedAtMillis = now
+        )
+        deepCache[symbol] = data
+        data
+    }
+
+    suspend fun fetchCompanyNews(
+        symbol: String,
+        companyName: String?,
+        forceRefresh: Boolean = false
+    ): NewsSentimentSummary = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val cached = newsCache[symbol]
+        if (!forceRefresh && cached != null) {
+            val ttl = if (cached.second.articles.isNotEmpty()) NEWS_CACHE_TTL_MS else EMPTY_NEWS_CACHE_TTL_MS
+            if ((now - cached.first) < ttl) {
+                return@withContext cached.second
+            }
+        }
+
+        val ticker = symbol.substringBefore('.').trim().uppercase(Locale.US)
+        val effectiveCompany = companyName?.trim().orEmpty()
+        val cleanCompany = effectiveCompany
+            .replace(Regex("\\b(Limited|Ltd\\.?|Industries|India|Private|Pvt\\.?)\\b", RegexOption.IGNORE_CASE), "")
+            .trim()
+            .takeIf { it.length >= 3 }
+
+        val (directNseFilings, multiSourceState, yahooFallbackArticles) = coroutineScope {
+            val nseDeferred = async {
+                runCatching {
+                    fetchCorporateAnnouncements(symbol = symbol, forceRefresh = forceRefresh)
+                }.getOrDefault(emptyList())
+            }
+            val multiSourceDeferred = async {
+                withTimeoutOrNull(6_500L) {
+                    runCatching {
+                        multiSourceNewsRepo.fetchStockNewsSentiment(
+                            symbol = symbol,
+                            companyName = effectiveCompany,
+                            forceRefresh = forceRefresh
+                        )
+                    }.getOrNull()
+                }
+            }
+            val yahooDeferred = async {
+                withTimeoutOrNull(4_500L) {
+                    fetchYahooStockNewsFallback(
+                        symbol = symbol,
+                        ticker = ticker,
+                        cleanCompany = cleanCompany
+                    )
+                }.orEmpty()
+            }
+            Triple(nseDeferred.await(), multiSourceDeferred.await(), yahooDeferred.await())
+        }
+
+        val filingArticles = mutableListOf<StockNewsArticle>()
+        if (directNseFilings.isNotEmpty()) {
+            directNseFilings.forEachIndexed { idx, ann ->
+                val (sentiment, score) = NewsSentimentAnalyzer.scoreHeadline("${ann.category} ${ann.title}")
+                val categoryLabel = ann.category.trim().ifBlank { inferFilingCategory(ann.title) }
+                val cleanLink = normalizeExternalUrl(ann.attachmentUrl)
+                    .ifBlank { "https://www.nseindia.com/get-quotes/equity?symbol=${URLEncoder.encode(ticker, "UTF-8")}" }
+                filingArticles.add(
+                    StockNewsArticle(
+                        id = "nse_${ticker}_${idx}_${ann.title.hashCode()}",
+                        title = ann.title.trim(),
+                        publisher = categoryLabel,
+                        link = cleanLink,
+                        publishedAtSec = ann.publishedAtSec,
+                        sentiment = sentiment,
+                        sentimentScore = score,
+                        sourceType = NewsFeedSourceType.NSE_FILING,
+                        category = categoryLabel,
+                        displayDateText = ann.dateText
+                    )
+                )
+            }
+        } else {
+            // Fallback: query Google News RSS specifically for NSE corporate announcements/filings
+            val rssFilings = withTimeoutOrNull(4_500L) {
+                fetchGoogleNewsRssAnnouncements(ticker = ticker, companyName = effectiveCompany)
+            }.orEmpty()
+            filingArticles.addAll(rssFilings)
+        }
+
+        val newsArticles = mutableListOf<StockNewsArticle>()
+        if (multiSourceState is NewsSentimentUiState.Success) {
+            multiSourceState.summary.headlines.forEach { h ->
+                val (sentiment, score) = NewsSentimentAnalyzer.scoreHeadline(h.title)
+                val looksLikeFiling = isOfficialFilingHeadline(h.title, h.publisher, h.link)
+                val sourceType = if (looksLikeFiling) NewsFeedSourceType.NSE_FILING else NewsFeedSourceType.NEWS
+                val category = if (looksLikeFiling) inferFilingCategory(h.title) else ""
+                newsArticles.add(
+                    StockNewsArticle(
+                        id = h.id,
+                        title = h.title.trim(),
+                        publisher = h.publisher.trim().ifBlank { "Financial News" },
+                        link = normalizeExternalUrl(h.link),
+                        publishedAtSec = h.publishedAtMillis / 1000L,
+                        sentiment = sentiment,
+                        sentimentScore = score,
+                        sourceType = sourceType,
+                        category = category
+                    )
+                )
+            }
+        }
+
+        if (newsArticles.size < 4 && yahooFallbackArticles.isNotEmpty()) {
+            newsArticles.addAll(yahooFallbackArticles)
+        }
+
+        // Deduplicate by normalized title/link while prioritizing official NSE filings first on collisions
+        val deduped = LinkedHashMap<String, StockNewsArticle>()
+        fun addIfUnique(item: StockNewsArticle) {
+            val normTitle = item.title
+                .lowercase(Locale.US)
+                .replace(Regex("[^a-z0-9]+"), " ")
+                .trim()
+                .take(72)
+            if (normTitle.length < 8) return
+            if (normTitle !in deduped) {
+                deduped[normTitle] = item
+            }
+        }
+        filingArticles.forEach(::addIfUnique)
+        newsArticles.forEach(::addIfUnique)
+
+        // Keep top fresh filings and top fresh verified news blended cleanly by recency
+        val topFilings = deduped.values
+            .filter { it.sourceType == NewsFeedSourceType.NSE_FILING }
+            .sortedByDescending { it.publishedAtSec }
+            .take(8)
+        val topNews = deduped.values
+            .filter { it.sourceType == NewsFeedSourceType.NEWS }
+            .sortedByDescending { it.publishedAtSec }
+            .take(8)
+
+        val merged = (topFilings + topNews)
+            .sortedWith(
+                compareByDescending<StockNewsArticle> { it.publishedAtSec > 0L }
+                    .thenByDescending { it.publishedAtSec }
+                    .thenBy { if (it.sourceType == NewsFeedSourceType.NSE_FILING) 0 else 1 }
+            )
+            .take(14)
+
+        val summary = NewsSentimentAnalyzer.summarize(
+            articles = merged,
+            ticker = ticker,
+            companyName = effectiveCompany
+        )
+        newsCache[symbol] = now to summary
+        summary
+    }
+
+    private suspend fun fetchYahooStockNewsFallback(
+        symbol: String,
+        ticker: String,
+        cleanCompany: String?
+    ): List<StockNewsArticle> {
+        val queries = listOfNotNull(
+            symbol,
+            cleanCompany?.let { "$it NSE" }
+        ).distinct()
+
+        val collected = LinkedHashMap<String, YahooNewsItem>()
+        for (q in queries) {
+            val items = runCatching {
+                yahooApi.searchSymbols(query = q, quotesCount = 1, newsCount = 12).news.orEmpty()
+            }.recoverCatching {
+                yahooFallbackApi.searchSymbols(query = q, quotesCount = 1, newsCount = 12).news.orEmpty()
+            }.getOrNull().orEmpty()
+
+            for (item in items) {
+                val title = item.title?.trim()?.takeIf { it.isNotBlank() } ?: continue
+                val key = item.uuid ?: title.lowercase(Locale.US)
+                if (key !in collected) {
+                    collected[key] = item
+                }
+            }
+            if (collected.size >= 8) break
+        }
+
+        val companyTokens = extractCompanyMatchTokens(cleanCompany)
+        return collected.values
+            .filter { item ->
+                val title = item.title.orEmpty()
+                val matchesTicker = item.relatedTickers.orEmpty().any {
+                    it.equals(symbol, ignoreCase = true) || it.startsWith("$ticker.", ignoreCase = true)
+                }
+                matchesTicker || isTextRelevantToStock(title, ticker, companyTokens)
+            }
+            .sortedByDescending { it.providerPublishTime ?: 0L }
+            .take(8)
+            .mapIndexed { idx, item ->
+                val title = item.title.orEmpty().trim()
+                val (sentiment, score) = NewsSentimentAnalyzer.scoreHeadline(title)
+                StockNewsArticle(
+                    id = item.uuid ?: "yahoo_${ticker}_${idx}_${title.hashCode()}",
+                    title = title,
+                    publisher = item.publisher?.trim().orEmpty().ifBlank { "Yahoo Finance" },
+                    link = normalizeExternalUrl(item.link.orEmpty()),
+                    publishedAtSec = item.providerPublishTime ?: 0L,
+                    sentiment = sentiment,
+                    sentimentScore = score,
+                    sourceType = NewsFeedSourceType.NEWS
+                )
+            }
+    }
+
+    private fun fetchGoogleNewsRssAnnouncements(
+        ticker: String,
+        companyName: String
+    ): List<StockNewsArticle> {
+        if (ticker.isBlank()) return emptyList()
+        val shortCompany = companyName
+            .replace(Regex("\\b(Limited|Ltd\\.?|Private|Pvt\\.?)\\b", RegexOption.IGNORE_CASE), "")
+            .trim()
+        val companyTokens = extractCompanyMatchTokens(shortCompany)
+
+        val queryList = buildList {
+            if (shortCompany.length >= 3) {
+                add("(\"$ticker\" OR \"$shortCompany\") (site:nseindia.com OR \"NSE\" OR \"board meeting\" OR \"quarterly results\" OR dividend OR allotment OR \"order\" OR filing) when:120d")
+                add("\"$shortCompany\" (results OR dividend OR \"board meeting\" OR NSE OR BSE) when:180d")
+            } else {
+                add("\"$ticker\" (site:nseindia.com OR \"NSE announcement\" OR \"board meeting\" OR \"quarterly results\" OR dividend OR filing) when:120d")
+            }
+        }
+
+        val collected = LinkedHashMap<String, StockNewsArticle>()
+        for (query in queryList) {
+            val encoded = URLEncoder.encode(query, "UTF-8")
+            val url = "https://news.google.com/rss/search?q=$encoded&hl=en-IN&gl=IN&ceid=IN:en"
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", DESKTOP_UA)
+                .header("Accept", "application/rss+xml, application/xml, text/xml")
+                .build()
+            val xmlText = runCatching {
+                NetworkModule.rssHttpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) null else resp.body?.string()
+                }
+            }.getOrNull() ?: continue
+
+            val parsed = parseGoogleNewsRssItems(
+                xmlText = xmlText,
+                ticker = ticker,
+                companyTokens = companyTokens
+            )
+            for (art in parsed) {
+                val key = art.title.lowercase(Locale.US).replace(Regex("[^a-z0-9]+"), " ").trim().take(68)
+                if (key !in collected) {
+                    collected[key] = art
+                }
+            }
+            if (collected.size >= 6) break
+        }
+        return collected.values.sortedByDescending { it.publishedAtSec }.take(8)
+    }
+
+    private fun parseGoogleNewsRssItems(
+        xmlText: String,
+        ticker: String,
+        companyTokens: List<String>
+    ): List<StockNewsArticle> {
+        val results = mutableListOf<StockNewsArticle>()
+        runCatching {
+            val parser = Xml.newPullParser()
+            parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
+            parser.setInput(StringReader(xmlText))
+
+            var inItem = false
+            var currentTag = ""
+            var title = ""
+            var link = ""
+            var pubDate = ""
+            var sourceName = ""
+
+            var eventType = parser.eventType
+            while (eventType != XmlPullParser.END_DOCUMENT) {
+                when (eventType) {
+                    XmlPullParser.START_TAG -> {
+                        val tag = parser.name.orEmpty().lowercase(Locale.US)
+                        if (tag == "item") {
+                            inItem = true
+                            title = ""
+                            link = ""
+                            pubDate = ""
+                            sourceName = ""
+                        } else if (inItem) {
+                            currentTag = tag
+                        }
+                    }
+                    XmlPullParser.TEXT -> {
+                        if (inItem) {
+                            val text = parser.text.orEmpty()
+                            when (currentTag) {
+                                "title" -> title += text
+                                "link" -> link += text
+                                "pubdate" -> pubDate += text
+                                "source" -> sourceName += text
+                            }
+                        }
+                    }
+                    XmlPullParser.END_TAG -> {
+                        val tag = parser.name.orEmpty().lowercase(Locale.US)
+                        if (tag == "item" && inItem) {
+                            inItem = false
+                            val rawTitle = title.trim()
+                            val cleanedTitle = if (sourceName.isNotBlank() && rawTitle.endsWith(" - $sourceName")) {
+                                rawTitle.removeSuffix(" - $sourceName").trim()
+                            } else {
+                                rawTitle
+                            }
+                            if (cleanedTitle.length >= 10 && isTextRelevantToStock(cleanedTitle, ticker, companyTokens)) {
+                                val epochSec = parseRssDateEpochSec(pubDate.trim()) ?: 0L
+                                val isFiling = isOfficialFilingHeadline(cleanedTitle, sourceName, link)
+                                val (sentiment, score) = NewsSentimentAnalyzer.scoreHeadline(cleanedTitle)
+                                val category = if (isFiling) inferFilingCategory(cleanedTitle) else ""
+                                results.add(
+                                    StockNewsArticle(
+                                        id = "gnrss_${ticker}_${results.size}_${cleanedTitle.hashCode()}",
+                                        title = cleanedTitle,
+                                        publisher = sourceName.trim().ifBlank { if (isFiling) "NSE Announcement" else "Google News" },
+                                        link = normalizeExternalUrl(link),
+                                        publishedAtSec = epochSec,
+                                        sentiment = sentiment,
+                                        sentimentScore = score,
+                                        sourceType = if (isFiling) NewsFeedSourceType.NSE_FILING else NewsFeedSourceType.NEWS,
+                                        category = category
+                                    )
+                                )
+                            }
+                        }
+                        if (tag == currentTag) currentTag = ""
+                    }
+                }
+                eventType = parser.next()
+                if (results.size >= 10) break
+            }
+        }
+        return results
+    }
+
+    suspend fun fetchCorporateAnnouncements(
+        symbol: String,
+        forceRefresh: Boolean = false
+    ): List<CorporateAnnouncement> = withContext(Dispatchers.IO) {
+        val clean = symbol.trim().uppercase(Locale.US)
+        val ticker = clean.substringBefore('.').trim()
+        if (ticker.isBlank()) return@withContext emptyList()
+        // BSE-only numeric scrip codes do not exist on NSE corporate announcements endpoint
+        if (clean.endsWith(".BO") && ticker.all { it.isDigit() }) {
+            return@withContext emptyList()
+        }
+
+        val now = System.currentTimeMillis()
+        val cached = announcementsCache[ticker]
+        if (!forceRefresh && cached != null) {
+            val ttl = if (cached.second.isNotEmpty()) ANNOUNCEMENTS_CACHE_TTL_MS else EMPTY_NEWS_CACHE_TTL_MS
+            if ((now - cached.first) < ttl) {
+                return@withContext cached.second
+            }
+        }
+
+        val fetched = withTimeoutOrNull(6_000L) {
+            val warmReq = Request.Builder()
+                .url("https://www.nseindia.com/get-quotes/equity?symbol=${URLEncoder.encode(ticker, "UTF-8")}")
+                .header("User-Agent", DESKTOP_UA)
+                .header("Accept", "text/html,application/xhtml+xml")
+                .header("Accept-Language", "en-US,en;q=0.9")
+                .build()
+            runCatching { sessionClient.newCall(warmReq).execute().close() }
+
+            val url = "https://www.nseindia.com/api/corporate-announcements?index=equities&symbol=${URLEncoder.encode(ticker, "UTF-8")}"
+            val raw = executeNseGet(url) ?: return@withTimeoutOrNull emptyList()
+            runCatching { parseNseAnnouncementsJson(raw, ticker) }.getOrDefault(emptyList())
+        }.orEmpty()
+
+        announcementsCache[ticker] = now to fetched
+        fetched
+    }
+
+    private fun resolveShareholding(
+        nseData: ShareholdingPatternData?,
+        qStats: ParsedYahooQuoteStats?
+    ): ShareholdingPatternData {
+        if (nseData != null) return nseData
+        if (qStats != null && (qStats.insidersHeldPct != null || qStats.institutionsHeldPct != null)) {
+            val promoterLatest = qStats.insidersHeldPct?.coerceIn(0.0, 100.0)
+            val instLatest = qStats.institutionsHeldPct?.coerceIn(0.0, 100.0)
+            val publicLatest = if (promoterLatest != null && instLatest != null) {
+                (100.0 - promoterLatest - instLatest).coerceIn(0.0, 100.0)
+            } else null
+            return ShareholdingPatternData(
+                latestQuarterLabel = "Latest",
+                previousQuarterLabel = null,
+                sourceLabel = "Yahoo Holders (FII/DII combined under Inst.)",
+                rows = listOf(
+                    ShareholdingRow("Promoter", promoterLatest, null, null),
+                    ShareholdingRow("FII", null, null, null),
+                    ShareholdingRow("DII", null, null, null),
+                    ShareholdingRow("Public", publicLatest, null, null)
+                )
+            )
+        }
+        return ShareholdingPatternData(
+            latestQuarterLabel = null,
+            previousQuarterLabel = null,
+            sourceLabel = "Historical quarterly shareholding unavailable",
+            rows = ShareholdingPatternData.defaultEmptyShareholdingRows()
+        )
+    }
+
+    private data class TvDetailValues(
+        val marketCapCr: Long?,
+        val peRatio: Double?,
+        val pbRatio: Double?,
+        val roePct: Double?,
+        val roicPct: Double?,
+        val debtToEquity: Double?,
+        val opmPct: Double?,
+        val npmPct: Double?,
+        val ebitdaCr: Double?,
+        val totalRevenueCr: Double?,
+        val ebitdaMarginPct: Double?,
+        val evToEbitda: Double?,
+        val epsDilutedTtm: Double?,
+        val currentRatio: Double?,
+        val divYieldPct: Double?,
+        val revQoqPct: Double?,
+        val revQoyPct: Double?,
+        val revTtmPct: Double?,
+        val patQoqPct: Double?,
+        val patQoyPct: Double?,
+        val patTtmPct: Double?,
+        val epsQoqPct: Double?,
+        val epsQoyPct: Double?,
+        val epsTtmPct: Double?
+    )
+
+    private suspend fun fetchTradingViewDetailRow(symbol: String): TvDetailValues? {
+        val clean = symbol.trim().uppercase(Locale.US)
+        val tvTicker = when {
+            clean.endsWith(".NS") -> "NSE:${clean.removeSuffix(".NS")}"
+            clean.endsWith(".BO") -> "BSE:${clean.removeSuffix(".BO")}"
+            else -> "NSE:$clean"
+        }
+        val response = runCatching {
+            scannerApi.scanIndiaStocks(
+                TradingViewScanRequest(
+                    filter = emptyList(),
+                    symbols = TradingViewSymbols(tickers = listOf(tvTicker)),
+                    columns = ScannerColumns.DetailMetrics.columns,
+                    range = listOf(0, 1)
+                )
+            )
+        }.getOrNull() ?: runCatching {
+            scannerApi.scanIndiaStocks(
+                TradingViewScanRequest(
+                    filter = emptyList(),
+                    symbols = TradingViewSymbols(tickers = listOf(tvTicker)),
+                    columns = ScannerColumns.DetailMetrics.coreColumns,
+                    range = listOf(0, 1)
+                )
+            )
+        }.getOrNull() ?: return null
+
+        val cols = response.data?.firstOrNull()?.d ?: return null
+        fun num(idx: Int): Double? = (cols.getOrNull(idx) as? Number)?.toDouble()?.takeIf { it.isFinite() }
+        val d = ScannerColumns.DetailMetrics
+        val ebitdaCr = num(d.EBITDA)?.let { it / 10_000_000.0 }
+        val totalRevenueCr = num(d.TOTAL_REVENUE)?.let { it / 10_000_000.0 }
+        val ebitdaMarginPct = FinancialAnalysisCalculator.computeEbitdaMarginPct(
+            ebitda = ebitdaCr,
+            revenue = totalRevenueCr
+        )
+        return TvDetailValues(
+            marketCapCr = num(d.MARKET_CAP_BASIC)?.takeIf { it > 0.0 }?.let { (it / 10_000_000.0).toLong() },
+            peRatio = num(d.PE_TTM)?.takeIf { it > 0.0 && it < 1000.0 },
+            pbRatio = num(d.PB_FQ)?.takeIf { it > 0.0 },
+            roePct = num(d.ROE),
+            roicPct = num(d.ROIC),
+            debtToEquity = num(d.DEBT_TO_EQUITY)?.takeIf { it >= 0.0 },
+            opmPct = num(d.OPM_TTM),
+            npmPct = num(d.NPM_TTM),
+            ebitdaCr = ebitdaCr,
+            totalRevenueCr = totalRevenueCr,
+            ebitdaMarginPct = ebitdaMarginPct,
+            evToEbitda = num(d.EV_TO_EBITDA)?.takeIf { it > 0.0 },
+            epsDilutedTtm = num(d.EPS_DILUTED_TTM),
+            currentRatio = num(d.CURRENT_RATIO)?.takeIf { it > 0.0 },
+            divYieldPct = num(d.DIV_YIELD)?.takeIf { it >= 0.0 },
+            revQoqPct = num(d.REV_QOQ_FQ),
+            revQoyPct = num(d.REV_YOY_FQ),
+            revTtmPct = num(d.REV_YOY_TTM),
+            patQoqPct = num(d.PAT_QOQ_FQ),
+            patQoyPct = num(d.PAT_YOY_FQ),
+            patTtmPct = num(d.PAT_YOY_TTM),
+            epsQoqPct = num(d.EPS_QOQ_FQ),
+            epsQoyPct = num(d.EPS_YOY_FQ),
+            epsTtmPct = num(d.EPS_YOY_TTM)
+        )
+    }
+
+    /**
+     * Fetches genuine Market Cap (Cr), P/E Ratio (TTM), and Dividend Yield (%) for a small list
+     * of NSE/BSE stocks in a single TradingView Scanner batch call, with 15-minute caching.
+     */
+    suspend fun fetchPeerValuationMetrics(
+        symbols: List<String>,
+        forceRefresh: Boolean = false
+    ): Map<String, PeerValuationSnapshot> = withContext(Dispatchers.IO) {
+        val uniqueSymbols = symbols.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (uniqueSymbols.isEmpty()) return@withContext emptyMap()
+
+        val now = System.currentTimeMillis()
+        val result = LinkedHashMap<String, PeerValuationSnapshot>()
+        val tvToOriginal = LinkedHashMap<String, String>()
+
+        for (sym in uniqueSymbols) {
+            val cached = peerValuationCache[sym]
+            if (!forceRefresh && cached != null && (now - cached.first) < PEER_CACHE_TTL_MS) {
+                result[sym] = cached.second
+                continue
+            }
+            val deepCached = deepCache[sym]?.metrics
+            if (!forceRefresh && deepCached != null &&
+                (deepCached.marketCapCr != null || deepCached.peRatio != null || deepCached.dividendYieldPct != null)
+            ) {
+                val snap = PeerValuationSnapshot(
+                    marketCapCr = deepCached.marketCapCr,
+                    peRatio = deepCached.peRatio,
+                    dividendYieldPct = deepCached.dividendYieldPct
+                )
+                peerValuationCache[sym] = now to snap
+                result[sym] = snap
+                continue
+            }
+            val clean = sym.uppercase(Locale.US)
+            val tvTicker = when {
+                clean.endsWith(".NS") -> "NSE:${clean.removeSuffix(".NS")}"
+                clean.endsWith(".BO") -> "BSE:${clean.removeSuffix(".BO")}"
+                else -> "NSE:$clean"
+            }
+            tvToOriginal[tvTicker] = sym
+        }
+
+        if (tvToOriginal.isEmpty()) return@withContext result
+
+        val peerColumns = listOf(
+            "name",
+            "market_cap_basic",
+            "price_earnings_ttm",
+            "dividend_yield_recent"
+        )
+        val response = runCatching {
+            withTimeoutOrNull(8_000L) {
+                scannerApi.scanIndiaStocks(
+                    TradingViewScanRequest(
+                        filter = emptyList(),
+                        symbols = TradingViewSymbols(tickers = tvToOriginal.keys.toList()),
+                        columns = peerColumns,
+                        range = listOf(0, tvToOriginal.size)
+                    )
+                )
+            }
+        }.getOrNull()
+
+        response?.data.orEmpty().forEach { row ->
+            val tvSymbol = row.s?.trim()?.uppercase(Locale.US) ?: return@forEach
+            val originalSymbol = tvToOriginal[tvSymbol]
+                ?: tvToOriginal.entries.firstOrNull { (k, _) ->
+                    k.substringAfter(':').equals(tvSymbol.substringAfter(':'), ignoreCase = true)
+                }?.value
+                ?: return@forEach
+            val cols = row.d ?: return@forEach
+            fun num(idx: Int): Double? = (cols.getOrNull(idx) as? Number)?.toDouble()?.takeIf { it.isFinite() }
+            val mcapCr = num(1)?.takeIf { it > 0.0 }?.let { (it / 10_000_000.0).toLong() }
+            val pe = num(2)?.takeIf { it > 0.0 && it < 1000.0 }
+            val divYield = num(3)?.takeIf { it >= 0.0 && it < 100.0 }
+            val snap = PeerValuationSnapshot(
+                marketCapCr = mcapCr,
+                peRatio = pe,
+                dividendYieldPct = divYield
+            )
+            peerValuationCache[originalSymbol] = now to snap
+            result[originalSymbol] = snap
+        }
+
+        result
+    }
+
+    private suspend fun fetchYahooTimeseries(symbol: String): ParsedYahooTimeseries? {
+        val nowSec = System.currentTimeMillis() / 1000L
+        val period1 = nowSec - (7L * 365L * 86_400L)
+        val period2 = nowSec + 86_400L
+        val types = listOf(
+            "annualTotalRevenue",
+            "quarterlyTotalRevenue",
+            "annualOperatingIncome",
+            "quarterlyOperatingIncome",
+            "annualEBIT",
+            "quarterlyEBIT",
+            "annualNetIncome",
+            "quarterlyNetIncome",
+            "annualDilutedEPS",
+            "quarterlyDilutedEPS",
+            "annualEBITDA",
+            "quarterlyEBITDA",
+            "annualReconciledDepreciation",
+            "quarterlyReconciledDepreciation",
+            "annualDepreciationAndAmortization",
+            "quarterlyDepreciationAndAmortization",
+            "annualDepreciationAndAmortizationInIncomeStatement",
+            "quarterlyDepreciationAndAmortizationInIncomeStatement",
+            "annualTotalAssets",
+            "annualCurrentLiabilities",
+            "annualTotalDebt",
+            "annualStockholdersEquity",
+            "quarterlyTotalAssets",
+            "quarterlyCurrentLiabilities",
+            "quarterlyTotalDebt",
+            "quarterlyStockholdersEquity"
+        ).joinToString(",")
+
+        val encodedSymbol = URLEncoder.encode(symbol, "UTF-8")
+        val url = "https://query2.finance.yahoo.com/ws/fundamentals-timeseries/v1/finance/timeseries/$encodedSymbol" +
+            "?lang=en-US&region=IN&symbol=$encodedSymbol&padTimeSeries=true&type=$types&merge=false&period1=$period1&period2=$period2"
+
+        val bodyText = runCatching {
+            yahooFallbackApi.getRawJson(url).string()
+        }.getOrElse { err ->
+            Log.d(TAG, "Yahoo timeseries unavailable for $symbol: ${err.message}")
+            null
+        } ?: return null
+
+        return runCatching { parseYahooTimeseriesJson(bodyText) }.getOrNull()
+    }
+
+    private suspend fun fetchYahooQuoteSummaryStats(symbol: String): ParsedYahooQuoteStats? {
+        val encodedSymbol = URLEncoder.encode(symbol, "UTF-8")
+        val modules = "defaultKeyStatistics,financialData,summaryDetail,majorHoldersBreakdown"
+        val urlWithoutCrumb = "https://query2.finance.yahoo.com/v10/finance/quoteSummary/$encodedSymbol?modules=$modules"
+
+        val directBody = executeSimpleGet(urlWithoutCrumb)
+        if (directBody != null) {
+            val parsed = runCatching { parseYahooQuoteSummaryJson(directBody) }.getOrNull()
+            if (parsed != null) return parsed
+        }
+
+        val crumb = ensureYahooCrumb() ?: return null
+        val urlWithCrumb = "https://query1.finance.yahoo.com/v10/finance/quoteSummary/$encodedSymbol?modules=$modules&crumb=${URLEncoder.encode(crumb, "UTF-8")}"
+        val body = executeSimpleGet(urlWithCrumb) ?: return null
+        return runCatching { parseYahooQuoteSummaryJson(body) }.getOrNull()
+    }
+
+    private suspend fun ensureYahooCrumb(): String? {
+        val now = System.currentTimeMillis()
+        cachedYahooCrumb?.takeIf { now - cachedYahooCrumbAtMillis < CRUMB_TTL_MS }?.let { return it }
+        return crumbMutex.withLock {
+            val recheck = cachedYahooCrumb?.takeIf { System.currentTimeMillis() - cachedYahooCrumbAtMillis < CRUMB_TTL_MS }
+            if (recheck != null) return@withLock recheck
+
+            runCatching {
+                executeSimpleGet("https://fc.yahoo.com")
+                val crumb = executeSimpleGet("https://query1.finance.yahoo.com/v1/test/getcrumb")
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() && !it.startsWith("<") }
+                if (crumb != null) {
+                    cachedYahooCrumb = crumb
+                    cachedYahooCrumbAtMillis = System.currentTimeMillis()
+                }
+                crumb
+            }.getOrNull()
+        }
+    }
+
+    private suspend fun ensureNseSessionWarmed(force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (!force && (now - lastNseWarmAtMillis) < NSE_WARM_TTL_MS) return
+        nseWarmMutex.withLock {
+            val recheck = System.currentTimeMillis()
+            if (!force && (recheck - lastNseWarmAtMillis) < NSE_WARM_TTL_MS) return@withLock
+            val warmReq = Request.Builder()
+                .url("https://www.nseindia.com/companies-listing/corporate-filings-shareholding-pattern")
+                .header("User-Agent", DESKTOP_UA)
+                .header("Accept", "text/html,application/xhtml+xml")
+                .header("Accept-Language", "en-US,en;q=0.9")
+                .build()
+            runCatching { sessionClient.newCall(warmReq).execute().close() }
+            lastNseWarmAtMillis = System.currentTimeMillis()
+        }
+    }
+
+    private suspend fun fetchNseShareholding(ticker: String): ShareholdingPatternData? = coroutineScope {
+        if (ticker.isBlank()) return@coroutineScope null
+        ensureNseSessionWarmed(force = false)
+
+        val masterUrl = "https://www.nseindia.com/api/corporate-share-holdings-master?index=equities&symbol=${URLEncoder.encode(ticker, "UTF-8")}"
+        val masterJson = executeNseGet(masterUrl) ?: run {
+            ensureNseSessionWarmed(force = true)
+            executeNseGet(masterUrl)
+        } ?: return@coroutineScope null
+        val records = runCatching { parseNseShareholdingMasterRecords(masterJson) }.getOrNull()
+        if (records.isNullOrEmpty()) return@coroutineScope null
+
+        val latestRec = records[0]
+        val prevRec = records.getOrNull(1)
+
+        // Fetch FII/DII/Non-Institutions split for latest & previous quarters in parallel
+        val latestSplitDeferred = async {
+            if (latestRec.fii != null && latestRec.dii != null) {
+                null
+            } else {
+                fetchQuarterSplit(latestRec)
+            }
+        }
+        val prevSplitDeferred = async {
+            if (prevRec == null || (prevRec.fii != null && prevRec.dii != null)) {
+                null
+            } else {
+                fetchQuarterSplit(prevRec)
+            }
+        }
+
+        val latestSplit = latestSplitDeferred.await()
+        val prevSplit = prevSplitDeferred.await()
+
+        buildShareholdingDataFromMasterAndSplits(
+            latest = latestRec,
+            prev = prevRec,
+            latestSplit = latestSplit,
+            prevSplit = prevSplit
+        )
+    }
+
+    private suspend fun fetchQuarterSplit(record: NseQuarterMasterRecord): ShareholdingQuarterSplit? {
+        // 1. Primary: Official SEBI XBRL XML filing hosted on nsearchives.nseindia.com
+        record.xbrlUrl?.takeIf { it.isNotBlank() }?.let { url ->
+            val xml = executeNseXmlGet(url)
+            if (!xml.isNullOrBlank()) {
+                val parsed = runCatching { parseNseShareholdingXbrlXml(xml) }.getOrNull()
+                if (parsed != null && (parsed.fiiPct != null || parsed.diiPct != null)) {
+                    return parsed
+                }
+            }
+        }
+
+        // 2. Fallback: NSE corporate-share-holdings-equities JSON endpoint (Table III public split first, then general)
+        record.ndsId?.takeIf { it.isNotBlank() }?.let { id ->
+            val encodedId = URLEncoder.encode(id, "UTF-8")
+            val candidateUrls = listOf(
+                "https://www.nseindia.com/api/corporate-share-holdings-equities?ndsId=$encodedId&index=equities&type=public",
+                "https://www.nseindia.com/api/corporate-share-holdings-equities?ndsId=$encodedId&index=equities"
+            )
+            for (url in candidateUrls) {
+                val detailJson = executeNseGet(url)
+                if (!detailJson.isNullOrBlank()) {
+                    val parsed = runCatching { parseNseInstitutionSplitJson(detailJson) }.getOrNull()
+                    if (parsed != null && (parsed.fiiPct != null || parsed.diiPct != null)) {
+                        return parsed
+                    }
+                }
+            }
+        }
+        return null
+    }
+
+    private fun executeSimpleGet(url: String): String? {
+        val req = Request.Builder()
+            .url(url)
+            .header("User-Agent", DESKTOP_UA)
+            .header("Accept", "application/json")
+            .build()
+        return runCatching {
+            sessionClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) null else resp.body?.string()
+            }
+        }.getOrNull()
+    }
+
+    private fun executeNseGet(url: String): String? {
+        val req = Request.Builder()
+            .url(url)
+            .header("User-Agent", DESKTOP_UA)
+            .header("Accept", "application/json, text/plain, */*")
+            .header("Referer", "https://www.nseindia.com/companies-listing/corporate-filings-shareholding-pattern")
+            .header("Accept-Language", "en-US,en;q=0.9")
+            .build()
+        return runCatching {
+            sessionClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) null else resp.body?.string()
+            }
+        }.getOrNull()
+    }
+
+    private fun executeNseXmlGet(url: String): String? {
+        val req = Request.Builder()
+            .url(url)
+            .header("User-Agent", DESKTOP_UA)
+            .header("Accept", "application/xml, text/xml, */*")
+            .header("Referer", "https://www.nseindia.com/")
+            .header("Accept-Language", "en-US,en;q=0.9")
+            .build()
+        return runCatching {
+            sessionClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) null else resp.body?.string()
+            }
+        }.getOrNull()
+    }
+
+    private fun sumLatestFour(points: List<FinancialPeriodPoint>): Double? {
+        val sorted = points.distinctBy { it.epochSeconds }.sortedByDescending { it.epochSeconds }
+        if (sorted.size < 4) return null
+        val top4 = sorted.subList(0, 4)
+        for (i in 0 until top4.lastIndex) {
+            val gapDays = (top4[i].epochSeconds - top4[i + 1].epochSeconds) / 86_400.0
+            if (gapDays !in 60.0..135.0) return null
+        }
+        return top4.sumOf { it.value }
+    }
+
+    private fun latestValue(points: List<FinancialPeriodPoint>): Double? {
+        return points.maxByOrNull { it.epochSeconds }?.value
+    }
+
+    companion object {
+        private const val TAG = "StockEnrichmentRepo"
+        private const val FINANCIAL_CACHE_TTL_MS = 5L * 60L * 1000L
+        private const val NEWS_CACHE_TTL_MS = 3L * 60L * 1000L
+        private const val EMPTY_NEWS_CACHE_TTL_MS = 20L * 1000L
+        private const val ANNOUNCEMENTS_CACHE_TTL_MS = 15L * 60L * 1000L
+        private const val PEER_CACHE_TTL_MS = 15L * 60L * 1000L
+        private const val CRUMB_TTL_MS = 30L * 60L * 1000L
+        private const val NSE_WARM_TTL_MS = 10L * 60L * 1000L
+        private const val PDF_CACHE_TTL_MS = 12L * 60L * 60L * 1000L
+        private const val PDF_NEGATIVE_CACHE_TTL_MS = 15L * 60L * 1000L
+        private const val PDF_PREFS_NAME = "shareholding_pdf_cache"
+        private const val PDF_CACHE_KEY = "pdf_metrics_v1"
+        private const val MAX_PERSISTED_PDF_ENTRIES = 600
+        private const val DESKTOP_UA =
+            "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
+
+        fun tickerKey(symbolOrTicker: String): String =
+            symbolOrTicker.substringBefore('.').trim().uppercase(Locale.US)
+
+        /**
+         * Computes institutional + promoter shareholding PDF (Promoter% + FII% + DII%)
+         * and QoQ change F% = Latest Quarter PDF - Previous Quarter PDF from genuine
+         * NSE/SEBI quarterly shareholding filings. Returns null if genuine Promoter or
+         * institutional FII/DII data is missing for either quarter.
+         */
+        fun computeShareholdingPdfMetric(
+            data: ShareholdingPatternData,
+            fetchedAtMillis: Long = System.currentTimeMillis()
+        ): ShareholdingPdfMetric? {
+            val promoterRow = data.rows.firstOrNull { it.holderGroup.equals("Promoter", ignoreCase = true) }
+            val fiiRow = data.rows.firstOrNull { it.holderGroup.equals("FII", ignoreCase = true) }
+            val diiRow = data.rows.firstOrNull { it.holderGroup.equals("DII", ignoreCase = true) }
+
+            val promoterLatest = promoterRow?.latestPct?.takeIf { it.isFinite() } ?: return null
+            val promoterPrev = promoterRow.previousPct?.takeIf { it.isFinite() } ?: return null
+
+            val fiiLatest = fiiRow?.latestPct?.takeIf { it.isFinite() }
+            val fiiPrev = fiiRow?.previousPct?.takeIf { it.isFinite() }
+            val diiLatest = diiRow?.latestPct?.takeIf { it.isFinite() }
+            val diiPrev = diiRow?.previousPct?.takeIf { it.isFinite() }
+
+            // Require genuine institutional (FII or DII) data in BOTH quarters so F% is never skewed by a missing split
+            val hasLatestInst = fiiLatest != null || diiLatest != null
+            val hasPrevInst = fiiPrev != null || diiPrev != null
+            if (!hasLatestInst || !hasPrevInst) return null
+
+            val latestPdf = promoterLatest + (fiiLatest ?: 0.0) + (diiLatest ?: 0.0)
+            val prevPdf = promoterPrev + (fiiPrev ?: 0.0) + (diiPrev ?: 0.0)
+            if (!latestPdf.isFinite() || !prevPdf.isFinite()) return null
+            if (latestPdf !in 0.0..100.5 || prevPdf !in 0.0..100.5) return null
+
+            val qoqChange = latestPdf - prevPdf
+            val promoterQoq = promoterLatest - promoterPrev
+            val fiiQoq = if (fiiLatest != null && fiiPrev != null) fiiLatest - fiiPrev else null
+            val diiQoq = if (diiLatest != null && diiPrev != null) diiLatest - diiPrev else null
+            return ShareholdingPdfMetric(
+                latestPdfPct = latestPdf,
+                previousPdfPct = prevPdf,
+                qoqChangePct = qoqChange,
+                promoterLatestPct = promoterLatest,
+                fiiLatestPct = fiiLatest,
+                diiLatestPct = diiLatest,
+                promoterPreviousPct = promoterPrev,
+                fiiPreviousPct = fiiPrev,
+                diiPreviousPct = diiPrev,
+                promoterQoqPct = promoterQoq,
+                fiiQoqPct = fiiQoq,
+                diiQoqPct = diiQoq,
+                latestQuarterLabel = data.latestQuarterLabel,
+                previousQuarterLabel = data.previousQuarterLabel,
+                fetchedAtMillis = fetchedAtMillis
+            )
+        }
+
+        internal fun parseYahooTimeseriesJson(jsonText: String): ParsedYahooTimeseries {
+            val root = JSONObject(jsonText)
+            val tsContainer = root.optJSONObject("timeseries") ?: return ParsedYahooTimeseries(emptyMap())
+            val results = tsContainer.optJSONArray("result") ?: return ParsedYahooTimeseries(emptyMap())
+            val map = LinkedHashMap<String, List<FinancialPeriodPoint>>()
+
+            for (i in 0 until results.length()) {
+                val entry = results.optJSONObject(i) ?: continue
+                val meta = entry.optJSONObject("meta")
+                val typesArray = meta?.optJSONArray("type")
+                val seriesKey = typesArray?.optString(0)?.takeIf { it.isNotBlank() } ?: continue
+                val valuesArr = entry.optJSONArray(seriesKey) ?: continue
+                val timestamps = entry.optJSONArray("timestamp")
+
+                val points = mutableListOf<FinancialPeriodPoint>()
+                for (j in 0 until valuesArr.length()) {
+                    val item = valuesArr.optJSONObject(j) ?: continue
+                    val rawVal = item.optJSONObject("reportedValue")?.optDouble("raw", Double.NaN)
+                        ?: Double.NaN
+                    if (!rawVal.isFinite()) continue
+                    val asOfDate = item.optString("asOfDate", "")
+                    val epoch = parseIsoDateEpochSec(asOfDate)
+                        ?: timestamps?.optLong(j, -1L)?.takeIf { it > 0L }
+                        ?: continue
+                    points.add(FinancialPeriodPoint(epochSeconds = epoch, value = rawVal))
+                }
+                if (points.isNotEmpty()) {
+                    map[seriesKey] = points
+                }
+            }
+            return ParsedYahooTimeseries(map)
+        }
+
+        internal fun parseYahooQuoteSummaryJson(jsonText: String): ParsedYahooQuoteStats? {
+            val root = JSONObject(jsonText)
+            val qs = root.optJSONObject("quoteSummary") ?: return null
+            val resArr = qs.optJSONArray("result") ?: return null
+            val first = resArr.optJSONObject(0) ?: return null
+
+            val stats = first.optJSONObject("defaultKeyStatistics")
+            val fin = first.optJSONObject("financialData")
+            val summary = first.optJSONObject("summaryDetail")
+            val holders = first.optJSONObject("majorHoldersBreakdown")
+
+            fun rawNum(obj: JSONObject?, key: String): Double? {
+                if (obj == null || !obj.has(key) || obj.isNull(key)) return null
+                val sub = obj.optJSONObject(key)
+                val v = sub?.optDouble("raw", Double.NaN) ?: obj.optDouble(key, Double.NaN)
+                return v.takeIf { it.isFinite() }
+            }
+
+            fun asPct(v: Double?): Double? {
+                if (v == null) return null
+                return if (abs(v) <= 1.0) v * 100.0 else v
+            }
+
+            val ebitdaCr = rawNum(fin, "ebitda")?.let { it / 10_000_000.0 }
+            val totalRevenueCr = rawNum(fin, "totalRevenue")?.let { it / 10_000_000.0 }
+            val ebitdaMarginPct = FinancialAnalysisCalculator.computeEbitdaMarginPct(
+                ebitda = ebitdaCr,
+                revenue = totalRevenueCr,
+                directEbitdaMarginPct = asPct(rawNum(fin, "ebitdaMargins"))
+            )
+
+            return ParsedYahooQuoteStats(
+                peRatio = rawNum(summary, "trailingPE"),
+                pbRatio = rawNum(stats, "priceToBook"),
+                roePct = asPct(rawNum(fin, "returnOnEquity")),
+                opmPct = asPct(rawNum(fin, "operatingMargins")),
+                npmPct = asPct(rawNum(fin, "profitMargins")),
+                ebitdaCr = ebitdaCr,
+                totalRevenueCr = totalRevenueCr,
+                ebitdaMarginPct = ebitdaMarginPct,
+                evToEbitda = rawNum(stats, "enterpriseToEbitda"),
+                debtToEquity = rawNum(fin, "debtToEquity")?.let { if (it > 5.0) it / 100.0 else it },
+                currentRatio = rawNum(fin, "currentRatio"),
+                epsTtm = rawNum(stats, "trailingEps"),
+                dividendYieldPct = asPct(rawNum(summary, "dividendYield")),
+                insidersHeldPct = asPct(rawNum(holders, "insidersPercentHeld")),
+                institutionsHeldPct = asPct(rawNum(holders, "institutionsPercentHeld"))
+            )
+        }
+
+        internal data class NseQuarterMasterRecord(
+            val label: String,
+            val epoch: Long,
+            val promoter: Double?,
+            val sebiTotalPublic: Double?,
+            val fii: Double?,
+            val dii: Double?,
+            val ndsId: String?,
+            val xbrlUrl: String?
+        )
+
+        internal data class ShareholdingQuarterSplit(
+            val promoterPct: Double? = null,
+            val fiiPct: Double? = null,
+            val diiPct: Double? = null,
+            val nonInstPublicPct: Double? = null
+        )
+
+        internal fun parseNseShareholdingMasterRecords(jsonText: String): List<NseQuarterMasterRecord> {
+            val arr = JSONArray(jsonText)
+            if (arr.length() == 0) return emptyList()
+
+            fun optPct(obj: JSONObject, vararg keys: String): Double? {
+                for (k in keys) {
+                    if (!obj.has(k) || obj.isNull(k)) continue
+                    val v = when (val raw = obj.get(k)) {
+                        is Number -> raw.toDouble()
+                        is String -> raw.trim().removeSuffix("%").toDoubleOrNull()
+                        else -> null
+                    }
+                    if (v != null && v.isFinite() && v in 0.0..100.0) return v
+                }
+                return null
+            }
+
+            fun optUrl(obj: JSONObject, vararg keys: String): String? {
+                for (k in keys) {
+                    val raw = obj.optString(k, "").trim()
+                    if (raw.isEmpty() || raw.equals("null", ignoreCase = true) || raw == "-") continue
+                    return when {
+                        raw.startsWith("http://") || raw.startsWith("https://") -> raw
+                        raw.startsWith("//") -> "https:$raw"
+                        raw.startsWith("/") -> "https://nsearchives.nseindia.com$raw"
+                        else -> raw
+                    }
+                }
+                return null
+            }
+
+            val entries = mutableListOf<NseQuarterMasterRecord>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val dateStr = obj.optString("date", obj.optString("asOnDate", "")).trim()
+                val epoch = parseNseDateEpochSec(dateStr) ?: (arr.length() - i).toLong()
+                val promoter = optPct(obj, "pr_and_prgrp", "promoter", "promoterHolding")
+                val pub = optPct(obj, "public_val", "public", "publicHolding")
+                val fii = optPct(obj, "fii", "fiis", "fpi")
+                val dii = optPct(obj, "dii", "diis")
+                val ndsId = obj.optString("ndsId", obj.optString("recordId", "")).trim()
+                    .takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+                val xbrlUrl = optUrl(obj, "xbrl", "xbrlUrl", "xbrl_file_link")
+                if (promoter != null || pub != null || fii != null || dii != null) {
+                    entries.add(
+                        NseQuarterMasterRecord(
+                            label = dateStr.ifBlank { "Q${i + 1}" },
+                            epoch = epoch,
+                            promoter = promoter,
+                            sebiTotalPublic = pub,
+                            fii = fii,
+                            dii = dii,
+                            ndsId = ndsId,
+                            xbrlUrl = xbrlUrl
+                        )
+                    )
+                }
+            }
+            return entries.sortedByDescending { it.epoch }
+        }
+
+        internal fun resolveNonInstitutionalPublic(
+            promoterPct: Double?,
+            sebiTotalPublicPct: Double?,
+            fiiPct: Double?,
+            diiPct: Double?,
+            directNonInstPct: Double?
+        ): Double? {
+            val instTotal = (fiiPct ?: 0.0) + (diiPct ?: 0.0)
+            val hasInstSplit = fiiPct != null || diiPct != null
+
+            if (directNonInstPct != null && directNonInstPct.isFinite()) {
+                // Guard against accidentally capturing SEBI total public instead of non-institutional public
+                if (sebiTotalPublicPct != null &&
+                    hasInstSplit &&
+                    instTotal > 0.5 &&
+                    abs(directNonInstPct - sebiTotalPublicPct) < 0.25
+                ) {
+                    return (sebiTotalPublicPct - instTotal).coerceIn(0.0, 100.0)
+                }
+                return directNonInstPct.coerceIn(0.0, 100.0)
+            }
+
+            if (sebiTotalPublicPct != null && hasInstSplit) {
+                val promo = promoterPct ?: 0.0
+                val looksLikeCombinedSebiPublic =
+                    abs((promo + sebiTotalPublicPct) - 100.0) <= 5.0 ||
+                        (promo + sebiTotalPublicPct + instTotal) > 101.5
+                return if (looksLikeCombinedSebiPublic) {
+                    (sebiTotalPublicPct - instTotal).coerceIn(0.0, 100.0)
+                } else {
+                    sebiTotalPublicPct.coerceIn(0.0, 100.0)
+                }
+            }
+
+            if (promoterPct != null && fiiPct != null && diiPct != null) {
+                return (100.0 - promoterPct - fiiPct - diiPct).coerceIn(0.0, 100.0)
+            }
+
+            // Do not misreport SEBI combined public (which includes FII + DII) as retail-only Public
+            return null
+        }
+
+        internal fun buildShareholdingDataFromMasterAndSplits(
+            latest: NseQuarterMasterRecord,
+            prev: NseQuarterMasterRecord?,
+            latestSplit: ShareholdingQuarterSplit? = null,
+            prevSplit: ShareholdingQuarterSplit? = null
+        ): ShareholdingPatternData {
+            val latestPromoter = latest.promoter ?: latestSplit?.promoterPct
+            val prevPromoter = prev?.promoter ?: prevSplit?.promoterPct
+
+            val latestFii = latestSplit?.fiiPct ?: latest.fii
+            val prevFii = prevSplit?.fiiPct ?: prev?.fii
+
+            val latestDii = latestSplit?.diiPct ?: latest.dii
+            val prevDii = prevSplit?.diiPct ?: prev?.dii
+
+            val latestPublic = resolveNonInstitutionalPublic(
+                promoterPct = latestPromoter,
+                sebiTotalPublicPct = latest.sebiTotalPublic,
+                fiiPct = latestFii,
+                diiPct = latestDii,
+                directNonInstPct = latestSplit?.nonInstPublicPct
+            )
+            val prevPublic = if (prev != null) {
+                resolveNonInstitutionalPublic(
+                    promoterPct = prevPromoter,
+                    sebiTotalPublicPct = prev.sebiTotalPublic,
+                    fiiPct = prevFii,
+                    diiPct = prevDii,
+                    directNonInstPct = prevSplit?.nonInstPublicPct
+                )
+            } else {
+                null
+            }
+
+            val hasInstSplit = latestFii != null || latestDii != null
+            val sourceLabel = if (hasInstSplit) {
+                "NSE India Shareholding"
+            } else {
+                "NSE India Shareholding (FII/DII split unavailable)"
+            }
+
+            val rows = listOf(
+                FinancialAnalysisCalculator.buildShareholdingRow("Promoter", latestPromoter, prevPromoter),
+                FinancialAnalysisCalculator.buildShareholdingRow("FII", latestFii, prevFii),
+                FinancialAnalysisCalculator.buildShareholdingRow("DII", latestDii, prevDii),
+                FinancialAnalysisCalculator.buildShareholdingRow("Public", latestPublic, prevPublic)
+            )
+
+            return ShareholdingPatternData(
+                latestQuarterLabel = latest.label,
+                previousQuarterLabel = prev?.label,
+                sourceLabel = sourceLabel,
+                rows = rows
+            )
+        }
+
+        internal fun parseNseShareholdingMasterJson(jsonText: String): ShareholdingPatternData? {
+            val records = parseNseShareholdingMasterRecords(jsonText)
+            if (records.isEmpty()) return null
+            return buildShareholdingDataFromMasterAndSplits(
+                latest = records.first(),
+                prev = records.getOrNull(1)
+            )
+        }
+
+        /**
+         * Parses official SEBI/NSE XBRL shareholding pattern XML (`in-bse-shp` / `in-capmkt` taxonomy).
+         * Extracts Promoter, FII (Institutions Foreign), DII (Institutions Domestic), and
+         * Non-Institutional Public percentages without double-counting child sub-categories.
+         */
+        internal fun parseNseShareholdingXbrlXml(xmlText: String): ShareholdingQuarterSplit? {
+            if (xmlText.isBlank()) return null
+            val contextMembers = HashMap<String, MutableList<String>>()
+            val primaryPctByContext = LinkedHashMap<String, Double>()
+            val fallbackPctByContext = LinkedHashMap<String, Double>()
+
+            val parser = Xml.newPullParser()
+            parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
+            parser.setInput(StringReader(xmlText))
+
+            var currentContextId: String? = null
+            var inExplicitMember = false
+            var currentFactTag: String? = null
+            var currentFactContextRef: String? = null
+            val textBuf = StringBuilder()
+
+            var eventType = parser.eventType
+            while (eventType != XmlPullParser.END_DOCUMENT) {
+                when (eventType) {
+                    XmlPullParser.START_TAG -> {
+                        val localName = parser.name.substringAfter(':')
+                        when {
+                            localName.equals("context", ignoreCase = true) -> {
+                                currentContextId = parser.getAttributeValue(null, "id")?.trim()
+                            }
+                            localName.equals("explicitMember", ignoreCase = true) && currentContextId != null -> {
+                                inExplicitMember = true
+                                textBuf.setLength(0)
+                            }
+                            localName.equals("ShareholdingAsAPercentageOfTotalNumberOfShares", ignoreCase = true) ||
+                                localName.equals("ShareholdingAsAPercentageOfTotalNumberOfSharesCalculatedAsPerSCRR1957", ignoreCase = true) ||
+                                localName.equals("PercentageOfTotalNumberOfShares", ignoreCase = true) -> {
+                                currentFactTag = localName
+                                currentFactContextRef = parser.getAttributeValue(null, "contextRef")?.trim()
+                                textBuf.setLength(0)
+                            }
+                        }
+                    }
+                    XmlPullParser.TEXT -> {
+                        if (inExplicitMember || currentFactTag != null) {
+                            textBuf.append(parser.text)
+                        }
+                    }
+                    XmlPullParser.END_TAG -> {
+                        val localName = parser.name.substringAfter(':')
+                        when {
+                            localName.equals("context", ignoreCase = true) -> {
+                                currentContextId = null
+                            }
+                            localName.equals("explicitMember", ignoreCase = true) && inExplicitMember -> {
+                                val memberLocal = textBuf.toString().trim().substringAfter(':')
+                                val ctxId = currentContextId
+                                if (ctxId != null && memberLocal.isNotBlank()) {
+                                    contextMembers.getOrPut(ctxId) { mutableListOf() }.add(memberLocal)
+                                }
+                                inExplicitMember = false
+                            }
+                            currentFactTag != null && localName.equals(currentFactTag, ignoreCase = true) -> {
+                                val ctxRef = currentFactContextRef
+                                val num = textBuf.toString().trim().removeSuffix("%").toDoubleOrNull()
+                                if (ctxRef != null && num != null && num.isFinite() && num >= 0.0) {
+                                    if (localName.equals("ShareholdingAsAPercentageOfTotalNumberOfShares", ignoreCase = true)) {
+                                        primaryPctByContext[ctxRef] = num
+                                    } else {
+                                        fallbackPctByContext[ctxRef] = num
+                                    }
+                                }
+                                currentFactTag = null
+                                currentFactContextRef = null
+                            }
+                        }
+                    }
+                }
+                eventType = parser.next()
+            }
+
+            val pctByContext = if (primaryPctByContext.isNotEmpty()) primaryPctByContext else fallbackPctByContext
+            if (pctByContext.isEmpty()) return null
+
+            fun normalizeMemberKey(raw: String): String =
+                raw.trim()
+                    .replace(Regex("Member$", RegexOption.IGNORE_CASE), "")
+                    .lowercase(Locale.US)
+                    .replace(Regex("[^a-z0-9]"), "")
+
+            fun normalizeContextIdKey(raw: String): String =
+                raw.trim()
+                    .replace(Regex("(?<=[a-z])I$"), "")
+                    .replace(Regex("(?<=[a-z])D$"), "")
+                    .replace(Regex("Member$", RegexOption.IGNORE_CASE), "")
+                    .lowercase(Locale.US)
+                    .replace(Regex("[^a-z0-9]"), "")
+
+            var promoterTotal: Double? = null
+            var publicTotal: Double? = null
+            var diiSummary: Double? = null
+            var fiiSummary: Double? = null
+            var nonInstSummary: Double? = null
+            var publicGovtSummary: Double? = null
+
+            var diiLeafSum = 0.0
+            var hasDiiLeaf = false
+            var fiiLeafSum = 0.0
+            var hasFiiLeaf = false
+            var fpiSubtotal: Double? = null
+
+            for ((ctxRef, rawVal) in pctByContext) {
+                val members = contextMembers[ctxRef].orEmpty()
+                val keys = buildList {
+                    members.forEach { add(normalizeMemberKey(it)) }
+                    add(normalizeContextIdKey(ctxRef))
+                }.distinct()
+
+                // Skip multi-dimensional shareholder-name rows (which belong to individual entity tables)
+                if (members.size > 1) continue
+
+                val key = keys.firstOrNull().orEmpty()
+                when {
+                    key == "shareholdingofpromoterandpromotergroup" ||
+                        key == "promoterandpromotergroup" ||
+                        key == "promotersandpromotergroup" -> {
+                        if (promoterTotal == null) promoterTotal = rawVal
+                    }
+                    key == "publicshareholding" ||
+                        key == "shareholdingofpublicshareholder" ||
+                        key == "public" -> {
+                        if (publicTotal == null) publicTotal = rawVal
+                    }
+                    key == "institutionsdomestic" ||
+                        key == "domesticinstitutionalinvestors" ||
+                        key == "domesticinstitutions" -> {
+                        diiSummary = rawVal
+                    }
+                    key == "institutionsforeign" ||
+                        key == "foreigninstitutions" -> {
+                        fiiSummary = rawVal
+                    }
+                    key == "noninstitutions" ||
+                        key == "noninstitutionalinvestors" -> {
+                        nonInstSummary = rawVal
+                    }
+                    key.startsWith("centralgovernmentorstategovernment") ||
+                        key == "centralgovernmentandstategovernments" -> {
+                        if (!ctxRef.contains("promoter", ignoreCase = true)) {
+                            publicGovtSummary = (publicGovtSummary ?: 0.0) + rawVal
+                        }
+                    }
+                    key == "foreignportfolioinvestors" -> {
+                        fpiSubtotal = rawVal
+                    }
+                    key == "foreignportfolioinvestorscategoryone" ||
+                        key == "foreignportfolioinvestorscategorytwo" ||
+                        key == "foreignportfolioinvestorscategoryi" ||
+                        key == "foreignportfolioinvestorscategoryii" ||
+                        key == "foreigninstitutionalinvestors" ||
+                        key == "foreignventurecapitalinvestors" ||
+                        key == "foreignbanks" ||
+                        key == "sovereignwealthfundsforeign" -> {
+                        fiiLeafSum += rawVal
+                        hasFiiLeaf = true
+                    }
+                    key == "mutualfundsoruti" ||
+                        key == "mutualfunds" ||
+                        key == "venturecapitalfunds" ||
+                        key == "alternateinvestmentfunds" ||
+                        key == "banks" ||
+                        key == "financialinstitutionsorbanks" ||
+                        key == "financialinstitutions" ||
+                        key == "insurancecompanies" ||
+                        key == "providentfundsorpensionfunds" ||
+                        key == "assetreconstructioncompanies" ||
+                        key == "nbfcsregisteredwithrbi" ||
+                        key == "sovereignwealthfundsdomestic" ||
+                        key == "otherfinancialinstitutions" -> {
+                        diiLeafSum += rawVal
+                        hasDiiLeaf = true
+                    }
+                }
+            }
+
+            val rawDii = diiSummary ?: if (hasDiiLeaf) diiLeafSum else null
+            val rawFii = fiiSummary ?: fpiSubtotal ?: if (hasFiiLeaf) fiiLeafSum else null
+            val rawNonInst = when {
+                nonInstSummary != null -> nonInstSummary + (publicGovtSummary ?: 0.0)
+                else -> null
+            }
+
+            if (rawDii == null && rawFii == null && rawNonInst == null && promoterTotal == null) {
+                return null
+            }
+
+            // SEBI XBRL files often store percentages as decimal fractions (e.g. 0.1792 for 17.92%)
+            val coreVals = listOfNotNull(promoterTotal, publicTotal, rawDii, rawFii, rawNonInst)
+            val maxVal = coreVals.maxOrNull() ?: 0.0
+            val sumCheck = (promoterTotal ?: 0.0) + (publicTotal ?: ((rawDii ?: 0.0) + (rawFii ?: 0.0) + (rawNonInst ?: 0.0)))
+            val scale = if (maxVal <= 1.0 && sumCheck in 0.5..1.05) 100.0 else 1.0
+
+            fun scaled(v: Double?): Double? = v?.let { (it * scale).coerceIn(0.0, 100.0) }
+
+            return ShareholdingQuarterSplit(
+                promoterPct = scaled(promoterTotal),
+                fiiPct = scaled(rawFii),
+                diiPct = scaled(rawDii),
+                nonInstPublicPct = scaled(rawNonInst)
+            )
+        }
+
+        internal fun parseNseInstitutionSplitJson(jsonText: String): ShareholdingQuarterSplit? {
+            val root = runCatching { JSONTokener(jsonText).nextValue() }.getOrNull() ?: return null
+            val allObjects = mutableListOf<JSONObject>()
+            fun collect(node: Any?) {
+                when (node) {
+                    is JSONObject -> {
+                        allObjects.add(node)
+                        val keys = node.keys()
+                        while (keys.hasNext()) collect(node.opt(keys.next()))
+                    }
+                    is JSONArray -> {
+                        for (i in 0 until node.length()) collect(node.opt(i))
+                    }
+                }
+            }
+            collect(root)
+
+            var promoterSummary: Double? = null
+            var diiSummary: Double? = null
+            var fiiSummary: Double? = null
+            var nonInstSummary: Double? = null
+            var publicGovt: Double? = null
+
+            var fiiLeafSum = 0.0
+            var hasFiiLeaf = false
+            var diiLeafSum = 0.0
+            var hasDiiLeaf = false
+
+            for (obj in allObjects) {
+                val catRaw = listOf("category", "COL_I", "col1", "particulars", "desc", "shareholderCategory")
+                    .firstNotNullOfOrNull { k -> obj.optString(k, "").trim().takeIf { it.isNotEmpty() } }
+                    ?: continue
+                val cat = catRaw.lowercase(Locale.US)
+                val pct = listOf("shareholding", "COL_VII", "col7", "shareholdingPct", "percentage", "perOfTotalShares")
+                    .firstNotNullOfOrNull { k ->
+                        if (!obj.has(k) || obj.isNull(k)) null
+                        else when (val raw = obj.get(k)) {
+                            is Number -> raw.toDouble().takeIf { it.isFinite() }
+                            is String -> raw.trim().removeSuffix("%").toDoubleOrNull()?.takeIf { it.isFinite() }
+                            else -> null
+                        }
+                    } ?: continue
+                if (pct !in 0.0..100.0) continue
+
+                val isSummaryRow = cat.contains("sub-total") || cat.contains("subtotal") ||
+                    cat.startsWith("total ") || cat == "institutions (domestic)" ||
+                    cat == "institutions (foreign)" || cat == "non-institutions"
+
+                when {
+                    cat.contains("total shareholding of promoter") || cat == "promoter & promoter group" -> {
+                        if (promoterSummary == null) promoterSummary = pct
+                    }
+                    cat.contains("institutions (domestic)") ||
+                        cat.contains("sub-total (b)(1)") ||
+                        cat.contains("domestic institution") -> {
+                        if (diiSummary == null || pct > 0.0 || cat.contains("sub-total")) {
+                            diiSummary = pct
+                        }
+                    }
+                    cat.contains("institutions (foreign)") ||
+                        cat.contains("sub-total (b)(2)") ||
+                        cat.contains("foreign institution") -> {
+                        if (fiiSummary == null || pct > 0.0 || cat.contains("sub-total")) {
+                            fiiSummary = pct
+                        }
+                    }
+                    cat.contains("sub-total (b)(4)") ||
+                        cat == "non-institutions" ||
+                        cat.contains("total non-institutions") -> {
+                        if (nonInstSummary == null || pct > 0.0 || cat.contains("sub-total")) {
+                            nonInstSummary = pct
+                        }
+                    }
+                    (cat.contains("central government") || cat.contains("state government")) &&
+                        !cat.contains("promoter") && !isSummaryRow -> {
+                        publicGovt = (publicGovt ?: 0.0) + pct
+                    }
+                    !isSummaryRow && (cat.contains("foreign portfolio") || cat.contains("fii") || cat.contains("fpi")) -> {
+                        fiiLeafSum += pct; hasFiiLeaf = true
+                    }
+                    !isSummaryRow && (
+                        cat.contains("mutual fund") || cat.contains("financial institution") ||
+                            cat.contains("insurance") || cat.contains("banks") ||
+                            cat.contains("alternate investment") || cat.contains("provident fund") ||
+                            cat.contains("nbfc")
+                        ) -> {
+                        diiLeafSum += pct; hasDiiLeaf = true
+                    }
+                }
+            }
+
+            val finalFii = fiiSummary ?: if (hasFiiLeaf) fiiLeafSum.coerceAtMost(100.0) else null
+            val finalDii = diiSummary ?: if (hasDiiLeaf) diiLeafSum.coerceAtMost(100.0) else null
+            val finalNonInst = nonInstSummary?.let { (it + (publicGovt ?: 0.0)).coerceAtMost(100.0) }
+
+            if (finalFii == null && finalDii == null && finalNonInst == null) return null
+            return ShareholdingQuarterSplit(
+                promoterPct = promoterSummary,
+                fiiPct = finalFii,
+                diiPct = finalDii,
+                nonInstPublicPct = finalNonInst
+            )
+        }
+
+        private fun parseIsoDateEpochSec(raw: String): Long? {
+            if (raw.isBlank()) return null
+            val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+                timeZone = TimeZone.getTimeZone("UTC")
+            }
+            return runCatching { sdf.parse(raw.trim())?.time?.div(1000L) }.getOrNull()
+        }
+
+        internal fun parseNseAnnouncementsJson(
+            jsonText: String,
+            ticker: String = ""
+        ): List<CorporateAnnouncement> {
+            val arr = runCatching { JSONArray(jsonText) }.getOrNull() ?: return emptyList()
+            val items = mutableListOf<CorporateAnnouncement>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val desc = obj.optString("desc", "").trim()
+                val attchmntText = obj.optString("attchmntText", "").trim()
+                val title = when {
+                    desc.isNotBlank() && attchmntText.isNotBlank() && !attchmntText.equals(desc, ignoreCase = true) ->
+                        "$desc — ${attchmntText.take(150)}"
+                    attchmntText.isNotBlank() -> attchmntText.take(180)
+                    desc.isNotBlank() -> desc.take(180)
+                    else -> continue
+                }
+                val dateText = obj.optString("an_dt", obj.optString("exchdisstime", "")).trim()
+                val rawFile = obj.optString("attchmntFile", "").trim()
+                val attachmentUrl = when {
+                    rawFile.isBlank() || rawFile.equals("null", ignoreCase = true) || rawFile == "-" -> {
+                        if (ticker.isNotBlank()) {
+                            "https://www.nseindia.com/get-quotes/equity?symbol=${URLEncoder.encode(ticker, "UTF-8")}"
+                        } else ""
+                    }
+                    rawFile.startsWith("https://", ignoreCase = true) || rawFile.startsWith("http://", ignoreCase = true) -> rawFile
+                    rawFile.startsWith("//") -> "https:$rawFile"
+                    rawFile.startsWith("/") -> "https://nsearchives.nseindia.com$rawFile"
+                    else -> "https://nsearchives.nseindia.com/$rawFile"
+                }
+                val publishedAtSec = parseNseAnnouncementTimestampSec(dateText) ?: 0L
+                items.add(
+                    CorporateAnnouncement(
+                        title = title,
+                        category = desc,
+                        dateText = dateText,
+                        exchange = "NSE",
+                        attachmentUrl = attachmentUrl,
+                        publishedAtSec = publishedAtSec
+                    )
+                )
+                if (items.size >= 12) break
+            }
+            return items
+        }
+
+        private fun normalizeExternalUrl(raw: String): String {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return ""
+            return when {
+                trimmed.startsWith("https://", ignoreCase = true) ||
+                    trimmed.startsWith("http://", ignoreCase = true) -> trimmed
+                trimmed.startsWith("//") -> "https:$trimmed"
+                else -> ""
+            }
+        }
+
+        private fun extractCompanyMatchTokens(companyName: String?): List<String> {
+            if (companyName.isNullOrBlank()) return emptyList()
+            val stopWords = setOf(
+                "limited", "ltd", "india", "indian", "industries", "industry",
+                "private", "pvt", "company", "corp", "corporation", "enterprises",
+                "enterprise", "holdings", "holding", "group", "international",
+                "services", "solutions", "technologies", "technology", "mills", "the", "and", "of"
+            )
+            return companyName
+                .lowercase(Locale.US)
+                .replace(Regex("[^a-z0-9\\s]"), " ")
+                .split(Regex("\\s+"))
+                .filter { it.length >= 3 && it !in stopWords }
+                .distinct()
+        }
+
+        private fun isTextRelevantToStock(
+            text: String,
+            ticker: String,
+            companyTokens: List<String>
+        ): Boolean {
+            if (text.isBlank()) return false
+            val lower = text.lowercase(Locale.US)
+            val tickerLower = ticker.lowercase(Locale.US)
+            if (tickerLower.length >= 3 && Regex("\\b${Regex.escape(tickerLower)}\\b").containsMatchIn(lower)) {
+                return true
+            }
+            if (companyTokens.isEmpty()) return false
+            val firstToken = companyTokens.first()
+            if (companyTokens.size == 1) {
+                return firstToken.length >= 4 && lower.contains(firstToken)
+            }
+            val matchCount = companyTokens.count { tok -> lower.contains(tok) }
+            return matchCount >= 2 || (firstToken.length >= 5 && lower.contains(firstToken))
+        }
+
+        private fun isOfficialFilingHeadline(
+            title: String,
+            publisher: String,
+            link: String
+        ): Boolean {
+            val lowerTitle = title.lowercase(Locale.US)
+            val lowerPub = publisher.lowercase(Locale.US)
+            val lowerLink = link.lowercase(Locale.US)
+            if (lowerLink.contains("nseindia.com") || lowerPub.contains("nse")) return true
+            val filingKeywords = listOf(
+                "board meeting", "outcome of board", "exchange filing", "nse filing", "bse filing",
+                "regulation 30", "allotment", "shareholding pattern", "trading window",
+                "intimation", "corporate announcement", "agm", "egm", "postal ballot",
+                "dividend", "quarterly results", "financial results", "credit rating",
+                "letter of award", "work order", "order win", "bags order"
+            )
+            return filingKeywords.any { lowerTitle.contains(it) }
+        }
+
+        private fun inferFilingCategory(title: String): String {
+            val lower = title.lowercase(Locale.US)
+            return when {
+                lower.contains("board meeting") || lower.contains("outcome of board") -> "Board Meeting"
+                lower.contains("result") || lower.contains("earnings") || lower.contains("q1") ||
+                    lower.contains("q2") || lower.contains("q3") || lower.contains("q4") -> "Quarterly Results"
+                lower.contains("dividend") || lower.contains("buyback") || lower.contains("bonus") -> "Dividend / Payout"
+                lower.contains("order") || lower.contains("contract") || lower.contains("letter of award") -> "Order / Contract"
+                lower.contains("allotment") || lower.contains("preferential") || lower.contains("qip") -> "Allotment"
+                lower.contains("shareholding") || lower.contains("insider") || lower.contains("sast") -> "Shareholding"
+                lower.contains("credit rating") -> "Credit Rating"
+                lower.contains("regulation 30") || lower.contains("clarification") || lower.contains("sebi") -> "Regulatory Filing"
+                else -> "NSE Filing"
+            }
+        }
+
+        private fun parseRssDateEpochSec(raw: String): Long? {
+            if (raw.isBlank()) return null
+            val patterns = listOf(
+                "EEE, dd MMM yyyy HH:mm:ss zzz",
+                "EEE, dd MMM yyyy HH:mm:ss Z",
+                "dd MMM yyyy HH:mm:ss zzz",
+                "yyyy-MM-dd'T'HH:mm:ss'Z'"
+            )
+            for (pattern in patterns) {
+                val sdf = SimpleDateFormat(pattern, Locale.US)
+                val parsed = runCatching { sdf.parse(raw)?.time?.div(1000L) }.getOrNull()
+                if (parsed != null) return parsed
+            }
+            return null
+        }
+
+        private fun parseNseAnnouncementTimestampSec(raw: String): Long? {
+            if (raw.isBlank()) return null
+            val ist = TimeZone.getTimeZone("Asia/Kolkata")
+            val patterns = listOf(
+                "dd-MMM-yyyy HH:mm:ss",
+                "dd-MMM-yyyy HH:mm",
+                "dd-MM-yyyy HH:mm:ss",
+                "yyyy-MM-dd HH:mm:ss",
+                "dd-MMM-yyyy",
+                "dd-MM-yyyy",
+                "yyyy-MM-dd"
+            )
+            for (pattern in patterns) {
+                val sdf = SimpleDateFormat(pattern, Locale.US).apply {
+                    timeZone = ist
+                }
+                val parsed = runCatching { sdf.parse(raw.trim())?.time?.div(1000L) }.getOrNull()
+                if (parsed != null) return parsed
+            }
+            return null
+        }
+
+        private fun parseNseDateEpochSec(raw: String): Long? {
+            if (raw.isBlank()) return null
+            for (pattern in listOf("dd-MMM-yyyy", "dd-MM-yyyy", "yyyy-MM-dd")) {
+                val sdf = SimpleDateFormat(pattern, Locale.US).apply {
+                    timeZone = TimeZone.getTimeZone("UTC")
+                }
+                val parsed = runCatching { sdf.parse(raw.trim())?.time?.div(1000L) }.getOrNull()
+                if (parsed != null) return parsed
+            }
+            return null
+        }
+    }
+}

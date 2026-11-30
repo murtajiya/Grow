@@ -1,0 +1,968 @@
+package com.example.ui.navigation
+
+import android.widget.Toast
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountBalanceWallet
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.CandlestickChart
+import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.SpaceDashboard
+import androidx.compose.material.icons.outlined.AccountBalanceWallet
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.CandlestickChart
+import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.SpaceDashboard
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
+import androidx.credentials.CredentialManager
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavDestination.Companion.hasRoute
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.toRoute
+import com.example.R
+import com.example.data.local.MarketDataCacheStore
+import com.example.data.local.UserPreferencesRepository
+import com.example.data.remote.GitHubGistSyncRepository
+import com.example.data.repository.CloudSyncRepository
+import com.example.data.repository.MarketRepository
+import com.example.data.repository.PortfolioPdfRepository
+import com.example.data.repository.SearchHistoryRepository
+import com.example.data.repository.StockEnrichmentRepository
+import com.example.data.repository.SwotAnalysisRepository
+import com.example.domain.indicator.FinancialAnalysisCalculator
+import com.example.domain.model.IntradayStock
+import com.example.domain.model.StockPriceAlert
+import com.example.notifications.PriceAlertNotifier
+import com.example.notifications.ScreenerAlertNotifier
+import com.example.notifications.ScreenerAlertScheduler
+import com.example.ui.components.GitHubSyncSettingsDialog
+import com.example.ui.components.OfficialChartinkAtlasView
+import com.example.ui.screens.GoogleAuthScreen
+import com.example.ui.screens.MarketSectorsScreen
+import com.example.ui.screens.NewStocksWatchlistScreen
+import com.example.ui.screens.PortfolioScreen
+import com.example.ui.screens.ScreenerScreen
+import com.example.ui.screens.StockDetailScreen
+import com.example.ui.screens.WatchlistScreen
+import com.example.ui.screens.attemptAutoSignIn
+import com.example.ui.screens.signOutFromGoogle
+import com.example.ui.viewmodel.PortfolioViewModel
+import com.example.ui.viewmodel.ScreenerViewModel
+import com.example.ui.viewmodel.StockDetailViewModel
+import com.example.ui.viewmodel.SwotAnalysisViewModel
+import com.example.widget.PortfolioWidgetDataStore
+import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.auth.auth
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.launch
+import kotlinx.serialization.Serializable
+import java.util.UUID
+
+@Serializable
+data object ScreenerRoute
+
+@Serializable
+data object ChartinkAtlasRoute
+
+@Serializable
+data object PortfolioRoute
+
+@Serializable
+data object WatchlistRoute
+
+@Serializable
+data object MarketSectorsRoute
+
+@Serializable
+data object NewStocksWatchlistRoute
+
+@Serializable
+data class StockDetailRoute(val symbol: String)
+
+private data class TopLevelDestination(
+    val route: Any,
+    val labelRes: Int,
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector,
+    val tag: String
+)
+
+private fun FirebaseAuth.authStateFlow(): Flow<FirebaseUser?> = callbackFlow {
+    val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
+        trySend(firebaseAuth.currentUser)
+    }
+    addAuthStateListener(listener)
+    awaitClose { removeAuthStateListener(listener) }
+}
+
+@Composable
+fun GrowAppRoot(
+    marketRepository: MarketRepository,
+    prefsRepository: UserPreferencesRepository,
+    cloudSyncRepository: CloudSyncRepository,
+    isDarkTheme: Boolean,
+    onToggleTheme: () -> Unit,
+    portfolioPdfRepository: PortfolioPdfRepository? = null,
+    searchHistoryRepository: SearchHistoryRepository? = null,
+    enrichmentRepository: StockEnrichmentRepository? = null,
+    swotRepository: SwotAnalysisRepository? = null,
+    pendingAlertSymbol: String? = null,
+    onConsumeAlertSymbol: () -> Unit = {}
+) {
+    val context = LocalContext.current
+    val auth = remember(context) {
+        runCatching {
+            if (FirebaseApp.getApps(context).isEmpty()) {
+                FirebaseApp.initializeApp(context)
+            }
+            if (FirebaseApp.getApps(context).isNotEmpty()) Firebase.auth else null
+        }.getOrNull()
+    }
+    if (auth == null) {
+        IntradayPulseApp(
+            marketRepository = marketRepository,
+            prefsRepository = prefsRepository,
+            cloudSyncRepository = null,
+            portfolioPdfRepository = portfolioPdfRepository,
+            searchHistoryRepository = searchHistoryRepository,
+            enrichmentRepository = enrichmentRepository,
+            swotRepository = swotRepository,
+            pendingAlertSymbol = pendingAlertSymbol,
+            onConsumeAlertSymbol = onConsumeAlertSymbol,
+            currentUserId = null,
+            userEmail = null,
+            isDarkTheme = isDarkTheme,
+            onToggleTheme = onToggleTheme,
+            onSignOut = null
+        )
+        return
+    }
+    val currentUser by auth.authStateFlow().collectAsStateWithLifecycle(initialValue = auth.currentUser)
+    val scope = rememberCoroutineScope()
+    val credentialManager = remember(context) { CredentialManager.create(context) }
+    var isCheckingAutoSignIn by remember { mutableStateOf(auth.currentUser == null) }
+
+    LaunchedEffect(Unit) {
+        if (auth.currentUser == null) {
+            attemptAutoSignIn(
+                context = context,
+                credentialManager = credentialManager,
+                onAuthSuccess = { isCheckingAutoSignIn = false },
+                onUnauthenticated = { isCheckingAutoSignIn = false },
+                scope = scope
+            )
+        } else {
+            isCheckingAutoSignIn = false
+        }
+    }
+
+    val user = currentUser
+    when {
+        user == null && isCheckingAutoSignIn -> {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(MaterialTheme.colorScheme.background),
+                contentAlignment = Alignment.Center
+            ) {
+                CircularProgressIndicator()
+            }
+        }
+        user == null -> {
+            GoogleAuthScreen(
+                onAuthSuccess = { isCheckingAutoSignIn = false }
+            )
+        }
+        else -> {
+            key(user.uid) {
+                IntradayPulseApp(
+                    marketRepository = marketRepository,
+                    prefsRepository = prefsRepository,
+                    cloudSyncRepository = cloudSyncRepository,
+                    portfolioPdfRepository = portfolioPdfRepository,
+                    searchHistoryRepository = searchHistoryRepository,
+                    enrichmentRepository = enrichmentRepository,
+                    swotRepository = swotRepository,
+                    pendingAlertSymbol = pendingAlertSymbol,
+                    onConsumeAlertSymbol = onConsumeAlertSymbol,
+                    currentUserId = user.uid,
+                    userEmail = user.email,
+                    isDarkTheme = isDarkTheme,
+                    onToggleTheme = onToggleTheme,
+                    onSignOut = {
+                        signOutFromGoogle(
+                            credentialManager = credentialManager,
+                            scope = scope
+                        )
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun IntradayPulseApp(
+    marketRepository: MarketRepository,
+    prefsRepository: UserPreferencesRepository,
+    cloudSyncRepository: CloudSyncRepository? = null,
+    currentUserId: String? = null,
+    userEmail: String? = null,
+    isDarkTheme: Boolean,
+    onToggleTheme: () -> Unit,
+    onSignOut: (() -> Unit)? = null,
+    portfolioPdfRepository: PortfolioPdfRepository? = null,
+    searchHistoryRepository: SearchHistoryRepository? = null,
+    enrichmentRepository: StockEnrichmentRepository? = null,
+    swotRepository: SwotAnalysisRepository? = null,
+    pendingAlertSymbol: String? = null,
+    onConsumeAlertSymbol: () -> Unit = {}
+) {
+    val context = LocalContext.current
+    val sharedEnrichmentRepo = remember(enrichmentRepository, context) {
+        enrichmentRepository ?: StockEnrichmentRepository(appContext = context.applicationContext)
+    }
+    val sharedSwotRepo = remember(swotRepository, sharedEnrichmentRepo) {
+        swotRepository ?: SwotAnalysisRepository(enrichmentRepository = sharedEnrichmentRepo)
+    }
+    val gitHubSyncRepository = remember(context, prefsRepository, cloudSyncRepository) {
+        GitHubGistSyncRepository(
+            context = context.applicationContext,
+            prefsRepository = prefsRepository,
+            cloudSyncRepository = cloudSyncRepository
+        )
+    }
+    var showSettingsSyncDialog by remember { mutableStateOf(false) }
+    val navController = rememberNavController()
+    val backStackEntry by navController.currentBackStackEntryAsState()
+    val currentDestination = backStackEntry?.destination
+
+    LaunchedEffect(pendingAlertSymbol) {
+        val targetSym = pendingAlertSymbol?.trim()
+        if (!targetSym.isNullOrBlank()) {
+            navController.navigate(StockDetailRoute(targetSym)) {
+                launchSingleTop = true
+            }
+            onConsumeAlertSymbol()
+        }
+    }
+
+    // Monitor live market quotes against active user price alerts and dispatch local push notifications
+    LaunchedEffect(currentUserId, prefsRepository, marketRepository) {
+        combine(
+            marketRepository.observeStocks(),
+            prefsRepository.priceAlerts
+        ) { stocks, alerts ->
+            val activeAlerts = alerts.filter { it.isEnabled && !it.isTriggered }
+            if (activeAlerts.isEmpty() || stocks.isEmpty()) {
+                emptyList()
+            } else {
+                val neededSymbols = activeAlerts.mapTo(HashSet(activeAlerts.size * 2)) {
+                    it.symbol.uppercase()
+                }
+                val relevantStocks = HashMap<String, IntradayStock>(neededSymbols.size * 2)
+                for (stock in stocks) {
+                    val sym = stock.metadata.symbol
+                    if (sym.uppercase() in neededSymbols) {
+                        relevantStocks[sym] = stock
+                    }
+                }
+                FinancialAnalysisCalculator.evaluateTriggeredAlerts(
+                    alerts = activeAlerts,
+                    stocksBySymbol = relevantStocks
+                )
+            }
+        }
+            .flowOn(Dispatchers.Default)
+            .catch { /* keep app running if alert stream errors */ }
+            .collect { triggered ->
+                if (triggered.isNotEmpty()) {
+                    val now = System.currentTimeMillis()
+                    runCatching {
+                        prefsRepository.markAlertsTriggered(
+                            triggered = triggered,
+                            triggeredAtMillis = now
+                        )
+                    }.onFailure { if (it is CancellationException) throw it }
+                    triggered.forEach { (alert, livePrice) ->
+                        runCatching {
+                            PriceAlertNotifier.showAlertTriggeredNotification(
+                                context = context,
+                                alert = alert,
+                                livePrice = livePrice
+                            )
+                        }
+                    }
+                }
+            }
+    }
+
+    val marketDataCacheStore = remember(context) {
+        MarketDataCacheStore(context.applicationContext)
+    }
+
+    val screenerViewModel: ScreenerViewModel = viewModel(
+        key = "screener_${currentUserId ?: "local"}",
+        factory = ScreenerViewModel.Factory(
+            marketRepository = marketRepository,
+            prefsRepository = prefsRepository,
+            cloudSyncRepository = cloudSyncRepository,
+            currentUserId = currentUserId,
+            marketDataCacheStore = marketDataCacheStore,
+            searchHistoryRepository = searchHistoryRepository,
+            enrichmentRepository = sharedEnrichmentRepo
+        )
+    )
+    val screenerState by screenerViewModel.uiState.collectAsStateWithLifecycle()
+    val liveScreenerFilters by screenerViewModel.liveFilters.collectAsStateWithLifecycle()
+    val allPriceAlerts by prefsRepository.priceAlerts.collectAsStateWithLifecycle(initialValue = emptyList())
+    val appScope = rememberCoroutineScope()
+
+    LaunchedEffect(screenerViewModel, context) {
+        screenerViewModel.alertToastEvents.collect { message ->
+            runCatching {
+                Toast.makeText(context.applicationContext, message, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    LaunchedEffect(screenerViewModel, context) {
+        screenerViewModel.newStockAlertEvents.collect { event ->
+            runCatching {
+                ScreenerAlertNotifier.showNewStockAlerts(
+                    context = context.applicationContext,
+                    screenerId = event.screenerId,
+                    screenerName = event.screenerName,
+                    newStocks = event.newStocks,
+                    detectedAtMillis = event.detectedAtMillis
+                )
+            }
+        }
+    }
+
+    val hasActivePriceAlerts = allPriceAlerts.any { it.isEnabled && !it.isTriggered }
+    val hasActiveBackgroundAlerts = screenerState.activeScreenerAlertCount > 0 || hasActivePriceAlerts
+    LaunchedEffect(hasActiveBackgroundAlerts, context) {
+        ScreenerAlertScheduler.syncSchedule(
+            context = context.applicationContext,
+            hasActiveAlerts = hasActiveBackgroundAlerts
+        )
+    }
+
+    val portfolioViewModel: PortfolioViewModel = viewModel(
+        key = "portfolio_${currentUserId ?: "local"}",
+        factory = PortfolioViewModel.Factory(
+            marketRepository = marketRepository,
+            prefsRepository = prefsRepository,
+            cloudSyncRepository = cloudSyncRepository,
+            currentUserId = currentUserId,
+            pdfRepository = portfolioPdfRepository,
+            swotRepository = sharedSwotRepo,
+            enrichmentRepository = sharedEnrichmentRepo
+        )
+    )
+    val swotViewModel: SwotAnalysisViewModel = viewModel(
+        key = "swot_${currentUserId ?: "local"}",
+        factory = SwotAnalysisViewModel.Factory(swotRepository = sharedSwotRepo)
+    )
+    val swotVmState by swotViewModel.uiState.collectAsStateWithLifecycle()
+
+    val portfolioState by portfolioViewModel.uiState.collectAsStateWithLifecycle()
+
+    LaunchedEffect(portfolioState.holdings, portfolioState.totalCurrentValue, context) {
+        if (!portfolioState.isMarketLoading || portfolioState.holdings.isNotEmpty()) {
+            kotlinx.coroutines.delay(250L)
+            runCatching {
+                PortfolioWidgetDataStore.saveFromPortfolioState(
+                    context = context.applicationContext,
+                    state = portfolioState
+                )
+            }
+        }
+    }
+
+    val topDestinations = listOf(
+        TopLevelDestination(
+            route = ScreenerRoute,
+            labelRes = R.string.nav_screener,
+            selectedIcon = Icons.Filled.CandlestickChart,
+            unselectedIcon = Icons.Outlined.CandlestickChart,
+            tag = "nav_screener"
+        ),
+        TopLevelDestination(
+            route = ChartinkAtlasRoute,
+            labelRes = R.string.nav_chartink_atlas,
+            selectedIcon = Icons.Filled.GridView,
+            unselectedIcon = Icons.Outlined.GridView,
+            tag = "nav_chartink_atlas"
+        ),
+        TopLevelDestination(
+            route = PortfolioRoute,
+            labelRes = R.string.nav_portfolio,
+            selectedIcon = Icons.Filled.AccountBalanceWallet,
+            unselectedIcon = Icons.Outlined.AccountBalanceWallet,
+            tag = "nav_portfolio"
+        ),
+        TopLevelDestination(
+            route = WatchlistRoute,
+            labelRes = R.string.nav_watchlist,
+            selectedIcon = Icons.Filled.Bookmark,
+            unselectedIcon = Icons.Outlined.BookmarkBorder,
+            tag = "nav_watchlist"
+        ),
+        TopLevelDestination(
+            route = MarketSectorsRoute,
+            labelRes = R.string.nav_market_sectors,
+            selectedIcon = Icons.Filled.SpaceDashboard,
+            unselectedIcon = Icons.Outlined.SpaceDashboard,
+            tag = "nav_market_sectors"
+        ),
+        TopLevelDestination(
+            route = NewStocksWatchlistRoute,
+            labelRes = R.string.nav_new_stocks,
+            selectedIcon = Icons.Filled.AutoAwesome,
+            unselectedIcon = Icons.Outlined.AutoAwesome,
+            tag = "nav_new_stocks_watchlist"
+        )
+    )
+
+    val isSecondaryRoute = currentDestination?.hasRoute<StockDetailRoute>() == true
+    val isChartinkAtlasActive = currentDestination?.hasRoute<ChartinkAtlasRoute>() == true
+    var hasVisitedChartinkAtlas by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        // Pre-warm Chartink Atlas behind NavHost after Grow renders its first frame so opening
+        // the Chartink tab is instant (0ms cold start) while keeping startup responsive.
+        kotlinx.coroutines.delay(350L)
+        hasVisitedChartinkAtlas = true
+    }
+    LaunchedEffect(isChartinkAtlasActive) {
+        if (isChartinkAtlasActive) {
+            hasVisitedChartinkAtlas = true
+        }
+    }
+
+    fun navigateTopLevel(route: Any) {
+        navController.navigate(route) {
+            popUpTo(navController.graph.findStartDestination().id) {
+                saveState = true
+            }
+            launchSingleTop = true
+            restoreState = true
+        }
+    }
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val useRail = maxWidth >= 600.dp
+
+        Scaffold(
+            contentWindowInsets = WindowInsets.safeDrawing,
+            bottomBar = {
+                if (!useRail && !isSecondaryRoute) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface,
+                        tonalElevation = 2.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("compact_bottom_nav")
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            HorizontalDivider(
+                                thickness = 0.5.dp,
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .navigationBarsPadding()
+                                    .height(34.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                topDestinations.forEach { dest ->
+                                    val isSelected = when (dest.route) {
+                                        is ScreenerRoute -> currentDestination?.hasRoute<ScreenerRoute>() == true
+                                        is ChartinkAtlasRoute -> currentDestination?.hasRoute<ChartinkAtlasRoute>() == true
+                                        is PortfolioRoute -> currentDestination?.hasRoute<PortfolioRoute>() == true
+                                        is WatchlistRoute -> currentDestination?.hasRoute<WatchlistRoute>() == true
+                                        is MarketSectorsRoute -> currentDestination?.hasRoute<MarketSectorsRoute>() == true
+                                        is NewStocksWatchlistRoute -> currentDestination?.hasRoute<NewStocksWatchlistRoute>() == true
+                                        else -> false
+                                    }
+                                    val label = stringResource(dest.labelRes)
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(34.dp)
+                                            .clickable(
+                                                role = Role.Tab,
+                                                onClick = { navigateTopLevel(dest.route) }
+                                            )
+                                            .semantics { selected = isSelected }
+                                            .testTag(dest.tag)
+                                    ) {
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(
+                                                    if (isSelected) {
+                                                        MaterialTheme.colorScheme.secondaryContainer
+                                                    } else {
+                                                        androidx.compose.ui.graphics.Color.Transparent
+                                                    }
+                                                )
+                                                .padding(horizontal = 14.dp, vertical = 4.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = if (isSelected) dest.selectedIcon else dest.unselectedIcon,
+                                                contentDescription = label,
+                                                tint = if (isSelected) {
+                                                    MaterialTheme.colorScheme.primary
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                                },
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        ) { innerPadding ->
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            ) {
+                if (useRail && !isSecondaryRoute) {
+                    NavigationRail(
+                        containerColor = MaterialTheme.colorScheme.surface
+                    ) {
+                        topDestinations.forEach { dest ->
+                            val selected = when (dest.route) {
+                                is ScreenerRoute -> currentDestination?.hasRoute<ScreenerRoute>() == true
+                                is ChartinkAtlasRoute -> currentDestination?.hasRoute<ChartinkAtlasRoute>() == true
+                                is PortfolioRoute -> currentDestination?.hasRoute<PortfolioRoute>() == true
+                                is WatchlistRoute -> currentDestination?.hasRoute<WatchlistRoute>() == true
+                                is MarketSectorsRoute -> currentDestination?.hasRoute<MarketSectorsRoute>() == true
+                                is NewStocksWatchlistRoute -> currentDestination?.hasRoute<NewStocksWatchlistRoute>() == true
+                                else -> false
+                            }
+                            NavigationRailItem(
+                                selected = selected,
+                                onClick = { navigateTopLevel(dest.route) },
+                                icon = {
+                                    Icon(
+                                        imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                                        contentDescription = stringResource(dest.labelRes)
+                                    )
+                                },
+                                label = null,
+                                modifier = Modifier.testTag(dest.tag)
+                            )
+                        }
+                    }
+                }
+
+                Box(modifier = Modifier.fillMaxSize()) {
+                    NavHost(
+                        navController = navController,
+                        startDestination = ScreenerRoute,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .zIndex(if (isChartinkAtlasActive) 0f else 1f)
+                    ) {
+                    composable<ScreenerRoute> {
+                        ScreenerScreen(
+                            uiState = screenerState,
+                            isDarkTheme = isDarkTheme,
+                            isWideLayout = useRail,
+                            onToggleTheme = onToggleTheme,
+                            onRefresh = { screenerViewModel.refreshMarket() },
+                            onToggleAutoLive = screenerViewModel::toggleAutoLive,
+                            onClearActionFeedback = screenerViewModel::clearActionFeedback,
+                            onSetViewMode = screenerViewModel::setViewMode,
+                            onSelectTimeframe = screenerViewModel::selectTimeframe,
+                            onToggleConditionLogic = screenerViewModel::toggleConditionLogic,
+                            onSelectConditionLogic = screenerViewModel::setConditionLogic,
+                            onToggleMin1000Cr = screenerViewModel::toggleMin1000Cr,
+                            onSelectMarketCapMin = screenerViewModel::updateMarketCapMin,
+                            onQueryChange = screenerViewModel::updateQuery,
+                            onTogglePreset = screenerViewModel::togglePreset,
+                            onToggleCap = screenerViewModel::toggleCap,
+                            onToggleSector = screenerViewModel::toggleSector,
+                            onToggleRsi = screenerViewModel::toggleRsiZone,
+                            onToggleMacd = screenerViewModel::toggleMacdFilter,
+                            onToggleChange = screenerViewModel::toggleChangeFilter,
+                            onToggleVolWeekAvg = screenerViewModel::toggleVolWeekAvgFilter,
+                            onToggle52WHigh = screenerViewModel::toggleWeek52HighFilter,
+                            onToggle52WLow = screenerViewModel::toggleWeek52LowFilter,
+                            onToggleTsRating = screenerViewModel::toggleTsRating,
+                            onToggleFsRating = screenerViewModel::toggleFsRating,
+                            onSelectSort = screenerViewModel::updateSortOption,
+                            onClearFilters = screenerViewModel::clearAdvancedFilters,
+                            onResetConditionConfig = screenerViewModel::resetConditionConfig,
+                            onUpdateConditionConfig = screenerViewModel::updateConditionConfig,
+                            onSelectScreenerTab = screenerViewModel::selectScreenerTab,
+                            onSaveActiveScreener = screenerViewModel::saveActiveScreener,
+                            onSaveAsNewScreener = screenerViewModel::saveAsNewScreener,
+                            onApplySavedScreener = screenerViewModel::applySavedScreener,
+                            onDeleteSavedScreener = screenerViewModel::deleteSavedScreener,
+                            onToggleWatchlist = screenerViewModel::toggleWatchlist,
+                            onStockClick = { symbol ->
+                                screenerViewModel.recordStockSelection(symbol)
+                                navController.navigate(StockDetailRoute(symbol))
+                            },
+                            userEmail = userEmail,
+                            onSignOut = onSignOut,
+                            onSelectMatchMode = screenerViewModel::setConditionMatchMode,
+                            onSetMinMatchCount = screenerViewModel::setMinMatchCount,
+                            onSelectAutoRefreshInterval = screenerViewModel::setAutoRefreshIntervalSec,
+                            onToggleAfterHoursAuto = screenerViewModel::setAfterHoursAutoEnabled,
+                            onSubmitSearchQuery = screenerViewModel::recordSearchQuery,
+                            onSelectRecentSearch = { entry ->
+                                screenerViewModel.applyRecentSearch(entry) { symbol ->
+                                    navController.navigate(StockDetailRoute(symbol))
+                                }
+                            },
+                            onDeleteRecentSearch = screenerViewModel::deleteRecentSearch,
+                            onClearRecentSearches = screenerViewModel::clearRecentSearches,
+                            onToggleSavedScreenerAlert = screenerViewModel::toggleSavedScreenerAlert,
+                            onSetSavedScreenerAlert = screenerViewModel::setSavedScreenerAlert,
+                            onSetActiveScreenerAlertsEnabled = screenerViewModel::setActiveScreenerNewStockAlertsEnabled,
+                            onMarkNewStockAlertRead = screenerViewModel::markNewStockAlertRead,
+                            onMarkAllNewStockAlertsRead = screenerViewModel::markAllNewStockAlertsRead,
+                            onClearNewStockAlertHistory = screenerViewModel::clearNewStockAlertHistory,
+                            onRenameBuiltInScreener = screenerViewModel::renameBuiltInScreener,
+                            onDeleteBuiltInScreener = screenerViewModel::deleteBuiltInScreener,
+                            onRestoreBuiltInScreeners = screenerViewModel::restoreBuiltInScreeners,
+                            liveConditionConfig = liveScreenerFilters.conditionConfig,
+                            onOpenSettingsSync = { showSettingsSyncDialog = true },
+                            onSelectAtlasLive = screenerViewModel::selectAtlasLiveTab
+                        )
+                    }
+
+                    composable<ChartinkAtlasRoute> {
+                        // Content is hosted persistently in the outer Box layer to preserve WebView session, page, filters & scroll
+                        Box(modifier = Modifier.fillMaxSize())
+                    }
+
+                    composable<PortfolioRoute> {
+                        PortfolioScreen(
+                            uiState = portfolioState,
+                            watchlistSymbols = screenerState.watchlistSymbols,
+                            onSearchQueryChange = portfolioViewModel::updateSearchQuery,
+                            onAddStock = portfolioViewModel::addStockToPortfolio,
+                            onUpdateHolding = portfolioViewModel::updateHoldingPosition,
+                            onRemoveHolding = portfolioViewModel::removeFromPortfolio,
+                            onAnalyzeStockAi = portfolioViewModel::analyzeStockWithAi,
+                            onReviewPortfolioAi = portfolioViewModel::reviewPortfolioWithAi,
+                            onOpenStockChart = { symbol ->
+                                navController.navigate(StockDetailRoute(symbol))
+                            },
+                            onToggleWatchlist = screenerViewModel::toggleWatchlist,
+                            onBrowseScreener = { navigateTopLevel(ScreenerRoute) },
+                            onClearActionFeedback = portfolioViewModel::clearActionFeedback,
+                            onImportPortfolio = portfolioViewModel::importPortfolioText,
+                            onBuildExportCsv = portfolioViewModel::buildExportCsv,
+                            onBuildExportTickers = portfolioViewModel::buildExportTickers,
+                            onUploadPdf = portfolioViewModel::uploadPortfolioPdf,
+                            onDeletePdf = portfolioViewModel::deletePortfolioPdf,
+                            onSelectSortField = portfolioViewModel::selectSortField,
+                            onExtractPdfStocks = portfolioViewModel::extractStocksFromPdf,
+                            onToggleExtractedPdfStock = portfolioViewModel::toggleExtractedPdfStock,
+                            onSelectAllExtractedPdfStocks = portfolioViewModel::selectAllExtractedPdfStocks,
+                            onAddExtractedPdfStocks = portfolioViewModel::addExtractedPdfStocks,
+                            onDismissPdfExtractionPreview = portfolioViewModel::dismissPdfExtractionPreview,
+                            onAnalyzeStockSwot = portfolioViewModel::analyzeStockSwot,
+                            onOpenSettingsSync = { showSettingsSyncDialog = true }
+                        )
+                    }
+
+                    composable<WatchlistRoute> {
+                        WatchlistScreen(
+                            watchlistStocks = screenerState.watchlistStocks,
+                            onStockClick = { symbol ->
+                                screenerViewModel.recordStockSelection(symbol)
+                                navController.navigate(StockDetailRoute(symbol))
+                            },
+                            onToggleWatchlist = screenerViewModel::toggleWatchlist,
+                            onBrowseScreener = { navigateTopLevel(ScreenerRoute) },
+                            isCloudSynced = screenerState.isCloudSynced,
+                            isOffline = screenerState.isOffline,
+                            lastSyncedMillis = screenerState.lastSyncedMillis,
+                            allStocks = screenerState.allStocks,
+                            watchlistSymbols = screenerState.watchlistSymbols,
+                            priceAlerts = allPriceAlerts,
+                            onCreatePriceAlert = { stock, targetPrice, alertType ->
+                                if (targetPrice.isFinite() && targetPrice > 0.0) {
+                                    appScope.launch {
+                                        val alert = StockPriceAlert(
+                                            id = UUID.randomUUID().toString(),
+                                            symbol = stock.metadata.symbol,
+                                            ticker = stock.metadata.ticker.ifBlank { stock.metadata.symbol.substringBefore('.') },
+                                            companyName = stock.metadata.companyName.ifBlank { stock.metadata.ticker },
+                                            targetPrice = targetPrice,
+                                            alertType = alertType,
+                                            isEnabled = true,
+                                            isTriggered = false,
+                                            createdAtMillis = System.currentTimeMillis()
+                                        )
+                                        prefsRepository.addPriceAlert(alert)
+                                    }
+                                }
+                            },
+                            onTogglePriceAlert = { alertId ->
+                                appScope.launch { prefsRepository.togglePriceAlertEnabled(alertId) }
+                            },
+                            onRearmPriceAlert = { alertId ->
+                                appScope.launch { prefsRepository.rearmPriceAlert(alertId) }
+                            },
+                            onDeletePriceAlert = { alertId ->
+                                appScope.launch { prefsRepository.deletePriceAlert(alertId) }
+                            }
+                        )
+                    }
+
+                    composable<MarketSectorsRoute> {
+                        MarketSectorsScreen(
+                            marketRepository = marketRepository,
+                            allStocks = screenerState.allStocks,
+                            isDarkTheme = isDarkTheme,
+                            onStockClick = { symbol ->
+                                screenerViewModel.recordStockSelection(symbol)
+                                navController.navigate(StockDetailRoute(symbol))
+                            },
+                            growScreenerStocks = screenerState.growScreenerStocks,
+                            activeScreenerName = screenerState.activeScreenerName,
+                            atlasWidgetsBySymbol = screenerState.atlasWidgetsBySymbol
+                        )
+                    }
+
+                    composable<NewStocksWatchlistRoute> {
+                        NewStocksWatchlistScreen(
+                            entries = screenerState.newStocksWatchlist,
+                            allStocks = screenerState.allStocks,
+                            onStockClick = { symbol ->
+                                screenerViewModel.recordStockSelection(symbol)
+                                navController.navigate(StockDetailRoute(symbol))
+                            },
+                            onRemoveStock = screenerViewModel::removeNewDetectedStock,
+                            onClearAll = screenerViewModel::clearNewDetectedStocks,
+                            onBrowseScreener = { navigateTopLevel(ScreenerRoute) }
+                        )
+                    }
+
+                    composable<StockDetailRoute> { entry ->
+                        val args = entry.toRoute<StockDetailRoute>()
+                        val detailViewModel: StockDetailViewModel = viewModel(
+                            key = "${args.symbol}_${currentUserId ?: "local"}",
+                            factory = StockDetailViewModel.Factory(
+                                symbol = args.symbol,
+                                marketRepository = marketRepository,
+                                prefsRepository = prefsRepository,
+                                cloudSyncRepository = cloudSyncRepository,
+                                currentUserId = currentUserId,
+                                enrichmentRepository = sharedEnrichmentRepo,
+                                swotRepository = sharedSwotRepo
+                            )
+                        )
+                        val detailState by detailViewModel.uiState.collectAsStateWithLifecycle()
+                        val detailStock = detailState.stock
+                        LaunchedEffect(args.symbol, detailStock?.metadata?.companyName) {
+                            swotViewModel.selectStock(args.symbol, detailStock?.metadata?.companyName)
+                        }
+                        val syncedSwotState = swotVmState.stateFor(
+                            symbol = detailStock?.metadata?.symbol ?: args.symbol,
+                            companyName = detailStock?.metadata?.companyName
+                        )
+                        val effectiveDetailState = if (syncedSwotState !is com.example.domain.model.SwotUiState.Idle) {
+                            detailState.copy(swotState = syncedSwotState)
+                        } else {
+                            detailState
+                        }
+                        val matchingHolding = remember(portfolioState.holdings, args.symbol, detailStock?.metadata?.symbol) {
+                            val targetSym = detailStock?.metadata?.symbol ?: args.symbol
+                            portfolioState.holdings.firstOrNull {
+                                it.holding.symbol.equals(targetSym, ignoreCase = true) ||
+                                    it.holding.symbol.substringBefore('.').equals(targetSym.substringBefore('.'), ignoreCase = true)
+                            }?.holding
+                        }
+                        StockDetailScreen(
+                            uiState = effectiveDetailState,
+                            onBack = { navController.popBackStack() },
+                            onSelectPeriod = detailViewModel::selectPeriod,
+                            onSelectInterval = detailViewModel::selectCandleInterval,
+                            onSetChartStyle = detailViewModel::setChartStyle,
+                            onToggleVwap = detailViewModel::toggleVwap,
+                            onToggleSma20 = detailViewModel::toggleSma20,
+                            onToggleSma50 = detailViewModel::toggleSma50,
+                            onToggleEma20 = detailViewModel::toggleEma20,
+                            onToggleEma50 = detailViewModel::toggleEma50,
+                            onToggleVolume = detailViewModel::toggleVolume,
+                            onToggleRsi = detailViewModel::toggleRsi,
+                            onToggleMacd = detailViewModel::toggleMacd,
+                            onTogglePivots = detailViewModel::togglePivots,
+                            onSelectDrawingTool = detailViewModel::selectDrawingTool,
+                            onDrawingTap = detailViewModel::onChartDrawingTap,
+                            onUndoDrawing = detailViewModel::undoLastDrawing,
+                            onClearDrawings = detailViewModel::clearDrawings,
+                            onToggleWatchlist = detailViewModel::toggleWatchlist,
+                            onCreatePriceAlert = detailViewModel::createPriceAlert,
+                            onTogglePriceAlert = detailViewModel::togglePriceAlert,
+                            onRearmPriceAlert = detailViewModel::rearmPriceAlert,
+                            onDeletePriceAlert = detailViewModel::deletePriceAlert,
+                            onClearAlertFeedback = detailViewModel::clearAlertFeedback,
+                            onGenerateAiFundamentalAnalysis = detailViewModel::generateAiFundamentalAnalysis,
+                            onGenerateSwot = {
+                                val target = detailState.stock
+                                if (target != null) {
+                                    swotViewModel.analyzeStock(
+                                        stock = target,
+                                        existingDeepData = detailState.deepFinancialData,
+                                        existingNews = detailState.newsSummary.takeIf { it.articles.isNotEmpty() },
+                                        forceRefresh = false
+                                    )
+                                } else {
+                                    detailViewModel.generateSwotAnalysis(forceRefresh = false)
+                                }
+                            },
+                            onRefreshSwot = {
+                                val target = detailState.stock
+                                if (target != null) {
+                                    swotViewModel.refreshStock(
+                                        stock = target,
+                                        existingDeepData = detailState.deepFinancialData,
+                                        existingNews = detailState.newsSummary.takeIf { it.articles.isNotEmpty() }
+                                    )
+                                } else {
+                                    detailViewModel.generateSwotAnalysis(forceRefresh = true)
+                                }
+                            },
+                            onRefreshResearch = { detailViewModel.loadVerifiedResearchData(forceRefresh = true) },
+                            onRefreshNews = detailViewModel::refreshNewsAndFilings,
+                            onResetChartDefaults = detailViewModel::resetChartDefaults,
+                            onOpenPeerStock = { peerSymbol ->
+                                screenerViewModel.recordStockSelection(peerSymbol)
+                                navController.navigate(StockDetailRoute(peerSymbol))
+                            },
+                            existingHolding = matchingHolding,
+                            onAddToPortfolio = { stock, qty, avgPrice ->
+                                if (matchingHolding != null) {
+                                    portfolioViewModel.updateHoldingPosition(matchingHolding.symbol, qty, avgPrice)
+                                } else {
+                                    portfolioViewModel.addStockToPortfolio(stock, qty, avgPrice)
+                                }
+                            }
+                        )
+                    }
+                }
+
+                if (hasVisitedChartinkAtlas) {
+                    OfficialChartinkAtlasView(
+                        isVisible = isChartinkAtlasActive,
+                        onOpenStockChart = { rawTicker ->
+                            val cleanTicker = rawTicker.trim().uppercase()
+                            val nseCandidate = "$cleanTicker.NS"
+                            val matched = screenerState.allStocks.firstOrNull { stock ->
+                                stock.metadata.symbol.equals(nseCandidate, ignoreCase = true)
+                            } ?: screenerState.allStocks.firstOrNull { stock ->
+                                stock.metadata.ticker.equals(cleanTicker, ignoreCase = true) ||
+                                    stock.metadata.symbol.substringBefore('.').equals(cleanTicker, ignoreCase = true)
+                            }
+                            val resolvedSymbol = matched?.metadata?.symbol ?: nseCandidate
+                            screenerViewModel.recordStockSelection(resolvedSymbol)
+                            navController.navigate(StockDetailRoute(resolvedSymbol)) {
+                                launchSingleTop = true
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .zIndex(if (isChartinkAtlasActive) 1f else 0f)
+                    )
+                }
+                }
+            }
+        }
+    }
+
+    if (showSettingsSyncDialog) {
+        GitHubSyncSettingsDialog(
+            syncRepository = gitHubSyncRepository,
+            currentUserId = currentUserId,
+            userEmail = userEmail,
+            isCloudSynced = screenerState.isCloudSynced || portfolioState.isCloudSynced,
+            cloudSyncError = screenerState.cloudSyncError ?: portfolioState.cloudSyncError,
+            isDarkTheme = isDarkTheme,
+            onToggleTheme = onToggleTheme,
+            onSignOut = onSignOut,
+            onDismiss = { showSettingsSyncDialog = false }
+        )
+    }
+}

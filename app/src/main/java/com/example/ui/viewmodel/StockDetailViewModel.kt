@@ -1,0 +1,1287 @@
+package com.example.ui.viewmodel
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.example.data.local.UserPreferencesRepository
+import com.example.data.remote.PortfolioAiRepository
+import com.example.data.remote.StockFundamentalAiService
+import com.example.data.remote.unwrapFirestoreError
+import com.example.data.repository.CloudSyncRepository
+import com.example.data.repository.MarketRepository
+import com.example.data.repository.StockEnrichmentRepository
+import com.example.data.repository.SwotAnalysisRepository
+import com.example.domain.indicator.ExchangeDeduplicator
+import com.example.domain.indicator.FinancialAnalysisCalculator
+import com.example.domain.indicator.ReturnScoreCalculator
+import com.example.domain.indicator.ShareholdingScoreCalculator
+import com.example.domain.indicator.TechnicalIndicators
+import com.example.domain.model.AiFundamentalAnalysis
+import com.example.domain.model.ChartCandleInterval
+import com.example.domain.model.ChartDrawing
+import com.example.domain.model.ChartDrawingPoint
+import com.example.domain.model.ChartDrawingTool
+import com.example.domain.model.ChartIndicatorSettings
+import com.example.domain.model.ChartPeriodTimeframe
+import com.example.domain.model.ChartStyle
+import com.example.domain.model.DataFreshnessInfo
+import com.example.domain.model.DataFreshnessLevel
+import com.example.domain.model.IntradayStock
+import com.example.domain.model.NewsSentimentSummary
+import com.example.domain.model.OhlcCandle
+import com.example.domain.model.PeerComparisonRow
+import com.example.domain.model.PeriodReturnSummary
+import com.example.domain.model.PivotLevels
+import com.example.domain.model.PriceAlertType
+import com.example.domain.model.ReturnScoreSummary
+import com.example.domain.model.ShareholdingPdfMetric
+import com.example.domain.model.ShareholdingScoreSummary
+import com.example.domain.model.StockDeepFinancialData
+import com.example.domain.model.StockPriceAlert
+import com.example.domain.model.SwotUiState
+import com.example.domain.model.TechnicalChartAnalysis
+import com.example.domain.model.TechnicalIndicatorBreakdown
+import com.example.domain.model.TechnicalSummary
+import com.example.ui.components.Formatters
+import com.example.util.MarketHoursUtil
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.util.UUID
+
+sealed interface AiFundamentalUiState {
+    data object Idle : AiFundamentalUiState
+    data object Loading : AiFundamentalUiState
+    data class Success(val analysis: AiFundamentalAnalysis) : AiFundamentalUiState
+    data class Error(val message: String) : AiFundamentalUiState
+}
+
+data class StockDetailUiState(
+    val stock: IntradayStock? = null,
+    val candles: List<OhlcCandle> = emptyList(),
+    val sma20Series: List<Double> = emptyList(),
+    val sma50Series: List<Double> = emptyList(),
+    val rsi14Series: List<Double> = emptyList(),
+    val macdLineSeries: List<Double> = emptyList(),
+    val macdSignalSeries: List<Double> = emptyList(),
+    val macdHistogramSeries: List<Double> = emptyList(),
+    val activeTechnicals: TechnicalSummary? = null,
+    val indicatorBreakdown: TechnicalIndicatorBreakdown? = null,
+    val selectedPeriod: ChartPeriodTimeframe = ChartPeriodTimeframe.D1,
+    val selectedInterval: ChartCandleInterval = ChartCandleInterval.M5,
+    val periodReturn: PeriodReturnSummary? = null,
+    val returnSummary: ReturnScoreSummary? = null,
+    val shareholdingScore: ShareholdingScoreSummary = ShareholdingScoreSummary(),
+    val chartAnalysis: TechnicalChartAnalysis? = null,
+    val chartStyle: ChartStyle = ChartStyle.CANDLE,
+    val showVwap: Boolean = true,
+    val showSma20: Boolean = true,
+    val showSma50: Boolean = false,
+    val showEma20: Boolean = true,
+    val showEma50: Boolean = false,
+    val showVolume: Boolean = true,
+    val showRsi: Boolean = true,
+    val showMacd: Boolean = true,
+    val showPivots: Boolean = true,
+    val dailyPivots: PivotLevels? = null,
+    val drawingTool: ChartDrawingTool = ChartDrawingTool.NONE,
+    val drawings: List<ChartDrawing> = emptyList(),
+    val pendingTrendlineStart: ChartDrawingPoint? = null,
+    val isPinned: Boolean = false,
+    val isLoadingChart: Boolean = false,
+    val isFromCache: Boolean = false,
+    val chartError: String? = null,
+    val freshnessInfo: DataFreshnessInfo = DataFreshnessInfo(
+        level = DataFreshnessLevel.STALE,
+        label = DataFreshnessLevel.STALE.label,
+        detail = "Syncing..."
+    ),
+    val deepFinancialData: StockDeepFinancialData? = null,
+    val isLoadingFinancials: Boolean = true,
+    val peerComparisons: List<PeerComparisonRow> = emptyList(),
+    val isLoadingPeers: Boolean = true,
+    val newsSummary: NewsSentimentSummary = NewsSentimentSummary(),
+    val isLoadingNews: Boolean = true,
+    val aiFundamentalState: AiFundamentalUiState = AiFundamentalUiState.Idle,
+    val swotState: SwotUiState = SwotUiState.Idle,
+    val priceAlerts: List<StockPriceAlert> = emptyList(),
+    val alertFeedback: String? = null
+)
+
+private data class ChartControls(
+    val selectedPeriod: ChartPeriodTimeframe? = null,
+    val selectedInterval: ChartCandleInterval? = null,
+    val periodCandles: Map<ChartPeriodTimeframe, List<OhlcCandle>> = emptyMap(),
+    val periodPrevClose: Map<ChartPeriodTimeframe, Double> = emptyMap(),
+    val periodFromCache: Map<ChartPeriodTimeframe, Boolean> = emptyMap(),
+    val periodFetchedAt: Map<ChartPeriodTimeframe, Long> = emptyMap(),
+    val intervalCandles: Map<String, List<OhlcCandle>> = emptyMap(),
+    val intervalPrevClose: Map<String, Double> = emptyMap(),
+    val intervalFromCache: Map<String, Boolean> = emptyMap(),
+    val intervalFetchedAt: Map<String, Long> = emptyMap(),
+    val drawingTool: ChartDrawingTool = ChartDrawingTool.NONE,
+    val drawings: List<ChartDrawing> = emptyList(),
+    val pendingTrendlineStart: ChartDrawingPoint? = null,
+    val isLoadingChart: Boolean = false,
+    val chartError: String? = null
+)
+
+private data class ResearchControls(
+    val deepFinancialData: StockDeepFinancialData? = null,
+    val isLoadingFinancials: Boolean = true,
+    val peerCandidateStocks: List<IntradayStock> = emptyList(),
+    val isLoadingPeers: Boolean = true,
+    val newsSummary: NewsSentimentSummary = NewsSentimentSummary(),
+    val isLoadingNews: Boolean = true,
+    val aiFundamentalState: AiFundamentalUiState = AiFundamentalUiState.Idle,
+    val swotState: SwotUiState = SwotUiState.Idle,
+    val alertFeedback: String? = null
+)
+
+private data class StockResearchBundle(
+    val research: ResearchControls,
+    val alerts: List<StockPriceAlert>,
+    val pdfBySymbol: Map<String, ShareholdingPdfMetric> = emptyMap()
+)
+
+class StockDetailViewModel(
+    private val symbol: String,
+    private val marketRepository: MarketRepository,
+    private val prefsRepository: UserPreferencesRepository,
+    private val cloudSyncRepository: CloudSyncRepository? = null,
+    private val currentUserId: String? = null,
+    private val enrichmentRepository: StockEnrichmentRepository = StockEnrichmentRepository(),
+    private val aiService: StockFundamentalAiService = PortfolioAiRepository(),
+    private val swotRepository: SwotAnalysisRepository = SwotAnalysisRepository(enrichmentRepository = enrichmentRepository)
+) : ViewModel() {
+
+    private val controlsFlow = MutableStateFlow(ChartControls())
+    private val researchFlow = MutableStateFlow(ResearchControls())
+    private var activeLoadJob: Job? = null
+    private var intervalLoadJob: Job? = null
+    private var enrichmentJob: Job? = null
+    private var newsRefreshJob: Job? = null
+    private var aiJob: Job? = null
+    private var swotJob: Job? = null
+    private var drawingCounter = 0
+
+    private val stockAlertsFlow = prefsRepository.priceAlerts.map { list ->
+        list.filter { it.symbol.equals(symbol, ignoreCase = true) }
+    }
+
+    private val combinedResearchFlow = combine(
+        researchFlow,
+        stockAlertsFlow,
+        enrichmentRepository.shareholdingPdfBySymbol
+    ) { research, alerts, pdfMap ->
+        StockResearchBundle(
+            research = research,
+            alerts = alerts,
+            pdfBySymbol = pdfMap
+        )
+    }
+
+    val uiState: StateFlow<StockDetailUiState> = combine(
+        marketRepository.observeStock(symbol),
+        prefsRepository.watchlistSymbols,
+        prefsRepository.chartIndicatorSettings,
+        controlsFlow,
+        combinedResearchFlow
+    ) { stock, watchlist, savedSettings, controls, researchBundle ->
+        val period = controls.selectedPeriod ?: savedSettings.resolvedPeriod()
+        val activeInterval = controls.selectedInterval
+            ?: (if (controls.selectedPeriod == null) savedSettings.resolvedInterval() else null)
+            ?: period.defaultCandleInterval()
+        val activeIntervalKey = marketRepository.chartIntervalCacheKey(period, activeInterval)
+        val style = savedSettings.resolvedChartStyle()
+        val periodFallbackCandles = controls.periodCandles[period] ?: if (period == ChartPeriodTimeframe.D1) {
+            stock?.candles.orEmpty()
+        } else {
+            emptyList()
+        }
+        val candles = if (controls.selectedInterval != null) {
+            controls.intervalCandles[activeIntervalKey]?.takeIf { it.isNotEmpty() }
+                ?: periodFallbackCandles
+        } else {
+            periodFallbackCandles
+        }
+        val prevClose = (if (controls.selectedInterval != null) {
+            controls.intervalPrevClose[activeIntervalKey]
+        } else {
+            null
+        }) ?: controls.periodPrevClose[period]
+            ?: stock?.previousClose
+            ?: candles.firstOrNull()?.open
+            ?: 0.0
+        val livePrice = stock?.lastPrice ?: candles.lastOrNull()?.close ?: 0.0
+
+        val technicals = if (stock != null && candles.isNotEmpty()) {
+            TechnicalIndicators.compute(
+                candles = candles,
+                lastPrice = livePrice,
+                dayHigh = if (period == ChartPeriodTimeframe.D1) stock.dayHigh else candles.maxOf { it.high },
+                dayLow = if (period == ChartPeriodTimeframe.D1) stock.dayLow else candles.minOf { it.low },
+                previousClose = prevClose.takeIf { it > 0.0 } ?: stock.previousClose,
+                volumeVsWeekAvgPercent = stock.volumeVsWeekAvgPercent
+            )
+        } else if (candles.isNotEmpty()) {
+            TechnicalIndicators.compute(
+                candles = candles,
+                lastPrice = livePrice,
+                dayHigh = candles.maxOf { it.high },
+                dayLow = candles.minOf { it.low },
+                previousClose = prevClose.takeIf { it > 0.0 } ?: candles.first().open,
+                volumeVsWeekAvgPercent = 0.0
+            )
+        } else {
+            stock?.technicals
+        }
+
+        val breakdown = TechnicalIndicators.computeIndicatorBreakdown(
+            candles = candles,
+            lastPrice = livePrice,
+            scannerFallbackScore = stock?.technicals?.technicalScore
+        )
+
+        val closes = candles.map { it.close }
+        val sma20 = if (closes.isNotEmpty()) TechnicalIndicators.computeSmaSeries(closes, 20) else emptyList()
+        val sma50 = if (closes.isNotEmpty()) TechnicalIndicators.computeSmaSeries(closes, 50) else emptyList()
+        val rsiSeries = if (closes.isNotEmpty()) TechnicalIndicators.computeRsiSeries(closes, 14) else emptyList()
+        val macdSeries = TechnicalIndicators.computeMacdSeries(closes)
+
+        val periodReturn = if (livePrice > 0.0) {
+            TechnicalIndicators.computePeriodReturn(
+                period = period,
+                candles = candles,
+                currentPrice = livePrice,
+                previousClose = prevClose
+            )
+        } else null
+
+        val chartAnalysis = TechnicalIndicators.computeChartAnalysis(
+            period = period,
+            candles = candles,
+            currentPrice = livePrice,
+            sma20 = sma20,
+            sma50 = sma50,
+            ema20 = technicals?.ema20Series.orEmpty(),
+            ema50 = technicals?.ema50Series.orEmpty(),
+            vwapSeries = technicals?.vwapSeries.orEmpty(),
+            rsiSeries = rsiSeries,
+            macd = macdSeries
+        )
+
+        val isFromCache = (if (controls.selectedInterval != null) {
+            controls.intervalFromCache[activeIntervalKey]
+        } else {
+            null
+        }) ?: controls.periodFromCache[period] ?: stock?.isFromCache ?: false
+        val effectiveUpdatedMillis = maxOf(
+            stock?.lastUpdatedMillis ?: 0L,
+            if (controls.selectedInterval != null) {
+                controls.intervalFetchedAt[activeIntervalKey] ?: 0L
+            } else {
+                0L
+            },
+            controls.periodFetchedAt[period] ?: 0L
+        )
+        val rawFreshness = FinancialAnalysisCalculator.classifyFreshness(
+            lastUpdatedMillis = effectiveUpdatedMillis,
+            isFromCache = isFromCache
+        )
+        val updatedClock = Formatters.formatUpdatedTime(effectiveUpdatedMillis)
+        val marketOpenNow = MarketHoursUtil.isIndianMarketOpen()
+        val freshnessInfo = when {
+            effectiveUpdatedMillis <= 0L -> rawFreshness
+            rawFreshness.level == DataFreshnessLevel.REAL_TIME -> rawFreshness.copy(
+                label = if (marketOpenNow) "SYNCED" else "CLOSED",
+                detail = updatedClock
+            )
+            rawFreshness.level == DataFreshnessLevel.DELAYED -> rawFreshness.copy(
+                detail = updatedClock
+            )
+            else -> rawFreshness.copy(
+                detail = if (isFromCache) "Cached • $updatedClock" else updatedClock
+            )
+        }
+
+        val dailyRefCandles = controls.periodCandles[ChartPeriodTimeframe.W1]
+            ?: controls.periodCandles[ChartPeriodTimeframe.M1]
+            ?: emptyList()
+        val dailyPivots = TechnicalIndicators.computeDailyClassicPivots(
+            primaryCandles = candles,
+            dailyReferenceCandles = dailyRefCandles,
+            fallbackHigh = stock?.dayHigh ?: 0.0,
+            fallbackLow = stock?.dayLow ?: 0.0,
+            fallbackClose = stock?.previousClose ?: prevClose
+        ) ?: technicals?.pivots
+
+        val historicalDailyCandles = controls.periodCandles[ChartPeriodTimeframe.Y5]
+            ?: controls.periodCandles[ChartPeriodTimeframe.Y1]
+            ?: controls.periodCandles[ChartPeriodTimeframe.M6]
+            ?: controls.periodCandles[ChartPeriodTimeframe.M3]
+            ?: controls.periodCandles[ChartPeriodTimeframe.M1]
+            ?: emptyList()
+        val liveDayChangePct = stock?.changePercent
+            ?: if (prevClose > 0.0 && livePrice > 0.0) ((livePrice - prevClose) / prevClose) * 100.0 else null
+        val effectiveReturnSummary = stock?.let { s ->
+            val base = s.returnSummary
+            val merged = if (historicalDailyCandles.size >= 2) {
+                ReturnScoreCalculator.mergeWithDailyCandles(
+                    existing = base,
+                    dailyCandles = historicalDailyCandles,
+                    currentPrice = livePrice,
+                    dayChangePercent = liveDayChangePct
+                )
+            } else {
+                base
+            }
+            if (liveDayChangePct != null && merged.return1D == null) {
+                ReturnScoreCalculator.evaluate(
+                    return1D = liveDayChangePct,
+                    return1W = merged.return1W,
+                    return1M = merged.return1M,
+                    return3M = merged.return3M,
+                    return6M = merged.return6M,
+                    return1Y = merged.return1Y,
+                    return5Y = merged.return5Y
+                )
+            } else {
+                merged
+            }
+        }
+
+        val currentPdfKey = StockEnrichmentRepository.tickerKey(symbol)
+        val cachedCurrentPdf = researchBundle.pdfBySymbol[currentPdfKey]
+        val deepShareholdingScore = ShareholdingScoreCalculator.evaluate(
+            researchBundle.research.deepFinancialData?.shareholding
+        )
+        val effectiveShareholdingScore = if (deepShareholdingScore.hasData) {
+            deepShareholdingScore
+        } else {
+            ShareholdingScoreCalculator.evaluate(
+                cachedCurrentPdf ?: stock?.shareholdingPdf
+            )
+        }
+
+        val sortedPeerComparisons = buildSortedPeerComparisonRows(
+            candidates = researchBundle.research.peerCandidateStocks,
+            currentStock = stock,
+            currentTechnicalScore = technicals?.technicalScore,
+            currentReturnSummary = effectiveReturnSummary,
+            currentShareholdingScore = effectiveShareholdingScore,
+            pdfBySymbol = researchBundle.pdfBySymbol
+        )
+
+        StockDetailUiState(
+            stock = stock,
+            candles = candles,
+            sma20Series = sma20,
+            sma50Series = sma50,
+            rsi14Series = rsiSeries,
+            macdLineSeries = macdSeries.macdLine,
+            macdSignalSeries = macdSeries.signalLine,
+            macdHistogramSeries = macdSeries.histogram,
+            activeTechnicals = technicals,
+            indicatorBreakdown = breakdown,
+            selectedPeriod = period,
+            selectedInterval = activeInterval,
+            periodReturn = periodReturn,
+            returnSummary = effectiveReturnSummary,
+            shareholdingScore = effectiveShareholdingScore,
+            chartAnalysis = chartAnalysis,
+            chartStyle = style,
+            showVwap = savedSettings.showVwap,
+            showSma20 = savedSettings.showSma20,
+            showSma50 = savedSettings.showSma50,
+            showEma20 = savedSettings.showEma20,
+            showEma50 = savedSettings.showEma50,
+            showVolume = savedSettings.showVolume,
+            showRsi = savedSettings.showRsi,
+            showMacd = savedSettings.showMacd,
+            showPivots = savedSettings.showPivots,
+            dailyPivots = dailyPivots,
+            drawingTool = controls.drawingTool,
+            drawings = controls.drawings,
+            pendingTrendlineStart = controls.pendingTrendlineStart,
+            isPinned = symbol in watchlist,
+            isLoadingChart = controls.isLoadingChart,
+            isFromCache = isFromCache,
+            chartError = controls.chartError,
+            freshnessInfo = freshnessInfo,
+            deepFinancialData = researchBundle.research.deepFinancialData,
+            isLoadingFinancials = researchBundle.research.isLoadingFinancials,
+            peerComparisons = sortedPeerComparisons,
+            isLoadingPeers = researchBundle.research.isLoadingPeers,
+            newsSummary = researchBundle.research.newsSummary,
+            isLoadingNews = researchBundle.research.isLoadingNews,
+            aiFundamentalState = researchBundle.research.aiFundamentalState,
+            swotState = researchBundle.research.swotState,
+            priceAlerts = researchBundle.alerts,
+            alertFeedback = researchBundle.research.alertFeedback
+        )
+    }.flowOn(Dispatchers.Default)
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = StockDetailUiState(isLoadingChart = true)
+        )
+
+    init {
+        viewModelScope.launch {
+            val savedSettings = runCatching {
+                prefsRepository.chartIndicatorSettings.first()
+            }.getOrDefault(ChartIndicatorSettings())
+            val initialPeriod = savedSettings.resolvedPeriod()
+            val savedInterval = savedSettings.resolvedInterval()
+            selectPeriod(initialPeriod, persistSelection = false)
+            if (savedInterval != null && savedInterval != initialPeriod.defaultCandleInterval()) {
+                selectCandleInterval(savedInterval, persistSelection = false)
+            }
+        }
+        loadVerifiedResearchData(forceRefresh = false)
+        hydrateCachedSwot()
+
+        // Preload adjacent timeframes & candle intervals in background batch after initial render
+        viewModelScope.launch {
+            delay(1_200L)
+            val activePeriod = controlsFlow.value.selectedPeriod ?: ChartPeriodTimeframe.D1
+            val rest = ChartPeriodTimeframe.entries.filter { it != activePeriod }
+            runCatching {
+                marketRepository.preloadChartTimeframesBatch(symbol, rest)
+            }
+            val intervalsToWarm = ChartCandleInterval.entries.filter { it != activePeriod.defaultCandleInterval() }
+            runCatching {
+                marketRepository.preloadChartIntervalsBatch(symbol, activePeriod, intervalsToWarm)
+            }
+        }
+
+        // Fast 5s market-hours auto-refresh (09:00 AM–15:30 IST) for intraday timeframes/intervals
+        viewModelScope.launch {
+            while (isActive) {
+                delay(5_000L)
+                if (!MarketHoursUtil.isIndianMarketOpen()) continue
+                val snapshot = controlsFlow.value
+                val period = snapshot.selectedPeriod ?: continue
+                val customInterval = snapshot.selectedInterval
+                if (customInterval != null) {
+                    if (customInterval.isIntraday) {
+                        val key = marketRepository.chartIntervalCacheKey(period, customInterval)
+                        marketRepository.fetchChartForInterval(symbol, period, customInterval, forceRefresh = true)
+                            .onSuccess { data ->
+                                if (data.candles.isNotEmpty() &&
+                                    controlsFlow.value.selectedPeriod == period &&
+                                    controlsFlow.value.selectedInterval == customInterval
+                                ) {
+                                    controlsFlow.update { state ->
+                                        state.copy(
+                                            intervalCandles = state.intervalCandles + (key to data.candles),
+                                            intervalPrevClose = state.intervalPrevClose + (key to data.previousClose),
+                                            intervalFromCache = state.intervalFromCache + (key to data.isFromCache),
+                                            intervalFetchedAt = state.intervalFetchedAt + (key to data.fetchedAtMillis),
+                                            chartError = null
+                                        )
+                                    }
+                                }
+                            }
+                    }
+                } else if (period.isIntraday) {
+                    marketRepository.fetchChartForPeriod(symbol, period, forceRefresh = true)
+                        .onSuccess { data ->
+                            if (data.candles.isNotEmpty() &&
+                                controlsFlow.value.selectedPeriod == period &&
+                                controlsFlow.value.selectedInterval == null
+                            ) {
+                                controlsFlow.update { state ->
+                                    state.copy(
+                                        periodCandles = state.periodCandles + (period to data.candles),
+                                        periodPrevClose = state.periodPrevClose + (period to data.previousClose),
+                                        periodFromCache = state.periodFromCache + (period to data.isFromCache),
+                                        periodFetchedAt = state.periodFetchedAt + (period to data.fetchedAtMillis),
+                                        chartError = null
+                                    )
+                                }
+                            }
+                        }
+                }
+            }
+        }
+    }
+
+    fun loadVerifiedResearchData(forceRefresh: Boolean = true) {
+        enrichmentJob?.cancel()
+        enrichmentJob = viewModelScope.launch {
+            val stock = marketRepository.observeStock(symbol).first()
+            val peerCandidates = buildPeerCandidateStocks(stock)
+            researchFlow.update {
+                it.copy(
+                    isLoadingFinancials = it.deepFinancialData == null || forceRefresh,
+                    isLoadingNews = it.newsSummary.articles.isEmpty() || forceRefresh,
+                    peerCandidateStocks = if (peerCandidates.isNotEmpty() && (it.peerCandidateStocks.isEmpty() || forceRefresh)) {
+                        peerCandidates
+                    } else {
+                        it.peerCandidateStocks
+                    },
+                    isLoadingPeers = peerCandidates.isNotEmpty()
+                )
+            }
+            val deepDeferred = async {
+                runCatching {
+                    enrichmentRepository.fetchDeepFinancialData(
+                        symbol = symbol,
+                        baseStock = stock,
+                        forceRefresh = forceRefresh
+                    )
+                }.getOrNull()
+            }
+            val newsJob = launch {
+                val news = runCatching {
+                    enrichmentRepository.fetchCompanyNews(
+                        symbol = symbol,
+                        companyName = stock?.metadata?.companyName,
+                        forceRefresh = forceRefresh
+                    )
+                }.getOrNull()
+                researchFlow.update { state ->
+                    state.copy(
+                        newsSummary = news ?: state.newsSummary,
+                        isLoadingNews = false
+                    )
+                }
+            }
+            val peerShareholdingDeferred = async {
+                if (peerCandidates.isNotEmpty()) {
+                    runCatching {
+                        enrichmentRepository.hydrateShareholdingPdfBatch(
+                            symbols = peerCandidates.map { it.metadata.symbol },
+                            maxConcurrency = 5
+                        )
+                    }
+                }
+            }
+            val deep = deepDeferred.await()
+            peerShareholdingDeferred.await()
+            researchFlow.update { state ->
+                state.copy(
+                    deepFinancialData = deep ?: state.deepFinancialData,
+                    isLoadingFinancials = false,
+                    isLoadingPeers = false
+                )
+            }
+            newsJob.join()
+        }
+    }
+
+    fun refreshNewsAndFilings() {
+        newsRefreshJob?.cancel()
+        newsRefreshJob = viewModelScope.launch {
+            val stock = uiState.value.stock ?: marketRepository.observeStock(symbol).first()
+            researchFlow.update { it.copy(isLoadingNews = true) }
+            val refreshed = runCatching {
+                enrichmentRepository.fetchCompanyNews(
+                    symbol = symbol,
+                    companyName = stock?.metadata?.companyName,
+                    forceRefresh = true
+                )
+            }.getOrNull()
+            researchFlow.update { state ->
+                state.copy(
+                    newsSummary = refreshed ?: state.newsSummary,
+                    isLoadingNews = false
+                )
+            }
+        }
+    }
+
+    private fun buildSortedPeerComparisonRows(
+        candidates: List<IntradayStock>,
+        currentStock: IntradayStock?,
+        currentTechnicalScore: Int?,
+        currentReturnSummary: ReturnScoreSummary?,
+        currentShareholdingScore: ShareholdingScoreSummary,
+        pdfBySymbol: Map<String, ShareholdingPdfMetric>
+    ): List<PeerComparisonRow> {
+        if (candidates.isEmpty()) return emptyList()
+        val currentSym = currentStock?.metadata?.symbol ?: symbol
+
+        return candidates.map { candidate ->
+            val isCurrent = candidate.metadata.symbol.equals(currentSym, ignoreCase = true)
+            val ts = if (isCurrent && currentTechnicalScore != null) {
+                currentTechnicalScore
+            } else {
+                candidate.technicals.technicalScore
+            }
+            val fs = if (isCurrent && currentStock != null) {
+                currentStock.fundamentalSummary.fundamentalScore
+            } else {
+                candidate.fundamentalSummary.fundamentalScore
+            }
+            val rs = if (isCurrent && currentReturnSummary != null) {
+                currentReturnSummary.takeIf { it.hasAnyMultiPeriodData }?.returnScore
+            } else {
+                candidate.returnSummary.takeIf { it.hasAnyMultiPeriodData }?.returnScore
+            }
+            val peerKey = StockEnrichmentRepository.tickerKey(candidate.metadata.symbol)
+            val peerPdf = pdfBySymbol[peerKey] ?: candidate.shareholdingPdf
+            val fPct = if (isCurrent && currentShareholdingScore.hasData) {
+                currentShareholdingScore.pdfQoqPct ?: peerPdf?.qoqChangePct
+            } else {
+                peerPdf?.qoqChangePct
+            }
+            val ss = if (isCurrent && currentShareholdingScore.hasData) {
+                currentShareholdingScore.score
+            } else {
+                ShareholdingScoreCalculator.evaluate(peerPdf).takeIf { it.hasData }?.score
+            }
+
+            val composite = computePeerCompositeScore(
+                fs = fs,
+                rs = rs,
+                fPercent = fPct,
+                ss = ss,
+                ts = ts
+            )
+
+            PeerComparisonRow(
+                symbol = candidate.metadata.symbol,
+                ticker = candidate.metadata.ticker.ifBlank { candidate.metadata.symbol.substringBefore('.') },
+                companyName = candidate.metadata.companyName.ifBlank { candidate.metadata.ticker },
+                sector = candidate.metadata.sector,
+                isCurrentStock = isCurrent,
+                technicalScore = ts,
+                fundamentalScore = fs,
+                returnScore = rs,
+                fPercent = fPct,
+                shareholdingScore = ss,
+                compositeScore = composite
+            )
+        }.sortedWith(
+            compareByDescending<PeerComparisonRow> { it.compositeScore }
+                .thenByDescending { it.fundamentalScore }
+                .thenByDescending { it.returnScore ?: -1 }
+                .thenByDescending { it.shareholdingScore ?: -1 }
+                .thenByDescending { it.technicalScore }
+        )
+    }
+
+    private fun computePeerCompositeScore(
+        fs: Int,
+        rs: Int?,
+        fPercent: Double?,
+        ss: Int?,
+        ts: Int
+    ): Double {
+        var weightedSum = fs * 0.25 + ts * 0.15
+        var totalWeight = 0.40
+        if (rs != null) {
+            weightedSum += rs * 0.25
+            totalWeight += 0.25
+        }
+        if (ss != null) {
+            weightedSum += ss * 0.20
+            totalWeight += 0.20
+        }
+        if (fPercent != null && fPercent.isFinite()) {
+            val normalizedF = (50.0 + fPercent * 10.0).coerceIn(0.0, 100.0)
+            weightedSum += normalizedF * 0.15
+            totalWeight += 0.15
+        }
+        return if (totalWeight > 0.0) weightedSum / totalWeight else 0.0
+    }
+
+    private suspend fun buildPeerCandidateStocks(currentStock: IntradayStock?): List<IntradayStock> {
+        val target = currentStock ?: return emptyList()
+        val sector = target.metadata.sector.trim()
+        if (sector.isBlank() || sector.equals("Unknown", ignoreCase = true) || sector.equals("Other", ignoreCase = true)) {
+            return emptyList()
+        }
+        val universe = runCatching { marketRepository.observeStocks().first() }.getOrDefault(emptyList())
+        if (universe.isEmpty()) return listOf(target)
+
+        val deduped = ExchangeDeduplicator.deduplicateDomainStocks(universe)
+        val currentTicker = ExchangeDeduplicator.normalizeTicker(target.metadata.ticker, target.metadata.symbol)
+        val currentCompany = ExchangeDeduplicator.normalizeCompanyKey(target.metadata.companyName)
+
+        val competitors = deduped
+            .asSequence()
+            .filter { candidate ->
+                candidate.metadata.sector.trim().equals(sector, ignoreCase = true)
+            }
+            .filter { candidate ->
+                val sameSymbol = candidate.metadata.symbol.equals(target.metadata.symbol, ignoreCase = true)
+                val sameTicker = ExchangeDeduplicator.normalizeTicker(
+                    candidate.metadata.ticker,
+                    candidate.metadata.symbol
+                ) == currentTicker
+                val candCompany = ExchangeDeduplicator.normalizeCompanyKey(candidate.metadata.companyName)
+                val sameCompany = currentCompany.isNotBlank() && candCompany == currentCompany
+                !sameSymbol && !sameTicker && !sameCompany
+            }
+            .sortedByDescending { it.metadata.marketCapCr }
+            .take(4)
+            .toList()
+
+        return if (competitors.isEmpty()) emptyList() else listOf(target) + competitors
+    }
+
+    fun generateAiFundamentalAnalysis() {
+        aiJob?.cancel()
+        aiJob = viewModelScope.launch {
+            val snapshotStock = uiState.value.stock
+            if (snapshotStock == null) {
+                researchFlow.update {
+                    it.copy(aiFundamentalState = AiFundamentalUiState.Error("Wait for stock quote to finish loading before running AI analysis."))
+                }
+                return@launch
+            }
+            researchFlow.update { it.copy(aiFundamentalState = AiFundamentalUiState.Loading) }
+            val result = aiService.analyzeStockFundamentals(
+                stock = snapshotStock,
+                deepData = researchFlow.value.deepFinancialData,
+                newsSummary = researchFlow.value.newsSummary
+            )
+            result.onSuccess { analysis ->
+                researchFlow.update {
+                    it.copy(aiFundamentalState = AiFundamentalUiState.Success(analysis))
+                }
+            }.onFailure { err ->
+                researchFlow.update {
+                    it.copy(
+                        aiFundamentalState = AiFundamentalUiState.Error(
+                            err.message ?: "Unable to generate AI fundamental analysis."
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    private fun hydrateCachedSwot() {
+        viewModelScope.launch {
+            val stock = marketRepository.observeStock(symbol).first()
+            val cached = swotRepository.getCachedSwot(symbol, stock?.metadata?.companyName)
+            if (cached != null && researchFlow.value.swotState is SwotUiState.Idle) {
+                researchFlow.update {
+                    it.copy(swotState = SwotUiState.Success(analysis = cached, isFromCache = true))
+                }
+            }
+        }
+    }
+
+    fun generateSwotAnalysis(forceRefresh: Boolean = false) {
+        swotJob?.cancel()
+        swotJob = viewModelScope.launch {
+            val snapshotStock = uiState.value.stock ?: marketRepository.observeStock(symbol).first()
+            if (snapshotStock == null) {
+                researchFlow.update {
+                    it.copy(
+                        swotState = SwotUiState.Error(
+                            message = "Wait for stock quote to finish loading before running SWOT analysis."
+                        )
+                    )
+                }
+                return@launch
+            }
+            val currentSwot = researchFlow.value.swotState
+            val existingCached = (currentSwot as? SwotUiState.Success)?.analysis
+                ?: (currentSwot as? SwotUiState.Error)?.cachedAnalysis
+                ?: swotRepository.getCachedSwot(snapshotStock.metadata.symbol, snapshotStock.metadata.companyName)
+
+            researchFlow.update {
+                it.copy(
+                    swotState = SwotUiState.Loading(
+                        cachedAnalysis = existingCached,
+                        statusMessage = if (forceRefresh) {
+                            "Refreshing financial statements, corporate announcements & SWOT..."
+                        } else {
+                            "Interpreting verified financials, shareholding & news for SWOT..."
+                        }
+                    )
+                )
+            }
+            val result = swotRepository.getOrGenerateSwot(
+                stock = snapshotStock,
+                existingDeepData = researchFlow.value.deepFinancialData,
+                existingNews = researchFlow.value.newsSummary.takeIf { it.articles.isNotEmpty() },
+                forceRefresh = forceRefresh
+            )
+            result.onSuccess { outcome ->
+                researchFlow.update {
+                    it.copy(
+                        swotState = SwotUiState.Success(
+                            analysis = outcome.analysis,
+                            isFromCache = outcome.isFromCache
+                        )
+                    )
+                }
+            }.onFailure { err ->
+                researchFlow.update {
+                    it.copy(
+                        swotState = SwotUiState.Error(
+                            message = err.message ?: "Unable to generate SWOT analysis.",
+                            cachedAnalysis = existingCached
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun createPriceAlert(targetPrice: Double, alertType: PriceAlertType) {
+        if (!targetPrice.isFinite() || targetPrice <= 0.0) {
+            researchFlow.update { it.copy(alertFeedback = "Enter a valid positive target price.") }
+            return
+        }
+        viewModelScope.launch {
+            val stock = uiState.value.stock
+            val ticker = stock?.metadata?.ticker ?: symbol.substringBefore('.')
+            val company = stock?.metadata?.companyName ?: ticker
+            val alert = StockPriceAlert(
+                id = UUID.randomUUID().toString(),
+                symbol = symbol,
+                ticker = ticker,
+                companyName = company,
+                targetPrice = targetPrice,
+                alertType = alertType,
+                isEnabled = true,
+                isTriggered = false,
+                createdAtMillis = System.currentTimeMillis()
+            )
+            prefsRepository.addPriceAlert(alert)
+            researchFlow.update {
+                it.copy(alertFeedback = "${alertType.label} alert armed at ₹${String.format(java.util.Locale.US, "%.2f", targetPrice)}")
+            }
+        }
+    }
+
+    fun togglePriceAlert(alertId: String) {
+        viewModelScope.launch {
+            prefsRepository.togglePriceAlertEnabled(alertId)
+        }
+    }
+
+    fun rearmPriceAlert(alertId: String) {
+        viewModelScope.launch {
+            prefsRepository.rearmPriceAlert(alertId)
+            researchFlow.update { it.copy(alertFeedback = "Price alert re-armed.") }
+        }
+    }
+
+    fun deletePriceAlert(alertId: String) {
+        viewModelScope.launch {
+            prefsRepository.deletePriceAlert(alertId)
+            researchFlow.update { it.copy(alertFeedback = "Price alert deleted.") }
+        }
+    }
+
+    fun clearAlertFeedback() {
+        researchFlow.update { it.copy(alertFeedback = null) }
+    }
+
+    fun selectPeriod(period: ChartPeriodTimeframe) {
+        selectPeriod(period = period, persistSelection = true)
+    }
+
+    private fun selectPeriod(period: ChartPeriodTimeframe, persistSelection: Boolean) {
+        if (persistSelection) {
+            viewModelScope.launch {
+                prefsRepository.updateChartIndicatorSettings {
+                    it.copy(
+                        selectedPeriodName = period.name,
+                        selectedIntervalName = null
+                    )
+                }
+            }
+        }
+        activeLoadJob?.cancel()
+        intervalLoadJob?.cancel()
+        activeLoadJob = viewModelScope.launch {
+            val hasMemory = !controlsFlow.value.periodCandles[period].isNullOrEmpty()
+            controlsFlow.update {
+                it.copy(
+                    selectedPeriod = period,
+                    selectedInterval = null,
+                    isLoadingChart = !hasMemory,
+                    chartError = null,
+                    pendingTrendlineStart = null
+                )
+            }
+
+            // 1. Lazy instant load from Room / memory cache if available
+            val cached = marketRepository.getCachedChartImmediately(symbol, period)
+            if (cached != null && cached.candles.isNotEmpty()) {
+                controlsFlow.update { state ->
+                    state.copy(
+                        periodCandles = state.periodCandles + (period to cached.candles),
+                        periodPrevClose = state.periodPrevClose + (period to cached.previousClose),
+                        periodFromCache = state.periodFromCache + (period to true),
+                        periodFetchedAt = state.periodFetchedAt + (period to cached.fetchedAtMillis),
+                        isLoadingChart = false
+                    )
+                }
+            }
+
+            // 2. Coalesced live fetch (with Room offline fallback)
+            val result = marketRepository.fetchChartForPeriod(symbol, period)
+            if (controlsFlow.value.selectedPeriod != period) return@launch
+            result.onSuccess { data ->
+                controlsFlow.update { state ->
+                    state.copy(
+                        periodCandles = if (data.candles.isNotEmpty()) {
+                            state.periodCandles + (period to data.candles)
+                        } else {
+                            state.periodCandles
+                        },
+                        periodPrevClose = state.periodPrevClose + (period to data.previousClose),
+                        periodFromCache = state.periodFromCache + (period to data.isFromCache),
+                        periodFetchedAt = state.periodFetchedAt + (period to data.fetchedAtMillis),
+                        isLoadingChart = false,
+                        chartError = null
+                    )
+                }
+            }.onFailure { err ->
+                controlsFlow.update { state ->
+                    state.copy(
+                        isLoadingChart = false,
+                        chartError = if (state.periodCandles[period].isNullOrEmpty()) {
+                            err.message ?: "Could not load ${period.label} chart"
+                        } else {
+                            null
+                        }
+                    )
+                }
+            }
+
+            // 3. Batch preload immediate neighbor periods for snappy switching
+            val all = ChartPeriodTimeframe.entries
+            val idx = all.indexOf(period)
+            val neighbors = listOfNotNull(all.getOrNull(idx - 1), all.getOrNull(idx + 1))
+            if (neighbors.isNotEmpty()) {
+                launch {
+                    runCatching { marketRepository.preloadChartTimeframesBatch(symbol, neighbors) }
+                }
+            }
+        }
+    }
+
+    fun selectCandleInterval(interval: ChartCandleInterval) {
+        selectCandleInterval(interval, persistSelection = true)
+    }
+
+    private fun selectCandleInterval(interval: ChartCandleInterval, persistSelection: Boolean) {
+        if (persistSelection) {
+            viewModelScope.launch {
+                prefsRepository.updateChartIndicatorSettings {
+                    it.copy(selectedIntervalName = interval.name)
+                }
+            }
+        }
+        val currentState = controlsFlow.value
+        val period = currentState.selectedPeriod ?: uiState.value.selectedPeriod
+        val defaultInterval = period.defaultCandleInterval()
+        val key = marketRepository.chartIntervalCacheKey(period, interval)
+
+        // Immediately switch selected interval without triggering a loading spinner or clearing candles
+        if (interval == defaultInterval && !currentState.periodCandles[period].isNullOrEmpty()) {
+            intervalLoadJob?.cancel()
+            controlsFlow.update { state ->
+                state.copy(
+                    selectedInterval = null,
+                    chartError = null,
+                    pendingTrendlineStart = null
+                )
+            }
+            return
+        }
+
+        // If interval is not yet in memory, try instant exact OHLC aggregation from any finer genuine series in memory
+        val existingMem = currentState.intervalCandles[key]
+        val resampledPreview = if (existingMem.isNullOrEmpty()) {
+            findFinerGenuineSeries(currentState, period, interval)?.let { source ->
+                resampleGenuineCandles(source, interval.bucketSeconds)
+            }?.takeIf { it.size >= 2 }
+        } else {
+            null
+        }
+
+        controlsFlow.update { state ->
+            state.copy(
+                selectedInterval = interval,
+                intervalCandles = if (resampledPreview != null && state.intervalCandles[key].isNullOrEmpty()) {
+                    state.intervalCandles + (key to resampledPreview)
+                } else {
+                    state.intervalCandles
+                },
+                chartError = null,
+                pendingTrendlineStart = null
+            )
+        }
+
+        intervalLoadJob?.cancel()
+        intervalLoadJob = viewModelScope.launch {
+            // 1. Instant local Room/memory cache hydration
+            val cached = marketRepository.getCachedChartForIntervalImmediately(symbol, period, interval)
+            if (cached != null && cached.candles.isNotEmpty()) {
+                controlsFlow.update { state ->
+                    state.copy(
+                        intervalCandles = state.intervalCandles + (key to cached.candles),
+                        intervalPrevClose = state.intervalPrevClose + (key to cached.previousClose),
+                        intervalFromCache = state.intervalFromCache + (key to true),
+                        intervalFetchedAt = state.intervalFetchedAt + (key to cached.fetchedAtMillis)
+                    )
+                }
+            }
+
+            // 2. Silent background fetch for exact genuine Yahoo Finance candles at this granularity
+            val result = marketRepository.fetchChartForInterval(symbol, period, interval)
+            if (controlsFlow.value.selectedPeriod != period) return@launch
+            result.onSuccess { data ->
+                if (data.candles.isNotEmpty()) {
+                    controlsFlow.update { state ->
+                        state.copy(
+                            intervalCandles = state.intervalCandles + (key to data.candles),
+                            intervalPrevClose = state.intervalPrevClose + (key to data.previousClose),
+                            intervalFromCache = state.intervalFromCache + (key to data.isFromCache),
+                            intervalFetchedAt = state.intervalFetchedAt + (key to data.fetchedAtMillis),
+                            chartError = null
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun findFinerGenuineSeries(
+        state: ChartControls,
+        period: ChartPeriodTimeframe,
+        target: ChartCandleInterval
+    ): List<OhlcCandle>? {
+        val candidates = mutableListOf<Pair<Long, List<OhlcCandle>>>()
+        state.periodCandles.forEach { (p, list) ->
+            val bucket = p.defaultCandleInterval().bucketSeconds
+            if (list.size >= 2 && bucket < target.bucketSeconds) {
+                candidates += bucket to list
+            }
+        }
+        state.intervalCandles.forEach { (k, list) ->
+            val intervalName = k.substringAfter("__", "")
+            val iv = ChartCandleInterval.entries.firstOrNull { it.name == intervalName }
+            if (iv != null && list.size >= 2 && iv.bucketSeconds < target.bucketSeconds) {
+                candidates += iv.bucketSeconds to list
+            }
+        }
+        // Prefer the finest compatible intraday/daily series that matches intraday vs daily nature
+        val sameMode = candidates.filter { (bucket, _) ->
+            val isIntradaySource = bucket < 86_400L
+            isIntradaySource == target.isIntraday
+        }
+        return (sameMode.ifEmpty { candidates })
+            .maxByOrNull { (bucket, list) -> bucket * 10_000L + list.size }
+            ?.second
+    }
+
+    private fun resampleGenuineCandles(
+        source: List<OhlcCandle>,
+        bucketSeconds: Long
+    ): List<OhlcCandle> {
+        if (source.isEmpty() || bucketSeconds <= 0L) return emptyList()
+        val sorted = source.sortedBy { it.timestampSec }
+        val grouped = LinkedHashMap<Long, MutableList<OhlcCandle>>()
+        for (candle in sorted) {
+            val bucketStart = (candle.timestampSec / bucketSeconds) * bucketSeconds
+            grouped.getOrPut(bucketStart) { mutableListOf() }.add(candle)
+        }
+        return grouped.map { (bucketTs, group) ->
+            OhlcCandle(
+                timestampSec = bucketTs,
+                open = group.first().open,
+                high = group.maxOf { it.high },
+                low = group.minOf { it.low },
+                close = group.last().close,
+                volume = group.sumOf { it.volume }
+            )
+        }
+    }
+
+    fun setChartStyle(style: ChartStyle) {
+        viewModelScope.launch {
+            prefsRepository.setChartStyle(style)
+        }
+    }
+
+    fun toggleVwap() {
+        viewModelScope.launch {
+            prefsRepository.updateChartIndicatorSettings { it.copy(showVwap = !it.showVwap) }
+        }
+    }
+
+    fun toggleSma20() {
+        viewModelScope.launch {
+            prefsRepository.updateChartIndicatorSettings { it.copy(showSma20 = !it.showSma20) }
+        }
+    }
+
+    fun toggleSma50() {
+        viewModelScope.launch {
+            prefsRepository.updateChartIndicatorSettings { it.copy(showSma50 = !it.showSma50) }
+        }
+    }
+
+    fun toggleEma20() {
+        viewModelScope.launch {
+            prefsRepository.updateChartIndicatorSettings { it.copy(showEma20 = !it.showEma20) }
+        }
+    }
+
+    fun toggleEma50() {
+        viewModelScope.launch {
+            prefsRepository.updateChartIndicatorSettings { it.copy(showEma50 = !it.showEma50) }
+        }
+    }
+
+    fun toggleVolume() {
+        viewModelScope.launch {
+            prefsRepository.updateChartIndicatorSettings { it.copy(showVolume = !it.showVolume) }
+        }
+    }
+
+    fun toggleRsi() {
+        viewModelScope.launch {
+            prefsRepository.updateChartIndicatorSettings { it.copy(showRsi = !it.showRsi) }
+        }
+    }
+
+    fun toggleMacd() {
+        viewModelScope.launch {
+            prefsRepository.updateChartIndicatorSettings { it.copy(showMacd = !it.showMacd) }
+        }
+    }
+
+    fun togglePivots() {
+        viewModelScope.launch {
+            prefsRepository.updateChartIndicatorSettings { it.copy(showPivots = !it.showPivots) }
+        }
+    }
+
+    fun resetChartDefaults() {
+        viewModelScope.launch {
+            prefsRepository.resetChartIndicatorSettings()
+            selectPeriod(ChartPeriodTimeframe.D1, persistSelection = false)
+        }
+    }
+
+    fun selectDrawingTool(tool: ChartDrawingTool) {
+        controlsFlow.update {
+            it.copy(
+                drawingTool = tool,
+                pendingTrendlineStart = null
+            )
+        }
+    }
+
+    fun onChartDrawingTap(candleIndex: Int, price: Double) {
+        controlsFlow.update { state ->
+            when (state.drawingTool) {
+                ChartDrawingTool.NONE -> state
+                ChartDrawingTool.HORIZONTAL_LINE -> {
+                    val line = ChartDrawing.HorizontalLine(
+                        id = "hl_${++drawingCounter}",
+                        price = price
+                    )
+                    state.copy(drawings = state.drawings + line)
+                }
+                ChartDrawingTool.TRENDLINE -> {
+                    val start = state.pendingTrendlineStart
+                    if (start == null) {
+                        state.copy(
+                            pendingTrendlineStart = ChartDrawingPoint(candleIndex, price)
+                        )
+                    } else {
+                        val line = ChartDrawing.TrendLine(
+                            id = "tl_${++drawingCounter}",
+                            start = start,
+                            end = ChartDrawingPoint(candleIndex, price)
+                        )
+                        state.copy(
+                            drawings = state.drawings + line,
+                            pendingTrendlineStart = null
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun undoLastDrawing() {
+        controlsFlow.update { state ->
+            when {
+                state.pendingTrendlineStart != null -> state.copy(pendingTrendlineStart = null)
+                state.drawings.isNotEmpty() -> state.copy(drawings = state.drawings.dropLast(1))
+                else -> state
+            }
+        }
+    }
+
+    fun clearDrawings() {
+        controlsFlow.update {
+            it.copy(drawings = emptyList(), pendingTrendlineStart = null)
+        }
+    }
+
+    fun toggleWatchlist() {
+        viewModelScope.launch {
+            val currentWatchlist = prefsRepository.watchlistSymbols.first()
+            val nextPinned = symbol !in currentWatchlist
+            prefsRepository.toggleWatchlist(symbol)
+            val syncRepo = cloudSyncRepository
+            val uid = currentUserId
+            if (syncRepo != null && uid != null) {
+                try {
+                    syncRepo.setWatchlistSymbol(uid, symbol, nextPinned)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    unwrapFirestoreError(e)
+                }
+            }
+        }
+    }
+
+    class Factory(
+        private val symbol: String,
+        private val marketRepository: MarketRepository,
+        private val prefsRepository: UserPreferencesRepository,
+        private val cloudSyncRepository: CloudSyncRepository? = null,
+        private val currentUserId: String? = null,
+        private val enrichmentRepository: StockEnrichmentRepository = StockEnrichmentRepository(),
+        private val aiService: StockFundamentalAiService = PortfolioAiRepository(),
+        private val swotRepository: SwotAnalysisRepository = SwotAnalysisRepository(enrichmentRepository = enrichmentRepository)
+    ) : ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST")
+        override fun <T : ViewModel> create(modelClass: Class<T>): T {
+            return StockDetailViewModel(
+                symbol = symbol,
+                marketRepository = marketRepository,
+                prefsRepository = prefsRepository,
+                cloudSyncRepository = cloudSyncRepository,
+                currentUserId = currentUserId,
+                enrichmentRepository = enrichmentRepository,
+                aiService = aiService,
+                swotRepository = swotRepository
+            ) as T
+        }
+    }
+}

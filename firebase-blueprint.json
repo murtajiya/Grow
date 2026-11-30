@@ -1,0 +1,253 @@
+{
+  "entities": {
+    "SyncProfile": {
+      "title": "SyncProfile",
+      "description": "Tracks whether a user's local screener/watchlist data has been initially seeded into Cloud Firestore.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the user."
+        },
+        "seededFromLocal": {
+          "type": "boolean",
+          "description": "True once initial device data has been migrated to Firestore."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (FieldValue.serverTimestamp()) when the profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (FieldValue.serverTimestamp()) when the profile was updated."
+        }
+      },
+      "required": ["userId", "seededFromLocal", "createdAt"]
+    },
+    "WatchlistItem": {
+      "title": "WatchlistItem",
+      "description": "A stock symbol pinned to the user's real-time synced watchlist.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner."
+        },
+        "symbol": {
+          "type": "string",
+          "description": "Yahoo/NSE stock symbol (e.g., RELIANCE.NS)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (FieldValue.serverTimestamp()) when pinned."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (FieldValue.serverTimestamp()) when updated."
+        }
+      },
+      "required": ["userId", "symbol", "createdAt"]
+    },
+    "SyncedScreener": {
+      "title": "SyncedScreener",
+      "description": "A built-in screener configuration or custom saved screener synced across all user devices.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner."
+        },
+        "name": {
+          "type": "string",
+          "description": "Display name of the screener."
+        },
+        "isBuiltIn": {
+          "type": "boolean",
+          "description": "True if overriding a built-in tab (Intraday, Most Bought, MTF Most Traded, Volume Shockers)."
+        },
+        "screenerTab": {
+          "type": "string",
+          "enum": ["INTRADAY", "MOST_BOUGHT", "MTF_MOST_TRADED", "VOLUME_SHOCKERS"],
+          "description": "Base screener universe tab."
+        },
+        "timeframe": {
+          "type": "string",
+          "enum": ["M1", "M5", "M15", "M30", "H1", "D1", "W1"],
+          "description": "Default chart/quote timeframe."
+        },
+        "conditionLogic": {
+          "type": "string",
+          "enum": ["AND", "OR"],
+          "description": "Condition combinator for quick filters."
+        },
+        "conditionMatchMode": {
+          "type": "string",
+          "enum": ["ALL", "ANY", "AT_LEAST_N"],
+          "description": "Overall condition match mode (Match ALL, Match ANY, or Match at least N)."
+        },
+        "minMatchCount": {
+          "type": "integer",
+          "description": "Minimum number of enabled conditions that must match when conditionMatchMode is AT_LEAST_N."
+        },
+        "marketCapMin": {
+          "type": "string",
+          "description": "Minimum market cap enum name."
+        },
+        "selectedPresets": {
+          "type": "array",
+          "description": "Selected quick scanner preset enum names."
+        },
+        "selectedCaps": {
+          "type": "array",
+          "description": "Selected market cap categories."
+        },
+        "selectedSectors": {
+          "type": "array",
+          "description": "Selected sectors."
+        },
+        "selectedPriceRanges": {
+          "type": "array",
+          "description": "Selected price range filter brackets."
+        },
+        "selectedRsiZones": {
+          "type": "array",
+          "description": "Selected RSI zones."
+        },
+        "selectedMacdFilters": {
+          "type": "array",
+          "description": "Selected MACD signal filters."
+        },
+        "selectedChanges": {
+          "type": "array",
+          "description": "Selected price change filters."
+        },
+        "selectedVolWeekAvgs": {
+          "type": "array",
+          "description": "Selected 1W volume average filters."
+        },
+        "selected52WHighs": {
+          "type": "array",
+          "description": "Selected 52W high filters."
+        },
+        "selected52WLows": {
+          "type": "array",
+          "description": "Selected 52W low filters."
+        },
+        "selectedTsRatings": {
+          "type": "array",
+          "description": "Selected technical score ratings."
+        },
+        "selectedFsRatings": {
+          "type": "array",
+          "description": "Selected fundamental score ratings."
+        },
+        "sortOption": {
+          "type": "string",
+          "description": "Sort option enum name."
+        },
+        "conditionConfig": {
+          "type": "object",
+          "description": "Native map holding the screener per-condition timeframe, AND/OR configuration, moving average rules, multi-timeframe price indicators (HL2, HLC3, OHLC4, Close) rules, Shareholding PDF QoQ rules, and Multi-Period Return rules."
+        },
+        "createdAtMillis": {
+          "type": "integer",
+          "description": "Client creation timestamp in milliseconds."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (FieldValue.serverTimestamp()) when created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (FieldValue.serverTimestamp()) when updated."
+        }
+      },
+      "required": [
+        "userId",
+        "name",
+        "isBuiltIn",
+        "screenerTab",
+        "timeframe",
+        "conditionLogic",
+        "marketCapMin",
+        "selectedPresets",
+        "selectedCaps",
+        "selectedSectors",
+        "selectedRsiZones",
+        "selectedMacdFilters",
+        "selectedChanges",
+        "selectedVolWeekAvgs",
+        "selected52WHighs",
+        "selected52WLows",
+        "selectedTsRatings",
+        "selectedFsRatings",
+        "sortOption",
+        "conditionConfig",
+        "createdAtMillis",
+        "createdAt"
+      ]
+    },
+    "PortfolioHolding": {
+      "title": "PortfolioHolding",
+      "description": "A stock holding in the user's real-time synced portfolio with optional quantity and average buy price.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner."
+        },
+        "symbol": {
+          "type": "string",
+          "description": "NSE/BSE stock symbol (e.g., RELIANCE.NS)."
+        },
+        "quantity": {
+          "type": "number",
+          "description": "Number of shares held."
+        },
+        "avgBuyPrice": {
+          "type": "number",
+          "description": "Average buy price per share in INR."
+        },
+        "addedAtMillis": {
+          "type": "integer",
+          "description": "Client timestamp in milliseconds when added to portfolio."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (FieldValue.serverTimestamp()) when created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (FieldValue.serverTimestamp()) when updated."
+        }
+      },
+      "required": ["userId", "symbol", "quantity", "avgBuyPrice", "addedAtMillis", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/sync_state/{docId}": {
+      "schema": { "$ref": "#/entities/SyncProfile" },
+      "description": "Tracks one-time local-to-cloud migration state for an authenticated user."
+    },
+    "/users/{userId}/watchlist/{itemId}": {
+      "schema": { "$ref": "#/entities/WatchlistItem" },
+      "description": "Per-symbol pinned watchlist items synced in real time across devices."
+    },
+    "/users/{userId}/portfolio/{itemId}": {
+      "schema": { "$ref": "#/entities/PortfolioHolding" },
+      "description": "Per-symbol portfolio holdings synced in real time across devices."
+    },
+    "/users/{userId}/screeners/{screenerId}": {
+      "schema": { "$ref": "#/entities/SyncedScreener" },
+      "description": "All built-in tab overrides and custom saved screeners synced in real time across devices."
+    }
+  }
+}
