@@ -374,13 +374,26 @@ class PortfolioViewModel(
         )
 
     init {
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
             runCatching { swotRepository.preloadCache() }
                 .onFailure { if (it is CancellationException) throw it }
+            runCatching {
+                val cachedAi = com.example.data.local.AiStockCacheStore.getSharedOrNull()
+                    ?.getAllFreshStockAnalyses()
+                    .orEmpty()
+                if (cachedAi.isNotEmpty()) {
+                    stockAiStatesFlow.update { existing ->
+                        val merged = LinkedHashMap(existing)
+                        cachedAi.forEach { (sym, analysis) ->
+                            merged.putIfAbsent(sym, AiStockUiState.Success(analysis))
+                        }
+                        merged
+                    }
+                }
+            }.onFailure { if (it is CancellationException) throw it }
         }
         startPortfolioLiveQuoteSync()
         startPortfolioPnlHistorySync()
-        startMeaningfulChangeAutoUpdateObserver()
         if (cloudSyncRepository != null && currentUserId != null) {
             startRealtimeCloudSync(cloudSyncRepository, currentUserId)
         }
@@ -764,9 +777,6 @@ class PortfolioViewModel(
                 )
             }
             syncUpsertToCloud(holding)
-            if (existing == null) {
-                triggerAutoAnalysisForNewHolding(canonicalStock, holding)
-            }
         }
     }
 
@@ -942,10 +952,6 @@ class PortfolioViewModel(
                 for (holding in mergedImports) {
                     pendingUpserts.remove(holding.symbol.uppercase())
                 }
-            }
-
-            newlyAddedForAi.forEach { (stock, holding) ->
-                triggerAutoAnalysisForNewHolding(stock, holding)
             }
         }
     }
@@ -1244,11 +1250,6 @@ class PortfolioViewModel(
                 for (holding in newHoldings) {
                     pendingUpserts.remove(holding.symbol.uppercase())
                 }
-            }
-
-            newHoldings.forEach { holding ->
-                val stock = verifiedBySymbol[holding.symbol.uppercase()] ?: return@forEach
-                triggerAutoAnalysisForNewHolding(stock, holding)
             }
         }
     }

@@ -1,6 +1,9 @@
 package com.example.data.repository
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.util.Log
 import com.example.R
 import com.example.data.remote.OperationType
 import com.example.data.remote.handleFirestoreError
@@ -54,12 +57,15 @@ import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import java.net.UnknownHostException
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
 data class SyncedScreenersBundle(
@@ -75,19 +81,73 @@ data class CloudUserSnapshot(
 )
 
 class CloudSyncRepository private constructor(
+    private val appContext: Context?,
     dbProvider: () -> FirebaseFirestore
 ) {
     private val db: FirebaseFirestore by lazy(dbProvider)
 
-    constructor(db: FirebaseFirestore) : this({ db })
+    constructor(db: FirebaseFirestore) : this(appContext = null, dbProvider = { db })
 
     constructor(context: Context) : this(
+        appContext = context.applicationContext,
         dbProvider = {
             FirebaseFirestore.getInstance(
                 context.applicationContext.getString(R.string.firestore_database_id)
             )
         }
     )
+
+    private fun isNetworkAvailable(): Boolean {
+        val ctx = appContext ?: return true
+        return runCatching {
+            val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return true
+            val network = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(network) ?: return false
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        }.getOrDefault(true)
+    }
+
+    private fun shouldSkipFirestoreNetwork(): Boolean {
+        if (!isNetworkAvailable()) return true
+        return System.currentTimeMillis() < firestoreBackoffUntilMillis
+    }
+
+    private fun isDnsOrConnectivityError(err: Throwable): Boolean {
+        var cur: Throwable? = err
+        var depth = 0
+        while (cur != null && depth < 6) {
+            if (cur is UnknownHostException) return true
+            val msg = cur.message?.lowercase(Locale.US).orEmpty()
+            if (msg.contains("unable to resolve host") ||
+                msg.contains("unknownhost") ||
+                msg.contains("no address associated") ||
+                msg.contains("unavailable") ||
+                msg.contains("client is offline") ||
+                msg.contains("failed to resolve") ||
+                msg.contains("dns")
+            ) {
+                return true
+            }
+            cur = cur.cause
+            depth++
+        }
+        return false
+    }
+
+    private fun tripFirestoreNetworkBackoff(err: Throwable, streamName: String) {
+        val idx = consecutiveNetworkErrors.coerceIn(0, FIRESTORE_BACKOFF_SCHEDULE_MS.lastIndex)
+        val backoffMs = FIRESTORE_BACKOFF_SCHEDULE_MS[idx]
+        consecutiveNetworkErrors = (consecutiveNetworkErrors + 1).coerceAtMost(FIRESTORE_BACKOFF_SCHEDULE_MS.size)
+        firestoreBackoffUntilMillis = System.currentTimeMillis() + backoffMs
+        Log.w(TAG, "Firestore $streamName paused for ${backoffMs / 1000}s due to offline/DNS error: ${err.message}")
+        runCatching { db.disableNetwork() }
+    }
+
+    private fun markFirestoreHealthy() {
+        consecutiveNetworkErrors = 0
+        firestoreBackoffUntilMillis = 0L
+    }
 
     private fun userDoc(userId: String) = db.collection("users").document(userId)
 
@@ -104,13 +164,24 @@ class CloudSyncRepository private constructor(
         userDoc(userId).collection("portfolio")
 
     fun observeWatchlistSymbols(userId: String): Flow<Set<String>> = flow {
+        if (shouldSkipFirestoreNetwork()) return@flow
+        runCatching { db.enableNetwork() }
         emitAll(
             watchlistCollection(userId)
                 .snapshots()
                 .map { snapshot ->
+                    markFirestoreHealthy()
                     snapshot.documents.mapNotNull { doc ->
                         doc.getString("symbol")?.takeIf { it.isNotBlank() }
                     }.toSet()
+                }
+                .catch { err ->
+                    if (err is CancellationException) throw err
+                    if (isDnsOrConnectivityError(err)) {
+                        tripFirestoreNetworkBackoff(err, "watchlist")
+                    } else {
+                        throw err
+                    }
                 }
         )
     }.flowOn(Dispatchers.IO)
@@ -122,10 +193,13 @@ class CloudSyncRepository private constructor(
     private fun screenerCacheKey(userId: String, docId: String): String = "$userId/$docId"
 
     fun observeScreeners(userId: String): Flow<SyncedScreenersBundle> = flow {
+        if (shouldSkipFirestoreNetwork()) return@flow
+        runCatching { db.enableNetwork() }
         emitAll(
             screenersCollection(userId)
                 .snapshots()
                 .map { snapshot ->
+                    markFirestoreHealthy()
                     val saved = mutableListOf<SavedScreener>()
                     val builtIns = mutableMapOf<GrowwScreenerTab, SavedScreener>()
                     for (doc in snapshot.documents) {
@@ -145,14 +219,25 @@ class CloudSyncRepository private constructor(
                         builtInConfigs = builtIns
                     )
                 }
+                .catch { err ->
+                    if (err is CancellationException) throw err
+                    if (isDnsOrConnectivityError(err)) {
+                        tripFirestoreNetworkBackoff(err, "screeners")
+                    } else {
+                        throw err
+                    }
+                }
         )
     }.flowOn(Dispatchers.IO)
 
     fun observePortfolioHoldings(userId: String): Flow<List<PortfolioHolding>> = flow {
+        if (shouldSkipFirestoreNetwork()) return@flow
+        runCatching { db.enableNetwork() }
         emitAll(
             portfolioCollection(userId)
                 .snapshots()
                 .map { snapshot ->
+                    markFirestoreHealthy()
                     snapshot.documents.mapNotNull { doc ->
                         val symbol = doc.getString("symbol")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
                         doc.getTimestamp("createdAt")?.let { ts ->
@@ -169,6 +254,14 @@ class CloudSyncRepository private constructor(
                         )
                     }.sortedByDescending { it.addedAtMillis }
                 }
+                .catch { err ->
+                    if (err is CancellationException) throw err
+                    if (isDnsOrConnectivityError(err)) {
+                        tripFirestoreNetworkBackoff(err, "portfolio")
+                    } else {
+                        throw err
+                    }
+                }
         )
     }.flowOn(Dispatchers.IO)
 
@@ -176,10 +269,11 @@ class CloudSyncRepository private constructor(
         userId: String,
         localHoldings: List<PortfolioHolding>
     ) = withContext(Dispatchers.IO) {
-        if (localHoldings.isEmpty()) return@withContext
+        if (localHoldings.isEmpty() || shouldSkipFirestoreNetwork()) return@withContext
         val col = portfolioCollection(userId)
         try {
             val existing = col.limit(1).get().await()
+            markFirestoreHealthy()
             if (!existing.isEmpty) return@withContext
             val batch = db.batch()
             for (holding in localHoldings) {
@@ -203,6 +297,10 @@ class CloudSyncRepository private constructor(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            if (isDnsOrConnectivityError(e)) {
+                tripFirestoreNetworkBackoff(e, "seed_portfolio")
+                return@withContext
+            }
             handleFirestoreError(e, OperationType.WRITE, col.path)
             throw e
         }
@@ -311,9 +409,11 @@ class CloudSyncRepository private constructor(
         localSaved: List<SavedScreener>,
         localBuiltIns: Map<GrowwScreenerTab, SavedScreener>
     ) = withContext(Dispatchers.IO) {
+        if (shouldSkipFirestoreNetwork()) return@withContext
         val profileRef = syncProfileDoc(userId)
         try {
             val profileSnap = profileRef.get().await()
+            markFirestoreHealthy()
             if (profileSnap.exists() && profileSnap.getBoolean("seededFromLocal") == true) {
                 return@withContext
             }
@@ -369,6 +469,10 @@ class CloudSyncRepository private constructor(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            if (isDnsOrConnectivityError(e)) {
+                tripFirestoreNetworkBackoff(e, "seed_local")
+                return@withContext
+            }
             handleFirestoreError(e, OperationType.WRITE, profileRef.path)
             throw e
         }
@@ -579,6 +683,19 @@ class CloudSyncRepository private constructor(
     }
 
     companion object {
+        private const val TAG = "CloudSyncRepo"
+        private val FIRESTORE_BACKOFF_SCHEDULE_MS = longArrayOf(
+            60_000L,
+            5L * 60_000L,
+            15L * 60_000L
+        )
+
+        @Volatile
+        private var firestoreBackoffUntilMillis: Long = 0L
+
+        @Volatile
+        private var consecutiveNetworkErrors: Int = 0
+
         fun builtInDocId(tab: GrowwScreenerTab): String = "builtin_${tab.name.lowercase()}"
 
         fun symbolDocId(symbol: String): String {

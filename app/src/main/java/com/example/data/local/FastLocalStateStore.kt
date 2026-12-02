@@ -131,6 +131,18 @@ class FastLocalStateStore(context: Context) {
         prefs.edit().putString(KEY_LAST_MARKET_SNAPSHOT_JSON, encoded).apply()
     }
 
+    fun getPortfolioPnlRangeName(): String? = prefs.getString(KEY_PORTFOLIO_PNL_RANGE, null)
+
+    fun savePortfolioPnlRangeName(rangeName: String) {
+        prefs.edit().putString(KEY_PORTFOLIO_PNL_RANGE, rangeName).apply()
+    }
+
+    fun getTabViewType(tabKey: String): String? = prefs.getString("${KEY_TAB_VIEW_TYPE_PREFIX}$tabKey", null)
+
+    fun saveTabViewType(tabKey: String, modeName: String) {
+        prefs.edit().putString("${KEY_TAB_VIEW_TYPE_PREFIX}$tabKey", modeName).apply()
+    }
+
     companion object {
         private const val PREFS_NAME = "grow_fast_local_state_v1"
         private const val KEY_DARK_THEME = "dark_theme"
@@ -145,6 +157,8 @@ class FastLocalStateStore(context: Context) {
         private const val KEY_SAVED_SCREENERS_JSON = "saved_screeners_json"
         private const val KEY_BUILT_IN_CONFIGS_JSON = "built_in_configs_json"
         private const val KEY_LAST_MARKET_SNAPSHOT_JSON = "last_market_snapshot_json"
+        private const val KEY_PORTFOLIO_PNL_RANGE = "portfolio_pnl_growth_range"
+        private const val KEY_TAB_VIEW_TYPE_PREFIX = "tab_view_type_"
 
         /**
          * Cleans up any legacy GitHub Gist SharedPreferences file left over from earlier versions.

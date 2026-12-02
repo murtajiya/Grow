@@ -2,13 +2,17 @@ package com.example.ui.screens
 
 import android.annotation.SuppressLint
 import android.graphics.Color as AndroidColor
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import android.view.ViewGroup
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import com.example.util.WebViewStabilityHelper
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -592,9 +596,22 @@ private fun D3SectorTreemapWebView(
     onSelectSector: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val useNativeTreemap = remember { WebViewStabilityHelper.shouldAvoidHeavyExternalWebView() }
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var pageReady by remember { mutableStateOf(false) }
+    var rendererCrashed by remember { mutableStateOf(false) }
+
+    if (useNativeTreemap || rendererCrashed) {
+        NativeComposeSectorTreemap(
+            tiles = tiles,
+            sizingMode = sizingMode,
+            selectedSectorName = selectedSectorName,
+            onSelectSector = onSelectSector,
+            modifier = modifier
+        )
+        return
+    }
 
     val payloadJson = remember(tiles, sizingMode, selectedSectorName, isDarkTheme) {
         val arr = JSONArray()
@@ -613,21 +630,21 @@ private fun D3SectorTreemapWebView(
             .toString()
     }
 
-    LaunchedEffect(payloadJson, pageReady, webViewRef) {
+    LaunchedEffect(payloadJson, pageReady, webViewRef, rendererCrashed) {
+        if (rendererCrashed) return@LaunchedEffect
         val wv = webViewRef ?: return@LaunchedEffect
         if (!pageReady) return@LaunchedEffect
         val escaped = JSONObject.quote(payloadJson)
-        wv.evaluateJavascript("window.renderSectorTreemap && window.renderSectorTreemap($escaped);", null)
+        runCatching {
+            wv.evaluateJavascript("window.renderSectorTreemap && window.renderSectorTreemap($escaped);", null)
+        }
     }
 
     DisposableEffect(Unit) {
         onDispose {
             webViewRef?.let { wv ->
-                runCatching {
-                    wv.stopLoading()
-                    wv.removeJavascriptInterface("SectorTreemapBridge")
-                    wv.destroy()
-                }
+                runCatching { wv.removeJavascriptInterface("SectorTreemapBridge") }
+                WebViewStabilityHelper.destroyWebViewSafely(wv, isRendererAlreadyDead = rendererCrashed)
             }
             webViewRef = null
         }
@@ -640,6 +657,11 @@ private fun D3SectorTreemapWebView(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT
                 )
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    runCatching {
+                        setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_BOUND, true)
+                    }
+                }
                 setBackgroundColor(if (isDarkTheme) AndroidColor.parseColor("#11161C") else AndroidColor.parseColor("#F5F7FA"))
                 isVerticalScrollBarEnabled = false
                 isHorizontalScrollBarEnabled = false
@@ -667,12 +689,32 @@ private fun D3SectorTreemapWebView(
                 )
                 webViewClient = object : WebViewClient() {
                     override fun onPageFinished(view: WebView?, url: String?) {
+                        if (rendererCrashed) return
                         pageReady = true
                         val escaped = JSONObject.quote(payloadJson)
-                        view?.evaluateJavascript(
-                            "window.renderSectorTreemap && window.renderSectorTreemap($escaped);",
-                            null
+                        runCatching {
+                            view?.evaluateJavascript(
+                                "window.renderSectorTreemap && window.renderSectorTreemap($escaped);",
+                                null
+                            )
+                        }
+                    }
+
+                    override fun onRenderProcessGone(
+                        view: WebView?,
+                        detail: RenderProcessGoneDetail?
+                    ): Boolean {
+                        Log.w(
+                            "MarketSectorsScreen",
+                            "Sector treemap WebView renderer gone (didCrash=${detail?.didCrash()}); recovering safely"
                         )
+                        WebViewStabilityHelper.destroyWebViewSafely(view, isRendererAlreadyDead = true)
+                        if (webViewRef === view) {
+                            webViewRef = null
+                        }
+                        pageReady = false
+                        rendererCrashed = true
+                        return true
                     }
                 }
                 loadDataWithBaseURL(
@@ -686,10 +728,115 @@ private fun D3SectorTreemapWebView(
             }
         },
         update = { wv ->
-            wv.setBackgroundColor(if (isDarkTheme) AndroidColor.parseColor("#11161C") else AndroidColor.parseColor("#F5F7FA"))
+            if (!rendererCrashed) {
+                runCatching {
+                    wv.setBackgroundColor(if (isDarkTheme) AndroidColor.parseColor("#11161C") else AndroidColor.parseColor("#F5F7FA"))
+                }
+            }
         },
         modifier = modifier
     )
+}
+
+@Composable
+private fun NativeComposeSectorTreemap(
+    tiles: List<SectorTreemapTile>,
+    sizingMode: TreemapSizingMode,
+    selectedSectorName: String,
+    onSelectSector: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val marketColors = LocalMarketColors.current
+    val rows = remember(tiles, sizingMode) {
+        if (tiles.isEmpty()) {
+            emptyList()
+        } else {
+            val ordered = if (sizingMode == TreemapSizingMode.EQUAL) {
+                tiles
+            } else {
+                tiles.sortedByDescending { it.weightValue }
+            }
+            ordered.chunked(4)
+        }
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .padding(4.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        rows.forEach { rowTiles ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                rowTiles.forEach { tile ->
+                    val pct = tile.changePercent
+                    val isSelected = tile.name.equals(selectedSectorName, ignoreCase = true)
+                    val tileBg = when {
+                        pct == null -> MaterialTheme.colorScheme.surfaceVariant
+                        pct >= 1.5 -> marketColors.gain.copy(alpha = 0.88f)
+                        pct > 0.0 -> marketColors.gain.copy(alpha = 0.58f)
+                        pct <= -1.5 -> marketColors.loss.copy(alpha = 0.88f)
+                        pct < 0.0 -> marketColors.loss.copy(alpha = 0.58f)
+                        else -> MaterialTheme.colorScheme.surfaceVariant
+                    }
+                    val tileTextColor = if (pct != null && pct != 0.0) {
+                        androidx.compose.ui.graphics.Color.White
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    }
+                    val weight = if (sizingMode == TreemapSizingMode.EQUAL) {
+                        1f
+                    } else {
+                        tile.weightValue.toFloat().coerceIn(0.6f, 3.0f)
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = tileBg,
+                        border = if (isSelected) {
+                            BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
+                        } else {
+                            BorderStroke(0.5.dp, marketColors.cardBorder.copy(alpha = 0.4f))
+                        },
+                        modifier = Modifier
+                            .weight(weight)
+                            .fillMaxSize()
+                            .clickable { onSelectSector(tile.name) }
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 4.dp, vertical = 3.dp),
+                            verticalArrangement = Arrangement.Center,
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                text = tile.shortLabel,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
+                                ),
+                                color = tileTextColor,
+                                maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = pct?.let { String.format(java.util.Locale.US, "%+.2f%%", it) } ?: "—",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = tileTextColor.copy(alpha = 0.92f),
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable

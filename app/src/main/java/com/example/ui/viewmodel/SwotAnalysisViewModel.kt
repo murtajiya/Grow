@@ -180,7 +180,7 @@ class SwotAnalysisViewModel(
                         }
                     },
                     onFailure = { error ->
-                        Log.e(TAG, "SWOT generation failed for ${stock.metadata.symbol}", error)
+                        Log.w(TAG, "SWOT generation unavailable for ${stock.metadata.symbol}: ${error.message}")
                         val fallbackCached = existingCached
                             ?: swotRepository.getCachedSwot(stock.metadata.symbol, stock.metadata.companyName)
                         liveStatesFlow.update {
@@ -194,7 +194,7 @@ class SwotAnalysisViewModel(
                     }
                 )
             } catch (e: TimeoutCancellationException) {
-                Log.e(TAG, "SWOT generation timed out for ${stock.metadata.symbol}", e)
+                Log.w(TAG, "SWOT generation timed out for ${stock.metadata.symbol}")
                 val fallbackCached = existingCached
                     ?: swotRepository.getCachedSwot(stock.metadata.symbol, stock.metadata.companyName)
                 liveStatesFlow.update {
@@ -208,7 +208,7 @@ class SwotAnalysisViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e(TAG, "Unexpected SWOT error for ${stock.metadata.symbol}", e)
+                Log.w(TAG, "SWOT generation error for ${stock.metadata.symbol}: ${e.message}")
                 val fallbackCached = existingCached
                     ?: swotRepository.getCachedSwot(stock.metadata.symbol, stock.metadata.companyName)
                 liveStatesFlow.update {

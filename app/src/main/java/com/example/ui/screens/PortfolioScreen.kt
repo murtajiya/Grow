@@ -112,11 +112,19 @@ import com.example.ui.components.EditHoldingDialog
 import com.example.ui.components.Formatters
 import com.example.ui.components.PortfolioHoldingCard
 import com.example.ui.components.PortfolioAssetAllocationCard
+import com.example.ui.components.PortfolioHeatmapCard
 import com.example.ui.components.PortfolioMarketPulseCard
 import com.example.ui.components.PortfolioPnlGrowthChartCard
 import com.example.ui.components.PortfolioSummaryAndAiReviewCard
 import com.example.ui.components.StockSortBar
+import com.example.ui.components.TradingViewCompactHeatmap
+import com.example.ui.components.TradingViewCompactTable
+import com.example.ui.components.TradingViewDisplayMode
+import com.example.ui.components.TradingViewModeSwitcherBar
+import com.example.ui.components.TradingViewWideChartsList
+import com.example.ui.components.rememberPersistedTradingViewMode
 import com.example.ui.components.scoreColors
+import com.example.ui.components.toMultiModeStockItem
 import com.example.ui.theme.LocalMarketColors
 import com.example.ui.theme.TabularPriceStyle
 import com.example.ui.viewmodel.PdfExtractionPreviewState
@@ -158,6 +166,7 @@ fun PortfolioScreen(
     onDismissPdfExtractionPreview: () -> Unit = {},
     onAnalyzeStockSwot: (IntradayStock, Boolean) -> Unit = { _, _ -> },
     onOpenSettingsSync: (() -> Unit)? = null,
+    marketRepository: com.example.data.repository.MarketRepository? = null,
     modifier: Modifier = Modifier
 ) {
     val marketColors = LocalMarketColors.current
@@ -709,57 +718,110 @@ fun PortfolioScreen(
                 }
             }
         } else {
-            val listState = rememberLazyListState()
-            LazyColumn(
-                state = listState,
-                contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 2.dp, bottom = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier
-                    .fillMaxSize()
-                    .testTag("portfolio_holdings_list")
-            ) {
-                item(key = "portfolio_summary_card") {
-                    PortfolioSummaryAndAiReviewCard(
-                        uiState = uiState,
-                        onReviewPortfolioAi = onReviewPortfolioAi
+            val (viewMode, onSelectViewMode) = rememberPersistedTradingViewMode(
+                tabKey = "portfolio",
+                defaultMode = TradingViewDisplayMode.CARDS
+            )
+            val multiModeItems = remember(uiState.holdings) {
+                uiState.holdings.map { it.toMultiModeStockItem() }
+            }
+
+            TradingViewModeSwitcherBar(
+                selectedMode = viewMode,
+                onSelectMode = onSelectViewMode,
+                tabKey = "portfolio",
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+            )
+
+            when (viewMode) {
+                TradingViewDisplayMode.TABLE -> {
+                    TradingViewCompactTable(
+                        items = multiModeItems,
+                        isPortfolio = true,
+                        onStockClick = onOpenStockChart,
+                        modifier = Modifier.weight(1f)
                     )
                 }
-
-                item(key = "portfolio_pnl_growth_chart") {
-                    PortfolioPnlGrowthChartCard(uiState = uiState)
-                }
-
-                item(key = "portfolio_asset_allocation") {
-                    PortfolioAssetAllocationCard(uiState = uiState)
-                }
-
-                item(key = "portfolio_market_pulse") {
-                    PortfolioMarketPulseCard(holdings = uiState.holdings)
-                }
-
-                item(key = "portfolio_sort_bar") {
-                    StockSortBar(
-                        sortState = uiState.sortState,
-                        onSelectField = onSelectSortField,
-                        tagPrefix = "portfolio",
-                        compact = true
+                TradingViewDisplayMode.CHARTS -> {
+                    TradingViewWideChartsList(
+                        items = multiModeItems,
+                        marketRepository = marketRepository,
+                        onStockClick = onOpenStockChart,
+                        modifier = Modifier.weight(1f)
                     )
                 }
-
-                items(
-                    items = uiState.holdings,
-                    key = { it.holding.symbol }
-                ) { item ->
-                    PortfolioHoldingCard(
-                        item = item,
-                        isWatchlisted = item.holding.symbol in watchlistSymbols,
-                        onOpenChart = onOpenStockChart,
-                        onToggleWatchlist = onToggleWatchlist,
-                        onEditPosition = { editingHolding = it },
-                        onRemove = onRemoveHolding,
-                        onAnalyzeAi = onAnalyzeStockAi,
-                        onAnalyzeSwot = onAnalyzeStockSwot
+                TradingViewDisplayMode.HEATMAP -> {
+                    TradingViewCompactHeatmap(
+                        items = multiModeItems,
+                        isPortfolio = true,
+                        collapsibleHeaderTitle = "Portfolio Heatmap",
+                        onStockClick = onOpenStockChart,
+                        modifier = Modifier.weight(1f)
                     )
+                }
+                TradingViewDisplayMode.CARDS -> {
+                    val listState = rememberLazyListState()
+                    LazyColumn(
+                        state = listState,
+                        contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 2.dp, bottom = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .testTag("portfolio_holdings_list")
+                    ) {
+                        item(key = "portfolio_summary_card") {
+                            PortfolioSummaryAndAiReviewCard(
+                                uiState = uiState,
+                                onReviewPortfolioAi = onReviewPortfolioAi
+                            )
+                        }
+
+                        item(key = "portfolio_pnl_growth_chart") {
+                            PortfolioPnlGrowthChartCard(uiState = uiState)
+                        }
+
+                        item(key = "portfolio_asset_allocation") {
+                            PortfolioAssetAllocationCard(uiState = uiState)
+                        }
+
+                        item(key = "portfolio_market_pulse") {
+                            PortfolioMarketPulseCard(holdings = uiState.holdings)
+                        }
+
+                        item(key = "portfolio_heatmap_card") {
+                            PortfolioHeatmapCard(
+                                holdings = uiState.holdings,
+                                onOpenStockChart = onOpenStockChart
+                            )
+                        }
+
+                        item(key = "portfolio_sort_bar") {
+                            StockSortBar(
+                                sortState = uiState.sortState,
+                                onSelectField = onSelectSortField,
+                                tagPrefix = "portfolio",
+                                compact = true
+                            )
+                        }
+
+                        items(
+                            items = uiState.holdings,
+                            key = { it.holding.symbol },
+                            contentType = { "portfolio_holding_card" }
+                        ) { item ->
+                            PortfolioHoldingCard(
+                                item = item,
+                                isWatchlisted = item.holding.symbol in watchlistSymbols,
+                                onOpenChart = onOpenStockChart,
+                                onToggleWatchlist = onToggleWatchlist,
+                                onEditPosition = { editingHolding = it },
+                                onRemove = onRemoveHolding,
+                                onAnalyzeAi = onAnalyzeStockAi,
+                                onAnalyzeSwot = onAnalyzeStockSwot
+                            )
+                        }
+                    }
                 }
             }
         }

@@ -13,9 +13,12 @@ import com.example.data.repository.StockEnrichmentRepository
 import com.example.data.repository.SwotAnalysisRepository
 import com.example.domain.indicator.ExchangeDeduplicator
 import com.example.domain.indicator.FinancialAnalysisCalculator
+import com.example.domain.indicator.MarginScoreCalculator
+import com.example.domain.indicator.MultiTimeframeTechnicalCalculator
 import com.example.domain.indicator.ReturnScoreCalculator
 import com.example.domain.indicator.ShareholdingScoreCalculator
 import com.example.domain.indicator.TechnicalIndicators
+import com.example.domain.indicator.TimeframeTechnicalSummary
 import com.example.domain.model.AiFundamentalAnalysis
 import com.example.domain.model.ChartCandleInterval
 import com.example.domain.model.ChartDrawing
@@ -27,6 +30,7 @@ import com.example.domain.model.ChartStyle
 import com.example.domain.model.DataFreshnessInfo
 import com.example.domain.model.DataFreshnessLevel
 import com.example.domain.model.IntradayStock
+import com.example.domain.model.MarginScoreSummary
 import com.example.domain.model.NewsSentimentSummary
 import com.example.domain.model.OhlcCandle
 import com.example.domain.model.PeerComparisonRow
@@ -60,6 +64,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withPermit
 import java.util.UUID
 
 sealed interface AiFundamentalUiState {
@@ -85,6 +90,7 @@ data class StockDetailUiState(
     val periodReturn: PeriodReturnSummary? = null,
     val returnSummary: ReturnScoreSummary? = null,
     val shareholdingScore: ShareholdingScoreSummary = ShareholdingScoreSummary(),
+    val marginSummary: MarginScoreSummary = MarginScoreSummary(),
     val chartAnalysis: TechnicalChartAnalysis? = null,
     val chartStyle: ChartStyle = ChartStyle.CANDLE,
     val showVwap: Boolean = true,
@@ -118,7 +124,9 @@ data class StockDetailUiState(
     val aiFundamentalState: AiFundamentalUiState = AiFundamentalUiState.Idle,
     val swotState: SwotUiState = SwotUiState.Idle,
     val priceAlerts: List<StockPriceAlert> = emptyList(),
-    val alertFeedback: String? = null
+    val alertFeedback: String? = null,
+    val multiTimeframeTechnicals: Map<String, TimeframeTechnicalSummary> = emptyMap(),
+    val isLoadingMultiTimeframeTs: Boolean = true
 )
 
 private data class ChartControls(
@@ -143,12 +151,15 @@ private data class ResearchControls(
     val deepFinancialData: StockDeepFinancialData? = null,
     val isLoadingFinancials: Boolean = true,
     val peerCandidateStocks: List<IntradayStock> = emptyList(),
+    val peerOpmBySymbol: Map<String, Double> = emptyMap(),
     val isLoadingPeers: Boolean = true,
     val newsSummary: NewsSentimentSummary = NewsSentimentSummary(),
     val isLoadingNews: Boolean = true,
     val aiFundamentalState: AiFundamentalUiState = AiFundamentalUiState.Idle,
     val swotState: SwotUiState = SwotUiState.Idle,
-    val alertFeedback: String? = null
+    val alertFeedback: String? = null,
+    val multiTimeframeTechnicals: Map<String, TimeframeTechnicalSummary> = emptyMap(),
+    val isLoadingMultiTimeframeTs: Boolean = true
 )
 
 private data class StockResearchBundle(
@@ -386,6 +397,31 @@ class StockDetailViewModel(
             pdfBySymbol = researchBundle.pdfBySymbol
         )
 
+        val currentSymUpper = (stock?.metadata?.symbol ?: symbol).uppercase()
+        val peerOpms = researchBundle.research.peerCandidateStocks
+            .asSequence()
+            .filterNot { it.metadata.symbol.equals(currentSymUpper, ignoreCase = true) }
+            .mapNotNull { candidate ->
+                candidate.metadata.fundamentals.operatingMarginPct
+                    ?: candidate.marginSummary.opmPct
+                    ?: researchBundle.research.peerOpmBySymbol[candidate.metadata.symbol]
+            }
+            .toList()
+        val resolvedSectorAvgOpm = MarginScoreCalculator.computePeerSectorOpm(peerOpms)
+            ?: stock?.marginSummary?.sectorAvgOpmPct
+
+        val deepMarginSummary = MarginScoreCalculator.evaluate(
+            fundamentals = stock?.metadata?.fundamentals,
+            deepMetrics = researchBundle.research.deepFinancialData?.metrics,
+            pnlGrowthRows = researchBundle.research.deepFinancialData?.pnlGrowthRows.orEmpty(),
+            sectorAvgOpmPct = resolvedSectorAvgOpm
+        )
+        val effectiveMarginSummary = if (deepMarginSummary.hasData) {
+            deepMarginSummary
+        } else {
+            stock?.marginSummary ?: deepMarginSummary
+        }
+
         StockDetailUiState(
             stock = stock,
             candles = candles,
@@ -402,6 +438,7 @@ class StockDetailViewModel(
             periodReturn = periodReturn,
             returnSummary = effectiveReturnSummary,
             shareholdingScore = effectiveShareholdingScore,
+            marginSummary = effectiveMarginSummary,
             chartAnalysis = chartAnalysis,
             chartStyle = style,
             showVwap = savedSettings.showVwap,
@@ -431,7 +468,9 @@ class StockDetailViewModel(
             aiFundamentalState = researchBundle.research.aiFundamentalState,
             swotState = researchBundle.research.swotState,
             priceAlerts = researchBundle.alerts,
-            alertFeedback = researchBundle.research.alertFeedback
+            alertFeedback = researchBundle.research.alertFeedback,
+            multiTimeframeTechnicals = researchBundle.research.multiTimeframeTechnicals,
+            isLoadingMultiTimeframeTs = researchBundle.research.isLoadingMultiTimeframeTs
         )
     }.flowOn(Dispatchers.Default)
         .stateIn(
@@ -453,6 +492,7 @@ class StockDetailViewModel(
             }
         }
         loadVerifiedResearchData(forceRefresh = false)
+        loadMultiTimeframeTechnicals()
         hydrateCachedSwot()
 
         // Preload adjacent timeframes & candle intervals in background batch after initial render
@@ -521,6 +561,62 @@ class StockDetailViewModel(
         }
     }
 
+    private fun loadMultiTimeframeTechnicals() {
+        viewModelScope.launch(Dispatchers.IO) {
+            researchFlow.update { it.copy(isLoadingMultiTimeframeTs = true) }
+            val semaphore = kotlinx.coroutines.sync.Semaphore(3)
+            val specs = listOf(
+                Triple("5m", ChartPeriodTimeframe.W1, ChartCandleInterval.M5),
+                Triple("15m", ChartPeriodTimeframe.W1, ChartCandleInterval.M15),
+                Triple("30m", ChartPeriodTimeframe.M1, ChartCandleInterval.M30),
+                Triple("1h", ChartPeriodTimeframe.M3, ChartCandleInterval.H1),
+                Triple("1D", ChartPeriodTimeframe.Y1, ChartCandleInterval.D1)
+            )
+            val results = LinkedHashMap<String, TimeframeTechnicalSummary>()
+            val jobs = specs.map { (label, period, interval) ->
+                async {
+                    semaphore.withPermit {
+                        val fetched = runCatching {
+                            marketRepository.fetchChartForInterval(
+                                symbol = symbol,
+                                period = period,
+                                interval = interval,
+                                forceRefresh = false
+                            )
+                        }.getOrElse { e ->
+                            if (e is CancellationException) throw e
+                            Result.failure(e)
+                        }
+                        val candles = fetched.getOrNull()?.candles.orEmpty()
+                        val evaluated = runCatching {
+                            MultiTimeframeTechnicalCalculator.evaluate(
+                                timeframeLabel = label,
+                                rawCandles = candles,
+                                includeVwap = interval.isIntraday
+                            )
+                        }.getOrNull()
+                        label to evaluated
+                    }
+                }
+            }
+            for (job in jobs) {
+                val (label, summary) = runCatching { job.await() }.getOrElse { e ->
+                    if (e is CancellationException) throw e
+                    null to null
+                }
+                if (label != null && summary != null) {
+                    results[label] = summary
+                }
+            }
+            researchFlow.update {
+                it.copy(
+                    multiTimeframeTechnicals = results,
+                    isLoadingMultiTimeframeTs = false
+                )
+            }
+        }
+    }
+
     fun loadVerifiedResearchData(forceRefresh: Boolean = true) {
         enrichmentJob?.cancel()
         enrichmentJob = viewModelScope.launch {
@@ -572,11 +668,29 @@ class StockDetailViewModel(
                     }
                 }
             }
+            val peerOpmDeferred = async {
+                val missingOpmPeers = peerCandidates
+                    .filterNot { it.metadata.symbol.equals(symbol, ignoreCase = true) }
+                    .filter { it.metadata.fundamentals.operatingMarginPct == null && it.marginSummary.opmPct == null }
+                    .map { it.metadata.symbol }
+                if (missingOpmPeers.isNotEmpty()) {
+                    runCatching {
+                        enrichmentRepository.fetchPeerOperatingMargins(
+                            symbols = missingOpmPeers,
+                            forceRefresh = forceRefresh
+                        )
+                    }.getOrDefault(emptyMap())
+                } else {
+                    emptyMap()
+                }
+            }
             val deep = deepDeferred.await()
+            val peerOpms = peerOpmDeferred.await()
             peerShareholdingDeferred.await()
             researchFlow.update { state ->
                 state.copy(
                     deepFinancialData = deep ?: state.deepFinancialData,
+                    peerOpmBySymbol = if (peerOpms.isNotEmpty()) state.peerOpmBySymbol + peerOpms else state.peerOpmBySymbol,
                     isLoadingFinancials = false,
                     isLoadingPeers = false
                 )

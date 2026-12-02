@@ -1083,35 +1083,21 @@ fun StockDetailScreen(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(8.dp))
-
-                // 1. Price Alerts System (Buy/Sell target + Local Push Notifications)
-                PriceAlertsSectionCard(
-                    ticker = tickerLabel,
-                    currentPrice = priceVal,
-                    alerts = uiState.priceAlerts,
-                    hasNotificationPermission = hasNotificationPermission,
-                    feedbackMessage = uiState.alertFeedback,
-                    onOpenCreateDialog = { showAlertDialog = true },
-                    onToggleAlert = onTogglePriceAlert,
-                    onRearmAlert = onRearmPriceAlert,
-                    onDeleteAlert = onDeletePriceAlert,
-                    onRequestNotificationPermission = { requestNotificationPermissionIfNeeded() },
-                    onDismissFeedback = onClearAlertFeedback
-                )
-
-                // 2. Technical Score (TS) + Indicator-wise Breakdown
+                // 1. Technical Score (TS across 5m, 15m, 30m, 1h, 1D)
                 technicals?.let { tech ->
                     Spacer(modifier = Modifier.height(8.dp))
-                    TechnicalScoreBreakdownCard(
+                    com.example.ui.components.MultiTimeframeTechnicalScoreCard(
                         stock = stock,
                         technicals = tech,
                         breakdown = uiState.indicatorBreakdown,
-                        livePrice = priceVal
+                        multiTimeframeTechnicals = uiState.multiTimeframeTechnicals,
+                        isLoadingMultiTimeframe = uiState.isLoadingMultiTimeframeTs,
+                        livePrice = priceVal,
+                        initiallyExpanded = true
                     )
                 }
 
-                // 3. Unified Fundamental Score (Brief FS + AI score header with expandable compact growth box)
+                // 2. Fundamental Score (FS)
                 if (stock != null) {
                     Spacer(modifier = Modifier.height(8.dp))
                     FundamentalScore16PointCard(
@@ -1119,11 +1105,12 @@ fun StockDetailScreen(
                         pnlRows = uiState.deepFinancialData?.pnlGrowthRows.orEmpty(),
                         isLoadingFinancials = uiState.isLoadingFinancials,
                         sourceNote = uiState.deepFinancialData?.sourceNote,
-                        aiFundamentalState = uiState.aiFundamentalState
+                        aiFundamentalState = uiState.aiFundamentalState,
+                        initiallyExpanded = true
                     )
                 }
 
-                // 4. Return Score (RS) + Multi-Period Returns (1D% to 5Y%)
+                // 3. Return Score (RS)
                 val detailReturnSummary = uiState.returnSummary ?: stock?.returnSummary
                 if (detailReturnSummary != null) {
                     Spacer(modifier = Modifier.height(8.dp))
@@ -1133,55 +1120,66 @@ fun StockDetailScreen(
                     )
                 }
 
-                // 4b. Shareholding Score (SS) + Promoter / FII / DII / F% QoQ Breakdown
+                // 4. Shareholding Score (SS)
                 Spacer(modifier = Modifier.height(8.dp))
                 ShareholdingScoreBreakdownCard(
                     summary = uiState.shareholdingScore,
                     symbol = tickerLabel
                 )
 
-                // 5. AI Fundamental Analysis
+                // 5. Margin Score (MS)
                 Spacer(modifier = Modifier.height(8.dp))
-                AiFundamentalAnalysisCard(
-                    aiState = uiState.aiFundamentalState,
-                    onGenerateOrRetry = onGenerateAiFundamentalAnalysis
+                com.example.ui.components.MarginScoreBreakdownCard(
+                    summary = uiState.marginSummary,
+                    symbol = tickerLabel,
+                    initiallyExpanded = true
                 )
 
-                // 5b. AI-Powered SWOT Analysis (Shared across Screener, Watchlist & Portfolio)
-                Spacer(modifier = Modifier.height(8.dp))
-                StockSwotAnalysisCard(
-                    ticker = tickerLabel,
-                    swotState = uiState.swotState,
-                    onGenerate = onGenerateSwot,
-                    onRefresh = onRefreshSwot
-                )
-
-                // 6. Other Financial Metrics (OPM, EBITDA, P/E, P/B, ROE, ROCE, Debt/Equity, EPS, etc.)
-                Spacer(modifier = Modifier.height(8.dp))
-                OtherFinancialMetricsCard(
-                    stock = stock,
-                    metrics = uiState.deepFinancialData?.metrics,
-                    isLoading = uiState.isLoadingFinancials
-                )
-
-                // 6b. Peer Comparison (Market Cap, P/E Ratio, Dividend Yield vs Top Sector Competitors)
+                // 6. Peer Comparison
                 Spacer(modifier = Modifier.height(8.dp))
                 PeerComparisonCard(
                     sector = stock?.metadata?.sector,
                     peers = uiState.peerComparisons,
                     isLoading = uiState.isLoadingPeers,
                     symbol = tickerLabel,
-                    onSelectPeer = onOpenPeerStock
+                    onSelectPeer = onOpenPeerStock,
+                    initiallyExpanded = true
                 )
 
-                // 7. Shareholding Pattern (Promoter, FII, DII, Public × Latest | Previous | QoQ Change)
+                // 7. Shareholding Pattern
                 Spacer(modifier = Modifier.height(8.dp))
                 ShareholdingPatternCard(
                     shareholding = uiState.deepFinancialData?.shareholding,
                     isLoading = uiState.isLoadingFinancials
                 )
 
-                // 8. News Sentiment Gauge
+                // 8. Financial Metrics
+                Spacer(modifier = Modifier.height(8.dp))
+                OtherFinancialMetricsCard(
+                    stock = stock,
+                    metrics = uiState.deepFinancialData?.metrics,
+                    isLoading = uiState.isLoadingFinancials,
+                    initiallyExpanded = true
+                )
+
+                // 9. AI Fundamental Analysis
+                Spacer(modifier = Modifier.height(8.dp))
+                AiFundamentalAnalysisCard(
+                    aiState = uiState.aiFundamentalState,
+                    onGenerateOrRetry = onGenerateAiFundamentalAnalysis
+                )
+
+                // 10. SWOT Analysis
+                Spacer(modifier = Modifier.height(8.dp))
+                StockSwotAnalysisCard(
+                    ticker = tickerLabel,
+                    swotState = uiState.swotState,
+                    onGenerate = onGenerateSwot,
+                    onRefresh = onRefreshSwot,
+                    initiallyExpanded = true
+                )
+
+                // 11. News Sentiment Gauge
                 Spacer(modifier = Modifier.height(8.dp))
                 NewsSentimentGaugeCard(
                     newsSummary = uiState.newsSummary,

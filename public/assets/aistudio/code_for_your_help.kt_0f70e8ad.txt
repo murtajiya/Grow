@@ -1,0 +1,631 @@
+package com.example.growapp.ui.components
+
+import android.content.Context
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.ShowChart
+import androidx.compose.material.icons.filled.TableChart
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlin.math.abs
+
+// ==========================================
+// 1. ENUMS & DATA MODELS
+// ==========================================
+
+enum class ViewMode(val label: String) {
+    TABLE("Table"),
+    CHARTS("Charts"),
+    HEATMAP("Heatmap")
+}
+
+enum class MiniChartType(val label: String) {
+    CANDLE("Candle"),
+    LINE("Line"),
+    AREA("Area")
+}
+
+data class OhlcCandle(
+    val timestamp: Long,
+    val open: Float,
+    val high: Float,
+    val low: Float,
+    val close: Float
+)
+
+data class StockItemUiModel(
+    val symbol: String,
+    val ltp: Double,
+    val changePct: Double,
+    val pnlPct: Double? = null, // Non-null in Portfolio tab
+    val holdingValue: Double = 0.0,
+    val ts: Int = 0,
+    val fs: Int = 0,
+    val rs: Int = 0,
+    val fPct: Double = 0.0,
+    val ss: Int = 0,
+    val ms: Int = 0,
+    val candles: List<OhlcCandle> = emptyList()
+)
+
+// ==========================================
+// 2. PREFERENCE HELPER (PERSISTS LAST VIEW)
+// ==========================================
+
+object ViewModePrefs {
+    private const val PREF_NAME = "grow_view_mode_prefs"
+
+    fun getSavedViewMode(context: Context, tabKey: String): ViewMode {
+        val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        val saved = prefs.getString("view_mode_$tabKey", ViewMode.TABLE.name)
+        return runCatching { ViewMode.valueOf(saved!!) }.getOrDefault(ViewMode.TABLE)
+    }
+
+    fun saveViewMode(context: Context, tabKey: String, mode: ViewMode) {
+        context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString("view_mode_$tabKey", mode.name)
+            .apply()
+    }
+}
+
+// ==========================================
+// 3. MAIN UNIFIED CONTAINER (SCREENER / PORTFOLIO / WATCHLIST)
+// ==========================================
+
+@Composable
+fun TradingViewMultiModeContainer(
+    tabKey: String, // e.g. "screener", "portfolio", "watchlist"
+    stocks: List<StockItemUiModel>,
+    isPortfolio: Boolean = false,
+    onStockClick: (String) -> Unit,
+    onTimeframeChange: (String) -> Unit = {}
+) {
+    val context = LocalContext.current
+    var currentViewMode by remember(tabKey) {
+        mutableStateOf(ViewModePrefs.getSavedViewMode(context, tabKey))
+    }
+    var chartType by remember { mutableStateOf(MiniChartType.CANDLE) }
+    var selectedTimeframe by remember { mutableStateOf("15m") }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        // Top Toolbar: TradingView View Type Switcher + Chart Controls
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            ViewTypeSegmentedControl(
+                selectedMode = currentViewMode,
+                onModeSelected = { newMode ->
+                    currentViewMode = newMode
+                    ViewModePrefs.saveViewMode(context, tabKey, newMode)
+                }
+            )
+
+            // Show Candle / Line / Area & Timeframe controls only in CHARTS mode
+            if (currentViewMode == ViewMode.CHARTS) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    MiniChartType.entries.forEach { type ->
+                        FilterChip(
+                            selected = chartType == type,
+                            onClick = { chartType = type },
+                            label = { Text(type.label, fontSize = 10.sp) },
+                            modifier = Modifier.height(26.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // Timeframe Bar for Live Charts Mode
+        if (currentViewMode == ViewMode.CHARTS) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                listOf("5m", "15m", "30m", "1h", "1D").forEach { tf ->
+                    val active = selectedTimeframe == tf
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = if (active) Color(0xFF00B386) else MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier.clickable {
+                            selectedTimeframe = tf
+                            onTimeframeChange(tf)
+                        }
+                    ) {
+                        Text(
+                            text = tf,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (active) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // Content Switcher
+        when (currentViewMode) {
+            ViewMode.TABLE -> StockTableView(
+                stocks = stocks,
+                isPortfolio = isPortfolio,
+                onStockClick = onStockClick
+            )
+            ViewMode.CHARTS -> StockWideChartsView(
+                stocks = stocks,
+                chartType = chartType,
+                onStockClick = onStockClick
+            )
+            ViewMode.HEATMAP -> StockHeatmapView(
+                stocks = stocks,
+                isPortfolio = isPortfolio,
+                onStockClick = onStockClick
+            )
+        }
+    }
+}
+
+// ==========================================
+// 4. TRADINGVIEW-STYLE VIEW TYPE TOGGLE
+// ==========================================
+
+@Composable
+fun ViewTypeSegmentedControl(
+    selectedMode: ViewMode,
+    onModeSelected: (ViewMode) -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        color = MaterialTheme.colorScheme.surface
+    ) {
+        Row(modifier = Modifier.padding(2.dp)) {
+            ViewMode.entries.forEach { mode ->
+                val isSelected = selectedMode == mode
+                val icon = when (mode) {
+                    ViewMode.TABLE -> Icons.Default.TableChart
+                    ViewMode.CHARTS -> Icons.Default.ShowChart
+                    ViewMode.HEATMAP -> Icons.Default.GridView
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(if (isSelected) Color(0xFF1E293B) else Color.Transparent)
+                        .clickable { onModeSelected(mode) }
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = mode.label,
+                        tint = if (isSelected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = mode.label,
+                        fontSize = 11.sp,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                        color = if (isSelected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+    }
+}
+
+// ==========================================
+// 5. MODE 1: COMPACT STICKY-COLUMN TABLE VIEW
+// ==========================================
+
+@Composable
+fun StockTableView(
+    stocks: List<StockItemUiModel>,
+    isPortfolio: Boolean,
+    onStockClick: (String) -> Unit
+) {
+    val horizontalScroll = rememberScrollState()
+    var sortColumn by remember { mutableStateOf("CHG") }
+    var sortAsc by remember { mutableStateOf(false) }
+
+    val sortedStocks = remember(stocks, sortColumn, sortAsc) {
+        val comparator = when (sortColumn) {
+            "LTP" -> compareBy<StockItemUiModel> { it.ltp }
+            "PNL" -> compareBy { it.pnlPct ?: 0.0 }
+            "TS" -> compareBy { it.ts }
+            "FS" -> compareBy { it.fs }
+            "RS" -> compareBy { it.rs }
+            "F%" -> compareBy { it.fPct }
+            "SS" -> compareBy { it.ss }
+            "MS" -> compareBy { it.ms }
+            else -> compareBy { it.changePct }
+        }
+        if (sortAsc) stocks.sortedWith(comparator) else stocks.sortedWith(comparator.reversed())
+    }
+
+    LazyColumn(modifier = Modifier.fillMaxSize()) {
+        // Table Header
+        stickyHeader {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .padding(vertical = 6.dp, horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Symbol",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.width(96.dp)
+                )
+                Row(modifier = Modifier.horizontalScroll(horizontalScroll)) {
+                    TableHeaderCell("LTP", 68.dp) { sortColumn = "LTP"; sortAsc = !sortAsc }
+                    TableHeaderCell("1D%", 62.dp) { sortColumn = "CHG"; sortAsc = !sortAsc }
+                    if (isPortfolio) {
+                        TableHeaderCell("P&L%", 62.dp) { sortColumn = "PNL"; sortAsc = !sortAsc }
+                    }
+                    TableHeaderCell("TS", 44.dp) { sortColumn = "TS"; sortAsc = !sortAsc }
+                    TableHeaderCell("FS", 44.dp) { sortColumn = "FS"; sortAsc = !sortAsc }
+                    TableHeaderCell("RS", 44.dp) { sortColumn = "RS"; sortAsc = !sortAsc }
+                    TableHeaderCell("F%", 54.dp) { sortColumn = "F%"; sortAsc = !sortAsc }
+                    TableHeaderCell("SS", 44.dp) { sortColumn = "SS"; sortAsc = !sortAsc }
+                    TableHeaderCell("MS", 44.dp) { sortColumn = "MS"; sortAsc = !sortAsc }
+                }
+            }
+        }
+
+        // Table Rows
+        items(sortedStocks, key = { it.symbol }) { stock ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onStockClick(stock.symbol) }
+                    .padding(vertical = 6.dp, horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                // Sticky Left Symbol
+                Text(
+                    text = stock.symbol,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.width(96.dp)
+                )
+                // Synchronized Scrollable Metric Columns
+                Row(modifier = Modifier.horizontalScroll(horizontalScroll)) {
+                    TableValueCell("₹${"%.1f".format(stock.ltp)}", 68.dp)
+                    TableValueCell(
+                        text = "${if (stock.changePct >= 0) "+" else ""}${"%.2f".format(stock.changePct)}%",
+                        width = 62.dp,
+                        color = if (stock.changePct >= 0) Color(0xFF00B386) else Color(0xFFEB5B3C)
+                    )
+                    if (isPortfolio) {
+                        val pnl = stock.pnlPct ?: 0.0
+                        TableValueCell(
+                            text = "${if (pnl >= 0) "+" else ""}${"%.1f".format(pnl)}%",
+                            width = 62.dp,
+                            color = if (pnl >= 0) Color(0xFF00B386) else Color(0xFFEB5B3C)
+                        )
+                    }
+                    TableValueCell("${stock.ts}", 44.dp, scoreColor(stock.ts))
+                    TableValueCell("${stock.fs}", 44.dp, scoreColor(stock.fs))
+                    TableValueCell("${stock.rs}", 44.dp, scoreColor(stock.rs))
+                    TableValueCell(
+                        text = "${if (stock.fPct >= 0) "+" else ""}${"%.1f".format(stock.fPct)}",
+                        width = 54.dp,
+                        color = if (stock.fPct >= 0) Color(0xFF00B386) else Color(0xFFEB5B3C)
+                    )
+                    TableValueCell("${stock.ss}", 44.dp, scoreColor(stock.ss))
+                    TableValueCell("${stock.ms}", 44.dp, scoreColor(stock.ms))
+                }
+            }
+            HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+        }
+    }
+}
+
+@Composable
+private fun TableHeaderCell(label: String, width: androidx.compose.ui.unit.Dp, onClick: () -> Unit) {
+    Text(
+        text = label,
+        fontSize = 11.sp,
+        fontWeight = FontWeight.Bold,
+        textAlign = TextAlign.End,
+        modifier = Modifier
+            .width(width)
+            .clickable { onClick() }
+            .padding(end = 6.dp)
+    )
+}
+
+@Composable
+private fun TableValueCell(
+    text: String,
+    width: androidx.compose.ui.unit.Dp,
+    color: Color = Color.Unspecified
+) {
+    Text(
+        text = text,
+        fontSize = 11.sp,
+        fontWeight = FontWeight.Medium,
+        color = color,
+        textAlign = TextAlign.End,
+        modifier = Modifier
+            .width(width)
+            .padding(end = 6.dp)
+    )
+}
+
+private fun scoreColor(score: Int): Color = when {
+    score >= 70 -> Color(0xFF00B386)
+    score >= 45 -> Color(0xFFD97706)
+    else -> Color(0xFFEB5B3C)
+}
+
+// ==========================================
+// 6. MODE 2: WIDE LIVE CHARTS VIEW (CANDLE / LINE / AREA)
+// ==========================================
+
+@Composable
+fun StockWideChartsView(
+    stocks: List<StockItemUiModel>,
+    chartType: MiniChartType,
+    onStockClick: (String) -> Unit
+) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+        contentPadding = PaddingValues(vertical = 4.dp)
+    ) {
+        items(stocks, key = { it.symbol }) { stock ->
+            val isPositive = stock.changePct >= 0
+            val trendColor = if (isPositive) Color(0xFF00B386) else Color(0xFFEB5B3C)
+
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth() // Full edge-to-edge screen width
+                    .clickable { onStockClick(stock.symbol) },
+                color = MaterialTheme.colorScheme.surface,
+                shadowElevation = 1.dp
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    // Compact Top Overlay Bar
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = stock.symbol,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "TS:${stock.ts} • FS:${stock.fs} • RS:${stock.rs}",
+                                fontSize = 10.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = "₹${"%.2f".format(stock.ltp)}",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "${if (isPositive) "+" else ""}${"%.2f".format(stock.changePct)}%",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = trendColor
+                            )
+                        }
+                    }
+
+                    // Edge-to-Edge Live Canvas Chart (140dp tall, 100% wide)
+                    LiveInteractiveMiniCanvas(
+                        candles = stock.candles,
+                        chartType = chartType,
+                        trendColor = trendColor,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(145.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun LiveInteractiveMiniCanvas(
+    candles: List<OhlcCandle>,
+    chartType: MiniChartType,
+    trendColor: Color,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier.padding(horizontal = 4.dp, vertical = 4.dp)) {
+        if (candles.size < 2) return@Canvas
+
+        val minPrice = candles.minOf { it.low }
+        val maxPrice = candles.maxOf { it.high }
+        val priceRange = (maxPrice - minPrice).takeIf { it > 0f } ?: 1f
+
+        val width = size.width
+        val height = size.height
+        val stepX = width / candles.size
+
+        fun priceToY(price: Float): Float {
+            return height - ((price - minPrice) / priceRange) * height
+        }
+
+        when (chartType) {
+            MiniChartType.CANDLE -> {
+                val candleBodyWidth = (stepX * 0.65f).coerceIn(2f, 18f)
+                candles.forEachIndexed { index, c ->
+                    val centerX = index * stepX + stepX / 2f
+                    val isBull = c.close >= c.open
+                    val color = if (isBull) Color(0xFF00B386) else Color(0xFFEB5B3C)
+
+                    // Wick
+                    drawLine(
+                        color = color,
+                        start = Offset(centerX, priceToY(c.high)),
+                        end = Offset(centerX, priceToY(c.low)),
+                        strokeWidth = 1.5f
+                    )
+
+                    // Body
+                    val topY = priceToY(maxOf(c.open, c.close))
+                    val bottomY = priceToY(minOf(c.open, c.close))
+                    val bodyHeight = (bottomY - topY).coerceAtLeast(2f)
+
+                    drawRect(
+                        color = color,
+                        topLeft = Offset(centerX - candleBodyWidth / 2f, topY),
+                        size = Size(candleBodyWidth, bodyHeight)
+                    )
+                }
+            }
+
+            MiniChartType.LINE, MiniChartType.AREA -> {
+                val linePath = Path()
+                candles.forEachIndexed { index, c ->
+                    val x = index * stepX + stepX / 2f
+                    val y = priceToY(c.close)
+                    if (index == 0) linePath.moveTo(x, y) else linePath.lineTo(x, y)
+                }
+
+                if (chartType == MiniChartType.AREA) {
+                    val fillPath = Path().apply {
+                        addPath(linePath)
+                        lineTo((candles.size - 1) * stepX + stepX / 2f, height)
+                        lineTo(stepX / 2f, height)
+                        close()
+                    }
+                    drawPath(
+                        path = fillPath,
+                        brush = Brush.verticalGradient(
+                            colors = listOf(trendColor.copy(alpha = 0.28f), Color.Transparent)
+                        )
+                    )
+                }
+
+                drawPath(
+                    path = linePath,
+                    color = trendColor,
+                    style = Stroke(width = 2.5f)
+                )
+            }
+        }
+    }
+}
+
+// ==========================================
+// 7. MODE 3: COMPACT COLOR-CODED HEATMAP VIEW
+// ==========================================
+
+@Composable
+fun StockHeatmapView(
+    stocks: List<StockItemUiModel>,
+    isPortfolio: Boolean,
+    onStockClick: (String) -> Unit
+) {
+    LazyVerticalGrid(
+        columns = GridCells.Adaptive(minSize = 104.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        items(stocks, key = { it.symbol }) { stock ->
+            val metric = if (isPortfolio && stock.pnlPct != null) stock.pnlPct else stock.changePct
+            val tileColor = heatmapColor(metric)
+
+            Box(
+                modifier = Modifier
+                    .height(74.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(tileColor)
+                    .clickable { onStockClick(stock.symbol) }
+                    .padding(6.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = stock.symbol,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "₹${"%.1f".format(stock.ltp)}",
+                        fontSize = 10.sp,
+                        color = Color.White.copy(alpha = 0.9f)
+                    )
+                    Text(
+                        text = "${if (metric >= 0) "+" else ""}${"%.2f".format(metric)}%",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = Color.White
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun heatmapColor(pct: Double): Color {
+    val intensity = (abs(pct) / 5.0).coerceIn(0.25, 1.0).toFloat()
+    return if (pct >= 0) {
+        Color(0xFF065F46).copy(alpha = 0.55f + 0.45f * intensity)
+    } else {
+        Color(0xFF991B1B).copy(alpha = 0.55f + 0.45f * intensity)
+    }
+}

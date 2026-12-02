@@ -113,6 +113,35 @@ class SwotAnalysisRepository(
         val cached = cacheStore.get(canonicalKey)
         val symbol = stock.metadata.symbol
 
+        if (cached != null &&
+            !forceRefresh &&
+            (now - cached.analyzedAtMillis) in 0L until SWOT_CACHE_TTL_MS
+        ) {
+            return@coroutineScope Result.success(
+                SwotLoadOutcome(
+                    analysis = cached,
+                    isFromCache = true,
+                    deepData = existingDeepData,
+                    newsSummary = existingNews
+                )
+            )
+        }
+
+        val quotaCooldownMsg = PortfolioAiRepository.quotaCooldownMessageOrNull(now)
+        if (quotaCooldownMsg != null) {
+            if (cached != null) {
+                return@coroutineScope Result.success(
+                    SwotLoadOutcome(
+                        analysis = cached,
+                        isFromCache = true,
+                        deepData = existingDeepData,
+                        newsSummary = existingNews
+                    )
+                )
+            }
+            return@coroutineScope Result.failure(IllegalStateException(quotaCooldownMsg))
+        }
+
         val deepDeferred = async {
             if (!forceRefresh && existingDeepData != null) {
                 existingDeepData
@@ -213,7 +242,7 @@ class SwotAnalysisRepository(
     }
 
     companion object {
-        internal const val SWOT_CACHE_TTL_MS = 7L * 24L * 60L * 60L * 1000L
+        internal const val SWOT_CACHE_TTL_MS = 24L * 60L * 60L * 1000L
 
         fun canonicalKeyForStock(stock: IntradayStock): String {
             return canonicalKeyForSymbol(

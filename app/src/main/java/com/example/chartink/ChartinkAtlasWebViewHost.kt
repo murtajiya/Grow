@@ -172,22 +172,30 @@ class ChartinkAtlasWebViewHost(
     init {
         network.start()
         val initialUrl = prefs.getString(KEY_LAST_DASHBOARD, null) ?: Config.HOME_URL
-        try {
-            webView = createWebView(popup = false).also { wv ->
-                if (!prefs.getBoolean(KEY_CACHE_CLEARED_V4, false)) {
-                    runCatching { wv.clearCache(true) }
-                    prefs.edit().putBoolean(KEY_CACHE_CLEARED_V4, true).apply()
-                }
-                container.addView(wv, 0)
-                wv.setNetworkAvailable(network.online)
-                loadChartinkUrl(wv, initialUrl)
-            }
-        } catch (t: Throwable) {
+        if (WebViewStabilityHelper.shouldAvoidHeavyExternalWebView()) {
             webView = null
             showError(
-                "Chartink WebView failed to initialize (${t.localizedMessage ?: "system WebView error"}). Tap Retry to reload.",
+                "Chartink WebView paused in emulator safe mode to prevent Chromium renderer crashes. Tap Retry to load or open in browser.",
                 initialUrl
             )
+        } else {
+            try {
+                webView = createWebView(popup = false).also { wv ->
+                    if (!prefs.getBoolean(KEY_CACHE_CLEARED_V4, false)) {
+                        runCatching { wv.clearCache(true) }
+                        prefs.edit().putBoolean(KEY_CACHE_CLEARED_V4, true).apply()
+                    }
+                    container.addView(wv, 0)
+                    wv.setNetworkAvailable(network.online)
+                    loadChartinkUrl(wv, initialUrl)
+                }
+            } catch (t: Throwable) {
+                webView = null
+                showError(
+                    "Chartink WebView failed to initialize (${t.localizedMessage ?: "system WebView error"}). Tap Retry to reload.",
+                    initialUrl
+                )
+            }
         }
         AtlasLiveAlertStore.initIfNeeded(context)
         controller.configureAutoRefresh(
@@ -433,46 +441,58 @@ class ChartinkAtlasWebViewHost(
     private inner class GrowChartBridge {
         @JavascriptInterface
         fun openStockChart(rawSymbol: String?) {
-            val cleaned = sanitizeTickerSymbol(rawSymbol) ?: return
-            handler.post {
-                if (destroyed) return@post
-                val activeUrl = webView?.url
-                if (!isVerifiedChartinkOrigin(activeUrl)) return@post
-                onOpenStockChart(cleaned)
+            try {
+                val cleaned = sanitizeTickerSymbol(rawSymbol) ?: return
+                handler.post {
+                    runCatching {
+                        if (destroyed) return@runCatching
+                        val activeUrl = webView?.url
+                        if (!isVerifiedChartinkOrigin(activeUrl)) return@runCatching
+                        onOpenStockChart(cleaned)
+                    }
+                }
+            } catch (_: Throwable) {
+                // Never allow uncaught exceptions to cross WebView JavascriptInterface boundary
             }
         }
 
         @JavascriptInterface
         fun onAtlasStocksExtracted(widgetName: String?, jsonStockList: String?) {
-            val rawJson = jsonStockList?.takeIf { it.length <= 65_536 } ?: return
-            val cleanWidget = widgetName
-                ?.replace(Regex("[\\r\\n\\t]+"), " ")
-                ?.trim()
-                ?.take(48)
-                .orEmpty()
-                .ifEmpty { "Atlas Widget" }
-            val parsedSymbols = runCatching {
-                val arr = org.json.JSONArray(rawJson)
-                val out = ArrayList<String>(arr.length().coerceAtMost(400))
-                for (i in 0 until arr.length().coerceAtMost(400)) {
-                    val sym = sanitizeTickerSymbol(arr.optString(i))
-                    if (sym != null) out.add(sym)
-                }
-                out
-            }.getOrElse { emptyList() }
-            if (parsedSymbols.isEmpty()) return
+            try {
+                val rawJson = jsonStockList?.takeIf { it.length <= 65_536 } ?: return
+                val cleanWidget = widgetName
+                    ?.replace(Regex("[\\r\\n\\t]+"), " ")
+                    ?.trim()
+                    ?.take(48)
+                    .orEmpty()
+                    .ifEmpty { "Atlas Widget" }
+                val parsedSymbols = runCatching {
+                    val arr = org.json.JSONArray(rawJson)
+                    val out = ArrayList<String>(arr.length().coerceAtMost(400))
+                    for (i in 0 until arr.length().coerceAtMost(400)) {
+                        val sym = sanitizeTickerSymbol(arr.optString(i))
+                        if (sym != null) out.add(sym)
+                    }
+                    out
+                }.getOrElse { emptyList() }
+                if (parsedSymbols.isEmpty()) return
 
-            handler.post {
-                if (destroyed) return@post
-                val activeUrl = webView?.url
-                if (!isVerifiedChartinkOrigin(activeUrl)) return@post
-                val allowAlertsNow = controller.runOutsideMarketHours || calendar.isOpen()
-                AtlasLiveAlertStore.onAtlasStocksExtracted(
-                    context = context,
-                    widgetName = cleanWidget,
-                    extractedTickers = parsedSymbols,
-                    allowAlertsNow = allowAlertsNow
-                )
+                handler.post {
+                    runCatching {
+                        if (destroyed) return@runCatching
+                        val activeUrl = webView?.url
+                        if (!isVerifiedChartinkOrigin(activeUrl)) return@runCatching
+                        val allowAlertsNow = controller.runOutsideMarketHours || calendar.isOpen()
+                        AtlasLiveAlertStore.onAtlasStocksExtracted(
+                            context = context,
+                            widgetName = cleanWidget,
+                            extractedTickers = parsedSymbols,
+                            allowAlertsNow = allowAlertsNow
+                        )
+                    }
+                }
+            } catch (_: Throwable) {
+                // Never crash live IST dashboard observer
             }
         }
     }
@@ -623,15 +643,16 @@ class ChartinkAtlasWebViewHost(
         // Apply GPU compositor + renderer priority stability first, then exact reference security settings.
         WebViewStabilityHelper.applyStableWebViewConfig(wv)
 
+        val isEmulator = WebViewStabilityHelper.shouldAvoidHeavyExternalWebView()
         wv.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
             javaScriptCanOpenWindowsAutomatically = false     // only user-gesture popups
-            setSupportMultipleWindows(true)
+            setSupportMultipleWindows(!isEmulator)
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             allowFileAccess = false
             allowContentAccess = false
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !isEmulator) {
                 safeBrowsingEnabled = true
             }
             // Use clean Android Mobile Chrome browser identity so Chartink renders its native
@@ -800,7 +821,9 @@ class ChartinkAtlasWebViewHost(
             val last = view.url ?: prefs.getString(KEY_LAST_DASHBOARD, null) ?: Config.HOME_URL
             WebViewStabilityHelper.destroyWebViewSafely(view, isRendererAlreadyDead = true)
             webView = null
-            if (renderRecoveryCount < MAX_RENDER_RECOVERIES) {
+            val allowAutoRespawn = !WebViewStabilityHelper.shouldAvoidHeavyExternalWebView() &&
+                renderRecoveryCount < MAX_RENDER_RECOVERIES
+            if (allowAutoRespawn) {
                 renderRecoveryCount++
                 try {
                     webView = createWebView(popup = false).also {
@@ -829,6 +852,7 @@ class ChartinkAtlasWebViewHost(
         }
 
         override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+            WebViewStabilityHelper.destroyWebViewSafely(view, isRendererAlreadyDead = true)
             popups.firstOrNull { it.second === view }?.first?.dismiss()
             return true
         }

@@ -84,7 +84,8 @@ data class OtherFinancialMetrics(
     val npmPct: Double? = null,
     val evToEbitda: Double? = null,
     val currentRatio: Double? = null,
-    val dividendYieldPct: Double? = null
+    val dividendYieldPct: Double? = null,
+    val opmTrendDeltaPct: Double? = null
 )
 
 data class ShareholdingRow(

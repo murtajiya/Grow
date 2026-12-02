@@ -145,7 +145,14 @@ import com.example.ui.components.IntradayStockCard
 import com.example.ui.components.MarketIndicesStrip
 import com.example.ui.components.NewStockNotificationHistoryDialog
 import com.example.ui.components.ScreenerTableView
+import com.example.ui.components.TradingViewCompactHeatmap
+import com.example.ui.components.TradingViewCompactTable
+import com.example.ui.components.TradingViewDisplayMode
+import com.example.ui.components.TradingViewModeSwitcherBar
+import com.example.ui.components.TradingViewWideChartsList
 import com.example.ui.components.WatchlistPerformanceSummaryCard
+import com.example.ui.components.rememberPersistedTradingViewMode
+import com.example.ui.components.toMultiModeStockItem
 import com.example.ui.theme.LocalMarketColors
 import com.example.ui.viewmodel.ScreenerUiState
 import kotlinx.coroutines.delay
@@ -210,7 +217,8 @@ fun ScreenerScreen(
     onRestoreBuiltInScreeners: () -> Unit = {},
     liveConditionConfig: ScreenerConditionConfig = uiState.filters.conditionConfig,
     onOpenSettingsSync: (() -> Unit)? = null,
-    onSelectAtlasLive: () -> Unit = {}
+    onSelectAtlasLive: () -> Unit = {},
+    marketRepository: com.example.data.repository.MarketRepository? = null
 ) {
     val marketColors = LocalMarketColors.current
     val context = LocalContext.current
@@ -2298,8 +2306,17 @@ fun ScreenerScreen(
             }
         }
 
+        val (tvDisplayMode, onSelectTvDisplayMode) = rememberPersistedTradingViewMode(
+            tabKey = "screener",
+            defaultMode = if (uiState.viewMode == ScreenerViewMode.TABLE) {
+                TradingViewDisplayMode.TABLE
+            } else {
+                TradingViewDisplayMode.CARDS
+            }
+        )
+
         if (uiState.allStocks.isNotEmpty()) {
-            val advancing = uiState.allStocks.count { it.change >= 0 }
+            val advancing = remember(uiState.allStocks) { uiState.allStocks.count { it.change >= 0 } }
             val declining = uiState.allStocks.size - advancing
             Row(
                 modifier = Modifier
@@ -2330,43 +2347,28 @@ fun ScreenerScreen(
                         color = marketColors.subtleText
                     )
                 }
+            }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                    IconButton(
-                        onClick = { onSetViewMode(ScreenerViewMode.CARDS) },
-                        modifier = Modifier
-                            .size(28.dp)
-                            .testTag("view_mode_cards_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.ViewAgenda,
-                            contentDescription = "Cards view",
-                            tint = if (uiState.viewMode == ScreenerViewMode.CARDS) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                marketColors.subtleText
-                            },
-                            modifier = Modifier.size(16.dp)
-                        )
+            TradingViewModeSwitcherBar(
+                selectedMode = tvDisplayMode,
+                onSelectMode = { mode ->
+                    onSelectTvDisplayMode(mode)
+                    when (mode) {
+                        TradingViewDisplayMode.CARDS -> onSetViewMode(ScreenerViewMode.CARDS)
+                        TradingViewDisplayMode.TABLE -> onSetViewMode(ScreenerViewMode.TABLE)
+                        else -> Unit
                     }
-                    IconButton(
-                        onClick = { onSetViewMode(ScreenerViewMode.TABLE) },
-                        modifier = Modifier
-                            .size(28.dp)
-                            .testTag("view_mode_table_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.TableChart,
-                            contentDescription = "Multi-column table view",
-                            tint = if (uiState.viewMode == ScreenerViewMode.TABLE) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                marketColors.subtleText
-                            },
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                }
+                },
+                tabKey = "screener",
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp)
+            )
+        }
+
+        val multiModeItems = remember(uiState.filteredStocks, tvDisplayMode) {
+            if (tvDisplayMode == TradingViewDisplayMode.CARDS) {
+                emptyList()
+            } else {
+                uiState.filteredStocks.map { it.toMultiModeStockItem() }
             }
         }
 
@@ -2444,14 +2446,30 @@ fun ScreenerScreen(
                 }
             }
 
-            uiState.viewMode == ScreenerViewMode.TABLE -> {
-                ScreenerTableView(
-                    stocks = uiState.filteredStocks,
-                    watchlistSymbols = uiState.watchlistSymbols,
-                    activeSort = uiState.filters.sortOption,
-                    onSelectSort = onSelectSort,
+            tvDisplayMode == TradingViewDisplayMode.TABLE -> {
+                TradingViewCompactTable(
+                    items = multiModeItems,
+                    isPortfolio = false,
                     onStockClick = onStockClick,
-                    onToggleWatchlist = onToggleWatchlist
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            tvDisplayMode == TradingViewDisplayMode.CHARTS -> {
+                TradingViewWideChartsList(
+                    items = multiModeItems,
+                    marketRepository = marketRepository,
+                    onStockClick = onStockClick,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            tvDisplayMode == TradingViewDisplayMode.HEATMAP -> {
+                TradingViewCompactHeatmap(
+                    items = multiModeItems,
+                    isPortfolio = false,
+                    onStockClick = onStockClick,
+                    modifier = Modifier.weight(1f)
                 )
             }
 
@@ -2462,7 +2480,8 @@ fun ScreenerScreen(
                     watchlistSymbols = uiState.watchlistSymbols,
                     isWideLayout = isWideLayout,
                     onStockClick = onStockClick,
-                    onToggleWatchlist = onToggleWatchlist
+                    onToggleWatchlist = onToggleWatchlist,
+                    modifier = Modifier.weight(1f)
                 )
             }
         }
@@ -2476,7 +2495,8 @@ private fun AdaptiveStockList(
     watchlistSymbols: Set<String>,
     isWideLayout: Boolean,
     onStockClick: (String) -> Unit,
-    onToggleWatchlist: (String) -> Unit
+    onToggleWatchlist: (String) -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val uniqueStocks = remember(stocks) { stocks.distinctBy { it.metadata.symbol } }
     val listState = rememberLazyListState()
@@ -2496,9 +2516,13 @@ private fun AdaptiveStockList(
             contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 2.dp, bottom = 10.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier.fillMaxSize()
+            modifier = modifier.fillMaxWidth()
         ) {
-            items(uniqueStocks, key = { it.metadata.symbol }) { stock ->
+            items(
+                items = uniqueStocks,
+                key = { it.metadata.symbol },
+                contentType = { "screener_stock_card" }
+            ) { stock ->
                 IntradayStockCard(
                     stock = stock,
                     isPinned = stock.metadata.symbol in watchlistSymbols,
@@ -2517,11 +2541,15 @@ private fun AdaptiveStockList(
             state = listState,
             contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 2.dp, bottom = 10.dp),
             verticalArrangement = Arrangement.spacedBy(5.dp),
-            modifier = Modifier
-                .fillMaxSize()
+            modifier = modifier
+                .fillMaxWidth()
                 .testTag("screener_stock_list")
         ) {
-            items(uniqueStocks, key = { it.metadata.symbol }) { stock ->
+            items(
+                items = uniqueStocks,
+                key = { it.metadata.symbol },
+                contentType = { "screener_stock_card" }
+            ) { stock ->
                 IntradayStockCard(
                     stock = stock,
                     isPinned = stock.metadata.symbol in watchlistSymbols,

@@ -277,7 +277,7 @@ class PortfolioGlanceWidget : GlanceAppWidget() {
                     )
                 }
             } else {
-                // Column labels
+                // Column labels: ONLY 4 columns (Symbol, 1D ₹, 1D %, Overall %)
                 Row(
                     modifier = GlanceModifier
                         .fillMaxWidth()
@@ -290,19 +290,19 @@ class PortfolioGlanceWidget : GlanceAppWidget() {
                         modifier = GlanceModifier.defaultWeight()
                     )
                     Text(
-                        text = "LTP",
+                        text = "1D ₹",
                         style = TextStyle(color = ColorProvider(TEXT_MUTED), fontSize = 9.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.End),
-                        modifier = GlanceModifier.width(64.dp)
+                        modifier = GlanceModifier.width(62.dp)
                     )
                     Text(
-                        text = "1D%",
-                        style = TextStyle(color = ColorProvider(TEXT_MUTED), fontSize = 9.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.End),
-                        modifier = GlanceModifier.width(50.dp)
-                    )
-                    Text(
-                        text = "P&L%",
+                        text = "1D %",
                         style = TextStyle(color = ColorProvider(TEXT_MUTED), fontSize = 9.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.End),
                         modifier = GlanceModifier.width(52.dp)
+                    )
+                    Text(
+                        text = "OVERALL %",
+                        style = TextStyle(color = ColorProvider(TEXT_MUTED), fontSize = 9.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.End),
+                        modifier = GlanceModifier.width(58.dp)
                     )
                 }
 
@@ -326,8 +326,12 @@ class PortfolioGlanceWidget : GlanceAppWidget() {
         context: Context,
         row: PortfolioWidgetHoldingRow
     ) {
-        val dayPos = row.dayChangePct >= 0.0
-        val pnlPos = row.holdingPnlPct >= 0.0
+        val safeDayInr = row.dayChangeInr.takeIf { it.isFinite() } ?: 0.0
+        val safeDayPct = row.dayChangePct.takeIf { it.isFinite() } ?: 0.0
+        val safePnlPct = row.holdingPnlPct.takeIf { it.isFinite() } ?: 0.0
+        val dayInrPos = safeDayInr >= 0.0
+        val dayPctPos = safeDayPct >= 0.0
+        val pnlPos = safePnlPct >= 0.0
         val rowIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or
                 Intent.FLAG_ACTIVITY_CLEAR_TOP or
@@ -345,6 +349,7 @@ class PortfolioGlanceWidget : GlanceAppWidget() {
                     .clickable(actionStartActivity(rowIntent)),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                // 1. Symbol
                 Text(
                     text = row.ticker,
                     style = TextStyle(
@@ -355,40 +360,45 @@ class PortfolioGlanceWidget : GlanceAppWidget() {
                     maxLines = 1,
                     modifier = GlanceModifier.defaultWeight()
                 )
+                // 2. 1D ₹ Change
+                val inrSign = if (dayInrPos) "+" else "-"
                 Text(
-                    text = if (row.ltp > 0.0) String.format(Locale.US, "₹%.2f", row.ltp) else "—",
+                    text = String.format(Locale.US, "%s₹%.2f", inrSign, abs(safeDayInr)),
                     style = TextStyle(
-                        color = ColorProvider(TEXT_PRIMARY),
-                        fontSize = 11.sp,
-                        textAlign = TextAlign.End
-                    ),
-                    maxLines = 1,
-                    modifier = GlanceModifier.width(64.dp)
-                )
-                val daySign = if (dayPos) "+" else ""
-                Text(
-                    text = String.format(Locale.US, "%s%.2f%%", daySign, row.dayChangePct),
-                    style = TextStyle(
-                        color = ColorProvider(if (dayPos) COLOR_GAIN else COLOR_LOSS),
+                        color = ColorProvider(if (dayInrPos) COLOR_GAIN else COLOR_LOSS),
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Medium,
                         textAlign = TextAlign.End
                     ),
                     maxLines = 1,
-                    modifier = GlanceModifier.width(50.dp)
+                    modifier = GlanceModifier.width(62.dp)
+                )
+                // 3. 1D % Change
+                val daySign = if (dayPctPos) "+" else ""
+                Text(
+                    text = String.format(Locale.US, "%s%.2f%%", daySign, safeDayPct),
+                    style = TextStyle(
+                        color = ColorProvider(if (dayPctPos) COLOR_GAIN else COLOR_LOSS),
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium,
+                        textAlign = TextAlign.End
+                    ),
+                    maxLines = 1,
+                    modifier = GlanceModifier.width(52.dp)
                 )
                 Spacer(modifier = GlanceModifier.width(4.dp))
+                // 4. Overall % Change
                 val pnlSign = if (pnlPos) "+" else ""
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = GlanceModifier
-                        .width(48.dp)
+                        .width(54.dp)
                         .background(ColorProvider(if (pnlPos) PILL_GAIN_BG else PILL_LOSS_BG))
                         .cornerRadius(6.dp)
                         .padding(horizontal = 3.dp, vertical = 2.dp)
                 ) {
                     Text(
-                        text = String.format(Locale.US, "%s%.1f%%", pnlSign, row.holdingPnlPct),
+                        text = String.format(Locale.US, "%s%.2f%%", pnlSign, safePnlPct),
                         style = TextStyle(
                             color = ColorProvider(if (pnlPos) COLOR_GAIN else COLOR_LOSS),
                             fontSize = 10.sp,

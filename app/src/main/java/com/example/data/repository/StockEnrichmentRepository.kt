@@ -358,9 +358,9 @@ class StockEnrichmentRepository(
             metricName = "Operating Profit",
             annualSeries = opProfitAnnual,
             quarterlySeries = opProfitQuarterly,
-            fallbackQoqPct = null,
-            fallbackQoyPct = null,
-            fallbackTtmYoyPct = null
+            fallbackQoqPct = tv?.ebitdaQoqPct ?: fm?.ebitdaQoqGrowthPct,
+            fallbackQoyPct = tv?.ebitdaQoyPct ?: fm?.ebitdaQoqYoyGrowthPct,
+            fallbackTtmYoyPct = tv?.ebitdaTtmPct ?: fm?.ebitdaTtmGrowthPct
         )
 
         val patRow = FinancialAnalysisCalculator.buildPnlGrowthRow(
@@ -381,22 +381,44 @@ class StockEnrichmentRepository(
             fallbackTtmYoyPct = tv?.epsTtmPct ?: fm?.epsTtmGrowthPct
         )
 
-        val quarterlyTtmRevenue = sumLatestFour(map["quarterlyTotalRevenue"].orEmpty())
-        val annualLatestRevenue = map["annualTotalRevenue"]?.maxByOrNull { it.epochSeconds }?.value
-        val ttmRevenue = quarterlyTtmRevenue ?: annualLatestRevenue
+        val quarterlyRevSeries = map["quarterlyTotalRevenue"].orEmpty()
+        val annualRevSeries = map["annualTotalRevenue"].orEmpty()
+        val quarterlyPatSeries = map["quarterlyNetIncome"].orEmpty()
+        val annualPatSeries = map["annualNetIncome"].orEmpty()
+
+        val quarterlyTtmRevenue = sumLatestFour(quarterlyRevSeries)
+        val annualLatestRevenue = annualRevSeries.maxByOrNull { it.epochSeconds }?.value
+        val latestQuarterRevPoint = quarterlyRevSeries.maxByOrNull { it.epochSeconds }
+        val ttmRevenue = quarterlyTtmRevenue ?: annualLatestRevenue ?: latestQuarterRevPoint?.value
 
         val quarterlyTtmOpIncome = sumLatestFour(opProfitQuarterly)
         val annualLatestOpIncome = opProfitAnnual.maxByOrNull { it.epochSeconds }?.value
-        val ttmOpIncome = quarterlyTtmOpIncome ?: annualLatestOpIncome
-        val computedOpm = if (ttmRevenue != null && ttmRevenue > 0.0 && ttmOpIncome != null) {
-            (ttmOpIncome / ttmRevenue) * 100.0
-        } else null
+        val latestQuarterOpPoint = opProfitQuarterly.maxByOrNull { it.epochSeconds }
+        val ttmOpIncome = quarterlyTtmOpIncome ?: annualLatestOpIncome ?: latestQuarterOpPoint?.value
+        val computedOpm = when {
+            quarterlyTtmRevenue != null && quarterlyTtmRevenue > 0.0 && quarterlyTtmOpIncome != null ->
+                (quarterlyTtmOpIncome / quarterlyTtmRevenue) * 100.0
+            annualLatestRevenue != null && annualLatestRevenue > 0.0 && annualLatestOpIncome != null ->
+                (annualLatestOpIncome / annualLatestRevenue) * 100.0
+            latestQuarterRevPoint != null && latestQuarterRevPoint.value > 0.0 &&
+                latestQuarterOpPoint != null && abs(latestQuarterRevPoint.epochSeconds - latestQuarterOpPoint.epochSeconds) <= 15L * 86_400L ->
+                (latestQuarterOpPoint.value / latestQuarterRevPoint.value) * 100.0
+            else -> null
+        }
 
-        val ttmNetIncome = sumLatestFour(map["quarterlyNetIncome"].orEmpty())
-            ?: map["annualNetIncome"]?.maxByOrNull { it.epochSeconds }?.value
-        val computedNpm = if (ttmRevenue != null && ttmRevenue > 0.0 && ttmNetIncome != null) {
-            (ttmNetIncome / ttmRevenue) * 100.0
-        } else null
+        val quarterlyTtmNetIncome = sumLatestFour(quarterlyPatSeries)
+        val annualLatestNetIncome = annualPatSeries.maxByOrNull { it.epochSeconds }?.value
+        val latestQuarterPatPoint = quarterlyPatSeries.maxByOrNull { it.epochSeconds }
+        val computedNpm = when {
+            quarterlyTtmRevenue != null && quarterlyTtmRevenue > 0.0 && quarterlyTtmNetIncome != null ->
+                (quarterlyTtmNetIncome / quarterlyTtmRevenue) * 100.0
+            annualLatestRevenue != null && annualLatestRevenue > 0.0 && annualLatestNetIncome != null ->
+                (annualLatestNetIncome / annualLatestRevenue) * 100.0
+            latestQuarterRevPoint != null && latestQuarterRevPoint.value > 0.0 &&
+                latestQuarterPatPoint != null && abs(latestQuarterRevPoint.epochSeconds - latestQuarterPatPoint.epochSeconds) <= 15L * 86_400L ->
+                (latestQuarterPatPoint.value / latestQuarterRevPoint.value) * 100.0
+            else -> null
+        }
 
         val depAmortQuarterly = map["quarterlyReconciledDepreciation"]
             ?.takeIf { it.isNotEmpty() }
@@ -408,10 +430,12 @@ class StockEnrichmentRepository(
             ?: map["annualDepreciationAndAmortizationInIncomeStatement"].orEmpty()
         val quarterlyTtmDepAmort = sumLatestFour(depAmortQuarterly)
         val annualLatestDepAmort = depAmortAnnual.maxByOrNull { it.epochSeconds }?.value
-        val ttmDepAmort = quarterlyTtmDepAmort ?: annualLatestDepAmort
+        val latestQuarterDepPoint = depAmortQuarterly.maxByOrNull { it.epochSeconds }
+        val ttmDepAmort = quarterlyTtmDepAmort ?: annualLatestDepAmort ?: latestQuarterDepPoint?.value
 
         val quarterlyDirectEbitda = sumLatestFour(map["quarterlyEBITDA"].orEmpty())
         val annualDirectEbitda = map["annualEBITDA"]?.maxByOrNull { it.epochSeconds }?.value
+        val latestQuarterEbitda = map["quarterlyEBITDA"]?.maxByOrNull { it.epochSeconds }?.value
         val computedTtmEbitda = FinancialAnalysisCalculator.computeEbitda(
             directEbitda = quarterlyDirectEbitda,
             operatingProfit = quarterlyTtmOpIncome,
@@ -423,7 +447,7 @@ class StockEnrichmentRepository(
             depreciationAndAmortization = annualLatestDepAmort
         )
         val computedFallbackEbitda = FinancialAnalysisCalculator.computeEbitda(
-            directEbitda = quarterlyDirectEbitda ?: annualDirectEbitda,
+            directEbitda = quarterlyDirectEbitda ?: annualDirectEbitda ?: latestQuarterEbitda,
             operatingProfit = ttmOpIncome,
             depreciationAndAmortization = ttmDepAmort
         )
@@ -440,6 +464,17 @@ class StockEnrichmentRepository(
         val computedFallbackEbitdaMarginPct = FinancialAnalysisCalculator.computeEbitdaMarginPct(
             ebitda = computedFallbackEbitda,
             revenue = ttmRevenue
+        )
+        val computedOpmTrendDeltaPct = computeSeriesMarginTrendDeltaPct(
+            quarterlyNumerator = opProfitQuarterly,
+            quarterlyRevenue = quarterlyRevSeries,
+            annualNumerator = opProfitAnnual,
+            annualRevenue = annualRevSeries
+        ) ?: computeSeriesMarginTrendDeltaPct(
+            quarterlyNumerator = quarterlyPatSeries,
+            quarterlyRevenue = quarterlyRevSeries,
+            annualNumerator = annualPatSeries,
+            annualRevenue = annualRevSeries
         )
 
         val computedEpsTtm = sumLatestFour(map["quarterlyDilutedEPS"].orEmpty())
@@ -503,7 +538,8 @@ class StockEnrichmentRepository(
             npmPct = effectiveNpm,
             evToEbitda = effectiveEvEbitda,
             currentRatio = effectiveCurrentRatio,
-            dividendYieldPct = effectiveDivYield
+            dividendYieldPct = effectiveDivYield,
+            opmTrendDeltaPct = computedOpmTrendDeltaPct
         )
 
         val shareholding = resolveShareholding(nseShareholding, qStats)
@@ -959,8 +995,13 @@ class StockEnrichmentRepository(
         val patTtmPct: Double?,
         val epsQoqPct: Double?,
         val epsQoyPct: Double?,
-        val epsTtmPct: Double?
+        val epsTtmPct: Double?,
+        val ebitdaQoqPct: Double?,
+        val ebitdaQoyPct: Double?,
+        val ebitdaTtmPct: Double?
     )
+
+    private val peerOpmCache = ConcurrentHashMap<String, Pair<Long, Double>>()
 
     private suspend fun fetchTradingViewDetailRow(symbol: String): TvDetailValues? {
         val clean = symbol.trim().uppercase(Locale.US)
@@ -996,7 +1037,8 @@ class StockEnrichmentRepository(
         val totalRevenueCr = num(d.TOTAL_REVENUE)?.let { it / 10_000_000.0 }
         val ebitdaMarginPct = FinancialAnalysisCalculator.computeEbitdaMarginPct(
             ebitda = ebitdaCr,
-            revenue = totalRevenueCr
+            revenue = totalRevenueCr,
+            directEbitdaMarginPct = num(d.EBITDA_MARGIN_TTM)
         )
         return TvDetailValues(
             marketCapCr = num(d.MARKET_CAP_BASIC)?.takeIf { it > 0.0 }?.let { (it / 10_000_000.0).toLong() },
@@ -1005,8 +1047,8 @@ class StockEnrichmentRepository(
             roePct = num(d.ROE),
             roicPct = num(d.ROIC),
             debtToEquity = num(d.DEBT_TO_EQUITY)?.takeIf { it >= 0.0 },
-            opmPct = num(d.OPM_TTM),
-            npmPct = num(d.NPM_TTM),
+            opmPct = num(d.OPM_TTM) ?: num(d.OPM_FY),
+            npmPct = num(d.NPM_TTM) ?: num(d.NPM_FY),
             ebitdaCr = ebitdaCr,
             totalRevenueCr = totalRevenueCr,
             ebitdaMarginPct = ebitdaMarginPct,
@@ -1022,8 +1064,91 @@ class StockEnrichmentRepository(
             patTtmPct = num(d.PAT_YOY_TTM),
             epsQoqPct = num(d.EPS_QOQ_FQ),
             epsQoyPct = num(d.EPS_YOY_FQ),
-            epsTtmPct = num(d.EPS_YOY_TTM)
+            epsTtmPct = num(d.EPS_YOY_TTM),
+            ebitdaQoqPct = num(d.EBITDA_QOQ_FQ),
+            ebitdaQoyPct = num(d.EBITDA_YOY_FQ),
+            ebitdaTtmPct = num(d.EBITDA_YOY_TTM)
         )
+    }
+
+    /**
+     * Fetches genuine Operating Margin (OPM %) for a small list of sector peer stocks in a single
+     * TradingView India Scanner batch call, with 15-minute caching.
+     */
+    suspend fun fetchPeerOperatingMargins(
+        symbols: List<String>,
+        forceRefresh: Boolean = false
+    ): Map<String, Double> = withContext(Dispatchers.IO) {
+        val uniqueSymbols = symbols.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (uniqueSymbols.isEmpty()) return@withContext emptyMap()
+
+        val now = System.currentTimeMillis()
+        val result = LinkedHashMap<String, Double>()
+        val tvToOriginal = LinkedHashMap<String, String>()
+
+        for (sym in uniqueSymbols) {
+            val cached = peerOpmCache[sym]
+            if (!forceRefresh && cached != null && (now - cached.first) < PEER_CACHE_TTL_MS) {
+                result[sym] = cached.second
+                continue
+            }
+            val deepOpm = deepCache[sym]?.metrics?.opmPct?.takeIf { it.isFinite() && it in -150.0..150.0 }
+            if (!forceRefresh && deepOpm != null) {
+                peerOpmCache[sym] = now to deepOpm
+                result[sym] = deepOpm
+                continue
+            }
+            val clean = sym.uppercase(Locale.US)
+            val tvTicker = when {
+                clean.endsWith(".NS") -> "NSE:${clean.removeSuffix(".NS")}"
+                clean.endsWith(".BO") -> "BSE:${clean.removeSuffix(".BO")}"
+                else -> "NSE:$clean"
+            }
+            tvToOriginal[tvTicker] = sym
+        }
+
+        if (tvToOriginal.isEmpty()) return@withContext result
+
+        val opmColumns = listOf("name", "operating_margin_ttm", "operating_margin")
+        val response = runCatching {
+            withTimeoutOrNull(8_000L) {
+                scannerApi.scanIndiaStocks(
+                    TradingViewScanRequest(
+                        filter = emptyList(),
+                        symbols = TradingViewSymbols(tickers = tvToOriginal.keys.toList()),
+                        columns = opmColumns,
+                        range = listOf(0, tvToOriginal.size)
+                    )
+                )
+            }
+        }.getOrNull() ?: runCatching {
+            withTimeoutOrNull(6_000L) {
+                scannerApi.scanIndiaStocks(
+                    TradingViewScanRequest(
+                        filter = emptyList(),
+                        symbols = TradingViewSymbols(tickers = tvToOriginal.keys.toList()),
+                        columns = listOf("name", "operating_margin_ttm"),
+                        range = listOf(0, tvToOriginal.size)
+                    )
+                )
+            }
+        }.getOrNull()
+
+        response?.data.orEmpty().forEach { row ->
+            val tvSymbol = row.s?.trim()?.uppercase(Locale.US) ?: return@forEach
+            val originalSymbol = tvToOriginal[tvSymbol]
+                ?: tvToOriginal.entries.firstOrNull { (k, _) ->
+                    k.substringAfter(':').equals(tvSymbol.substringAfter(':'), ignoreCase = true)
+                }?.value
+                ?: return@forEach
+            val cols = row.d ?: return@forEach
+            fun num(idx: Int): Double? = (cols.getOrNull(idx) as? Number)?.toDouble()?.takeIf { it.isFinite() && it in -150.0..150.0 }
+            val opm = num(1) ?: num(2) ?: return@forEach
+            peerOpmCache[originalSymbol] = now to opm
+            result[originalSymbol] = opm
+        }
+
+        result
     }
 
     /**
@@ -1346,6 +1471,63 @@ class StockEnrichmentRepository(
 
     private fun latestValue(points: List<FinancialPeriodPoint>): Double? {
         return points.maxByOrNull { it.epochSeconds }?.value
+    }
+
+    /**
+     * Computes actual margin trend delta (percentage points) by comparing latest period margin
+     * against previous quarter and/or YoY quarter (or latest vs prior fiscal year) from genuine
+     * Yahoo Fundamentals timeseries.
+     */
+    private fun computeSeriesMarginTrendDeltaPct(
+        quarterlyNumerator: List<FinancialPeriodPoint>,
+        quarterlyRevenue: List<FinancialPeriodPoint>,
+        annualNumerator: List<FinancialPeriodPoint>,
+        annualRevenue: List<FinancialPeriodPoint>
+    ): Double? {
+        fun matchedMargins(
+            numSeries: List<FinancialPeriodPoint>,
+            revSeries: List<FinancialPeriodPoint>
+        ): List<Pair<Long, Double>> {
+            if (numSeries.isEmpty() || revSeries.isEmpty()) return emptyList()
+            val sortedNum = numSeries.distinctBy { it.epochSeconds }.sortedByDescending { it.epochSeconds }
+            val sortedRev = revSeries.distinctBy { it.epochSeconds }.sortedByDescending { it.epochSeconds }
+            val matched = ArrayList<Pair<Long, Double>>(sortedNum.size)
+            for (n in sortedNum) {
+                val r = sortedRev.minByOrNull { abs(it.epochSeconds - n.epochSeconds) } ?: continue
+                if (abs(r.epochSeconds - n.epochSeconds) <= 20L * 86_400L && r.value > 0.0) {
+                    val margin = (n.value / r.value) * 100.0
+                    if (margin.isFinite() && margin in -200.0..200.0) {
+                        matched.add(n.epochSeconds to margin)
+                    }
+                }
+            }
+            return matched
+        }
+
+        val qMargins = matchedMargins(quarterlyNumerator, quarterlyRevenue)
+        if (qMargins.size >= 2) {
+            val latest = qMargins[0]
+            val deltas = ArrayList<Double>(2)
+            // Previous quarter delta (~90 days prior)
+            qMargins.drop(1).firstOrNull { (latest.first - it.first) in (60L * 86_400L)..(140L * 86_400L) }?.let { prevQ ->
+                deltas.add((latest.second - prevQ.second).coerceIn(-35.0, 35.0))
+            }
+            // YoY quarter delta (~365 days prior)
+            qMargins.drop(1).firstOrNull { (latest.first - it.first) in (320L * 86_400L)..(410L * 86_400L) }?.let { yoyQ ->
+                deltas.add((latest.second - yoyQ.second).coerceIn(-35.0, 35.0))
+            }
+            if (deltas.isNotEmpty()) {
+                return deltas.average().coerceIn(-35.0, 35.0)
+            }
+            // Fallback to most recent prior matched quarter if spacing differs slightly
+            return (latest.second - qMargins[1].second).coerceIn(-35.0, 35.0)
+        }
+
+        val aMargins = matchedMargins(annualNumerator, annualRevenue)
+        if (aMargins.size >= 2) {
+            return (aMargins[0].second - aMargins[1].second).coerceIn(-35.0, 35.0)
+        }
+        return null
     }
 
     companion object {

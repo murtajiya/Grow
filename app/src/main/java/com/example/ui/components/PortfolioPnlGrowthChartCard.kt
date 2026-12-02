@@ -36,11 +36,13 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.local.FastLocalStateStore
 import com.example.domain.model.OhlcCandle
 import com.example.ui.theme.LocalMarketColors
 import com.example.ui.theme.TabularPriceStyle
@@ -75,11 +77,13 @@ import kotlin.math.abs
 import kotlin.math.max
 
 enum class PortfolioPnlRange(val label: String, val tradingDays: Int) {
+    D1("1D", 2),
     W1("1W", 6),
     M1("1M", 22),
     M3("3M", 65),
     M6("6M", 130),
-    Y1("1Y", 252)
+    Y1("1Y", 252),
+    ALL("ALL", 5000)
 }
 
 enum class PortfolioPnlDisplayMode(val label: String) {
@@ -329,9 +333,17 @@ fun PortfolioPnlGrowthChartCard(
     uiState: PortfolioUiState,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    val fastStore = remember(context) { FastLocalStateStore(context.applicationContext) }
     val marketColors = LocalMarketColors.current
     var expanded by rememberSaveable { mutableStateOf(true) }
-    var selectedRange by rememberSaveable { mutableStateOf(PortfolioPnlRange.M3) }
+    var selectedRange by rememberSaveable {
+        val saved = fastStore.getPortfolioPnlRangeName()
+        val initial = saved?.let {
+            runCatching { PortfolioPnlRange.valueOf(it) }.getOrNull()
+        } ?: PortfolioPnlRange.M3
+        mutableStateOf(initial)
+    }
     var displayMode by rememberSaveable { mutableStateOf(PortfolioPnlDisplayMode.INR) }
 
     val series = remember(uiState.holdings, uiState.pnlHistoryCandlesBySymbol, selectedRange) {
@@ -481,7 +493,10 @@ fun PortfolioPnlGrowthChartCard(
                                         color = if (isSelected) accentColor.copy(alpha = 0.65f) else marketColors.cardBorder
                                     ),
                                     modifier = Modifier
-                                        .clickable { selectedRange = range }
+                                        .clickable {
+                                            selectedRange = range
+                                            fastStore.savePortfolioPnlRangeName(range.name)
+                                        }
                                         .testTag("pnl_range_${range.label.lowercase()}")
                                 ) {
                                     Text(

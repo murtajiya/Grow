@@ -17,9 +17,12 @@ import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.Schema
 import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
+import com.example.data.local.AiStockCacheStore
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 import java.io.IOException
@@ -229,6 +232,12 @@ class PortfolioAiRepository internal constructor(
         announcements: List<CorporateAnnouncement>
     ): Result<AiStockAnalysis> {
         return try {
+            val cacheStore = AiStockCacheStore.getSharedOrNull()
+            val cached = cacheStore?.getFreshStockAnalysis(stock.metadata.symbol, clockMillis())
+            if (cached != null) {
+                return Result.success(cached.copy(symbol = stock.metadata.symbol))
+            }
+
             val prompt = buildStockPrompt(
                 stock = stock,
                 holding = holding,
@@ -242,35 +251,44 @@ class PortfolioAiRepository internal constructor(
                 schema = stockAnalysisSchema,
                 contextLabel = "Stock AI analysis (${stock.metadata.symbol})"
             )
-            val analysis = AiStockAnalysis(
-                symbol = stock.metadata.symbol,
-                stance = json.optString("stance", "Neutral / Hold").ifBlank { "Neutral / Hold" },
-                headline = json.optString("headline", "").trim(),
-                technicalSummary = json.optString("technicalSummary", "").trim(),
-                timeframeHighlights = json.optStringList("timeframeHighlights"),
-                fundamentalSummary = json.optString("fundamentalSummary", "").trim(),
-                growthDrivers = json.optStringList("growthDrivers"),
-                keyRisks = json.optStringList("keyRisks"),
-                actionPlan = json.optString("actionPlan", "").trim(),
-                generatedAtMillis = clockMillis()
-            )
+            val analysis = withContext(Dispatchers.Default) {
+                AiStockAnalysis(
+                    symbol = stock.metadata.symbol,
+                    stance = json.optString("stance", "Neutral / Hold").ifBlank { "Neutral / Hold" },
+                    headline = json.optString("headline", "").trim(),
+                    technicalSummary = json.optString("technicalSummary", "").trim(),
+                    timeframeHighlights = json.optStringList("timeframeHighlights"),
+                    fundamentalSummary = json.optString("fundamentalSummary", "").trim(),
+                    growthDrivers = json.optStringList("growthDrivers"),
+                    keyRisks = json.optStringList("keyRisks"),
+                    actionPlan = json.optString("actionPlan", "").trim(),
+                    generatedAtMillis = clockMillis()
+                )
+            }
             if (analysis.headline.isBlank() &&
                 analysis.technicalSummary.isBlank() &&
                 analysis.fundamentalSummary.isBlank()
             ) {
                 throw IllegalStateException("Gemini returned an incomplete stock analysis. Please retry.")
             }
+            cacheStore?.putStockAnalysis(analysis)
             Result.success(analysis)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "Stock AI analysis failed for ${stock.metadata.symbol}", e)
+            Log.w(TAG, "Stock AI analysis failed for ${stock.metadata.symbol}: ${e.message}")
             Result.failure(IllegalStateException(formatUserFacingError(e)))
         }
     }
 
     suspend fun analyzeChartinkStock(stock: com.example.data.model.Stock): Result<AiStockAnalysis> {
         return try {
+            val cacheStore = AiStockCacheStore.getSharedOrNull()
+            val cached = cacheStore?.getFreshStockAnalysis(stock.symbol, clockMillis())
+            if (cached != null) {
+                return Result.success(cached.copy(symbol = stock.symbol))
+            }
+
             val fund = stock.fundamentals
             val fundSummary = if (fund != null) {
                 buildString {
@@ -302,29 +320,32 @@ class PortfolioAiRepository internal constructor(
                 schema = stockAnalysisSchema,
                 contextLabel = "Chartink Stock AI analysis (${stock.symbol})"
             )
-            val analysis = AiStockAnalysis(
-                symbol = stock.symbol,
-                stance = json.optString("stance", "Neutral / Hold").ifBlank { "Neutral / Hold" },
-                headline = json.optString("headline", "").trim(),
-                technicalSummary = json.optString("technicalSummary", "").trim(),
-                timeframeHighlights = json.optStringList("timeframeHighlights"),
-                fundamentalSummary = json.optString("fundamentalSummary", "").trim(),
-                growthDrivers = json.optStringList("growthDrivers"),
-                keyRisks = json.optStringList("keyRisks"),
-                actionPlan = json.optString("actionPlan", "").trim(),
-                generatedAtMillis = clockMillis()
-            )
+            val analysis = withContext(Dispatchers.Default) {
+                AiStockAnalysis(
+                    symbol = stock.symbol,
+                    stance = json.optString("stance", "Neutral / Hold").ifBlank { "Neutral / Hold" },
+                    headline = json.optString("headline", "").trim(),
+                    technicalSummary = json.optString("technicalSummary", "").trim(),
+                    timeframeHighlights = json.optStringList("timeframeHighlights"),
+                    fundamentalSummary = json.optString("fundamentalSummary", "").trim(),
+                    growthDrivers = json.optStringList("growthDrivers"),
+                    keyRisks = json.optStringList("keyRisks"),
+                    actionPlan = json.optString("actionPlan", "").trim(),
+                    generatedAtMillis = clockMillis()
+                )
+            }
             if (analysis.headline.isBlank() &&
                 analysis.technicalSummary.isBlank() &&
                 analysis.fundamentalSummary.isBlank()
             ) {
                 throw IllegalStateException("Gemini returned an incomplete stock analysis. Please retry.")
             }
+            cacheStore?.putStockAnalysis(analysis)
             Result.success(analysis)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "Chartink stock AI analysis failed for ${stock.symbol}", e)
+            Log.w(TAG, "Chartink stock AI analysis failed for ${stock.symbol}: ${e.message}")
             Result.failure(IllegalStateException(formatUserFacingError(e)))
         }
     }
@@ -363,7 +384,7 @@ class PortfolioAiRepository internal constructor(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "Portfolio AI review failed", e)
+            Log.w(TAG, "Portfolio AI review failed: ${e.message}")
             Result.failure(IllegalStateException(formatUserFacingError(e)))
         }
     }
@@ -374,6 +395,12 @@ class PortfolioAiRepository internal constructor(
         newsSummary: NewsSentimentSummary?
     ): Result<AiFundamentalAnalysis> {
         return try {
+            val cacheStore = AiStockCacheStore.getSharedOrNull()
+            val cached = cacheStore?.getFreshFundamentalAnalysis(stock.metadata.symbol, clockMillis())
+            if (cached != null) {
+                return Result.success(cached.copy(symbol = stock.metadata.symbol))
+            }
+
             val prompt = buildFundamentalPrompt(stock, deepData, newsSummary)
             val json = generateJsonWithFallback(
                 systemPrompt = FUNDAMENTAL_SYSTEM_INSTRUCTION,
@@ -381,26 +408,29 @@ class PortfolioAiRepository internal constructor(
                 schema = fundamentalAnalysisSchema,
                 contextLabel = "Fundamental AI analysis (${stock.metadata.symbol})"
             )
-            val analysis = AiFundamentalAnalysis(
-                symbol = stock.metadata.symbol,
-                overallVerdict = json.optString("overallVerdict", "Balanced / Fair").ifBlank { "Balanced / Fair" },
-                overallAssessment = json.optString("overallAssessment", "").trim(),
-                fundamentalDrivers = json.optStringList("fundamentalDrivers"),
-                weaknesses = json.optStringList("weaknesses"),
-                financialRisks = json.optStringList("financialRisks"),
-                generatedAtMillis = clockMillis()
-            )
+            val analysis = withContext(Dispatchers.Default) {
+                AiFundamentalAnalysis(
+                    symbol = stock.metadata.symbol,
+                    overallVerdict = json.optString("overallVerdict", "Balanced / Fair").ifBlank { "Balanced / Fair" },
+                    overallAssessment = json.optString("overallAssessment", "").trim(),
+                    fundamentalDrivers = json.optStringList("fundamentalDrivers"),
+                    weaknesses = json.optStringList("weaknesses"),
+                    financialRisks = json.optStringList("financialRisks"),
+                    generatedAtMillis = clockMillis()
+                )
+            }
             if (analysis.overallAssessment.isBlank() &&
                 analysis.fundamentalDrivers.isEmpty() &&
                 analysis.financialRisks.isEmpty()
             ) {
                 throw IllegalStateException("Gemini returned an incomplete fundamental analysis. Please retry.")
             }
+            cacheStore?.putFundamentalAnalysis(analysis)
             Result.success(analysis)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "Fundamental AI analysis failed for ${stock.metadata.symbol}", e)
+            Log.w(TAG, "Fundamental AI analysis failed for ${stock.metadata.symbol}: ${e.message}")
             Result.failure(IllegalStateException(formatUserFacingError(e)))
         }
     }
@@ -451,7 +481,7 @@ class PortfolioAiRepository internal constructor(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "SWOT AI analysis failed for ${stock.metadata.symbol}", e)
+            Log.w(TAG, "SWOT AI analysis failed for ${stock.metadata.symbol}: ${e.message}")
             Result.failure(IllegalStateException(formatUserFacingError(e)))
         }
     }
@@ -463,6 +493,14 @@ class PortfolioAiRepository internal constructor(
         contextLabel: String
     ): JSONObject {
         val now = clockMillis()
+        val remainingQuotaCooldownMs = remainingQuotaCooldownMillis(now)
+        if (remainingQuotaCooldownMs > 0L) {
+            val mins = ((remainingQuotaCooldownMs + 59_999L) / 60_000L).coerceAtLeast(1L)
+            throw QuotaCircuitOpenException(
+                "Gemini daily quota cooldown active (~$mins min remaining). Cached analyses remain available."
+            )
+        }
+
         val candidateOrder = if (now < primaryCooldownUntilMillis) {
             listOf(FALLBACK_FREE_MODEL, PRIMARY_FREE_MODEL)
         } else {
@@ -472,7 +510,7 @@ class PortfolioAiRepository internal constructor(
         var lastError: Throwable? = null
 
         for ((index, modelName) in candidateOrder.withIndex()) {
-            val maxAttemptsForModel = if (index == candidateOrder.lastIndex) 2 else 1
+            val maxAttemptsForModel = 1
             for (attempt in 1..maxAttemptsForModel) {
                 try {
                     val rawJson = withTimeout(AI_TIMEOUT_MS) {
@@ -489,24 +527,30 @@ class PortfolioAiRepository internal constructor(
                     if (modelName == PRIMARY_FREE_MODEL) {
                         primaryCooldownUntilMillis = 0L
                     }
-                    return JSONObject(rawJson)
+                    resetQuotaCircuit()
+                    return withContext(Dispatchers.Default) { JSONObject(rawJson) }
                 } catch (e: CancellationException) {
                     if (e is TimeoutCancellationException) {
                         lastError = e
-                        Log.w(TAG, "$contextLabel timed out on $modelName (attempt $attempt)", e)
+                        Log.w(TAG, "$contextLabel timed out after ${AI_TIMEOUT_MS / 1000}s on $modelName")
                         if (modelName == PRIMARY_FREE_MODEL) {
                             primaryCooldownUntilMillis = clockMillis() + PRIMARY_COOLDOWN_MS
                         }
-                        if (attempt < maxAttemptsForModel) {
-                            retryDelayMillis(TRANSIENT_RETRY_DELAY_MS)
-                            continue
+                        if (index < candidateOrder.lastIndex) {
+                            break
                         }
                     } else {
                         throw e
                     }
                 } catch (e: Exception) {
                     lastError = e
-                    Log.w(TAG, "$contextLabel failed on $modelName (attempt $attempt): ${e.message}", e)
+                    Log.w(TAG, "$contextLabel failed on $modelName (attempt $attempt): ${e.message}")
+
+                    // Circuit-break immediately on HTTP 429 / QuotaExceededException to prevent retry loops
+                    if (isQuotaExhaustedError(e)) {
+                        recordQuotaExhausted(clockMillis())
+                        throw e
+                    }
 
                     // Do not waste fallback/retries on hard network offline or auth failures
                     if (isNetworkOfflineError(e) || isAuthOrAppCheckError(e)) {
@@ -517,14 +561,7 @@ class PortfolioAiRepository internal constructor(
                         primaryCooldownUntilMillis = clockMillis() + PRIMARY_COOLDOWN_MS
                     }
 
-                    val canRetrySameModel = attempt < maxAttemptsForModel && isHighDemandOrTransientError(e)
-                    if (canRetrySameModel) {
-                        retryDelayMillis(TRANSIENT_RETRY_DELAY_MS)
-                        continue
-                    }
-
                     if (index < candidateOrder.lastIndex && isFallbackEligibleError(e)) {
-                        // Immediately cascade to the next free-tier Gemini model
                         break
                     }
                     throw e
@@ -747,8 +784,11 @@ class PortfolioAiRepository internal constructor(
     }
 
     private fun formatUserFacingError(e: Throwable): String {
+        if (e is QuotaCircuitOpenException) {
+            return e.message ?: "Gemini AI quota cooldown active. Please try again later."
+        }
         if (e is TimeoutCancellationException) {
-            return "Gemini AI request timed out after 60s. Please tap Retry."
+            return "Gemini AI request timed out after 15s. Please tap Retry."
         }
         if (isAuthOrAppCheckError(e)) {
             return "Gemini AI authorization failed (Firebase App Check). Ensure Google Play services/network are active and tap Retry."
@@ -757,7 +797,7 @@ class PortfolioAiRepository internal constructor(
             return "Unable to reach Gemini AI. Check your internet connection and tap Retry."
         }
         if (isQuotaExhaustedError(e)) {
-            return "Free Gemini API quota is temporarily exhausted. Please wait a minute and tap Retry."
+            return "Daily Gemini API quota reached. Retries paused automatically to prevent timeouts."
         }
         if (isHighDemandOrTransientError(e)) {
             return "Free Gemini models are temporarily experiencing high demand. Please wait a few seconds and tap Retry."
@@ -947,15 +987,69 @@ class PortfolioAiRepository internal constructor(
         }
     }
 
+    private class QuotaCircuitOpenException(message: String) : IllegalStateException(message)
+
     companion object {
         private const val TAG = "PortfolioAiRepo"
         const val MODEL_NAME = "gemini-3.8-flash"
         const val PRIMARY_FREE_MODEL = "gemini-3.8-flash"
         const val FALLBACK_FREE_MODEL = "gemini-3.5-flash-lite"
-        private const val AI_TIMEOUT_MS = 60_000L
+        private const val AI_TIMEOUT_MS = 15_000L
         private const val TRANSIENT_RETRY_DELAY_MS = 900L
         private const val PRIMARY_COOLDOWN_MS = 120_000L
         private const val MAX_PORTFOLIO_ITEMS_IN_PROMPT = 25
+
+        // Exponential backoff circuit breaker on HTTP 429 / QuotaExceededException:
+        // 5 min -> 15 min -> 60 min -> 6 hours
+        private val QUOTA_BACKOFF_SCHEDULE_MS = longArrayOf(
+            5L * 60_000L,
+            15L * 60_000L,
+            60L * 60_000L,
+            6L * 60L * 60_000L
+        )
+
+        @Volatile
+        private var quotaCircuitOpenUntilMillis: Long = 0L
+
+        @Volatile
+        private var consecutiveQuotaHits: Int = 0
+
+        @Synchronized
+        fun quotaCooldownMessageOrNull(nowMillis: Long = System.currentTimeMillis()): String? {
+            val remaining = remainingQuotaCooldownMillis(nowMillis)
+            if (remaining <= 0L) return null
+            val mins = ((remaining + 59_999L) / 60_000L).coerceAtLeast(1L)
+            return "Gemini daily quota cooldown active (~$mins min remaining). Cached analyses remain available."
+        }
+
+        @Synchronized
+        private fun remainingQuotaCooldownMillis(nowMillis: Long): Long {
+            val openUntil = quotaCircuitOpenUntilMillis
+            if (openUntil <= 0L) return 0L
+            // Guard against synthetic test clocks jumping far behind wall clock
+            val maxBackoff = QUOTA_BACKOFF_SCHEDULE_MS.last()
+            if (openUntil - nowMillis > maxBackoff + 60_000L) {
+                quotaCircuitOpenUntilMillis = 0L
+                consecutiveQuotaHits = 0
+                return 0L
+            }
+            return (openUntil - nowMillis).coerceAtLeast(0L)
+        }
+
+        @Synchronized
+        private fun recordQuotaExhausted(nowMillis: Long) {
+            val idx = consecutiveQuotaHits.coerceIn(0, QUOTA_BACKOFF_SCHEDULE_MS.lastIndex)
+            val backoffMs = QUOTA_BACKOFF_SCHEDULE_MS[idx]
+            consecutiveQuotaHits = (consecutiveQuotaHits + 1).coerceAtMost(QUOTA_BACKOFF_SCHEDULE_MS.size)
+            quotaCircuitOpenUntilMillis = nowMillis + backoffMs
+            Log.w(TAG, "Gemini quota exhausted (hit #$consecutiveQuotaHits); circuit breaker open for ${backoffMs / 60_000L}m")
+        }
+
+        @Synchronized
+        private fun resetQuotaCircuit() {
+            quotaCircuitOpenUntilMillis = 0L
+            consecutiveQuotaHits = 0
+        }
 
         private const val STOCK_SYSTEM_INSTRUCTION =
             "You are an equity research analyst for Indian NSE/BSE stocks. Provide concise, objective decision-support grounded strictly in the provided technical indicators (TS across 1m-Weekly, RSI, MACD, VWAP, Pivots), financial growth (Sales, Profit, EPS, EBITDA), valuation, strengths, and risks. Never fabricate numbers or provide guaranteed return claims."

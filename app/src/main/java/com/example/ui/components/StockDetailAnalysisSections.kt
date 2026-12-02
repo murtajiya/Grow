@@ -1231,7 +1231,7 @@ fun AiFundamentalAnalysisCard(
     modifier: Modifier = Modifier
 ) {
     val marketColors = LocalMarketColors.current
-    var expanded by rememberSaveable("ai_fundamental_expanded") { mutableStateOf(false) }
+    var expanded by rememberSaveable("ai_fundamental_expanded") { mutableStateOf(true) }
     val statusSummary = when (aiState) {
         AiFundamentalUiState.Idle -> "Drivers, weaknesses & financial risks from verified data"
         AiFundamentalUiState.Loading -> "Evaluating verified financials with Gemini..."
@@ -1454,7 +1454,7 @@ fun OtherFinancialMetricsCard(
     stock: IntradayStock?,
     metrics: OtherFinancialMetrics?,
     isLoading: Boolean,
-    initiallyExpanded: Boolean = false,
+    initiallyExpanded: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val marketColors = LocalMarketColors.current
@@ -1776,7 +1776,7 @@ fun ShareholdingPatternCard(
 ) {
     val marketColors = LocalMarketColors.current
     val data = shareholding ?: ShareholdingPatternData()
-    var expanded by rememberSaveable("shareholding_expanded") { mutableStateOf(false) }
+    var expanded by rememberSaveable("shareholding_expanded") { mutableStateOf(true) }
     val summaryGlance = remember(data) {
         data.rows.mapNotNull { row ->
             row.latestPct?.let { "${row.holderGroup.take(8)} ${String.format(Locale.US, "%.1f%%", it)}" }
@@ -1970,7 +1970,7 @@ fun NewsSentimentGaugeCard(
     val marketColors = LocalMarketColors.current
     val uriHandler = LocalUriHandler.current
     val isDarkSurface = MaterialTheme.colorScheme.surface.luminance() < 0.5f
-    var expanded by rememberSaveable("news_sentiment_expanded") { mutableStateOf(false) }
+    var expanded by rememberSaveable("news_sentiment_expanded") { mutableStateOf(true) }
     var selectedFilter by rememberSaveable("news_sentiment_source_filter") { mutableStateOf(0) } // 0 = All, 1 = NSE Filings, 2 = News
     val (headerFg, headerBg) = sentimentColors(newsSummary.overallSentiment, marketColors)
 

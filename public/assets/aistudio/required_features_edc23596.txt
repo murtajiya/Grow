@@ -1,0 +1,17 @@
+Add a TradingView-style **"View Type" switcher (`Table` | `Charts` | `Heatmap`)** to the **Screener**, **Portfolio**, and **Watchlist** tabs without altering any existing scores, formulas, or app logic:
+
+1. **Unified View Type Selector (`Table` • `Charts` • `Heatmap`):**
+   - Place a compact TradingView-style segmented toggle bar at the top of the **Screener**, **Portfolio**, and **Watchlist** screens with three modes: **`Table`**, **`Charts`**, and **`Heatmap`** (persisting the user's last-selected mode per tab).
+
+2. **Mode 1 — Compact `Table` View:**
+   - Render stocks in a clean, horizontally scrollable data table with a sticky left **`Symbol`** column and compact metric columns (`LTP`, `1D %Chg`, `P&L%` for Portfolio, `TS`, `FS`, `RS`, `F%`, `SS`, `MS`) with tap-to-sort headers.
+
+3. **Mode 2 — Wide Live `Charts` View (`Candle`, `Line`, `Area`):**
+   - Render a vertical `LazyColumn` list of **full-width, edge-to-edge live chart cards** (one wide chart per stock fitting 100% screen width) so you can visually scan multiple stocks at once just like TradingView's multi-chart view.
+   - Include a top toolbar toggle to switch all visible charts instantaneously between **`Candle`**, **`Line`**, and **`Area`** chart types, plus a timeframe selector (`5m`, `15m`, `30m`, `1h`, `1D`).
+   - Show a compact header inside each card with **`Symbol`**, **`LTP`**, **`%Chg`**, and key score pills (`TS`, `FS`, `RS`), and render only visible viewport charts asynchronously for smooth 60fps scrolling; tapping a card opens its full detailed chart screen.
+
+4. **Mode 3 — Compact `Heatmap` View:**
+   - Render stocks as dense, color-coded heatmap tiles (colored deep green to deep red by `1D %Chg` or `P&L%`, sized by holding value or equal-tile toggle) displaying `Symbol`, `LTP`, and `%Chg` with minimal gaps.
+
+5. **Preserve Everything Else:** Do not remove existing features, alerts, Chartink integration, or calculations.

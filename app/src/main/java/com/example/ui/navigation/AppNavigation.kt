@@ -87,6 +87,7 @@ import com.example.domain.model.StockPriceAlert
 import com.example.notifications.PriceAlertNotifier
 import com.example.notifications.ScreenerAlertNotifier
 import com.example.notifications.ScreenerAlertScheduler
+import com.example.notifications.TechnicalLevelAlertEngine
 import com.example.ui.components.AppSettingsDialog
 import com.example.ui.components.OfficialChartinkAtlasView
 import com.example.ui.screens.GoogleAuthScreen
@@ -352,6 +353,49 @@ fun IntradayPulseApp(
             }
     }
 
+    // Monitor live IST quotes for Watchlist & Portfolio stocks and fire sound + push alerts on VWAP / Daily Pivot crossovers
+    LaunchedEffect(currentUserId, prefsRepository, marketRepository) {
+        combine(
+            marketRepository.observeStocks(),
+            prefsRepository.watchlistSymbols,
+            prefsRepository.portfolioHoldings
+        ) { stocks, watchlistSyms, holdings ->
+            if (stocks.isEmpty()) {
+                emptyList()
+            } else {
+                val monitoredKeys = HashSet<String>((watchlistSyms.size + holdings.size) * 2)
+                watchlistSyms.forEach { monitoredKeys.add(it.uppercase()) }
+                holdings.forEach { monitoredKeys.add(it.symbol.uppercase()) }
+                if (monitoredKeys.isEmpty()) {
+                    emptyList()
+                } else {
+                    val monitoredStocks = stocks.filter { it.metadata.symbol.uppercase() in monitoredKeys }
+                    TechnicalLevelAlertEngine.evaluateLiveCrossovers(
+                        context = context.applicationContext,
+                        monitoredStocks = monitoredStocks
+                    )
+                }
+            }
+        }
+            .flowOn(Dispatchers.Default)
+            .catch { /* keep app crash-proof if technical alert stream errors */ }
+            .collect { crossEvents ->
+                if (crossEvents.isNotEmpty()) {
+                    runCatching {
+                        TechnicalLevelAlertEngine.dispatchNotifications(
+                            context = context.applicationContext,
+                            events = crossEvents
+                        )
+                    }
+                    runCatching {
+                        prefsRepository.recordNewStockAlertNotifications(
+                            TechnicalLevelAlertEngine.toHistoryItems(crossEvents)
+                        )
+                    }.onFailure { if (it is CancellationException) throw it }
+                }
+            }
+    }
+
     val marketDataCacheStore = remember(context) {
         MarketDataCacheStore(context.applicationContext)
     }
@@ -486,9 +530,13 @@ fun IntradayPulseApp(
     val isChartinkAtlasActive = currentDestination?.hasRoute<ChartinkAtlasRoute>() == true
     var hasVisitedChartinkAtlas by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
-        // Defer Chromium WebView initialization until after frame-1 cold start settles so UI opens instantaneously.
-        kotlinx.coroutines.delay(1500L)
-        hasVisitedChartinkAtlas = true
+        // On real Android devices, defer Chromium WebView pre-mount until after frame-1 settles.
+        // On virtualized cloud emulators, avoid spawning a hidden background Chromium renderer
+        // (which triggers aw_browser_terminator.cc code -1 crashes) unless the user opens the tab.
+        if (!com.example.util.WebViewStabilityHelper.shouldAvoidHeavyExternalWebView()) {
+            kotlinx.coroutines.delay(1500L)
+            hasVisitedChartinkAtlas = true
+        }
     }
     LaunchedEffect(isChartinkAtlasActive) {
         if (isChartinkAtlasActive) {
@@ -696,7 +744,8 @@ fun IntradayPulseApp(
                             onRestoreBuiltInScreeners = screenerViewModel::restoreBuiltInScreeners,
                             liveConditionConfig = liveScreenerFilters.conditionConfig,
                             onOpenSettingsSync = { showSettingsDialog = true },
-                            onSelectAtlasLive = screenerViewModel::selectAtlasLiveTab
+                            onSelectAtlasLive = screenerViewModel::selectAtlasLiveTab,
+                            marketRepository = marketRepository
                         )
                     }
 
@@ -733,7 +782,8 @@ fun IntradayPulseApp(
                             onAddExtractedPdfStocks = portfolioViewModel::addExtractedPdfStocks,
                             onDismissPdfExtractionPreview = portfolioViewModel::dismissPdfExtractionPreview,
                             onAnalyzeStockSwot = portfolioViewModel::analyzeStockSwot,
-                            onOpenSettingsSync = { showSettingsDialog = true }
+                            onOpenSettingsSync = { showSettingsDialog = true },
+                            marketRepository = marketRepository
                         )
                     }
 
@@ -778,7 +828,8 @@ fun IntradayPulseApp(
                             },
                             onDeletePriceAlert = { alertId ->
                                 appScope.launch { prefsRepository.deletePriceAlert(alertId) }
-                            }
+                            },
+                            marketRepository = marketRepository
                         )
                     }
 

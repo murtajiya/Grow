@@ -295,6 +295,9 @@ object ScannerColumns {
         const val EBITDA_YOY_FQ = 24
         const val EBITDA_YOY_TTM = 25
         const val TOTAL_REVENUE = 26
+        const val OPM_FY = 27
+        const val NPM_FY = 28
+        const val EBITDA_MARGIN_TTM = 29
 
         val coreColumns: List<String> = listOf(
             "name",
@@ -326,7 +329,10 @@ object ScannerColumns {
         )
 
         val columns: List<String> = coreColumns + listOf(
-            "total_revenue"
+            "total_revenue",
+            "operating_margin",
+            "net_margin",
+            "ebitda_margin_ttm"
         )
     }
 }

@@ -65,7 +65,7 @@ fun PortfolioMarketPulseCard(
 
     val context = LocalContext.current
     val marketColors = LocalMarketColors.current
-    var expanded by rememberSaveable { mutableStateOf(true) }
+    var expanded by rememberSaveable { mutableStateOf(false) }
     var refreshNonce by remember { mutableIntStateOf(0) }
     var isLoading by remember { mutableStateOf(false) }
     var articles by remember { mutableStateOf<List<PortfolioPulseArticle>>(emptyList()) }

@@ -15,6 +15,7 @@ data class PortfolioWidgetHoldingRow(
     val symbol: String,
     val ticker: String,
     val ltp: Double,
+    val dayChangeInr: Double = 0.0,
     val dayChangePct: Double,
     val holdingPnlPct: Double,
     val currentValue: Double
@@ -73,12 +74,15 @@ object PortfolioWidgetDataStore {
                 ?: 0.0
             val dayPct = stock?.changePercent?.takeIf { it.isFinite() } ?: 0.0
             val pnlPct = item.pnlPercent.takeIf { it.isFinite() } ?: 0.0
+            var perShareDayInr = stock?.change?.takeIf { it.isFinite() } ?: 0.0
 
             if (stock != null && stock.lastPrice.isFinite() && stock.lastPrice > 0.0) {
                 val prevClose = stock.previousClose.takeIf { it.isFinite() && it > 0.0 }
                     ?: (stock.lastPrice - stock.change).takeIf { it.isFinite() && it > 0.0 }
                 if (prevClose != null) {
-                    dayDelta += (stock.lastPrice - prevClose) * item.holding.quantity
+                    val deltaPerShare = (stock.lastPrice - prevClose).takeIf { it.isFinite() } ?: 0.0
+                    perShareDayInr = deltaPerShare
+                    dayDelta += deltaPerShare * item.holding.quantity
                     dayBase += prevClose * item.holding.quantity
                 }
             }
@@ -88,19 +92,20 @@ object PortfolioWidgetDataStore {
                     symbol = sym,
                     ticker = ticker,
                     ltp = ltp,
+                    dayChangeInr = perShareDayInr,
                     dayChangePct = dayPct,
                     holdingPnlPct = pnlPct,
-                    currentValue = item.currentValue
+                    currentValue = item.currentValue.takeIf { it.isFinite() } ?: 0.0
                 )
             )
         }
 
         val dayChangePct = if (dayBase > 0.0) (dayDelta / dayBase) * 100.0 else 0.0
         val snapshot = PortfolioWidgetSnapshot(
-            totalValue = state.totalCurrentValue,
-            totalInvested = state.totalInvested,
-            overallPnlPct = state.totalPnlPercent,
-            dayChangePct = dayChangePct,
+            totalValue = state.totalCurrentValue.takeIf { it.isFinite() } ?: 0.0,
+            totalInvested = state.totalInvested.takeIf { it.isFinite() } ?: 0.0,
+            overallPnlPct = state.totalPnlPercent.takeIf { it.isFinite() } ?: 0.0,
+            dayChangePct = dayChangePct.takeIf { it.isFinite() } ?: 0.0,
             updatedAtMillis = System.currentTimeMillis(),
             holdings = rows
         )
@@ -147,6 +152,7 @@ object PortfolioWidgetDataStore {
             val current = ltp * holding.quantity
             val pnlPct = if (invested > 0.0) ((current - invested) / invested) * 100.0 else 0.0
             val dayPct = stock?.changePercent?.takeIf { it.isFinite() } ?: 0.0
+            var perShareDayInr = stock?.change?.takeIf { it.isFinite() } ?: 0.0
 
             totalInvested += invested
             totalCurrent += current
@@ -155,7 +161,9 @@ object PortfolioWidgetDataStore {
                 val prevClose = stock.previousClose.takeIf { it.isFinite() && it > 0.0 }
                     ?: (stock.lastPrice - stock.change).takeIf { it.isFinite() && it > 0.0 }
                 if (prevClose != null) {
-                    dayDelta += (stock.lastPrice - prevClose) * holding.quantity
+                    val deltaPerShare = (stock.lastPrice - prevClose).takeIf { it.isFinite() } ?: 0.0
+                    perShareDayInr = deltaPerShare
+                    dayDelta += deltaPerShare * holding.quantity
                     dayBase += prevClose * holding.quantity
                 }
             }
@@ -165,9 +173,10 @@ object PortfolioWidgetDataStore {
                     symbol = resolvedSym,
                     ticker = ticker,
                     ltp = ltp,
+                    dayChangeInr = perShareDayInr,
                     dayChangePct = dayPct,
-                    holdingPnlPct = pnlPct,
-                    currentValue = current
+                    holdingPnlPct = pnlPct.takeIf { it.isFinite() } ?: 0.0,
+                    currentValue = current.takeIf { it.isFinite() } ?: 0.0
                 )
             )
         }
@@ -180,10 +189,10 @@ object PortfolioWidgetDataStore {
         val dayChangePct = if (dayBase > 0.0) (dayDelta / dayBase) * 100.0 else 0.0
 
         return PortfolioWidgetSnapshot(
-            totalValue = totalCurrent,
-            totalInvested = totalInvested,
-            overallPnlPct = overallPnlPct,
-            dayChangePct = dayChangePct,
+            totalValue = totalCurrent.takeIf { it.isFinite() } ?: 0.0,
+            totalInvested = totalInvested.takeIf { it.isFinite() } ?: 0.0,
+            overallPnlPct = overallPnlPct.takeIf { it.isFinite() } ?: 0.0,
+            dayChangePct = dayChangePct.takeIf { it.isFinite() } ?: 0.0,
             updatedAtMillis = nowMillis,
             holdings = rows
         )

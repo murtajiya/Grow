@@ -88,6 +88,13 @@ import com.example.ui.components.Formatters
 import com.example.ui.components.IntradayStockCard
 import com.example.ui.components.PriceAlertsSectionCard
 import com.example.ui.components.StockSortBar
+import com.example.ui.components.TradingViewCompactHeatmap
+import com.example.ui.components.TradingViewCompactTable
+import com.example.ui.components.TradingViewDisplayMode
+import com.example.ui.components.TradingViewModeSwitcherBar
+import com.example.ui.components.TradingViewWideChartsList
+import com.example.ui.components.rememberPersistedTradingViewMode
+import com.example.ui.components.toMultiModeStockItem
 import com.example.ui.theme.LocalMarketColors
 import com.example.ui.theme.TabularPriceStyle
 import java.util.Locale
@@ -109,7 +116,8 @@ fun WatchlistScreen(
     onCreatePriceAlert: (IntradayStock, Double, PriceAlertType) -> Unit = { _, _, _ -> },
     onTogglePriceAlert: (String) -> Unit = {},
     onRearmPriceAlert: (String) -> Unit = {},
-    onDeletePriceAlert: (String) -> Unit = {}
+    onDeletePriceAlert: (String) -> Unit = {},
+    marketRepository: com.example.data.repository.MarketRepository? = null
 ) {
     var sortState by remember { mutableStateOf(initialSortState) }
     var showAddSymbolDialog by remember { mutableStateOf(false) }
@@ -457,48 +465,98 @@ fun WatchlistScreen(
                 }
             }
 
-            StockSortBar(
-                sortState = sortState,
-                onSelectField = { field -> sortState = sortState.nextFor(field) },
-                tagPrefix = "watchlist",
-                fields = listOf(
-                    HoldingSortField.DEFAULT,
-                    HoldingSortField.PERCENT_GAIN,
-                    HoldingSortField.PRICE,
-                    HoldingSortField.SYMBOL
-                ),
-                modifier = Modifier.padding(horizontal = 12.dp)
+            val (viewMode, onSelectViewMode) = rememberPersistedTradingViewMode(
+                tabKey = "watchlist",
+                defaultMode = TradingViewDisplayMode.CARDS
+            )
+            val multiModeItems = remember(sortedWatchlist) {
+                sortedWatchlist.map { it.toMultiModeStockItem() }
+            }
+
+            TradingViewModeSwitcherBar(
+                selectedMode = viewMode,
+                onSelectMode = onSelectViewMode,
+                tabKey = "watchlist",
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp)
             )
 
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(4.dp))
 
-            val listState = rememberLazyListState()
-            LazyColumn(
-                state = listState,
-                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier
-                    .fillMaxSize()
-                    .testTag("watchlist_items_list")
-            ) {
-                items(sortedWatchlist, key = { it.metadata.symbol }) { stock ->
-                    val stockAlerts = alertsBySymbol[stock.metadata.symbol.uppercase(Locale.US)].orEmpty()
-                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        IntradayStockCard(
-                            stock = stock,
-                            isPinned = true,
-                            onClick = { onStockClick(stock.metadata.symbol) },
-                            onTogglePin = { onToggleWatchlist(stock.metadata.symbol) }
-                        )
-                        WatchlistPriceAlertStrip(
-                            stock = stock,
-                            alerts = stockAlerts,
-                            onAddAlert = {
-                                ensureNotificationPermission()
-                                createAlertTargetStock = stock
-                            },
-                            onManageAlerts = { manageAlertsTargetStock = stock }
-                        )
+            when (viewMode) {
+                TradingViewDisplayMode.TABLE -> {
+                    TradingViewCompactTable(
+                        items = multiModeItems,
+                        isPortfolio = false,
+                        onStockClick = onStockClick,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                TradingViewDisplayMode.CHARTS -> {
+                    TradingViewWideChartsList(
+                        items = multiModeItems,
+                        marketRepository = marketRepository,
+                        onStockClick = onStockClick,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                TradingViewDisplayMode.HEATMAP -> {
+                    TradingViewCompactHeatmap(
+                        items = multiModeItems,
+                        isPortfolio = false,
+                        onStockClick = onStockClick,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                TradingViewDisplayMode.CARDS -> {
+                    StockSortBar(
+                        sortState = sortState,
+                        onSelectField = { field -> sortState = sortState.nextFor(field) },
+                        tagPrefix = "watchlist",
+                        fields = listOf(
+                            HoldingSortField.DEFAULT,
+                            HoldingSortField.PERCENT_GAIN,
+                            HoldingSortField.PRICE,
+                            HoldingSortField.SYMBOL
+                        ),
+                        modifier = Modifier.padding(horizontal = 12.dp)
+                    )
+
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    val listState = rememberLazyListState()
+                    LazyColumn(
+                        state = listState,
+                        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .testTag("watchlist_items_list")
+                    ) {
+                        items(
+                            items = sortedWatchlist,
+                            key = { it.metadata.symbol },
+                            contentType = { "watchlist_stock_card" }
+                        ) { stock ->
+                            val stockAlerts = alertsBySymbol[stock.metadata.symbol.uppercase(Locale.US)].orEmpty()
+                            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                IntradayStockCard(
+                                    stock = stock,
+                                    isPinned = true,
+                                    onClick = { onStockClick(stock.metadata.symbol) },
+                                    onTogglePin = { onToggleWatchlist(stock.metadata.symbol) }
+                                )
+                                WatchlistPriceAlertStrip(
+                                    stock = stock,
+                                    alerts = stockAlerts,
+                                    onAddAlert = {
+                                        ensureNotificationPermission()
+                                        createAlertTargetStock = stock
+                                    },
+                                    onManageAlerts = { manageAlertsTargetStock = stock }
+                                )
+                            }
+                        }
                     }
                 }
             }

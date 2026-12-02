@@ -57,6 +57,15 @@ object MarginScoreCalculator {
         return sectorAverages[key]
     }
 
+    /**
+     * Computes average OPM % across a stock's genuine sector peers (Peer Comparison set).
+     */
+    fun computePeerSectorOpm(peerOpms: Collection<Double>): Double? {
+        val valid = peerOpms.filter { it.isFinite() && it in -150.0..150.0 }
+        if (valid.isEmpty()) return null
+        return valid.average()
+    }
+
     fun enrichStocksWithMarginScores(stocks: List<IntradayStock>): List<IntradayStock> {
         if (stocks.isEmpty()) return stocks
         val sectorAvgByKey = computeSectorAverageOpm(stocks)
@@ -85,13 +94,15 @@ object MarginScoreCalculator {
         val ebitdaMarginPct = (deepMetrics?.ebitdaMarginPct ?: fundamentals?.ebitdaMarginPct)
             ?.takeIf { it.isFinite() && it in -200.0..200.0 }
 
-        val marginDeltaPct = computeMarginDeltaPct(
-            opmPct = opmPct,
-            npmPct = npmPct,
-            ebitdaMarginPct = ebitdaMarginPct,
-            fundamentals = fundamentals,
-            pnlGrowthRows = pnlGrowthRows
-        )
+        val marginDeltaPct = deepMetrics?.opmTrendDeltaPct
+            ?.takeIf { it.isFinite() && it in -35.0..35.0 }
+            ?: computeMarginDeltaPct(
+                opmPct = opmPct,
+                npmPct = npmPct,
+                ebitdaMarginPct = ebitdaMarginPct,
+                fundamentals = fundamentals,
+                pnlGrowthRows = pnlGrowthRows
+            )
 
         val validSectorAvg = sectorAvgOpmPct?.takeIf { it.isFinite() && it in -150.0..150.0 }
         val opmVsSectorPct = if (opmPct != null && validSectorAvg != null) {
@@ -182,11 +193,23 @@ object MarginScoreCalculator {
 
         // 1) Prefer genuine P&L growth rows from deep stock research if present
         if (pnlGrowthRows.isNotEmpty()) {
-            val salesRow = pnlGrowthRows.firstOrNull { it.metricName.contains("Sales", ignoreCase = true) || it.metricName.contains("Revenue", ignoreCase = true) }
-            val opRow = pnlGrowthRows.firstOrNull { it.metricName.contains("Operating", ignoreCase = true) || it.metricName.contains("EBITDA", ignoreCase = true) }
-            val patRow = pnlGrowthRows.firstOrNull { it.metricName.contains("PAT", ignoreCase = true) || it.metricName.contains("Profit", ignoreCase = true) }
+            val salesRow = pnlGrowthRows.firstOrNull {
+                it.metricName.contains("Sales", ignoreCase = true) ||
+                    it.metricName.contains("Revenue", ignoreCase = true)
+            }
+            val opRow = pnlGrowthRows.firstOrNull {
+                it.metricName.contains("Operating", ignoreCase = true) ||
+                    it.metricName.contains("Op. Profit", ignoreCase = true) ||
+                    it.metricName.contains("Op Profit", ignoreCase = true) ||
+                    it.metricName.contains("EBITDA", ignoreCase = true)
+            }
+            val patRow = pnlGrowthRows.firstOrNull {
+                it.metricName.contains("PAT", ignoreCase = true) ||
+                    it.metricName.contains("Net Profit", ignoreCase = true) ||
+                    it.metricName.contains("Net Income", ignoreCase = true)
+            }
 
-            val baseOpMargin = ebitdaMarginPct ?: opmPct
+            val baseOpMargin = opmPct ?: ebitdaMarginPct
             if (salesRow != null && opRow != null && baseOpMargin != null) {
                 deltaFromGrowthPair(baseOpMargin, opRow.qoqPct, salesRow.qoqPct)?.let { deltas.add(it) }
                 deltaFromGrowthPair(baseOpMargin, opRow.qoyPct, salesRow.qoyPct)?.let { deltas.add(it) }

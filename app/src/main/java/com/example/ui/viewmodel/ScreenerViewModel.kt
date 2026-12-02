@@ -841,9 +841,8 @@ class ScreenerViewModel(
         // (fetching immediately if needed), log to New Stocks Watchlist & Grow Notification Drawer
         // (incrementing the bell badge), and dispatch an audible push notification.
         viewModelScope.launch(Dispatchers.IO) {
-            AtlasLiveAlertStore.newStockEvents
-                .catch { e -> Log.w("ScreenerViewModel", "Atlas alert stream error: ${e.message}") }
-                .collect { atlasEvent ->
+            AtlasLiveAlertStore.newStockEvents.collect { atlasEvent ->
+                try {
                     val currentStocks = uiState.value.allStocks
                     val byNorm = HashMap<String, IntradayStock>(currentStocks.size)
                     for (s in currentStocks) {
@@ -931,7 +930,12 @@ class ScreenerViewModel(
                         "Atlas Alert (${atlasEvent.widgetName}): ${top.metadata.ticker} ($pctText) + ${matchedStocks.size - 1} more"
                     }
                     _alertToastEvents.tryEmit(msg)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w("ScreenerViewModel", "Atlas alert stream error: ${e.message}")
                 }
+            }
         }
 
         // Sync persisted Grow fast auto-refresh preferences from DataStore
