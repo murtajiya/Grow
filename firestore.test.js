@@ -380,6 +380,23 @@ test("Owner watchlist: Alice can add, list, and remove pinned symbols with safe 
     })
   );
 
+  // Partial update preserving immutable createdAt & userId must succeed
+  await assertSucceeds(
+    watchlistCol.doc("M_AMP_M_DOT_NS").update({
+      symbol: "M&M.NS",
+      updatedAt: serverTimestampFor(aliceDb),
+    })
+  );
+
+  // Overwriting createdAt on an existing watchlist item must fail
+  await assertFails(
+    watchlistCol.doc("M_AMP_M_DOT_NS").update({
+      symbol: "M&M.NS",
+      createdAt: timestampFromMillis(aliceDb, 1000),
+      updatedAt: serverTimestampFor(aliceDb),
+    })
+  );
+
   // Invalid doc ID characters (raw '.') must be rejected
   await assertFails(
     watchlistCol.doc("RELIANCE.NS").set({

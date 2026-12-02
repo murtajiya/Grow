@@ -19,7 +19,17 @@ import kotlinx.serialization.json.Json
  */
 class FastLocalStateStore(context: Context) {
 
-    private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val appContext = context.applicationContext
+
+    // Dedicated tiny preferences file for theme flag so Frame 1 never blocks waiting for
+    // Android to XML-parse the large cached market/screener JSON SharedPreferences file.
+    private val themePrefs by lazy {
+        appContext.getSharedPreferences(THEME_PREFS_NAME, Context.MODE_PRIVATE)
+    }
+
+    private val prefs by lazy {
+        appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    }
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -28,10 +38,10 @@ class FastLocalStateStore(context: Context) {
     }
 
     fun getDarkTheme(defaultValue: Boolean = true): Boolean =
-        prefs.getBoolean(KEY_DARK_THEME, defaultValue)
+        themePrefs.getBoolean(KEY_DARK_THEME, defaultValue)
 
     fun saveDarkTheme(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_DARK_THEME, enabled).apply()
+        themePrefs.edit().putBoolean(KEY_DARK_THEME, enabled).apply()
     }
 
     fun hasWatchlistSymbols(): Boolean = prefs.getBoolean(KEY_HAS_WATCHLIST, false)
@@ -144,6 +154,7 @@ class FastLocalStateStore(context: Context) {
     }
 
     companion object {
+        private const val THEME_PREFS_NAME = "grow_theme_pref_v1"
         private const val PREFS_NAME = "grow_fast_local_state_v1"
         private const val KEY_DARK_THEME = "dark_theme"
         private const val KEY_HAS_WATCHLIST = "has_watchlist"

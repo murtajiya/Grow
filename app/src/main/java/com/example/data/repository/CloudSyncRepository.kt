@@ -7,6 +7,7 @@ import android.util.Log
 import com.example.R
 import com.example.data.remote.OperationType
 import com.example.data.remote.handleFirestoreError
+import com.example.data.remote.unwrapFirestoreError
 import com.example.domain.model.ChangePercentFilter
 import com.example.domain.model.ChartTimeframe
 import com.example.domain.model.ConditionLogic
@@ -53,6 +54,8 @@ import com.google.firebase.Timestamp
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -141,7 +144,6 @@ class CloudSyncRepository private constructor(
         consecutiveNetworkErrors = (consecutiveNetworkErrors + 1).coerceAtMost(FIRESTORE_BACKOFF_SCHEDULE_MS.size)
         firestoreBackoffUntilMillis = System.currentTimeMillis() + backoffMs
         Log.w(TAG, "Firestore $streamName paused for ${backoffMs / 1000}s due to offline/DNS error: ${err.message}")
-        runCatching { db.disableNetwork() }
     }
 
     private fun markFirestoreHealthy() {
@@ -172,6 +174,9 @@ class CloudSyncRepository private constructor(
                 .map { snapshot ->
                     markFirestoreHealthy()
                     snapshot.documents.mapNotNull { doc ->
+                        doc.getTimestamp("createdAt")?.let { ts ->
+                            watchlistCreatedAtCache[watchlistCacheKey(userId, doc.id)] = ts
+                        }
                         doc.getString("symbol")?.takeIf { it.isNotBlank() }
                     }.toSet()
                 }
@@ -186,9 +191,11 @@ class CloudSyncRepository private constructor(
         )
     }.flowOn(Dispatchers.IO)
 
+    private val watchlistCreatedAtCache = ConcurrentHashMap<String, Timestamp>()
     private val portfolioCreatedAtCache = ConcurrentHashMap<String, Timestamp>()
     private val screenerCreatedAtCache = ConcurrentHashMap<String, Timestamp>()
 
+    private fun watchlistCacheKey(userId: String, docId: String): String = "$userId/$docId"
     private fun portfolioCacheKey(userId: String, docId: String): String = "$userId/$docId"
     private fun screenerCacheKey(userId: String, docId: String): String = "$userId/$docId"
 
@@ -312,25 +319,60 @@ class CloudSyncRepository private constructor(
         val docId = symbolDocId(cleanSymbol)
         val docRef = portfolioCollection(userId).document(docId)
         val cacheKey = portfolioCacheKey(userId, docId)
+        val mutableFields = mapOf<String, Any>(
+            "symbol" to cleanSymbol,
+            "quantity" to holding.quantity.coerceAtLeast(0.0),
+            "avgBuyPrice" to holding.avgBuyPrice.coerceAtLeast(0.0),
+            "addedAtMillis" to holding.addedAtMillis.coerceAtLeast(0L),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
         try {
-            val existingCreatedAt = portfolioCreatedAtCache[cacheKey]
-                ?: runCatching { docRef.get().await() }
-                    .getOrNull()
-                    ?.takeIf { it.exists() }
-                    ?.getTimestamp("createdAt")
-                    ?.also { portfolioCreatedAtCache[cacheKey] = it }
+            val existingSnap = runCatching { docRef.get().await() }.getOrNull()
+            val exists = existingSnap?.exists() == true || portfolioCreatedAtCache.containsKey(cacheKey)
+            existingSnap?.takeIf { it.exists() }?.getTimestamp("createdAt")?.let {
+                portfolioCreatedAtCache[cacheKey] = it
+            }
 
-            docRef.set(
-                mapOf(
-                    "userId" to userId,
-                    "symbol" to cleanSymbol,
-                    "quantity" to holding.quantity.coerceAtLeast(0.0),
-                    "avgBuyPrice" to holding.avgBuyPrice.coerceAtLeast(0.0),
-                    "addedAtMillis" to holding.addedAtMillis.coerceAtLeast(0L),
-                    "createdAt" to (existingCreatedAt ?: FieldValue.serverTimestamp()),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
+            if (exists) {
+                try {
+                    docRef.update(mutableFields).await()
+                } catch (updateErr: Exception) {
+                    if (updateErr is CancellationException) throw updateErr
+                    if (unwrapFirestoreError(updateErr)?.code == FirebaseFirestoreException.Code.NOT_FOUND) {
+                        portfolioCreatedAtCache.remove(cacheKey)
+                        docRef.set(
+                            mutableFields + mapOf(
+                                "userId" to userId,
+                                "createdAt" to FieldValue.serverTimestamp()
+                            )
+                        ).await()
+                    } else {
+                        throw updateErr
+                    }
+                }
+            } else {
+                try {
+                    docRef.set(
+                        mutableFields + mapOf(
+                            "userId" to userId,
+                            "createdAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                } catch (setErr: Exception) {
+                    if (setErr is CancellationException) throw setErr
+                    if (unwrapFirestoreError(setErr)?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                        val serverSnap = runCatching { docRef.get(Source.SERVER).await() }.getOrNull()
+                        if (serverSnap?.exists() == true) {
+                            serverSnap.getTimestamp("createdAt")?.let { portfolioCreatedAtCache[cacheKey] = it }
+                            docRef.update(mutableFields).await()
+                        } else {
+                            throw setErr
+                        }
+                    } else {
+                        throw setErr
+                    }
+                }
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -424,7 +466,7 @@ class CloudSyncRepository private constructor(
             val batch = db.batch()
             if (existingWatchlist.isEmpty) {
                 for (symbol in localWatchlist) {
-                    val cleanSymbol = symbol.trim()
+                    val cleanSymbol = symbol.trim().take(32)
                     if (cleanSymbol.isEmpty()) continue
                     val ref = watchlistCollection(userId).document(symbolDocId(cleanSymbol))
                     batch.set(
@@ -479,22 +521,68 @@ class CloudSyncRepository private constructor(
     }
 
     suspend fun setWatchlistSymbol(userId: String, symbol: String, pinned: Boolean) = withContext(Dispatchers.IO) {
-        val cleanSymbol = symbol.trim()
+        val cleanSymbol = symbol.trim().take(32)
         if (cleanSymbol.isEmpty()) return@withContext
-        val docRef = watchlistCollection(userId).document(symbolDocId(cleanSymbol))
+        val docId = symbolDocId(cleanSymbol)
+        val docRef = watchlistCollection(userId).document(docId)
+        val cacheKey = watchlistCacheKey(userId, docId)
         try {
             if (pinned) {
-                val existing = docRef.get().await()
-                val existingCreatedAt = if (existing.exists()) existing.getTimestamp("createdAt") else null
-                docRef.set(
-                    mapOf(
-                        "userId" to userId,
-                        "symbol" to cleanSymbol,
-                        "createdAt" to (existingCreatedAt ?: FieldValue.serverTimestamp()),
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
+                val existingSnap = runCatching { docRef.get().await() }.getOrNull()
+                val exists = existingSnap?.exists() == true || watchlistCreatedAtCache.containsKey(cacheKey)
+                existingSnap?.takeIf { it.exists() }?.getTimestamp("createdAt")?.let {
+                    watchlistCreatedAtCache[cacheKey] = it
+                }
+                val mutableFields = mapOf<String, Any>(
+                    "symbol" to cleanSymbol,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                if (exists) {
+                    try {
+                        docRef.update(mutableFields).await()
+                    } catch (updateErr: Exception) {
+                        if (updateErr is CancellationException) throw updateErr
+                        if (unwrapFirestoreError(updateErr)?.code == FirebaseFirestoreException.Code.NOT_FOUND) {
+                            watchlistCreatedAtCache.remove(cacheKey)
+                            docRef.set(
+                                mapOf(
+                                    "userId" to userId,
+                                    "symbol" to cleanSymbol,
+                                    "createdAt" to FieldValue.serverTimestamp(),
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
+                            ).await()
+                        } else {
+                            throw updateErr
+                        }
+                    }
+                } else {
+                    try {
+                        docRef.set(
+                            mapOf(
+                                "userId" to userId,
+                                "symbol" to cleanSymbol,
+                                "createdAt" to FieldValue.serverTimestamp(),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        ).await()
+                    } catch (setErr: Exception) {
+                        if (setErr is CancellationException) throw setErr
+                        if (unwrapFirestoreError(setErr)?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                            val serverSnap = runCatching { docRef.get(Source.SERVER).await() }.getOrNull()
+                            if (serverSnap?.exists() == true) {
+                                serverSnap.getTimestamp("createdAt")?.let { watchlistCreatedAtCache[cacheKey] = it }
+                                docRef.update(mutableFields).await()
+                            } else {
+                                throw setErr
+                            }
+                        } else {
+                            throw setErr
+                        }
+                    }
+                }
             } else {
+                watchlistCreatedAtCache.remove(cacheKey)
                 docRef.delete().await()
             }
         } catch (e: CancellationException) {
@@ -596,6 +684,9 @@ class CloudSyncRepository private constructor(
         }.sortedByDescending { it.addedAtMillis }
 
         val watchlist = watchlistSnap.documents.mapNotNull { doc ->
+            doc.getTimestamp("createdAt")?.let { ts ->
+                watchlistCreatedAtCache[watchlistCacheKey(userId, doc.id)] = ts
+            }
             doc.getString("symbol")?.takeIf { it.isNotBlank() }
         }.toSet()
 
