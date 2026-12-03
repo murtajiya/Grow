@@ -106,7 +106,7 @@ class DhanBrokerManager {
     )
   }
 
-  private val okHttpClient = OkHttpClient.Builder()
+  private val okHttpClient = com.example.data.remote.NetworkModule.newSharedClientBuilder()
     .connectTimeout(8, TimeUnit.SECONDS)
     .readTimeout(8, TimeUnit.SECONDS)
     .build()

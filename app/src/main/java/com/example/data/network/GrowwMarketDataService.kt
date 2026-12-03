@@ -536,13 +536,12 @@ class GrowwMarketDataService(
     private fun round2(v: Double): Double = round(v * 100.0) / 100.0
   }
 
-  private val httpClient = OkHttpClient.Builder()
+  private val httpClient = com.example.data.remote.NetworkModule.newSharedClientBuilder()
     .connectTimeout(6, TimeUnit.SECONDS)
     .readTimeout(8, TimeUnit.SECONDS)
-    .connectionPool(ConnectionPool(6, 5, TimeUnit.MINUTES))
     .build()
 
-  private val quoteSemaphore = Semaphore(8)
+  private val quoteSemaphore = Semaphore(6)
   private val inFlightFetch = ConcurrentHashMap<String, CompletableDeferred<GrowwScreenerSnapshot?>>()
 
   @Volatile

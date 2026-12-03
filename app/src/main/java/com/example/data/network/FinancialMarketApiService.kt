@@ -32,11 +32,10 @@ interface FinancialMarketApiService {
       "Mozilla/5.0 (Linux; Android 14; Pixel 8 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36"
 
     fun create(okHttpClient: OkHttpClient? = null): FinancialMarketApiService {
-      val client = okHttpClient ?: OkHttpClient.Builder()
+      val client = okHttpClient ?: com.example.data.remote.NetworkModule.newSharedClientBuilder()
         .connectTimeout(6, TimeUnit.SECONDS)
         .readTimeout(8, TimeUnit.SECONDS)
         .writeTimeout(6, TimeUnit.SECONDS)
-        .connectionPool(ConnectionPool(12, 5, TimeUnit.MINUTES))
         .build()
 
       return Retrofit.Builder()

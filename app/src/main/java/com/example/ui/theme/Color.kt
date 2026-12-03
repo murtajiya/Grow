@@ -21,6 +21,9 @@ val AmberContainerLight = Color(0xFFFEF3C7)
 val CyanAccentDark = Color(0xFF38BDF8)
 val CyanAccentLight = Color(0xFF0284C7)
 
+val VioletAccentDark = Color(0xFFA78BFA)
+val VioletAccentLight = Color(0xFF7C3AED)
+
 // Dark Terminal Palette
 val DarkBackground = Color(0xFF0B0F14)
 val DarkSurface = Color(0xFF121821)

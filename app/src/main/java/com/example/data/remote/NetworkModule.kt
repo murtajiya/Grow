@@ -17,21 +17,36 @@ object NetworkModule {
     private const val FALLBACK_BASE_URL = "https://query2.finance.yahoo.com/"
     private const val SCANNER_BASE_URL = "https://scanner.tradingview.com/"
 
-    private val sharedConnectionPool = ConnectionPool(24, 5, TimeUnit.MINUTES)
+    private val sharedConnectionPool = ConnectionPool(12, 5, TimeUnit.MINUTES)
 
     private val sharedDispatcher: Dispatcher by lazy {
         Dispatcher().apply {
-            maxRequests = 64
-            maxRequestsPerHost = 24
+            maxRequests = 32
+            maxRequestsPerHost = 6
         }
     }
 
-    private val okHttpClient: OkHttpClient by lazy {
+    /**
+     * Single shared base [OkHttpClient] singleton owning the process-wide [ConnectionPool] and
+     * [Dispatcher] (`maxRequestsPerHost = 6`). All specialized clients derive from
+     * [newSharedClientBuilder] so sockets, HTTP/2 streams, and worker threads are reused cleanly.
+     */
+    val baseHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .cache(null)
             .connectionPool(sharedConnectionPool)
             .dispatcher(sharedDispatcher)
             .retryOnConnectionFailure(true)
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
+            .writeTimeout(6, TimeUnit.SECONDS)
+            .build()
+    }
+
+    fun newSharedClientBuilder(): OkHttpClient.Builder = baseHttpClient.newBuilder()
+
+    private val okHttpClient: OkHttpClient by lazy {
+        baseHttpClient.newBuilder()
             .connectTimeout(4, TimeUnit.SECONDS)
             .readTimeout(8, TimeUnit.SECONDS)
             .callTimeout(10, TimeUnit.SECONDS)
@@ -49,11 +64,7 @@ object NetworkModule {
     }
 
     private val scannerOkHttpClient: OkHttpClient by lazy {
-        OkHttpClient.Builder()
-            .cache(null)
-            .connectionPool(sharedConnectionPool)
-            .dispatcher(sharedDispatcher)
-            .retryOnConnectionFailure(true)
+        baseHttpClient.newBuilder()
             .connectTimeout(5, TimeUnit.SECONDS)
             .readTimeout(10, TimeUnit.SECONDS)
             .callTimeout(14, TimeUnit.SECONDS)
@@ -290,11 +301,7 @@ object NetworkModule {
         get() = okHttpClient
 
     val rssHttpClient: OkHttpClient by lazy {
-        OkHttpClient.Builder()
-            .cache(null)
-            .connectionPool(sharedConnectionPool)
-            .dispatcher(sharedDispatcher)
-            .retryOnConnectionFailure(true)
+        baseHttpClient.newBuilder()
             .followRedirects(true)
             .followSslRedirects(true)
             .connectTimeout(6, TimeUnit.SECONDS)

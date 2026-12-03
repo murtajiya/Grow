@@ -161,13 +161,14 @@ class ChartinkAtlasWebViewHost(
      * OkHttp with `followRedirects(false)` and full [CookieManager] sync removes `X-Requested-With`
      * completely while keeping strict TLS verification, redirects, sessions, and cookies intact.
      */
-    private val chartinkHttpClient: OkHttpClient = OkHttpClient.Builder()
-        .followRedirects(false)
-        .followSslRedirects(false)
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
-        .writeTimeout(15, TimeUnit.SECONDS)
-        .build()
+    private val chartinkHttpClient: OkHttpClient =
+        com.example.data.remote.NetworkModule.newSharedClientBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .build()
 
     init {
         network.start()
@@ -1073,119 +1074,98 @@ class ChartinkAtlasWebViewHost(
                     reqBuilder.header("Cookie", cookies)
                 }
 
-                val response = chartinkHttpClient.newCall(reqBuilder.build()).execute()
-                val responseUrl = response.request.url.toString()
+                var redirectTarget: String? = null
+                val builtResponse: WebResourceResponse? = chartinkHttpClient.newCall(reqBuilder.build()).execute().use { response ->
+                    val responseUrl = response.request.url.toString()
 
-                val setCookies = response.headers("Set-Cookie")
-                if (setCookies.isNotEmpty()) {
-                    for (cookie in setCookies) {
-                        cookieManager.setCookie(responseUrl, cookie)
-                    }
-                    cookieManager.flush()
-                }
-
-                val statusCode = response.code
-
-                // Android WebResourceResponse rejects 3xx status codes (throws IllegalArgumentException).
-                // Sync cookies above, then follow redirects cleanly.
-                if (statusCode in 300..399) {
-                    val location = response.header("Location")
-                    val resolvedTarget = location?.let { response.request.url.resolve(it)?.toString() }
-                    response.close()
-                    if (resolvedTarget == null) return null
-                    if (webRequest.isForMainFrame) {
-                        handler.post {
-                            if (destroyed || WebViewStabilityHelper.isWebViewDestroyed(view)) return@post
-                            val targetUri = Uri.parse(resolvedTarget)
-                            if (view === webView && handleNavigation(targetUri)) return@post
-                            loadChartinkUrl(view, resolvedTarget)
+                    val setCookies = response.headers("Set-Cookie")
+                    if (setCookies.isNotEmpty()) {
+                        for (cookie in setCookies) {
+                            cookieManager.setCookie(responseUrl, cookie)
                         }
-                        return WebResourceResponse(
-                            "text/html",
-                            "UTF-8",
-                            200,
-                            "OK",
-                            emptyMap(),
-                            ByteArrayInputStream(ByteArray(0))
-                        )
+                        cookieManager.flush()
+                    }
+
+                    val statusCode = response.code
+
+                    // Android WebResourceResponse rejects 3xx status codes (throws IllegalArgumentException).
+                    // Sync cookies above, then follow redirects cleanly.
+                    if (statusCode in 300..399) {
+                        val location = response.header("Location")
+                        val resolvedTarget = location?.let { response.request.url.resolve(it)?.toString() }
+                        if (resolvedTarget == null) return null
+                        if (webRequest.isForMainFrame) {
+                            handler.post {
+                                if (destroyed || WebViewStabilityHelper.isWebViewDestroyed(view)) return@post
+                                val targetUri = Uri.parse(resolvedTarget)
+                                if (view === webView && handleNavigation(targetUri)) return@post
+                                loadChartinkUrl(view, resolvedTarget)
+                            }
+                            return@use WebResourceResponse(
+                                "text/html",
+                                "UTF-8",
+                                200,
+                                "OK",
+                                emptyMap(),
+                                ByteArrayInputStream(ByteArray(0))
+                            )
+                        } else {
+                            redirectTarget = resolvedTarget
+                            return@use null
+                        }
+                    }
+
+                    if (statusCode !in 100..599) {
+                        return null
+                    }
+
+                    val rawContentType = response.header("Content-Type").orEmpty()
+                    val mimeType = rawContentType.substringBefore(';').trim().ifEmpty {
+                        if (webRequest.isForMainFrame) "text/html" else "application/octet-stream"
+                    }
+                    val charset = parseCharset(rawContentType) ?: "UTF-8"
+                    val reasonPhrase = httpReasonPhrase(statusCode, response.message)
+
+                    val responseHeaders = LinkedHashMap<String, String>()
+                    val headers = response.headers
+                    for (i in 0 until headers.size) {
+                        val name = headers.name(i)
+                        val low = name.lowercase(Locale.ROOT)
+                        if (low == "content-encoding" ||
+                            low == "content-length" ||
+                            low == "transfer-encoding" ||
+                            low == "set-cookie" ||
+                            low == "connection"
+                        ) {
+                            continue
+                        }
+                        responseHeaders[name] = headers.value(i)
+                    }
+
+                    val noBody = method == "HEAD" || statusCode == 204
+                    val bodyBytes = if (noBody) {
+                        ByteArray(0)
                     } else {
-                        currentUrl = resolvedTarget
-                        continue
+                        response.body?.use { it.bytes() } ?: ByteArray(0)
                     }
-                }
 
-                if (statusCode !in 100..599) {
-                    response.close()
-                    return null
-                }
-
-                val rawContentType = response.header("Content-Type").orEmpty()
-                val mimeType = rawContentType.substringBefore(';').trim().ifEmpty {
-                    if (webRequest.isForMainFrame) "text/html" else "application/octet-stream"
-                }
-                val charset = parseCharset(rawContentType) ?: "UTF-8"
-                val reasonPhrase = httpReasonPhrase(statusCode, response.message)
-
-                val responseHeaders = LinkedHashMap<String, String>()
-                val headers = response.headers
-                for (i in 0 until headers.size) {
-                    val name = headers.name(i)
-                    val low = name.lowercase(Locale.ROOT)
-                    if (low == "content-encoding" ||
-                        low == "content-length" ||
-                        low == "transfer-encoding" ||
-                        low == "set-cookie" ||
-                        low == "connection"
-                    ) {
-                        continue
-                    }
-                    responseHeaders[name] = headers.value(i)
-                }
-
-                val noBody = method == "HEAD" || statusCode == 204
-                if (noBody) {
-                    response.close()
-                    return WebResourceResponse(
+                    WebResourceResponse(
                         mimeType,
                         charset,
                         statusCode,
                         reasonPhrase,
                         responseHeaders,
-                        ByteArrayInputStream(ByteArray(0))
+                        ByteArrayInputStream(bodyBytes)
                     )
                 }
 
-                val body = response.body
-                if (body == null) {
-                    response.close()
-                    return WebResourceResponse(
-                        mimeType,
-                        charset,
-                        statusCode,
-                        reasonPhrase,
-                        responseHeaders,
-                        ByteArrayInputStream(ByteArray(0))
-                    )
+                if (redirectTarget != null) {
+                    currentUrl = redirectTarget!!
+                    continue
                 }
-
-                val managedStream = object : FilterInputStream(body.byteStream()) {
-                    override fun close() {
-                        try {
-                            super.close()
-                        } finally {
-                            response.close()
-                        }
-                    }
+                if (builtResponse != null) {
+                    return builtResponse
                 }
-
-                return WebResourceResponse(
-                    mimeType,
-                    charset,
-                    statusCode,
-                    reasonPhrase,
-                    responseHeaders,
-                    managedStream
-                )
             }
             null
         } catch (_: Exception) {

@@ -142,7 +142,7 @@ class StockEnrichmentRepository(
 
     private val cookieJar = InMemoryCookieJar()
     private val sessionClient: OkHttpClient by lazy {
-        NetworkModule.sharedHttpClient.newBuilder()
+        NetworkModule.newSharedClientBuilder()
             .cookieJar(cookieJar)
             .connectTimeout(5, TimeUnit.SECONDS)
             .readTimeout(8, TimeUnit.SECONDS)
@@ -929,7 +929,7 @@ class StockEnrichmentRepository(
                 .header("Accept", "text/html,application/xhtml+xml")
                 .header("Accept-Language", "en-US,en;q=0.9")
                 .build()
-            runCatching { sessionClient.newCall(warmReq).execute().close() }
+            runCatching { sessionClient.newCall(warmReq).execute().use { it.body?.close() } }
 
             val url = "https://www.nseindia.com/api/corporate-announcements?index=equities&symbol=${URLEncoder.encode(ticker, "UTF-8")}"
             val raw = executeNseGet(url) ?: return@withTimeoutOrNull emptyList()
@@ -1277,13 +1277,15 @@ class StockEnrichmentRepository(
             "?lang=en-US&region=IN&symbol=$encodedSymbol&padTimeSeries=true&type=$types&merge=false&period1=$period1&period2=$period2"
 
         val bodyText = runCatching {
-            yahooFallbackApi.getRawJson(url).string()
+            yahooFallbackApi.getRawJson(url).use { it.string() }
         }.getOrElse { err ->
             Log.d(TAG, "Yahoo timeseries unavailable for $symbol: ${err.message}")
             null
         } ?: return null
 
-        return runCatching { parseYahooTimeseriesJson(bodyText) }.getOrNull()
+        return withContext(Dispatchers.Default) {
+            runCatching { parseYahooTimeseriesJson(bodyText) }.getOrNull()
+        }
     }
 
     private suspend fun fetchYahooQuoteSummaryStats(symbol: String): ParsedYahooQuoteStats? {
@@ -1336,7 +1338,7 @@ class StockEnrichmentRepository(
                 .header("Accept", "text/html,application/xhtml+xml")
                 .header("Accept-Language", "en-US,en;q=0.9")
                 .build()
-            runCatching { sessionClient.newCall(warmReq).execute().close() }
+            runCatching { sessionClient.newCall(warmReq).execute().use { it.body?.close() } }
             lastNseWarmAtMillis = System.currentTimeMillis()
         }
     }

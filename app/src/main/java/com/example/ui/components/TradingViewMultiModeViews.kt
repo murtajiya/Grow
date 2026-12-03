@@ -107,6 +107,17 @@ enum class MultiChartDrawType(val label: String) {
     AREA("Area")
 }
 
+enum class MultiChartEmaOverlayMode(val label: String) {
+    EMA_20_50("EMA 20/50"),
+    EMA_50_200("EMA 50/200"),
+    BOTH("Both")
+}
+
+enum class EmaCrossSignal(val label: String, val isBullish: Boolean) {
+    GOLDEN_CROSS("Golden Cross", true),
+    DEATH_CROSS("Death Cross", false)
+}
+
 enum class MultiChartTimeframeOption(
     val label: String,
     val period: ChartPeriodTimeframe,
@@ -277,9 +288,73 @@ fun TradingViewModeSwitcherBar(
     }
 }
 
+/**
+ * Unified `Cards` | `Table` | `Charts` | `Heatmap` container shared across Screener, Watchlist,
+ * and Portfolio tabs so compact Table columns, live OHLC candle fetching, EMA 20/50/200 overlays,
+ * and Golden/Death Cross badges behave identically everywhere.
+ */
+@Composable
+fun TradingViewMultiModeContainer(
+    tabKey: String,
+    items: List<MultiModeStockItem>,
+    selectedMode: TradingViewDisplayMode,
+    onSelectMode: (TradingViewDisplayMode) -> Unit,
+    isPortfolio: Boolean,
+    marketRepository: MarketRepository?,
+    onStockClick: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    switcherPadding: PaddingValues = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
+    collapsibleHeatmapTitle: String? = null,
+    cardsContent: @Composable () -> Unit
+) {
+    Column(modifier = modifier.fillMaxSize()) {
+        TradingViewModeSwitcherBar(
+            selectedMode = selectedMode,
+            onSelectMode = onSelectMode,
+            tabKey = tabKey,
+            modifier = Modifier.padding(switcherPadding)
+        )
+
+        Spacer(modifier = Modifier.height(4.dp))
+
+        when (selectedMode) {
+            TradingViewDisplayMode.TABLE -> {
+                TradingViewCompactTable(
+                    items = items,
+                    isPortfolio = isPortfolio,
+                    onStockClick = onStockClick,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            TradingViewDisplayMode.CHARTS -> {
+                TradingViewWideChartsList(
+                    items = items,
+                    marketRepository = marketRepository,
+                    onStockClick = onStockClick,
+                    showEma50And200 = true,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            TradingViewDisplayMode.HEATMAP -> {
+                TradingViewCompactHeatmap(
+                    items = items,
+                    isPortfolio = isPortfolio,
+                    collapsibleHeaderTitle = collapsibleHeatmapTitle,
+                    onStockClick = onStockClick,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            TradingViewDisplayMode.CARDS -> {
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    cardsContent()
+                }
+            }
+        }
+    }
+}
+
 private enum class CompactTableSortCol(val label: String) {
     SYMBOL("Symbol"),
-    LTP("LTP"),
     CHG("1D%"),
     PNL("P&L%"),
     TS("TS"),
@@ -291,8 +366,9 @@ private enum class CompactTableSortCol(val label: String) {
 }
 
 /**
- * Mode 1: Compact sticky-left Symbol Table with synchronized horizontally scrollable metric columns
- * (`LTP`, `1D %`, `P&L%` for Portfolio, `TS`, `FS`, `RS`, `F%`, `SS`, `MS`) and tap-to-sort headers.
+ * Mode 1: Compact full-fit Table (`Symbol`, `1D%`, `P&L%` for Portfolio, `TS`, `FS`, `RS`, `F%`,
+ * `SS`, `MS`) with `LTP` and `EMA` hidden so every metric fits cleanly on screen without horizontal
+ * clipping, plus tap-to-sort headers.
  */
 @Composable
 fun TradingViewCompactTable(
@@ -302,16 +378,20 @@ fun TradingViewCompactTable(
     modifier: Modifier = Modifier
 ) {
     val marketColors = LocalMarketColors.current
-    val horizontalScrollState = rememberScrollState()
     val listState = rememberLazyListState()
     var sortCol by rememberSaveable { mutableStateOf(CompactTableSortCol.CHG) }
     var sortAsc by rememberSaveable { mutableStateOf(false) }
 
-    val sortedItems = remember(items, sortCol, sortAsc) {
+    val effectiveSortCol = if (!isPortfolio && sortCol == CompactTableSortCol.PNL) {
+        CompactTableSortCol.CHG
+    } else {
+        sortCol
+    }
+
+    val sortedItems = remember(items, effectiveSortCol, sortAsc) {
         val unique = items.distinctBy { it.symbol }
-        val base: Comparator<MultiModeStockItem> = when (sortCol) {
+        val base: Comparator<MultiModeStockItem> = when (effectiveSortCol) {
             CompactTableSortCol.SYMBOL -> compareBy { it.ticker.uppercase(Locale.US) }
-            CompactTableSortCol.LTP -> compareBy { it.ltp }
             CompactTableSortCol.CHG -> compareBy { it.changePct }
             CompactTableSortCol.PNL -> compareBy { it.pnlPct ?: Double.NEGATIVE_INFINITY }
             CompactTableSortCol.TS -> compareBy { it.ts }
@@ -334,6 +414,12 @@ fun TradingViewCompactTable(
         }
     }
 
+    val symbolWeight = if (isPortfolio) 1.75f else 1.95f
+    val chgWeight = if (isPortfolio) 1.24f else 1.32f
+    val pnlWeight = 1.26f
+    val scoreWeight = if (isPortfolio) 0.72f else 0.78f
+    val fPctWeight = if (isPortfolio) 1.12f else 1.18f
+
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -346,47 +432,41 @@ fun TradingViewCompactTable(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(vertical = 7.dp, horizontal = 8.dp),
+                    .padding(vertical = 7.dp, horizontal = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
-                        .width(96.dp)
+                        .weight(symbolWeight)
                         .clickable { onTapHeader(CompactTableSortCol.SYMBOL) }
                 ) {
                     Text(
                         text = "Symbol",
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp, fontWeight = FontWeight.Bold),
-                        color = if (sortCol == CompactTableSortCol.SYMBOL) MaterialTheme.colorScheme.primary else marketColors.subtleText
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
+                        color = if (effectiveSortCol == CompactTableSortCol.SYMBOL) MaterialTheme.colorScheme.primary else marketColors.subtleText,
+                        maxLines = 1,
+                        softWrap = false
                     )
-                    if (sortCol == CompactTableSortCol.SYMBOL) {
+                    if (effectiveSortCol == CompactTableSortCol.SYMBOL) {
                         Icon(
                             imageVector = if (sortAsc) Icons.Rounded.ArrowDropUp else Icons.Rounded.ArrowDropDown,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(14.dp)
+                            modifier = Modifier.size(12.dp)
                         )
                     }
                 }
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .horizontalScroll(horizontalScrollState),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    CompactSortHeader("LTP", 70.dp, sortCol == CompactTableSortCol.LTP, sortAsc) { onTapHeader(CompactTableSortCol.LTP) }
-                    CompactSortHeader("1D%", 64.dp, sortCol == CompactTableSortCol.CHG, sortAsc) { onTapHeader(CompactTableSortCol.CHG) }
-                    if (isPortfolio) {
-                        CompactSortHeader("P&L%", 64.dp, sortCol == CompactTableSortCol.PNL, sortAsc) { onTapHeader(CompactTableSortCol.PNL) }
-                    }
-                    CompactSortHeader("TS", 44.dp, sortCol == CompactTableSortCol.TS, sortAsc) { onTapHeader(CompactTableSortCol.TS) }
-                    CompactSortHeader("FS", 44.dp, sortCol == CompactTableSortCol.FS, sortAsc) { onTapHeader(CompactTableSortCol.FS) }
-                    CompactSortHeader("RS", 44.dp, sortCol == CompactTableSortCol.RS, sortAsc) { onTapHeader(CompactTableSortCol.RS) }
-                    CompactSortHeader("F%", 54.dp, sortCol == CompactTableSortCol.F_PCT, sortAsc) { onTapHeader(CompactTableSortCol.F_PCT) }
-                    CompactSortHeader("SS", 44.dp, sortCol == CompactTableSortCol.SS, sortAsc) { onTapHeader(CompactTableSortCol.SS) }
-                    CompactSortHeader("MS", 44.dp, sortCol == CompactTableSortCol.MS, sortAsc) { onTapHeader(CompactTableSortCol.MS) }
+                CompactSortHeader("1D%", Modifier.weight(chgWeight), effectiveSortCol == CompactTableSortCol.CHG, sortAsc) { onTapHeader(CompactTableSortCol.CHG) }
+                if (isPortfolio) {
+                    CompactSortHeader("P&L%", Modifier.weight(pnlWeight), effectiveSortCol == CompactTableSortCol.PNL, sortAsc) { onTapHeader(CompactTableSortCol.PNL) }
                 }
+                CompactSortHeader("TS", Modifier.weight(scoreWeight), effectiveSortCol == CompactTableSortCol.TS, sortAsc) { onTapHeader(CompactTableSortCol.TS) }
+                CompactSortHeader("FS", Modifier.weight(scoreWeight), effectiveSortCol == CompactTableSortCol.FS, sortAsc) { onTapHeader(CompactTableSortCol.FS) }
+                CompactSortHeader("RS", Modifier.weight(scoreWeight), effectiveSortCol == CompactTableSortCol.RS, sortAsc) { onTapHeader(CompactTableSortCol.RS) }
+                CompactSortHeader("F%", Modifier.weight(fPctWeight), effectiveSortCol == CompactTableSortCol.F_PCT, sortAsc) { onTapHeader(CompactTableSortCol.F_PCT) }
+                CompactSortHeader("SS", Modifier.weight(scoreWeight), effectiveSortCol == CompactTableSortCol.SS, sortAsc) { onTapHeader(CompactTableSortCol.SS) }
+                CompactSortHeader("MS", Modifier.weight(scoreWeight), effectiveSortCol == CompactTableSortCol.MS, sortAsc) { onTapHeader(CompactTableSortCol.MS) }
             }
         }
 
@@ -407,76 +487,68 @@ fun TradingViewCompactTable(
                         .fillMaxWidth()
                         .clickable { onStockClick(item.symbol) }
                         .background(MaterialTheme.colorScheme.surface)
-                        .padding(vertical = 8.dp, horizontal = 8.dp)
+                        .padding(vertical = 8.dp, horizontal = 6.dp)
                         .testTag("tv_table_row_${item.ticker}"),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(modifier = Modifier.width(96.dp)) {
+                    Column(
+                        modifier = Modifier
+                            .weight(symbolWeight)
+                            .padding(end = 3.dp)
+                    ) {
                         Text(
                             text = item.ticker,
-                            style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Bold),
+                            style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold),
                             color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             text = item.exchange,
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp),
                             color = marketColors.subtleText,
                             maxLines = 1
                         )
                     }
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .horizontalScroll(horizontalScrollState),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
+                    CompactValueCell(
+                        text = Formatters.formatSignedPercent(item.changePct),
+                        color = dayColor,
+                        modifier = Modifier.weight(chgWeight)
+                    )
+                    if (isPortfolio) {
+                        val pnl = item.pnlPct ?: 0.0
                         CompactValueCell(
-                            text = if (item.ltp > 0.0) "₹${Formatters.formatNumber(item.ltp)}" else "—",
-                            width = 70.dp,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        CompactValueCell(
-                            text = Formatters.formatSignedPercent(item.changePct),
-                            width = 64.dp,
-                            color = dayColor
-                        )
-                        if (isPortfolio) {
-                            val pnl = item.pnlPct ?: 0.0
-                            CompactValueCell(
-                                text = Formatters.formatSignedPercent(pnl),
-                                width = 64.dp,
-                                color = if (pnl >= 0.0) marketColors.gain else marketColors.loss
-                            )
-                        }
-                        CompactValueCell(item.ts.toString(), 44.dp, compactScoreColor(item.ts, marketColors))
-                        CompactValueCell(item.fs.toString(), 44.dp, compactScoreColor(item.fs, marketColors))
-                        CompactValueCell(
-                            text = item.rs?.toString() ?: "—",
-                            width = 44.dp,
-                            color = item.rs?.let { compactScoreColor(it, marketColors) } ?: marketColors.subtleText
-                        )
-                        CompactValueCell(
-                            text = item.fPct?.let { Formatters.formatSignedPercent(it) } ?: "—",
-                            width = 54.dp,
-                            color = when {
-                                item.fPct == null -> marketColors.subtleText
-                                item.fPct >= 0.0 -> marketColors.gain
-                                else -> marketColors.loss
-                            }
-                        )
-                        CompactValueCell(
-                            text = item.ss?.toString() ?: "—",
-                            width = 44.dp,
-                            color = item.ss?.let { compactScoreColor(it, marketColors) } ?: marketColors.subtleText
-                        )
-                        CompactValueCell(
-                            text = item.ms?.toString() ?: "—",
-                            width = 44.dp,
-                            color = item.ms?.let { compactScoreColor(it, marketColors) } ?: marketColors.subtleText
+                            text = Formatters.formatSignedPercent(pnl),
+                            color = if (pnl >= 0.0) marketColors.gain else marketColors.loss,
+                            modifier = Modifier.weight(pnlWeight)
                         )
                     }
+                    CompactValueCell(item.ts.toString(), compactScoreColor(item.ts, marketColors), Modifier.weight(scoreWeight))
+                    CompactValueCell(item.fs.toString(), compactScoreColor(item.fs, marketColors), Modifier.weight(scoreWeight))
+                    CompactValueCell(
+                        text = item.rs?.toString() ?: "—",
+                        color = item.rs?.let { compactScoreColor(it, marketColors) } ?: marketColors.subtleText,
+                        modifier = Modifier.weight(scoreWeight)
+                    )
+                    CompactValueCell(
+                        text = item.fPct?.let { Formatters.formatSignedPercent(it) } ?: "—",
+                        color = when {
+                            item.fPct == null -> marketColors.subtleText
+                            item.fPct >= 0.0 -> marketColors.gain
+                            else -> marketColors.loss
+                        },
+                        modifier = Modifier.weight(fPctWeight)
+                    )
+                    CompactValueCell(
+                        text = item.ss?.toString() ?: "—",
+                        color = item.ss?.let { compactScoreColor(it, marketColors) } ?: marketColors.subtleText,
+                        modifier = Modifier.weight(scoreWeight)
+                    )
+                    CompactValueCell(
+                        text = item.ms?.toString() ?: "—",
+                        color = item.ms?.let { compactScoreColor(it, marketColors) } ?: marketColors.subtleText,
+                        modifier = Modifier.weight(scoreWeight)
+                    )
                 }
                 HorizontalDivider(thickness = 0.5.dp, color = marketColors.cardBorder.copy(alpha = 0.45f))
             }
@@ -487,7 +559,7 @@ fun TradingViewCompactTable(
 @Composable
 private fun CompactSortHeader(
     label: String,
-    width: Dp,
+    modifier: Modifier,
     active: Boolean,
     ascending: Boolean,
     onClick: () -> Unit
@@ -495,24 +567,24 @@ private fun CompactSortHeader(
     Row(
         horizontalArrangement = Arrangement.End,
         verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier
-            .width(width)
+        modifier = modifier
             .clickable(onClick = onClick)
-            .padding(end = 4.dp)
+            .padding(end = 2.dp)
     ) {
         Text(
             text = label,
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp, fontWeight = FontWeight.Bold),
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
             color = if (active) MaterialTheme.colorScheme.primary else LocalMarketColors.current.subtleText,
             textAlign = TextAlign.End,
-            maxLines = 1
+            maxLines = 1,
+            softWrap = false
         )
         if (active) {
             Icon(
                 imageVector = if (ascending) Icons.Rounded.ArrowDropUp else Icons.Rounded.ArrowDropDown,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(13.dp)
+                modifier = Modifier.size(11.dp)
             )
         }
     }
@@ -521,18 +593,18 @@ private fun CompactSortHeader(
 @Composable
 private fun CompactValueCell(
     text: String,
-    width: Dp,
-    color: Color
+    color: Color,
+    modifier: Modifier = Modifier
 ) {
     Text(
         text = text,
-        style = TabularPriceStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
+        style = TabularPriceStyle.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
         color = color,
         textAlign = TextAlign.End,
         maxLines = 1,
-        modifier = Modifier
-            .width(width)
-            .padding(end = 6.dp)
+        softWrap = false,
+        overflow = TextOverflow.Clip,
+        modifier = modifier.padding(end = 2.dp)
     )
 }
 
@@ -542,10 +614,18 @@ private fun compactScoreColor(score: Int, marketColors: com.example.ui.theme.Mar
     else -> marketColors.loss
 }
 
+private data class EmaCrossDetection(
+    val signal: EmaCrossSignal?,
+    val visibleCrossIndex: Int? = null
+)
+
 private data class CachedChartSeries(
     val candles: List<OhlcCandle>,
+    val ema20: List<Double?> = emptyList(),
     val ema50: List<Double?> = emptyList(),
-    val ema200: List<Double?> = emptyList()
+    val ema200: List<Double?> = emptyList(),
+    val cross20_50: EmaCrossDetection = EmaCrossDetection(null, null),
+    val cross50_200: EmaCrossDetection = EmaCrossDetection(null, null)
 )
 
 private fun computeEmaOverlaySeries(
@@ -579,9 +659,53 @@ private fun computeEmaOverlaySeries(
     return out.toList()
 }
 
+private fun detectEmaCross(
+    visibleFast: List<Double?>,
+    visibleSlow: List<Double?>
+): EmaCrossDetection {
+    val size = minOf(visibleFast.size, visibleSlow.size)
+    if (size < 2) return EmaCrossDetection(null, null)
+
+    var lastCrossIdx: Int? = null
+    var lastCrossSignal: EmaCrossSignal? = null
+    var prevDiff: Double? = null
+    for (i in 0 until size) {
+        val f = visibleFast[i]
+        val s = visibleSlow[i]
+        if (f == null || s == null || !f.isFinite() || !s.isFinite()) continue
+        val diff = f - s
+        val prev = prevDiff
+        if (prev != null) {
+            if (prev <= 0.0 && diff > 0.0) {
+                lastCrossIdx = i
+                lastCrossSignal = EmaCrossSignal.GOLDEN_CROSS
+            } else if (prev >= 0.0 && diff < 0.0) {
+                lastCrossIdx = i
+                lastCrossSignal = EmaCrossSignal.DEATH_CROSS
+            }
+        }
+        prevDiff = diff
+    }
+
+    if (lastCrossSignal != null) {
+        return EmaCrossDetection(signal = lastCrossSignal, visibleCrossIndex = lastCrossIdx)
+    }
+
+    val latestFast = visibleFast.lastOrNull { it != null && it.isFinite() }
+    val latestSlow = visibleSlow.lastOrNull { it != null && it.isFinite() }
+    if (latestFast == null || latestSlow == null) return EmaCrossDetection(null, null)
+
+    val alignment = if (latestFast >= latestSlow) {
+        EmaCrossSignal.GOLDEN_CROSS
+    } else {
+        EmaCrossSignal.DEATH_CROSS
+    }
+    return EmaCrossDetection(signal = alignment, visibleCrossIndex = null)
+}
+
 private fun buildCachedChartSeries(
     rawCandles: List<OhlcCandle>,
-    includeEma50And200: Boolean,
+    includeEmaOverlays: Boolean,
     visibleCount: Int = 70
 ): CachedChartSeries {
     val valid = rawCandles.filter {
@@ -590,29 +714,38 @@ private fun buildCachedChartSeries(
     if (valid.isEmpty()) return CachedChartSeries(emptyList())
     val visibleStart = (valid.size - visibleCount).coerceAtLeast(0)
     val visibleCandles = valid.subList(visibleStart, valid.size)
-    if (!includeEma50And200) {
+    if (!includeEmaOverlays) {
         return CachedChartSeries(candles = visibleCandles)
     }
+    val fullEma20 = computeEmaOverlaySeries(valid, 20)
     val fullEma50 = computeEmaOverlaySeries(valid, 50)
     val fullEma200 = computeEmaOverlaySeries(valid, 200)
+    val visEma20 = fullEma20.subList(visibleStart, valid.size)
+    val visEma50 = fullEma50.subList(visibleStart, valid.size)
+    val visEma200 = fullEma200.subList(visibleStart, valid.size)
     return CachedChartSeries(
         candles = visibleCandles,
-        ema50 = fullEma50.subList(visibleStart, valid.size),
-        ema200 = fullEma200.subList(visibleStart, valid.size)
+        ema20 = visEma20,
+        ema50 = visEma50,
+        ema200 = visEma200,
+        cross20_50 = detectEmaCross(visEma20, visEma50),
+        cross50_200 = detectEmaCross(visEma50, visEma200)
     )
 }
 
 /**
- * Mode 2: Edge-to-Edge Live Wide Charts View (`Candle` | `Line` | `Area` + `5m`, `15m`, `30m`, `1h`, `1D`).
+ * Mode 2: Edge-to-Edge Live Wide Charts View (`Candle` | `Line` | `Area`, `EMA 20/50` |
+ * `EMA 50/200` | `Both`, and `5m`, `15m`, `30m`, `1h`, `1D`).
  * Fetches real live OHLCV candles from [MarketRepository] asynchronously ONLY for stocks currently
- * visible in the LazyColumn viewport so scrolling stays 60fps smooth with 100% live market data.
+ * visible in the LazyColumn viewport and computes all EMA & crossover math strictly on
+ * [Dispatchers.Default] so scrolling stays 60fps smooth with 100% live market data.
  */
 @Composable
 fun TradingViewWideChartsList(
     items: List<MultiModeStockItem>,
     marketRepository: MarketRepository?,
     onStockClick: (String) -> Unit,
-    showEma50And200: Boolean = false,
+    showEma50And200: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val marketColors = LocalMarketColors.current
@@ -620,10 +753,30 @@ fun TradingViewWideChartsList(
     val listState = rememberLazyListState()
     var chartType by rememberSaveable { mutableStateOf(MultiChartDrawType.CANDLE) }
     var selectedTf by rememberSaveable { mutableStateOf(MultiChartTimeframeOption.M15) }
+    var emaMode by rememberSaveable { mutableStateOf(MultiChartEmaOverlayMode.EMA_20_50) }
 
-    // Cache fetched live candles + aligned EMA 50/200 series keyed by "SYMBOL|TF|EMA"
+    // Cache fetched live candles + aligned EMA 20/50/200 series keyed by "SYMBOL|TF|EMA"
     val candlesCache = remember { mutableStateMapOf<String, CachedChartSeries>() }
+    val initialSeriesCache = remember { mutableStateMapOf<String, CachedChartSeries>() }
     val fetchSemaphore = remember { Semaphore(3) }
+
+    // Pre-compute initial seed candles (if already available in memory) strictly on Dispatchers.Default
+    LaunchedEffect(uniqueItems, showEma50And200) {
+        val pendingSeeds = uniqueItems.filter {
+            it.initialCandles.size >= 2 && !initialSeriesCache.containsKey("${it.symbol}|$showEma50And200")
+        }
+        if (pendingSeeds.isEmpty()) return@LaunchedEffect
+        val computedMap = withContext(Dispatchers.Default) {
+            pendingSeeds.associate { item ->
+                "${item.symbol}|$showEma50And200" to buildCachedChartSeries(
+                    rawCandles = item.initialCandles,
+                    includeEmaOverlays = showEma50And200,
+                    visibleCount = 70
+                )
+            }
+        }
+        initialSeriesCache.putAll(computedMap)
+    }
 
     // Fetch real live OHLCV candles strictly for visible viewport items (+ 2 prefetch buffer)
     LaunchedEffect(uniqueItems, selectedTf, marketRepository, showEma50And200) {
@@ -639,25 +792,30 @@ fun TradingViewWideChartsList(
         }
             .distinctUntilChanged()
             .collect { range ->
-                val toFetch = ArrayList<String>()
+                val toFetch = ArrayList<MultiModeStockItem>()
                 for (idx in range) {
                     val item = uniqueItems.getOrNull(idx) ?: continue
                     val cacheKey = "${item.symbol}|${selectedTf.label}|$showEma50And200"
                     if (!candlesCache.containsKey(cacheKey)) {
-                        toFetch.add(item.symbol)
+                        toFetch.add(item)
                     }
                 }
                 if (toFetch.isEmpty()) return@collect
 
                 withContext(Dispatchers.IO) {
                     coroutineScope {
-                        toFetch.map { sym ->
+                        toFetch.map { item ->
                             async {
                                 fetchSemaphore.withPermit {
-                                    val cacheKey = "$sym|${selectedTf.label}|$showEma50And200"
-                                    val result = runCatching {
+                                    val cacheKey = "${item.symbol}|${selectedTf.label}|$showEma50And200"
+                                    val querySymbol = when {
+                                        item.symbol.contains('.') -> item.symbol
+                                        item.exchange.equals("BSE", ignoreCase = true) -> "${item.symbol}.BO"
+                                        else -> "${item.symbol}.NS"
+                                    }
+                                    var result = runCatching {
                                         marketRepository.fetchChartForInterval(
-                                            symbol = sym,
+                                            symbol = querySymbol,
                                             period = targetPeriod,
                                             interval = selectedTf.interval,
                                             forceRefresh = false
@@ -666,13 +824,41 @@ fun TradingViewWideChartsList(
                                         if (e is CancellationException) throw e
                                         Result.failure(e)
                                     }
+                                    // Fallback to alternate exchange suffix when a watchlist stock fails on primary suffix
+                                    if (result.isFailure || result.getOrNull()?.candles.isNullOrEmpty()) {
+                                        val altSymbol = when {
+                                            querySymbol.endsWith(".NS", ignoreCase = true) ->
+                                                "${querySymbol.substringBeforeLast('.')}.BO"
+                                            querySymbol.endsWith(".BO", ignoreCase = true) ->
+                                                "${querySymbol.substringBeforeLast('.')}.NS"
+                                            else -> null
+                                        }
+                                        if (altSymbol != null) {
+                                            val fallback = runCatching {
+                                                marketRepository.fetchChartForInterval(
+                                                    symbol = altSymbol,
+                                                    period = targetPeriod,
+                                                    interval = selectedTf.interval,
+                                                    forceRefresh = false
+                                                )
+                                            }.getOrElse { e ->
+                                                if (e is CancellationException) throw e
+                                                Result.failure(e)
+                                            }
+                                            if (fallback.isSuccess && !fallback.getOrNull()?.candles.isNullOrEmpty()) {
+                                                result = fallback
+                                            }
+                                        }
+                                    }
                                     result.onSuccess { data ->
                                         if (data.candles.isNotEmpty()) {
-                                            val computed = buildCachedChartSeries(
-                                                rawCandles = data.candles,
-                                                includeEma50And200 = showEma50And200,
-                                                visibleCount = 70
-                                            )
+                                            val computed = withContext(Dispatchers.Default) {
+                                                buildCachedChartSeries(
+                                                    rawCandles = data.candles,
+                                                    includeEmaOverlays = showEma50And200,
+                                                    visibleCount = 70
+                                                )
+                                            }
                                             withContext(Dispatchers.Main) {
                                                 candlesCache[cacheKey] = computed
                                             }
@@ -686,12 +872,16 @@ fun TradingViewWideChartsList(
             }
     }
 
+    val showEma20 = showEma50And200 && (emaMode == MultiChartEmaOverlayMode.EMA_20_50 || emaMode == MultiChartEmaOverlayMode.BOTH)
+    val showEma50 = showEma50And200
+    val showEma200 = showEma50And200 && (emaMode == MultiChartEmaOverlayMode.EMA_50_200 || emaMode == MultiChartEmaOverlayMode.BOTH)
+
     Column(
         modifier = modifier
             .fillMaxSize()
             .testTag("tv_wide_charts_container")
     ) {
-        // Toolbar: Candle / Line / Area toggle + 5m / 15m / 30m / 1h / 1D timeframe selector
+        // Toolbar row 1: Candle / Line / Area toggle + 5m / 15m / 30m / 1h / 1D timeframe selector
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -754,44 +944,65 @@ fun TradingViewWideChartsList(
             }
         }
 
+        // Toolbar row 2: Compact EMA overlay selector (EMA 20/50 | EMA 50/200 | Both) + color legend
         if (showEma50And200) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 2.dp)
-                    .testTag("tv_chart_ema_legend"),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    .padding(horizontal = 8.dp, vertical = 2.dp)
+                    .testTag("tv_chart_ema_toolbar"),
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(width = 12.dp, height = 2.dp)
-                            .background(marketColors.vwapCyan, RoundedCornerShape(1.dp))
-                    )
-                    Text(
-                        text = "EMA 50",
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold),
-                        color = marketColors.vwapCyan
-                    )
+                    MultiChartEmaOverlayMode.entries.forEach { mode ->
+                        val active = emaMode == mode
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = if (active) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                            border = BorderStroke(
+                                0.75.dp,
+                                if (active) marketColors.vwapCyan else marketColors.cardBorder
+                            ),
+                            modifier = Modifier
+                                .clickable { emaMode = mode }
+                                .testTag("tv_chart_ema_mode_${mode.name.lowercase(Locale.US)}")
+                        ) {
+                            Text(
+                                text = mode.label,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 9.5.sp,
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
+                                ),
+                                color = if (active) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.5.dp)
+                            )
+                        }
+                    }
                 }
+
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    modifier = Modifier
+                        .padding(start = 6.dp)
+                        .horizontalScroll(rememberScrollState())
+                        .testTag("tv_chart_ema_legend"),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(width = 12.dp, height = 2.dp)
-                            .background(marketColors.signalAmber, RoundedCornerShape(1.dp))
-                    )
-                    Text(
-                        text = "EMA 200",
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold),
-                        color = marketColors.signalAmber
-                    )
+                    if (showEma20) {
+                        EmaLegendItem("20", marketColors.vwapCyan)
+                    }
+                    if (showEma50) {
+                        EmaLegendItem("50", marketColors.signalAmber)
+                    }
+                    if (showEma200) {
+                        EmaLegendItem("200", marketColors.emaPurple)
+                    }
                 }
             }
         }
@@ -810,16 +1021,21 @@ fun TradingViewWideChartsList(
                 contentType = { "tv_wide_chart_card" }
             ) { item ->
                 val cacheKey = "${item.symbol}|${selectedTf.label}|$showEma50And200"
-                val chartSeries = candlesCache[cacheKey] ?: remember(item.symbol, item.initialCandles, showEma50And200) {
-                    buildCachedChartSeries(
-                        rawCandles = item.initialCandles,
-                        includeEma50And200 = showEma50And200,
-                        visibleCount = 70
-                    )
-                }
+                val chartSeries = candlesCache[cacheKey]
+                    ?: initialSeriesCache["${item.symbol}|$showEma50And200"]
+                    ?: CachedChartSeries(candles = item.initialCandles.takeLast(70))
                 val liveCandles = chartSeries.candles
                 val isPositive = item.changePct >= 0.0
                 val trendColor = if (isPositive) marketColors.gain else marketColors.loss
+                val activeCross = if (!showEma50And200) {
+                    EmaCrossDetection(null, null)
+                } else {
+                    when (emaMode) {
+                        MultiChartEmaOverlayMode.EMA_20_50 -> chartSeries.cross20_50
+                        MultiChartEmaOverlayMode.EMA_50_200 -> chartSeries.cross50_200
+                        MultiChartEmaOverlayMode.BOTH -> chartSeries.cross20_50.takeIf { it.signal != null } ?: chartSeries.cross50_200
+                    }
+                }
 
                 Surface(
                     color = MaterialTheme.colorScheme.surface,
@@ -830,7 +1046,7 @@ fun TradingViewWideChartsList(
                         .testTag("tv_wide_chart_card_${item.ticker}")
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
-                        // Compact stock header with Symbol, LTP, %Chg, and TS / FS / RS pills
+                        // Compact stock header with Symbol, TS / FS / RS pills, Golden/Death Cross badge, LTP, %Chg
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -840,8 +1056,10 @@ fun TradingViewWideChartsList(
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier.weight(1f)
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 6.dp)
                             ) {
                                 Text(
                                     text = item.ticker,
@@ -850,6 +1068,27 @@ fun TradingViewWideChartsList(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
+                                activeCross.signal?.let { cross ->
+                                    val badgeColor = if (cross.isBullish) marketColors.gain else marketColors.loss
+                                    val badgeBg = if (cross.isBullish) marketColors.gainContainer else marketColors.lossContainer
+                                    Surface(
+                                        shape = RoundedCornerShape(4.dp),
+                                        color = badgeBg,
+                                        modifier = Modifier.testTag("tv_chart_cross_badge_${item.ticker}")
+                                    ) {
+                                        Text(
+                                            text = cross.label,
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontSize = 8.5.sp,
+                                                fontWeight = FontWeight.Bold
+                                            ),
+                                            color = badgeColor,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                        )
+                                    }
+                                }
                                 MiniScoreChip("TS ${item.ts}", compactScoreColor(item.ts, marketColors))
                                 MiniScoreChip("FS ${item.fs}", compactScoreColor(item.fs, marketColors))
                                 item.rs?.let { rs ->
@@ -876,15 +1115,19 @@ fun TradingViewWideChartsList(
                         if (liveCandles.size >= 2) {
                             WideLiveMiniChartCanvas(
                                 candles = liveCandles,
-                                ema50 = chartSeries.ema50,
-                                ema200 = chartSeries.ema200,
+                                ema20 = if (showEma20) chartSeries.ema20 else emptyList(),
+                                ema50 = if (showEma50) chartSeries.ema50 else emptyList(),
+                                ema200 = if (showEma200) chartSeries.ema200 else emptyList(),
+                                crossoverIndex = activeCross.visibleCrossIndex,
+                                crossoverIsBullish = activeCross.signal?.isBullish,
                                 chartType = chartType,
                                 gainColor = marketColors.gain,
                                 lossColor = marketColors.loss,
                                 gridColor = marketColors.cardBorder.copy(alpha = 0.35f),
                                 trendColor = trendColor,
-                                ema50Color = marketColors.vwapCyan,
-                                ema200Color = marketColors.signalAmber,
+                                ema20Color = marketColors.vwapCyan,
+                                ema50Color = marketColors.signalAmber,
+                                ema200Color = marketColors.emaPurple,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(144.dp)
@@ -911,6 +1154,27 @@ fun TradingViewWideChartsList(
 }
 
 @Composable
+private fun EmaLegendItem(periodLabel: String, color: Color) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(width = 10.dp, height = 2.dp)
+                .background(color, RoundedCornerShape(1.dp))
+        )
+        Text(
+            text = periodLabel,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
+            color = color,
+            maxLines = 1,
+            softWrap = false
+        )
+    }
+}
+
+@Composable
 private fun MiniScoreChip(text: String, accent: Color) {
     Surface(
         shape = RoundedCornerShape(4.dp),
@@ -930,13 +1194,17 @@ private fun MiniScoreChip(text: String, accent: Color) {
 @Composable
 private fun WideLiveMiniChartCanvas(
     candles: List<OhlcCandle>,
+    ema20: List<Double?> = emptyList(),
     ema50: List<Double?> = emptyList(),
     ema200: List<Double?> = emptyList(),
+    crossoverIndex: Int? = null,
+    crossoverIsBullish: Boolean? = null,
     chartType: MultiChartDrawType,
     gainColor: Color,
     lossColor: Color,
     gridColor: Color,
     trendColor: Color,
+    ema20Color: Color = Color.Unspecified,
     ema50Color: Color = Color.Unspecified,
     ema200Color: Color = Color.Unspecified,
     modifier: Modifier = Modifier
@@ -953,18 +1221,17 @@ private fun WideLiveMiniChartCanvas(
         }
         if (!minPrice.isFinite() || !maxPrice.isFinite()) return@Canvas
 
-        for (v in ema50) {
-            if (v != null && v.isFinite()) {
-                if (v < minPrice) minPrice = v
-                if (v > maxPrice) maxPrice = v
+        fun includeSeriesBounds(series: List<Double?>) {
+            for (v in series) {
+                if (v != null && v.isFinite()) {
+                    if (v < minPrice) minPrice = v
+                    if (v > maxPrice) maxPrice = v
+                }
             }
         }
-        for (v in ema200) {
-            if (v != null && v.isFinite()) {
-                if (v < minPrice) minPrice = v
-                if (v > maxPrice) maxPrice = v
-            }
-        }
+        includeSeriesBounds(ema20)
+        includeSeriesBounds(ema50)
+        includeSeriesBounds(ema200)
 
         val span = (maxPrice - minPrice).takeIf { it.isFinite() && it > 1e-6 } ?: 1.0
         val pad = span * 0.06
@@ -1053,9 +1320,24 @@ private fun WideLiveMiniChartCanvas(
             }
         }
 
-        // Overlay EMA 200 first, then EMA 50 on top for crisp Golden/Death Cross visibility
+        // Overlay slow-to-fast EMAs for crisp Golden/Death Cross visibility
         drawEmaOverlay(ema200, ema200Color)
         drawEmaOverlay(ema50, ema50Color)
+        drawEmaOverlay(ema20, ema20Color)
+
+        // Subtle crossover highlight dot when a visible crossover occurred inside the chart window
+        if (crossoverIndex != null && crossoverIsBullish != null && crossoverIndex in candles.indices) {
+            val crossPrice = ema50.getOrNull(crossoverIndex)
+                ?: ema20.getOrNull(crossoverIndex)
+                ?: candles[crossoverIndex].close
+            if (crossPrice.isFinite()) {
+                val cx = crossoverIndex * stepX + stepX / 2f
+                val cy = priceToY(crossPrice)
+                val dotColor = if (crossoverIsBullish) gainColor else lossColor
+                drawCircle(color = dotColor.copy(alpha = 0.28f), radius = 8f, center = Offset(cx, cy))
+                drawCircle(color = dotColor, radius = 3.8f, center = Offset(cx, cy))
+            }
+        }
     }
 }
 

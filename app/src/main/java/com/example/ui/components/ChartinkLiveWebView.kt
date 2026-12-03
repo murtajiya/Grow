@@ -118,7 +118,7 @@ fun ChartinkLiveWebView(
   }
 
   val cleanHttpClient = remember {
-    OkHttpClient.Builder()
+    com.example.data.remote.NetworkModule.newSharedClientBuilder()
       .connectTimeout(6, TimeUnit.SECONDS)
       .readTimeout(6, TimeUnit.SECONDS)
       .followRedirects(true)

@@ -747,6 +747,7 @@ fun PortfolioScreen(
                         items = multiModeItems,
                         marketRepository = marketRepository,
                         onStockClick = onOpenStockChart,
+                        showEma50And200 = true,
                         modifier = Modifier.weight(1f)
                     )
                 }

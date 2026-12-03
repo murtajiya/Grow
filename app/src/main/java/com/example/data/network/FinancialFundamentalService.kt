@@ -34,7 +34,7 @@ typealias ExtractedFinancialStatement = FinancialDataParser.ParsedFinancialState
 object FinancialFundamentalService {
 
   private val httpClient: OkHttpClient by lazy {
-    OkHttpClient.Builder()
+    com.example.data.remote.NetworkModule.newSharedClientBuilder()
       .connectTimeout(10, TimeUnit.SECONDS)
       .readTimeout(12, TimeUnit.SECONDS)
       .followRedirects(true)

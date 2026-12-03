@@ -22,6 +22,7 @@ data class MarketColors(
     val signalAmber: Color,
     val signalAmberContainer: Color,
     val vwapCyan: Color,
+    val emaPurple: Color,
     val cardBorder: Color,
     val subtleText: Color
 )
@@ -34,6 +35,7 @@ private val DarkMarketColors = MarketColors(
     signalAmber = AmberSignalDark,
     signalAmberContainer = AmberContainerDark,
     vwapCyan = CyanAccentDark,
+    emaPurple = VioletAccentDark,
     cardBorder = DarkOutline,
     subtleText = DarkTextSecondary
 )
@@ -46,6 +48,7 @@ private val LightMarketColors = MarketColors(
     signalAmber = AmberSignalLight,
     signalAmberContainer = AmberContainerLight,
     vwapCyan = CyanAccentLight,
+    emaPurple = VioletAccentLight,
     cardBorder = LightOutline,
     subtleText = LightTextSecondary
 )

@@ -88,11 +88,8 @@ import com.example.ui.components.Formatters
 import com.example.ui.components.IntradayStockCard
 import com.example.ui.components.PriceAlertsSectionCard
 import com.example.ui.components.StockSortBar
-import com.example.ui.components.TradingViewCompactHeatmap
-import com.example.ui.components.TradingViewCompactTable
 import com.example.ui.components.TradingViewDisplayMode
-import com.example.ui.components.TradingViewModeSwitcherBar
-import com.example.ui.components.TradingViewWideChartsList
+import com.example.ui.components.TradingViewMultiModeContainer
 import com.example.ui.components.rememberPersistedTradingViewMode
 import com.example.ui.components.toMultiModeStockItem
 import com.example.ui.theme.LocalMarketColors
@@ -473,41 +470,18 @@ fun WatchlistScreen(
                 sortedWatchlist.map { it.toMultiModeStockItem() }
             }
 
-            TradingViewModeSwitcherBar(
+            TradingViewMultiModeContainer(
+                tabKey = "watchlist",
+                items = multiModeItems,
                 selectedMode = viewMode,
                 onSelectMode = onSelectViewMode,
-                tabKey = "watchlist",
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp)
-            )
-
-            Spacer(modifier = Modifier.height(4.dp))
-
-            when (viewMode) {
-                TradingViewDisplayMode.TABLE -> {
-                    TradingViewCompactTable(
-                        items = multiModeItems,
-                        isPortfolio = false,
-                        onStockClick = onStockClick,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                TradingViewDisplayMode.CHARTS -> {
-                    TradingViewWideChartsList(
-                        items = multiModeItems,
-                        marketRepository = marketRepository,
-                        onStockClick = onStockClick,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                TradingViewDisplayMode.HEATMAP -> {
-                    TradingViewCompactHeatmap(
-                        items = multiModeItems,
-                        isPortfolio = false,
-                        onStockClick = onStockClick,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                TradingViewDisplayMode.CARDS -> {
+                isPortfolio = false,
+                marketRepository = marketRepository,
+                onStockClick = onStockClick,
+                switcherPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Column(modifier = Modifier.fillMaxSize()) {
                     StockSortBar(
                         sortState = sortState,
                         onSelectField = { field -> sortState = sortState.nextFor(field) },

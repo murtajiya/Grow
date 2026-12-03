@@ -49,7 +49,7 @@ object PortfolioNewsRepository {
     private val cache = ConcurrentHashMap<String, CacheEntry>()
 
     private val client: OkHttpClient by lazy {
-        OkHttpClient.Builder()
+        NetworkModule.newSharedClientBuilder()
             .connectTimeout(7, TimeUnit.SECONDS)
             .readTimeout(9, TimeUnit.SECONDS)
             .callTimeout(12, TimeUnit.SECONDS)

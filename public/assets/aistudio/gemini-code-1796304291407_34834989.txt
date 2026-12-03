@@ -1,0 +1,14 @@
+Apply ONLY the following updates and log-based optimizations to the Android app without altering any other existing features, scores, or layouts:
+
+1. **EMA 20 & EMA 50 Options + Watchlist EMA Crossover Fix:**
+   - **Chart EMA Selector (`EMA 20/50` vs `EMA 50/200`):** In the **Charts** view toolbar (alongside `Candle`, `Line`, `Area`), add a compact toggle pill to switch overlays between **`EMA 20/50`** (default) and **`EMA 50/200`**, plus **`Both`**.
+   - **Enable EMA 20 / EMA 50 Crossovers in Watchlist Tab:** Ensure the **Watchlist** tab uses the exact same `TradingViewMultiModeContainer` (`Cards` | `Table` | `Charts` | `Heatmap`) and fetches live OHLC candle series for every watchlist stock so **EMA 20 & EMA 50 lines** and **Golden/Death Cross badges** work identically in Watchlist just like in the Screener tab.
+
+2. **Compact Table View Across Screener, Watchlist & Portfolio (Hide `LTP` & `EMA` Columns):**
+   - In the **Table** view mode across **Screener**, **Watchlist**, and **Portfolio** tabs, **hide/remove the `LTP` and `EMA` columns** so `Symbol`, `1D%`, `P&L%` (Portfolio), `TS`, `FS`, `RS`, `F%`, `SS`, and `MS` fit cleanly on screen without horizontal clipping. (Keep `LTP` visible in `Cards`, `Charts`, and `Heatmap` modes).
+
+3. **Resolve Logcat Warnings & Optimize App Speed (`OkHttp` Leaks & Thread Contention):**
+   - **Fix Leaked OkHttp Connections:** Audit all `OkHttpClient` calls (`query1.finance.yahoo.com`, `chartink.com`, TradingView scanner) and wrap every `Response` / `ResponseBody` in `.use { response -> ... }` so connections close cleanly—eliminating `OkHttpClient: A connection was leaked` warnings and `465ms` `Http2Writer.flush()` lock contention.
+   - **Eliminate Main-Thread GC/Thread Pauses:** Limit concurrent OkHttp requests per host (`Dispatcher.maxRequestsPerHost = 6`), reuse a single shared `OkHttpClient` singleton with connection pooling, and keep all JSON parsing and EMA math strictly on `Dispatchers.Default` / `Dispatchers.IO`.
+
+4. **Preserve Everything Else:** Do not modify any other existing UI elements, alerts, Chartink dashboard features, or score calculations.

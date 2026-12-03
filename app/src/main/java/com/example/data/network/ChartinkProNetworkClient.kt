@@ -86,13 +86,12 @@ class ChartinkProNetworkClient(
   private val atlasDefinitionCache = ConcurrentHashMap<String, Pair<Long, List<ChartinkDataParserService.AtlasWidgetDefinition>>>()
   private val inFlightAtlasRequests = ConcurrentHashMap<String, kotlinx.coroutines.Deferred<List<ChartinkDataParserService.AtlasWidgetDefinition>>>()
   private val csrfMutex = kotlinx.coroutines.sync.Mutex()
-  private val batchFetchSemaphore = Semaphore(8)
+  private val batchFetchSemaphore = Semaphore(6)
 
-  private val okHttpClient = OkHttpClient.Builder()
+  private val okHttpClient = com.example.data.remote.NetworkModule.newSharedClientBuilder()
     .connectTimeout(6, TimeUnit.SECONDS)
     .readTimeout(8, TimeUnit.SECONDS)
     .writeTimeout(6, TimeUnit.SECONDS)
-    .connectionPool(ConnectionPool(12, 5, TimeUnit.MINUTES))
     .cookieJar(object : CookieJar {
       override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
         val hostCookies = cookieStore.getOrPut(url.host) { mutableListOf() }
@@ -114,6 +113,20 @@ class ChartinkProNetworkClient(
     .build()
 
   val retrofitMarketService: FinancialMarketApiService = FinancialMarketApiService.create(okHttpClient)
+
+  private fun readAndCloseRetrofitBody(response: retrofit2.Response<okhttp3.ResponseBody>): String? {
+    return try {
+      if (!response.isSuccessful) {
+        response.errorBody()?.close()
+        null
+      } else {
+        response.body()?.use { it.string() }
+      }
+    } finally {
+      response.body()?.close()
+      response.errorBody()?.close()
+    }
+  }
 
   @Volatile
   private var cachedCsrfToken: String? = null
@@ -342,9 +355,11 @@ class ChartinkProNetworkClient(
           range = "1mo",
           userAgent = userAgent
         )
-        if (resp.isSuccessful) {
-          val bodyStr = resp.body()?.string().orEmpty()
-          val parsed = parseYahooChartResponse(cleanSym, exchName, bodyStr)
+        val bodyStr = readAndCloseRetrofitBody(resp)
+        if (!bodyStr.isNullOrEmpty()) {
+          val parsed = withContext(Dispatchers.Default) {
+            parseYahooChartResponse(cleanSym, exchName, bodyStr)
+          }
           if (parsed != null) {
             return@withContext parsed
           }
@@ -1186,11 +1201,12 @@ class ChartinkProNetworkClient(
             interval = "1d",
             range = "1y"
           )
-          if (!response.isSuccessful) continue
-          val bodyStr = response.body()?.string().orEmpty()
+          val bodyStr = readAndCloseRetrofitBody(response).orEmpty()
           if (bodyStr.length < 50) continue
 
-          val parsedCandles = ChartinkDataParserService.parseYahooTtmCandlesJson(bodyStr, dateFormatter)
+          val parsedCandles = withContext(Dispatchers.Default) {
+            ChartinkDataParserService.parseYahooTtmCandlesJson(bodyStr, dateFormatter)
+          }
           if (parsedCandles.size >= 5) {
             ttmChartCache[cleanSym] = System.currentTimeMillis() to parsedCandles
             return@deduplicateRequest parsedCandles
@@ -1265,11 +1281,12 @@ class ChartinkProNetworkClient(
               range = range,
               userAgent = userAgent
             )
-            if (!response.isSuccessful) continue
-            val bodyStr = response.body()?.string().orEmpty()
+            val bodyStr = readAndCloseRetrofitBody(response).orEmpty()
             if (bodyStr.length < 50) continue
 
-            val parsedCandles = ChartinkDataParserService.parseYahooTimeframeCandlesJson(bodyStr, normTf)
+            val parsedCandles = withContext(Dispatchers.Default) {
+              ChartinkDataParserService.parseYahooTimeframeCandlesJson(bodyStr, normTf)
+            }
             if (parsedCandles.size >= 3) {
               timeframeChartCache[cacheKey] = System.currentTimeMillis() to parsedCandles
               return@deduplicateRequest parsedCandles
@@ -1314,9 +1331,10 @@ class ChartinkProNetworkClient(
             range = "5d",
             userAgent = userAgent
           )
-          if (!resp.isSuccessful) return@async null
-          val body = resp.body()?.string().orEmpty()
-          val dto = parseYahooChartResponse(ticker, "INDEX", body) ?: return@async null
+          val body = readAndCloseRetrofitBody(resp) ?: return@async null
+          val dto = withContext(Dispatchers.Default) {
+            parseYahooChartResponse(ticker, "INDEX", body)
+          } ?: return@async null
           if (dto.price <= 0.0) return@async null
           val sign = if (dto.change >= 0.0) "+" else ""
           val pctSign = if (dto.changePercent >= 0.0) "+" else ""
