@@ -1218,6 +1218,14 @@ class MarketRepository(
         return (fresh.lastUpdatedMillis - old.lastUpdatedMillis) >= 60_000L
     }
 
+    private fun defaultUniverseFilters(): List<TradingViewFilter> = listOf(
+        TradingViewFilter(left = "type", operation = "in_range", right = listOf("stock")),
+        TradingViewFilter(left = "exchange", operation = "in_range", right = listOf("NSE", "BSE")),
+        TradingViewFilter(left = "close", operation = "greater", right = 0),
+        TradingViewFilter(left = "market_cap_basic", operation = "greater", right = DEFAULT_SCAN_MIN_MARKET_CAP_INR),
+        TradingViewFilter(left = "market_cap_basic", operation = "less", right = DEFAULT_SCAN_MAX_MARKET_CAP_INR)
+    )
+
     internal suspend fun scanAllNseBseStocks(
         timeframe: ChartTimeframe,
         nowMillis: Long,
@@ -1226,11 +1234,7 @@ class MarketRepository(
         val firstPageSize = if (onFirstPageReady != null) COLD_FIRST_PAGE_SIZE else WARM_FIRST_PAGE_SIZE
         val pageSize = FULL_SCAN_CHUNK_SIZE
         val maxRowsToScan = 15000
-        val filters = listOf(
-            TradingViewFilter(left = "type", operation = "in_range", right = listOf("stock")),
-            TradingViewFilter(left = "exchange", operation = "in_range", right = listOf("NSE", "BSE")),
-            TradingViewFilter(left = "close", operation = "greater", right = 0)
-        )
+        val filters = defaultUniverseFilters()
 
         var activeColumns = ScannerColumns.all
         val firstRequest = TradingViewScanRequest(
@@ -1303,11 +1307,7 @@ class MarketRepository(
         prioritySymbols: Set<String>,
         nowMillis: Long
     ): List<StockSnapshotEntity> = coroutineScope {
-        val filters = listOf(
-            TradingViewFilter(left = "type", operation = "in_range", right = listOf("stock")),
-            TradingViewFilter(left = "exchange", operation = "in_range", right = listOf("NSE", "BSE")),
-            TradingViewFilter(left = "close", operation = "greater", right = 0)
-        )
+        val filters = defaultUniverseFilters()
         val topLiquidDeferred = async {
             runCatching {
                 scannerApi.scanIndiaStocks(
@@ -1364,11 +1364,7 @@ class MarketRepository(
     ): List<StockSnapshotEntity> {
         val pageSize = 3500
         val maxRowsToScan = 15000
-        val filters = listOf(
-            TradingViewFilter(left = "type", operation = "in_range", right = listOf("stock")),
-            TradingViewFilter(left = "exchange", operation = "in_range", right = listOf("NSE", "BSE")),
-            TradingViewFilter(left = "close", operation = "greater", right = 0)
-        )
+        val filters = defaultUniverseFilters()
         val firstResponse = runCatching {
             scannerApi.scanIndiaStocks(
                 TradingViewScanRequest(
@@ -3300,5 +3296,8 @@ class MarketRepository(
         const val WARM_FIRST_PAGE_SIZE = 3200
         const val FULL_SCAN_CHUNK_SIZE = 3200
         const val PRIORITY_TOP_LIMIT = 400
+        // Default NSE/BSE scan universe: Market Cap > ₹1,000 Cr and < ₹2,50,000 Cr (₹2.5 Lakh Cr)
+        const val DEFAULT_SCAN_MIN_MARKET_CAP_INR = 10_000_000_000.0
+        const val DEFAULT_SCAN_MAX_MARKET_CAP_INR = 2_500_000_000_000.0
     }
 }

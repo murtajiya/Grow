@@ -100,7 +100,6 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch(Dispatchers.IO) {
             runCatching { PriceAlertNotifier.ensureChannel(applicationContext) }
             runCatching { ScreenerAlertNotifier.ensureChannel(applicationContext) }
-            runCatching { com.example.notifications.TechnicalLevelAlertEngine.ensureChannel(applicationContext) }
             runCatching { AtlasLiveAlertStore.initIfNeeded(applicationContext) }
             runCatching { com.example.data.local.AiStockCacheStore.initIfNeeded(applicationContext) }
             runCatching { FastLocalStateStore.clearLegacyGitHubGistPrefs(applicationContext) }

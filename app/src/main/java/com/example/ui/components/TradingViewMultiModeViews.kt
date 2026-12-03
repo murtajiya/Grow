@@ -110,13 +110,14 @@ enum class MultiChartDrawType(val label: String) {
 enum class MultiChartTimeframeOption(
     val label: String,
     val period: ChartPeriodTimeframe,
+    val emaPeriod: ChartPeriodTimeframe,
     val interval: ChartCandleInterval
 ) {
-    M5("5m", ChartPeriodTimeframe.D1, ChartCandleInterval.M5),
-    M15("15m", ChartPeriodTimeframe.W1, ChartCandleInterval.M15),
-    M30("30m", ChartPeriodTimeframe.W1, ChartCandleInterval.M30),
-    H1("1h", ChartPeriodTimeframe.M1, ChartCandleInterval.H1),
-    D1("1D", ChartPeriodTimeframe.M3, ChartCandleInterval.D1)
+    M5("5m", ChartPeriodTimeframe.D1, ChartPeriodTimeframe.W1, ChartCandleInterval.M5),
+    M15("15m", ChartPeriodTimeframe.W1, ChartPeriodTimeframe.M1, ChartCandleInterval.M15),
+    M30("30m", ChartPeriodTimeframe.W1, ChartPeriodTimeframe.M1, ChartCandleInterval.M30),
+    H1("1h", ChartPeriodTimeframe.M1, ChartPeriodTimeframe.M3, ChartCandleInterval.H1),
+    D1("1D", ChartPeriodTimeframe.M3, ChartPeriodTimeframe.Y1, ChartCandleInterval.D1)
 }
 
 data class MultiModeStockItem(
@@ -541,6 +542,66 @@ private fun compactScoreColor(score: Int, marketColors: com.example.ui.theme.Mar
     else -> marketColors.loss
 }
 
+private data class CachedChartSeries(
+    val candles: List<OhlcCandle>,
+    val ema50: List<Double?> = emptyList(),
+    val ema200: List<Double?> = emptyList()
+)
+
+private fun computeEmaOverlaySeries(
+    candles: List<OhlcCandle>,
+    period: Int
+): List<Double?> {
+    val n = candles.size
+    if (n < 2 || period <= 0) return List(n) { null }
+    val out = arrayOfNulls<Double>(n)
+    val k = 2.0 / (period + 1.0)
+    if (n >= period) {
+        var sum = 0.0
+        for (i in 0 until period) {
+            sum += candles[i].close
+        }
+        var ema = sum / period
+        out[period - 1] = ema
+        for (i in period until n) {
+            ema = candles[i].close * k + ema * (1.0 - k)
+            out[i] = ema
+        }
+    } else if (n >= 5) {
+        // Progressive EMA warmup when fewer than `period` bars exist (e.g. recent IPO / short feed)
+        var ema = candles[0].close
+        out[0] = ema
+        for (i in 1 until n) {
+            ema = candles[i].close * k + ema * (1.0 - k)
+            out[i] = ema
+        }
+    }
+    return out.toList()
+}
+
+private fun buildCachedChartSeries(
+    rawCandles: List<OhlcCandle>,
+    includeEma50And200: Boolean,
+    visibleCount: Int = 70
+): CachedChartSeries {
+    val valid = rawCandles.filter {
+        it.open.isFinite() && it.high.isFinite() && it.low.isFinite() && it.close.isFinite() && it.high >= it.low
+    }
+    if (valid.isEmpty()) return CachedChartSeries(emptyList())
+    val visibleStart = (valid.size - visibleCount).coerceAtLeast(0)
+    val visibleCandles = valid.subList(visibleStart, valid.size)
+    if (!includeEma50And200) {
+        return CachedChartSeries(candles = visibleCandles)
+    }
+    val fullEma50 = computeEmaOverlaySeries(valid, 50)
+    val fullEma200 = computeEmaOverlaySeries(valid, 200)
+    return CachedChartSeries(
+        candles = visibleCandles,
+        ema50 = fullEma50.subList(visibleStart, valid.size),
+        ema200 = fullEma200.subList(visibleStart, valid.size)
+    )
+}
+
 /**
  * Mode 2: Edge-to-Edge Live Wide Charts View (`Candle` | `Line` | `Area` + `5m`, `15m`, `30m`, `1h`, `1D`).
  * Fetches real live OHLCV candles from [MarketRepository] asynchronously ONLY for stocks currently
@@ -551,6 +612,7 @@ fun TradingViewWideChartsList(
     items: List<MultiModeStockItem>,
     marketRepository: MarketRepository?,
     onStockClick: (String) -> Unit,
+    showEma50And200: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val marketColors = LocalMarketColors.current
@@ -559,13 +621,14 @@ fun TradingViewWideChartsList(
     var chartType by rememberSaveable { mutableStateOf(MultiChartDrawType.CANDLE) }
     var selectedTf by rememberSaveable { mutableStateOf(MultiChartTimeframeOption.M15) }
 
-    // Cache fetched live candles keyed by "SYMBOL|TF"
-    val candlesCache = remember { mutableStateMapOf<String, List<OhlcCandle>>() }
+    // Cache fetched live candles + aligned EMA 50/200 series keyed by "SYMBOL|TF|EMA"
+    val candlesCache = remember { mutableStateMapOf<String, CachedChartSeries>() }
     val fetchSemaphore = remember { Semaphore(3) }
 
     // Fetch real live OHLCV candles strictly for visible viewport items (+ 2 prefetch buffer)
-    LaunchedEffect(uniqueItems, selectedTf, marketRepository) {
+    LaunchedEffect(uniqueItems, selectedTf, marketRepository, showEma50And200) {
         if (marketRepository == null || uniqueItems.isEmpty()) return@LaunchedEffect
+        val targetPeriod = if (showEma50And200) selectedTf.emaPeriod else selectedTf.period
         snapshotFlow {
             val info = listState.layoutInfo
             val first = (info.visibleItemsInfo.firstOrNull()?.index ?: 0).coerceAtLeast(0)
@@ -579,7 +642,7 @@ fun TradingViewWideChartsList(
                 val toFetch = ArrayList<String>()
                 for (idx in range) {
                     val item = uniqueItems.getOrNull(idx) ?: continue
-                    val cacheKey = "${item.symbol}|${selectedTf.label}"
+                    val cacheKey = "${item.symbol}|${selectedTf.label}|$showEma50And200"
                     if (!candlesCache.containsKey(cacheKey)) {
                         toFetch.add(item.symbol)
                     }
@@ -591,11 +654,11 @@ fun TradingViewWideChartsList(
                         toFetch.map { sym ->
                             async {
                                 fetchSemaphore.withPermit {
-                                    val cacheKey = "$sym|${selectedTf.label}"
+                                    val cacheKey = "$sym|${selectedTf.label}|$showEma50And200"
                                     val result = runCatching {
                                         marketRepository.fetchChartForInterval(
                                             symbol = sym,
-                                            period = selectedTf.period,
+                                            period = targetPeriod,
                                             interval = selectedTf.interval,
                                             forceRefresh = false
                                         )
@@ -605,8 +668,13 @@ fun TradingViewWideChartsList(
                                     }
                                     result.onSuccess { data ->
                                         if (data.candles.isNotEmpty()) {
+                                            val computed = buildCachedChartSeries(
+                                                rawCandles = data.candles,
+                                                includeEma50And200 = showEma50And200,
+                                                visibleCount = 70
+                                            )
                                             withContext(Dispatchers.Main) {
-                                                candlesCache[cacheKey] = data.candles.takeLast(70)
+                                                candlesCache[cacheKey] = computed
                                             }
                                         }
                                     }
@@ -686,6 +754,48 @@ fun TradingViewWideChartsList(
             }
         }
 
+        if (showEma50And200) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 2.dp)
+                    .testTag("tv_chart_ema_legend"),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(width = 12.dp, height = 2.dp)
+                            .background(marketColors.vwapCyan, RoundedCornerShape(1.dp))
+                    )
+                    Text(
+                        text = "EMA 50",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold),
+                        color = marketColors.vwapCyan
+                    )
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(width = 12.dp, height = 2.dp)
+                            .background(marketColors.signalAmber, RoundedCornerShape(1.dp))
+                    )
+                    Text(
+                        text = "EMA 200",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold),
+                        color = marketColors.signalAmber
+                    )
+                }
+            }
+        }
+
         LazyColumn(
             state = listState,
             modifier = Modifier
@@ -699,8 +809,15 @@ fun TradingViewWideChartsList(
                 key = { it.symbol },
                 contentType = { "tv_wide_chart_card" }
             ) { item ->
-                val cacheKey = "${item.symbol}|${selectedTf.label}"
-                val liveCandles = candlesCache[cacheKey] ?: item.initialCandles.takeLast(70)
+                val cacheKey = "${item.symbol}|${selectedTf.label}|$showEma50And200"
+                val chartSeries = candlesCache[cacheKey] ?: remember(item.symbol, item.initialCandles, showEma50And200) {
+                    buildCachedChartSeries(
+                        rawCandles = item.initialCandles,
+                        includeEma50And200 = showEma50And200,
+                        visibleCount = 70
+                    )
+                }
+                val liveCandles = chartSeries.candles
                 val isPositive = item.changePct >= 0.0
                 val trendColor = if (isPositive) marketColors.gain else marketColors.loss
 
@@ -759,11 +876,15 @@ fun TradingViewWideChartsList(
                         if (liveCandles.size >= 2) {
                             WideLiveMiniChartCanvas(
                                 candles = liveCandles,
+                                ema50 = chartSeries.ema50,
+                                ema200 = chartSeries.ema200,
                                 chartType = chartType,
                                 gainColor = marketColors.gain,
                                 lossColor = marketColors.loss,
                                 gridColor = marketColors.cardBorder.copy(alpha = 0.35f),
                                 trendColor = trendColor,
+                                ema50Color = marketColors.vwapCyan,
+                                ema200Color = marketColors.signalAmber,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(144.dp)
@@ -809,25 +930,42 @@ private fun MiniScoreChip(text: String, accent: Color) {
 @Composable
 private fun WideLiveMiniChartCanvas(
     candles: List<OhlcCandle>,
+    ema50: List<Double?> = emptyList(),
+    ema200: List<Double?> = emptyList(),
     chartType: MultiChartDrawType,
     gainColor: Color,
     lossColor: Color,
     gridColor: Color,
     trendColor: Color,
+    ema50Color: Color = Color.Unspecified,
+    ema200Color: Color = Color.Unspecified,
     modifier: Modifier = Modifier
 ) {
     Canvas(modifier = modifier.padding(horizontal = 4.dp, vertical = 4.dp)) {
-        val valid = candles.filter {
-            it.open.isFinite() && it.high.isFinite() && it.low.isFinite() && it.close.isFinite() && it.high >= it.low
-        }
-        if (valid.size < 2 || size.width <= 0f || size.height <= 0f) return@Canvas
+        if (candles.size < 2 || size.width <= 0f || size.height <= 0f) return@Canvas
 
         var minPrice = Double.POSITIVE_INFINITY
         var maxPrice = Double.NEGATIVE_INFINITY
-        for (c in valid) {
+        for (c in candles) {
+            if (!c.low.isFinite() || !c.high.isFinite()) continue
             if (c.low < minPrice) minPrice = c.low
             if (c.high > maxPrice) maxPrice = c.high
         }
+        if (!minPrice.isFinite() || !maxPrice.isFinite()) return@Canvas
+
+        for (v in ema50) {
+            if (v != null && v.isFinite()) {
+                if (v < minPrice) minPrice = v
+                if (v > maxPrice) maxPrice = v
+            }
+        }
+        for (v in ema200) {
+            if (v != null && v.isFinite()) {
+                if (v < minPrice) minPrice = v
+                if (v > maxPrice) maxPrice = v
+            }
+        }
+
         val span = (maxPrice - minPrice).takeIf { it.isFinite() && it > 1e-6 } ?: 1.0
         val pad = span * 0.06
         val lowBound = minPrice - pad
@@ -835,7 +973,7 @@ private fun WideLiveMiniChartCanvas(
 
         val w = size.width
         val h = size.height
-        val stepX = w / valid.size.toFloat()
+        val stepX = w / candles.size.toFloat()
 
         // Subtle horizontal reference grid lines
         for (i in 1..3) {
@@ -848,7 +986,7 @@ private fun WideLiveMiniChartCanvas(
         when (chartType) {
             MultiChartDrawType.CANDLE -> {
                 val bodyW = (stepX * 0.66f).coerceIn(2f, 16f)
-                valid.forEachIndexed { idx, c ->
+                candles.forEachIndexed { idx, c ->
                     val cx = idx * stepX + stepX / 2f
                     val color = if (c.close >= c.open) gainColor else lossColor
                     drawLine(
@@ -868,7 +1006,7 @@ private fun WideLiveMiniChartCanvas(
             }
             MultiChartDrawType.LINE, MultiChartDrawType.AREA -> {
                 val linePath = Path()
-                valid.forEachIndexed { idx, c ->
+                candles.forEachIndexed { idx, c ->
                     val x = idx * stepX + stepX / 2f
                     val y = priceToY(c.close)
                     if (idx == 0) linePath.moveTo(x, y) else linePath.lineTo(x, y)
@@ -876,7 +1014,7 @@ private fun WideLiveMiniChartCanvas(
                 if (chartType == MultiChartDrawType.AREA) {
                     val fillPath = Path().apply {
                         addPath(linePath)
-                        lineTo((valid.size - 1) * stepX + stepX / 2f, h)
+                        lineTo((candles.size - 1) * stepX + stepX / 2f, h)
                         lineTo(stepX / 2f, h)
                         close()
                     }
@@ -890,6 +1028,34 @@ private fun WideLiveMiniChartCanvas(
                 drawPath(path = linePath, color = trendColor, style = Stroke(width = 2.4f))
             }
         }
+
+        fun drawEmaOverlay(series: List<Double?>, color: Color) {
+            if (series.size != candles.size || color == Color.Unspecified) return
+            val path = Path()
+            var started = false
+            var pointCount = 0
+            for (idx in series.indices) {
+                val value = series[idx]
+                if (value != null && value.isFinite()) {
+                    val x = idx * stepX + stepX / 2f
+                    val y = priceToY(value)
+                    if (!started) {
+                        path.moveTo(x, y)
+                        started = true
+                    } else {
+                        path.lineTo(x, y)
+                    }
+                    pointCount++
+                }
+            }
+            if (pointCount >= 2) {
+                drawPath(path = path, color = color, style = Stroke(width = 1.9f))
+            }
+        }
+
+        // Overlay EMA 200 first, then EMA 50 on top for crisp Golden/Death Cross visibility
+        drawEmaOverlay(ema200, ema200Color)
+        drawEmaOverlay(ema50, ema50Color)
     }
 }
 

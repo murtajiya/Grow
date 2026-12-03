@@ -150,7 +150,6 @@ import com.example.ui.components.TradingViewCompactTable
 import com.example.ui.components.TradingViewDisplayMode
 import com.example.ui.components.TradingViewModeSwitcherBar
 import com.example.ui.components.TradingViewWideChartsList
-import com.example.ui.components.WatchlistPerformanceSummaryCard
 import com.example.ui.components.rememberPersistedTradingViewMode
 import com.example.ui.components.toMultiModeStockItem
 import com.example.ui.theme.LocalMarketColors
@@ -233,7 +232,6 @@ fun ScreenerScreen(
     var showScreenerAlertsDialog by remember { mutableStateOf(false) }
     var showNotificationHistoryDialog by remember { mutableStateOf(false) }
     var showSyncDialog by remember { mutableStateOf(false) }
-    var showMatchMenu by remember { mutableStateOf(false) }
     var showAutoRefreshMenu by remember { mutableStateOf(false) }
     var isSearchFocused by remember { mutableStateOf(false) }
     var showRecentSearchesStrip by remember { mutableStateOf(false) }
@@ -1195,11 +1193,6 @@ fun ScreenerScreen(
             }
         }
 
-        if (uiState.watchlistStocks.isNotEmpty()) {
-            WatchlistPerformanceSummaryCard(watchlistStocks = uiState.watchlistStocks)
-            Spacer(modifier = Modifier.height(2.dp))
-        }
-
         if (uiState.indices.isNotEmpty()) {
             MarketIndicesStrip(
                 indices = uiState.indices,
@@ -1995,243 +1988,6 @@ fun ScreenerScreen(
             }
         }
 
-        Spacer(modifier = Modifier.height(2.dp))
-
-        // Compact Screener Quick Controls: Match Mode + MCap > ₹1,000 Cr + Timeframes
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.testTag("screener_controls_row")
-        ) {
-            item {
-                Box {
-                    val activeMode = uiState.filters.effectiveMatchMode
-                    val activeTotal = uiState.filters.activeConditionCountForMatch.coerceAtLeast(1)
-                    val activeMinN = uiState.filters.effectiveMinMatchCount.coerceIn(1, activeTotal)
-                    Surface(
-                        shape = RoundedCornerShape(7.dp),
-                        color = MaterialTheme.colorScheme.secondaryContainer,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
-                        onClick = { showMatchMenu = true },
-                        modifier = Modifier
-                            .height(24.dp)
-                            .semantics { selected = true }
-                            .testTag("condition_logic_toggle")
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp),
-                            modifier = Modifier.padding(start = 8.dp, end = 4.dp)
-                        ) {
-                            Text(
-                                text = "Match: ${uiState.filters.matchSummaryBadge}",
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                maxLines = 1
-                            )
-                            Icon(
-                                imageVector = Icons.Rounded.ArrowDropDown,
-                                contentDescription = "Select condition match rule",
-                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                                modifier = Modifier.size(14.dp)
-                            )
-                        }
-                    }
-
-                    DropdownMenu(
-                        expanded = showMatchMenu,
-                        onDismissRequest = { showMatchMenu = false }
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text("Match ALL Conditions") },
-                            leadingIcon = {
-                                if (activeMode == ConditionMatchMode.ALL) {
-                                    Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(18.dp))
-                                }
-                            },
-                            onClick = {
-                                onSelectMatchMode(ConditionMatchMode.ALL, null)
-                                showMatchMenu = false
-                            },
-                            modifier = Modifier.testTag("quick_match_mode_all")
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Match ANY Condition") },
-                            leadingIcon = {
-                                if (activeMode == ConditionMatchMode.ANY) {
-                                    Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(18.dp))
-                                }
-                            },
-                            onClick = {
-                                onSelectMatchMode(ConditionMatchMode.ANY, null)
-                                showMatchMenu = false
-                            },
-                            modifier = Modifier.testTag("quick_match_mode_any")
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Match at least N") },
-                            leadingIcon = {
-                                if (activeMode == ConditionMatchMode.AT_LEAST_N) {
-                                    Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(18.dp))
-                                }
-                            },
-                            onClick = {
-                                onSelectMatchMode(ConditionMatchMode.AT_LEAST_N, activeMinN)
-                            },
-                            modifier = Modifier.testTag("quick_match_mode_at_least_n")
-                        )
-                        HorizontalDivider()
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 6.dp)
-                        ) {
-                            Text(
-                                text = "Min match:",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = marketColors.subtleText
-                            )
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                IconButton(
-                                    onClick = { onSetMinMatchCount((activeMinN - 1).coerceAtLeast(1)) },
-                                    enabled = activeMinN > 1,
-                                    modifier = Modifier
-                                        .size(32.dp)
-                                        .testTag("quick_match_n_minus")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Remove,
-                                        contentDescription = "Decrease minimum matches",
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                                Text(
-                                    text = "$activeMinN of $activeTotal",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.testTag("quick_match_n_value")
-                                )
-                                IconButton(
-                                    onClick = { onSetMinMatchCount((activeMinN + 1).coerceAtMost(activeTotal)) },
-                                    enabled = activeMinN < activeTotal,
-                                    modifier = Modifier
-                                        .size(32.dp)
-                                        .testTag("quick_match_n_plus")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Add,
-                                        contentDescription = "Increase minimum matches",
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            item {
-                val cfg = uiState.filters.conditionConfig
-                val isMcapActive = if (cfg.isCustomized) {
-                    cfg.marketCapEnabled
-                } else {
-                    uiState.filters.marketCapMin != MarketCapMinFilter.ALL
-                }
-                val activeMcapRule = cfg.marketCapRules.firstOrNull { it.enabled }
-                val mcapChipLabel = when {
-                    !isMcapActive -> "Any MCap"
-                    cfg.isCustomized && activeMcapRule != null -> when (activeMcapRule.operator) {
-                        com.example.domain.model.RuleComparisonOperator.BETWEEN ->
-                            "MCap ${activeMcapRule.minCr.toLong()}–${activeMcapRule.maxCr.toLong()} Cr"
-                        com.example.domain.model.RuleComparisonOperator.LESS_THAN ->
-                            "MCap < ₹${activeMcapRule.minCr.toLong()} Cr"
-                        com.example.domain.model.RuleComparisonOperator.GREATER_THAN ->
-                            "MCap > ₹${activeMcapRule.minCr.toLong()} Cr"
-                    }
-                    else -> uiState.filters.marketCapMin.label
-                }
-                Surface(
-                    shape = RoundedCornerShape(7.dp),
-                    color = if (isMcapActive) {
-                        MaterialTheme.colorScheme.secondaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.surface
-                    },
-                    border = BorderStroke(
-                        1.dp,
-                        if (isMcapActive) MaterialTheme.colorScheme.primary else marketColors.cardBorder
-                    ),
-                    onClick = onToggleMin1000Cr,
-                    modifier = Modifier
-                        .height(24.dp)
-                        .semantics { selected = isMcapActive }
-                        .testTag("mcap_1000cr_toggle")
-                ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier.padding(horizontal = 7.dp)
-                    ) {
-                        Text(
-                            text = mcapChipLabel,
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                            fontWeight = if (isMcapActive) FontWeight.SemiBold else FontWeight.Medium,
-                            color = if (isMcapActive) {
-                                MaterialTheme.colorScheme.onSecondaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.onSurface
-                            },
-                            maxLines = 1
-                        )
-                    }
-                }
-            }
-
-            items(ChartTimeframe.entries.filter { it != ChartTimeframe.M1 }) { tf ->
-                val tfSelected = uiState.filters.timeframe == tf
-                Surface(
-                    shape = RoundedCornerShape(7.dp),
-                    color = if (tfSelected) {
-                        MaterialTheme.colorScheme.secondaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.surface
-                    },
-                    border = BorderStroke(
-                        1.dp,
-                        if (tfSelected) MaterialTheme.colorScheme.primary else marketColors.cardBorder
-                    ),
-                    onClick = { onSelectTimeframe(tf) },
-                    modifier = Modifier
-                        .height(24.dp)
-                        .semantics { selected = tfSelected }
-                        .testTag("screener_tf_${tf.name.lowercase()}")
-                ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier.padding(horizontal = 8.dp)
-                    ) {
-                        Text(
-                            text = tf.label,
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                            fontWeight = if (tfSelected) FontWeight.Bold else FontWeight.Medium,
-                            color = if (tfSelected) {
-                                MaterialTheme.colorScheme.onSecondaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.onSurface
-                            },
-                            maxLines = 1
-                        )
-                    }
-                }
-            }
-        }
-
         if (uiState.isOffline) {
             Surface(
                 shape = RoundedCornerShape(8.dp),
@@ -2460,6 +2216,7 @@ fun ScreenerScreen(
                     items = multiModeItems,
                     marketRepository = marketRepository,
                     onStockClick = onStockClick,
+                    showEma50And200 = true,
                     modifier = Modifier.weight(1f)
                 )
             }
