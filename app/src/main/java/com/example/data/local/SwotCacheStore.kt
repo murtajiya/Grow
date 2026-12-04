@@ -42,19 +42,23 @@ class SwotCacheStore private constructor(
         mutex.withLock {
             if (loadedFromDisk) return
             val file = cacheFile
-            if (file != null && file.exists()) {
+            if (file != null) {
                 val decoded = withContext(Dispatchers.IO) {
-                    runCatching {
-                        val raw = file.readText(Charsets.UTF_8)
-                        if (raw.isBlank()) {
-                            emptyMap()
-                        } else {
-                            json.decodeFromString<List<StockSwotAnalysis>>(raw)
-                                .associateBy { it.canonicalKey }
-                        }
-                    }.onFailure { err ->
-                        Log.w(TAG, "Failed to read SWOT cache file: ${err.message}")
-                    }.getOrDefault(emptyMap())
+                    if (!file.exists()) {
+                        emptyMap()
+                    } else {
+                        runCatching {
+                            val raw = file.readText(Charsets.UTF_8)
+                            if (raw.isBlank()) {
+                                emptyMap()
+                            } else {
+                                json.decodeFromString<List<StockSwotAnalysis>>(raw)
+                                    .associateBy { it.canonicalKey }
+                            }
+                        }.onFailure { err ->
+                            Log.w(TAG, "Failed to read SWOT cache file: ${err.message}")
+                        }.getOrDefault(emptyMap())
+                    }
                 }
                 if (decoded.isNotEmpty()) {
                     _entries.value = decoded + _entries.value

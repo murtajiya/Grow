@@ -794,6 +794,690 @@ fun defaultPriceIndicatorRules(): List<PriceIndicatorConditionRule> = listOf(
 )
 
 @Serializable
+enum class ScreenerConditionType(
+    val number: Int,
+    val title: String,
+    val shortLabel: String
+) {
+    MARKET_CAP(1, "1. Market Cap", "Market Cap"),
+    VOLUME(2, "2. Volume & Relative Volume", "Volume"),
+    TECHNICAL_SCORE(3, "3. Technical Score (TS)", "Technical Score"),
+    FUNDAMENTAL_SCORE(4, "4. Fundamental Score (FS)", "Fundamental Score"),
+    DOWN_52W_HIGH(5, "5. Down from 52-Week High", "Down from 52W High"),
+    UP_52W_LOW(6, "6. Up from 52-Week Low", "Up from 52W Low"),
+    PRICE_VS_MA(7, "7. Price / Moving Average", "Price / MA"),
+    MA_CROSS(8, "8. EMA / SMA Crossover", "EMA / SMA Cross"),
+    PRICE_INDICATORS(9, "9. Price Indicators", "Price Indicators"),
+    SHAREHOLDING_QOQ(10, "10. Shareholding QoQ (FII, DII, PR, F%)", "Shareholding QoQ"),
+    RETURN_PERIODS(11, "11. Multi-Period Returns (RS)", "Multi-Period Returns"),
+    MARGIN_SCORE(12, "12. Margin Score (MS)", "Margin Score (MS)"),
+    VOLUME_SMA(13, "13. Volume SMA(n) > n", "Volume SMA(n)")
+}
+
+@Serializable
+data class VolumeSmaConditionRule(
+    val id: String = "vol_sma_1",
+    val timeframe: ChartTimeframe = ChartTimeframe.D1,
+    val smaPeriod: Int = 20,
+    val operator: RuleComparisonOperator = RuleComparisonOperator.GREATER_THAN,
+    val thresholdVolume: Double = 50_000.0,
+    val joinOperator: ConditionLogic = ConditionLogic.AND,
+    val enabled: Boolean = true
+)
+
+fun defaultVolumeSmaConditionRules(idPrefix: String = "vol_sma"): List<VolumeSmaConditionRule> = listOf(
+    VolumeSmaConditionRule(
+        id = "${idPrefix}_1",
+        timeframe = ChartTimeframe.D1,
+        smaPeriod = 20,
+        operator = RuleComparisonOperator.GREATER_THAN,
+        thresholdVolume = 50_000.0,
+        joinOperator = ConditionLogic.AND,
+        enabled = true
+    )
+)
+
+@Serializable
+data class ScreenerConditionInstance(
+    val instanceId: String,
+    val type: ScreenerConditionType,
+    val enabled: Boolean = true,
+    val labelHint: String? = null,
+    val marketCapRules: List<MarketCapConditionRule>? = null,
+    val marketCapMatchMode: ConditionMatchMode? = null,
+    val marketCapMinMatchCount: Int = 1,
+    val volumeRules: List<VolumeConditionRule>? = null,
+    val volumeRulesMatchMode: ConditionMatchMode? = null,
+    val volumeRulesMinMatchCount: Int = 1,
+    val volumeSmaRules: List<VolumeSmaConditionRule>? = null,
+    val volumeSmaMatchMode: ConditionMatchMode? = null,
+    val volumeSmaMinMatchCount: Int = 1,
+    val technicalScoreRules: List<TechnicalScoreConditionRule>? = null,
+    val technicalScoreMatchMode: ConditionMatchMode? = null,
+    val technicalScoreMinMatchCount: Int = 1,
+    val fundamentalTiers: List<FundamentalQualityTier>? = null,
+    val fundamentalInnerJoin: ConditionLogic = ConditionLogic.OR,
+    val fundamentalMatchMode: ConditionMatchMode? = null,
+    val fundamentalMinMatchCount: Int = 1,
+    val fundamentalGrowthRules: List<FundamentalGrowthConditionRule>? = null,
+    val fundamentalGrowthMatchMode: ConditionMatchMode = ConditionMatchMode.ALL,
+    val fundamentalGrowthMinMatchCount: Int = 1,
+    val week52Rules: List<Week52ConditionRule>? = null,
+    val week52MatchMode: ConditionMatchMode? = null,
+    val week52MinMatchCount: Int = 1,
+    val priceVsMaRules: List<PriceVsMaConditionRule>? = null,
+    val priceVsMaMatchMode: ConditionMatchMode? = null,
+    val priceVsMaMinMatchCount: Int = 1,
+    val maCrossRules: List<MaCrossConditionRule>? = null,
+    val maCrossMatchMode: ConditionMatchMode? = null,
+    val maCrossMinMatchCount: Int = 1,
+    val priceIndicatorRules: List<PriceIndicatorConditionRule>? = null,
+    val priceIndicatorsMatchMode: ConditionMatchMode? = null,
+    val priceIndicatorsMinMatchCount: Int = 1,
+    val priceIndicatorsIncludeIncomplete: Boolean = false,
+    val shareholdingQoqRules: List<ShareholdingQoqConditionRule>? = null,
+    val shareholdingQoqMatchMode: ConditionMatchMode = ConditionMatchMode.ALL,
+    val shareholdingQoqMinMatchCount: Int = 1,
+    val shareholdingPdfOperator: PdfComparisonOperator = PdfComparisonOperator.GREATER_THAN_OR_EQUAL,
+    val shareholdingPdfThresholdPct: Double = 0.0,
+    val returnPeriodRules: List<ReturnPeriodConditionRule>? = null,
+    val returnPeriodMatchMode: ConditionMatchMode = ConditionMatchMode.ALL,
+    val returnPeriodMinMatchCount: Int = 1,
+    val marginScoreRules: List<MarginScoreConditionRule>? = null,
+    val marginScoreMatchMode: ConditionMatchMode = ConditionMatchMode.ALL,
+    val marginScoreMinMatchCount: Int = 1
+) {
+    fun toSectionConfig(): ScreenerConditionConfig = when (type) {
+        ScreenerConditionType.MARKET_CAP -> ScreenerConditionConfig(
+            isCustomized = true,
+            marketCapEnabled = enabled,
+            marketCapRules = marketCapRules?.ifEmpty { defaultMarketCapRules() } ?: defaultMarketCapRules(),
+            marketCapMatchMode = marketCapMatchMode,
+            marketCapMinMatchCount = marketCapMinMatchCount
+        )
+        ScreenerConditionType.VOLUME -> ScreenerConditionConfig(
+            isCustomized = true,
+            marketCapEnabled = false,
+            volumeEnabled = enabled,
+            volumeRules = volumeRules?.ifEmpty { defaultVolumeConditionRules() } ?: defaultVolumeConditionRules(),
+            volumeRulesMatchMode = volumeRulesMatchMode,
+            volumeRulesMinMatchCount = volumeRulesMinMatchCount
+        )
+        ScreenerConditionType.VOLUME_SMA -> ScreenerConditionConfig(
+            isCustomized = true,
+            marketCapEnabled = false,
+            volumeSmaEnabled = enabled,
+            volumeSmaRules = volumeSmaRules?.ifEmpty { defaultVolumeSmaConditionRules() } ?: defaultVolumeSmaConditionRules(),
+            volumeSmaMatchMode = volumeSmaMatchMode,
+            volumeSmaMinMatchCount = volumeSmaMinMatchCount
+        )
+        ScreenerConditionType.TECHNICAL_SCORE -> ScreenerConditionConfig(
+            isCustomized = true,
+            marketCapEnabled = false,
+            technicalScoreEnabled = enabled,
+            technicalScoreRules = technicalScoreRules?.ifEmpty { defaultTechnicalScoreConditionRules() }
+                ?: defaultTechnicalScoreConditionRules(),
+            technicalScoreMatchMode = technicalScoreMatchMode,
+            technicalScoreMinMatchCount = technicalScoreMinMatchCount
+        )
+        ScreenerConditionType.FUNDAMENTAL_SCORE -> ScreenerConditionConfig(
+            isCustomized = true,
+            marketCapEnabled = false,
+            fundamentalScoreEnabled = enabled,
+            fundamentalTiers = fundamentalTiers ?: listOf(
+                FundamentalQualityTier.ABOVE_AVERAGE,
+                FundamentalQualityTier.GOOD,
+                FundamentalQualityTier.VERY_GOOD,
+                FundamentalQualityTier.EXCELLENT
+            ),
+            fundamentalInnerJoin = fundamentalInnerJoin,
+            fundamentalMatchMode = fundamentalMatchMode,
+            fundamentalMinMatchCount = fundamentalMinMatchCount,
+            fundamentalGrowthRules = fundamentalGrowthRules?.ifEmpty { defaultFundamentalGrowthRules() }
+                ?: defaultFundamentalGrowthRules(),
+            fundamentalGrowthMatchMode = fundamentalGrowthMatchMode,
+            fundamentalGrowthMinMatchCount = fundamentalGrowthMinMatchCount
+        )
+        ScreenerConditionType.DOWN_52W_HIGH -> ScreenerConditionConfig(
+            isCustomized = true,
+            marketCapEnabled = false,
+            downFrom52WHighEnabled = enabled,
+            downFrom52WHighRules = week52Rules?.ifEmpty { defaultDown52WHighRules() } ?: defaultDown52WHighRules(),
+            downFrom52WHighMatchMode = week52MatchMode,
+            downFrom52WHighMinMatchCount = week52MinMatchCount
+        )
+        ScreenerConditionType.UP_52W_LOW -> ScreenerConditionConfig(
+            isCustomized = true,
+            marketCapEnabled = false,
+            upFrom52WLowEnabled = enabled,
+            upFrom52WLowRules = week52Rules?.ifEmpty { defaultUp52WLowRules() } ?: defaultUp52WLowRules(),
+            upFrom52WLowMatchMode = week52MatchMode,
+            upFrom52WLowMinMatchCount = week52MinMatchCount
+        )
+        ScreenerConditionType.PRICE_VS_MA -> ScreenerConditionConfig(
+            isCustomized = true,
+            marketCapEnabled = false,
+            priceVsMaEnabled = enabled,
+            priceVsMaRules = priceVsMaRules?.ifEmpty { defaultPriceVsMaRules() } ?: defaultPriceVsMaRules(),
+            priceVsMaMatchMode = priceVsMaMatchMode,
+            priceVsMaMinMatchCount = priceVsMaMinMatchCount
+        )
+        ScreenerConditionType.MA_CROSS -> ScreenerConditionConfig(
+            isCustomized = true,
+            marketCapEnabled = false,
+            maCrossEnabled = enabled,
+            maCrossRules = maCrossRules?.ifEmpty { defaultMaCrossRules() } ?: defaultMaCrossRules(),
+            maCrossMatchMode = maCrossMatchMode,
+            maCrossMinMatchCount = maCrossMinMatchCount
+        )
+        ScreenerConditionType.PRICE_INDICATORS -> ScreenerConditionConfig(
+            isCustomized = true,
+            marketCapEnabled = false,
+            priceIndicatorsEnabled = enabled,
+            priceIndicatorRules = priceIndicatorRules?.ifEmpty { defaultPriceIndicatorRules() }
+                ?: defaultPriceIndicatorRules(),
+            priceIndicatorsMatchMode = priceIndicatorsMatchMode,
+            priceIndicatorsMinMatchCount = priceIndicatorsMinMatchCount,
+            priceIndicatorsIncludeIncomplete = priceIndicatorsIncludeIncomplete
+        )
+        ScreenerConditionType.SHAREHOLDING_QOQ -> ScreenerConditionConfig(
+            isCustomized = true,
+            marketCapEnabled = false,
+            shareholdingPdfEnabled = enabled,
+            shareholdingQoqRules = shareholdingQoqRules?.ifEmpty { defaultShareholdingQoqRules() }
+                ?: defaultShareholdingQoqRules(),
+            shareholdingQoqMatchMode = shareholdingQoqMatchMode,
+            shareholdingQoqMinMatchCount = shareholdingQoqMinMatchCount,
+            shareholdingPdfOperator = shareholdingPdfOperator,
+            shareholdingPdfThresholdPct = shareholdingPdfThresholdPct
+        )
+        ScreenerConditionType.RETURN_PERIODS -> ScreenerConditionConfig(
+            isCustomized = true,
+            marketCapEnabled = false,
+            returnPeriodEnabled = enabled,
+            returnPeriodRules = returnPeriodRules?.ifEmpty { defaultReturnPeriodRules() } ?: defaultReturnPeriodRules(),
+            returnPeriodMatchMode = returnPeriodMatchMode,
+            returnPeriodMinMatchCount = returnPeriodMinMatchCount
+        )
+        ScreenerConditionType.MARGIN_SCORE -> ScreenerConditionConfig(
+            isCustomized = true,
+            marketCapEnabled = false,
+            marginScoreEnabled = enabled,
+            marginScoreRules = marginScoreRules?.ifEmpty { defaultMarginScoreRules() } ?: defaultMarginScoreRules(),
+            marginScoreMatchMode = marginScoreMatchMode,
+            marginScoreMinMatchCount = marginScoreMinMatchCount
+        )
+    }
+
+    fun applySectionConfig(updated: ScreenerConditionConfig): ScreenerConditionInstance = when (type) {
+        ScreenerConditionType.MARKET_CAP -> copy(
+            enabled = updated.marketCapEnabled,
+            marketCapRules = updated.marketCapRules,
+            marketCapMatchMode = updated.marketCapMatchMode,
+            marketCapMinMatchCount = updated.marketCapMinMatchCount
+        )
+        ScreenerConditionType.VOLUME -> copy(
+            enabled = updated.volumeEnabled,
+            volumeRules = updated.volumeRules,
+            volumeRulesMatchMode = updated.volumeRulesMatchMode,
+            volumeRulesMinMatchCount = updated.volumeRulesMinMatchCount
+        )
+        ScreenerConditionType.VOLUME_SMA -> copy(
+            enabled = updated.volumeSmaEnabled,
+            volumeSmaRules = updated.volumeSmaRules,
+            volumeSmaMatchMode = updated.volumeSmaMatchMode,
+            volumeSmaMinMatchCount = updated.volumeSmaMinMatchCount
+        )
+        ScreenerConditionType.TECHNICAL_SCORE -> copy(
+            enabled = updated.technicalScoreEnabled,
+            technicalScoreRules = updated.technicalScoreRules,
+            technicalScoreMatchMode = updated.technicalScoreMatchMode,
+            technicalScoreMinMatchCount = updated.technicalScoreMinMatchCount
+        )
+        ScreenerConditionType.FUNDAMENTAL_SCORE -> copy(
+            enabled = updated.fundamentalScoreEnabled,
+            fundamentalTiers = updated.fundamentalTiers,
+            fundamentalInnerJoin = updated.fundamentalInnerJoin,
+            fundamentalMatchMode = updated.fundamentalMatchMode,
+            fundamentalMinMatchCount = updated.fundamentalMinMatchCount,
+            fundamentalGrowthRules = updated.fundamentalGrowthRules,
+            fundamentalGrowthMatchMode = updated.fundamentalGrowthMatchMode,
+            fundamentalGrowthMinMatchCount = updated.fundamentalGrowthMinMatchCount
+        )
+        ScreenerConditionType.DOWN_52W_HIGH -> copy(
+            enabled = updated.downFrom52WHighEnabled,
+            week52Rules = updated.downFrom52WHighRules,
+            week52MatchMode = updated.downFrom52WHighMatchMode,
+            week52MinMatchCount = updated.downFrom52WHighMinMatchCount
+        )
+        ScreenerConditionType.UP_52W_LOW -> copy(
+            enabled = updated.upFrom52WLowEnabled,
+            week52Rules = updated.upFrom52WLowRules,
+            week52MatchMode = updated.upFrom52WLowMatchMode,
+            week52MinMatchCount = updated.upFrom52WLowMinMatchCount
+        )
+        ScreenerConditionType.PRICE_VS_MA -> copy(
+            enabled = updated.priceVsMaEnabled,
+            priceVsMaRules = updated.priceVsMaRules,
+            priceVsMaMatchMode = updated.priceVsMaMatchMode,
+            priceVsMaMinMatchCount = updated.priceVsMaMinMatchCount
+        )
+        ScreenerConditionType.MA_CROSS -> copy(
+            enabled = updated.maCrossEnabled,
+            maCrossRules = updated.maCrossRules,
+            maCrossMatchMode = updated.maCrossMatchMode,
+            maCrossMinMatchCount = updated.maCrossMinMatchCount
+        )
+        ScreenerConditionType.PRICE_INDICATORS -> copy(
+            enabled = updated.priceIndicatorsEnabled,
+            priceIndicatorRules = updated.priceIndicatorRules,
+            priceIndicatorsMatchMode = updated.priceIndicatorsMatchMode,
+            priceIndicatorsMinMatchCount = updated.priceIndicatorsMinMatchCount,
+            priceIndicatorsIncludeIncomplete = updated.priceIndicatorsIncludeIncomplete
+        )
+        ScreenerConditionType.SHAREHOLDING_QOQ -> copy(
+            enabled = updated.shareholdingPdfEnabled,
+            shareholdingQoqRules = updated.shareholdingQoqRules,
+            shareholdingQoqMatchMode = updated.shareholdingQoqMatchMode,
+            shareholdingQoqMinMatchCount = updated.shareholdingQoqMinMatchCount,
+            shareholdingPdfOperator = updated.shareholdingPdfOperator,
+            shareholdingPdfThresholdPct = updated.shareholdingPdfThresholdPct
+        )
+        ScreenerConditionType.RETURN_PERIODS -> copy(
+            enabled = updated.returnPeriodEnabled,
+            returnPeriodRules = updated.returnPeriodRules,
+            returnPeriodMatchMode = updated.returnPeriodMatchMode,
+            returnPeriodMinMatchCount = updated.returnPeriodMinMatchCount
+        )
+        ScreenerConditionType.MARGIN_SCORE -> copy(
+            enabled = updated.marginScoreEnabled,
+            marginScoreRules = updated.marginScoreRules,
+            marginScoreMatchMode = updated.marginScoreMatchMode,
+            marginScoreMinMatchCount = updated.marginScoreMinMatchCount
+        )
+    }
+}
+
+@Serializable
+data class ScreenerFilterGroup(
+    val groupId: String,
+    val title: String = "",
+    val matchMode: ConditionMatchMode = ConditionMatchMode.ALL,
+    val minPassN: Int = 1,
+    val conditions: List<ScreenerConditionInstance> = emptyList()
+) {
+    fun activeConditionCount(): Int = conditions.count { it.enabled }
+}
+
+fun defaultMultiTimeframePriceVsMaRules(idPrefix: String = "pma_mtf"): List<PriceVsMaConditionRule> = listOf(
+    ChartTimeframe.M5,
+    ChartTimeframe.M15,
+    ChartTimeframe.M30,
+    ChartTimeframe.H1,
+    ChartTimeframe.D1
+).mapIndexed { idx, tf ->
+    PriceVsMaConditionRule(
+        id = "${idPrefix}_${tf.name.lowercase()}_${idx + 1}",
+        timeframe = tf,
+        maType = MovingAverageType.EMA,
+        period = 20,
+        leftOperand = PriceMaOperand.CURRENT_CLOSE,
+        rightOperand = PriceMaOperand.CURRENT_MA,
+        joinOperator = ConditionLogic.OR,
+        enabled = true,
+        operator = RuleComparisonOperator.GREATER_THAN,
+        multiplier = 1.0
+    )
+}
+
+fun defaultMultiTimeframeMaCrossRules(idPrefix: String = "mac_mtf"): List<MaCrossConditionRule> = listOf(
+    ChartTimeframe.M5,
+    ChartTimeframe.M15,
+    ChartTimeframe.M30,
+    ChartTimeframe.H1,
+    ChartTimeframe.D1
+).mapIndexed { idx, tf ->
+    MaCrossConditionRule(
+        id = "${idPrefix}_${tf.name.lowercase()}_${idx + 1}",
+        timeframe = tf,
+        maType = MovingAverageType.EMA,
+        pairs = listOf(MovingAverageCrossPair.P5_GT_10),
+        innerJoin = ConditionLogic.AND,
+        joinOperator = ConditionLogic.OR,
+        leftMaType = MovingAverageType.EMA,
+        leftPeriod = 5,
+        operator = RuleComparisonOperator.GREATER_THAN,
+        rightMaType = MovingAverageType.EMA,
+        rightPeriod = 10,
+        enabled = true
+    )
+}
+
+fun createDefaultConditionInstance(
+    type: ScreenerConditionType,
+    instanceId: String,
+    enabled: Boolean = true,
+    multiTimeframe: Boolean = false
+): ScreenerConditionInstance = when (type) {
+    ScreenerConditionType.MARKET_CAP -> ScreenerConditionInstance(
+        instanceId = instanceId,
+        type = type,
+        enabled = enabled,
+        marketCapRules = listOf(
+            MarketCapConditionRule(
+                id = "${instanceId}_mcap_1",
+                operator = RuleComparisonOperator.GREATER_THAN,
+                minCr = 1000.0,
+                maxCr = 50000.0,
+                enabled = true
+            )
+        )
+    )
+    ScreenerConditionType.VOLUME -> ScreenerConditionInstance(
+        instanceId = instanceId,
+        type = type,
+        enabled = enabled,
+        volumeRules = listOf(
+            VolumeConditionRule(
+                id = "${instanceId}_vol_1",
+                candlesAgo = 1,
+                smaPeriod = 20,
+                multiplier = 2.0,
+                timeframe = ChartTimeframe.D1,
+                joinOperator = ConditionLogic.AND,
+                enabled = true
+            )
+        )
+    )
+    ScreenerConditionType.VOLUME_SMA -> ScreenerConditionInstance(
+        instanceId = instanceId,
+        type = type,
+        enabled = enabled,
+        volumeSmaRules = defaultVolumeSmaConditionRules(idPrefix = "${instanceId}_vsma")
+    )
+    ScreenerConditionType.TECHNICAL_SCORE -> ScreenerConditionInstance(
+        instanceId = instanceId,
+        type = type,
+        enabled = enabled,
+        technicalScoreRules = listOf(
+            TechnicalScoreConditionRule(
+                id = "${instanceId}_ts_1",
+                timeframe = ChartTimeframe.M15,
+                ratings = listOf(ScoreRating.BUY, ScoreRating.STRONG_BUY, ScoreRating.NEUTRAL),
+                minScore = null,
+                joinOperator = ConditionLogic.OR,
+                enabled = true
+            )
+        )
+    )
+    ScreenerConditionType.FUNDAMENTAL_SCORE -> ScreenerConditionInstance(
+        instanceId = instanceId,
+        type = type,
+        enabled = enabled,
+        fundamentalTiers = listOf(
+            FundamentalQualityTier.ABOVE_AVERAGE,
+            FundamentalQualityTier.GOOD,
+            FundamentalQualityTier.VERY_GOOD,
+            FundamentalQualityTier.EXCELLENT
+        ),
+        fundamentalInnerJoin = ConditionLogic.OR,
+        fundamentalGrowthRules = defaultFundamentalGrowthRules().map { it.copy(id = "${instanceId}_${it.id}") }
+    )
+    ScreenerConditionType.DOWN_52W_HIGH -> ScreenerConditionInstance(
+        instanceId = instanceId,
+        type = type,
+        enabled = enabled,
+        week52Rules = defaultDown52WHighRules().map { it.copy(id = "${instanceId}_${it.id}") }
+    )
+    ScreenerConditionType.UP_52W_LOW -> ScreenerConditionInstance(
+        instanceId = instanceId,
+        type = type,
+        enabled = enabled,
+        week52Rules = defaultUp52WLowRules().map { it.copy(id = "${instanceId}_${it.id}") }
+    )
+    ScreenerConditionType.PRICE_VS_MA -> if (multiTimeframe) {
+        ScreenerConditionInstance(
+            instanceId = instanceId,
+            type = type,
+            enabled = enabled,
+            labelHint = "Multi-TF: 5m, 15m, 30m, 1h, 1D",
+            priceVsMaRules = defaultMultiTimeframePriceVsMaRules(idPrefix = "${instanceId}_pma"),
+            priceVsMaMatchMode = ConditionMatchMode.AT_LEAST_N,
+            priceVsMaMinMatchCount = 2
+        )
+    } else {
+        ScreenerConditionInstance(
+            instanceId = instanceId,
+            type = type,
+            enabled = enabled,
+            labelHint = "Daily",
+            priceVsMaRules = listOf(
+                PriceVsMaConditionRule(
+                    id = "${instanceId}_pma_d1",
+                    timeframe = ChartTimeframe.D1,
+                    maType = MovingAverageType.EMA,
+                    period = 20,
+                    leftOperand = PriceMaOperand.CURRENT_CLOSE,
+                    rightOperand = PriceMaOperand.CURRENT_MA,
+                    joinOperator = ConditionLogic.AND,
+                    enabled = true,
+                    operator = RuleComparisonOperator.GREATER_THAN,
+                    multiplier = 1.0
+                )
+            )
+        )
+    }
+    ScreenerConditionType.MA_CROSS -> if (multiTimeframe) {
+        ScreenerConditionInstance(
+            instanceId = instanceId,
+            type = type,
+            enabled = enabled,
+            labelHint = "Multi-TF: 5m, 15m, 30m, 1h, 1D",
+            maCrossRules = defaultMultiTimeframeMaCrossRules(idPrefix = "${instanceId}_mac"),
+            maCrossMatchMode = ConditionMatchMode.AT_LEAST_N,
+            maCrossMinMatchCount = 2
+        )
+    } else {
+        ScreenerConditionInstance(
+            instanceId = instanceId,
+            type = type,
+            enabled = enabled,
+            labelHint = "Daily",
+            maCrossRules = listOf(
+                MaCrossConditionRule(
+                    id = "${instanceId}_mac_d1",
+                    timeframe = ChartTimeframe.D1,
+                    maType = MovingAverageType.EMA,
+                    pairs = listOf(MovingAverageCrossPair.P5_GT_10),
+                    innerJoin = ConditionLogic.AND,
+                    joinOperator = ConditionLogic.AND,
+                    leftMaType = MovingAverageType.EMA,
+                    leftPeriod = 5,
+                    operator = RuleComparisonOperator.GREATER_THAN,
+                    rightMaType = MovingAverageType.EMA,
+                    rightPeriod = 10,
+                    enabled = true
+                )
+            )
+        )
+    }
+    ScreenerConditionType.PRICE_INDICATORS -> ScreenerConditionInstance(
+        instanceId = instanceId,
+        type = type,
+        enabled = enabled,
+        priceIndicatorRules = defaultPriceIndicatorRules().map { it.copy(id = "${instanceId}_${it.id}") }
+    )
+    ScreenerConditionType.SHAREHOLDING_QOQ -> ScreenerConditionInstance(
+        instanceId = instanceId,
+        type = type,
+        enabled = enabled,
+        shareholdingQoqRules = defaultShareholdingQoqRules().map { r ->
+            r.copy(
+                id = "${instanceId}_${r.id}",
+                enabled = r.metric == ShareholdingQoqMetric.PDF_F_PCT
+            )
+        }
+    )
+    ScreenerConditionType.RETURN_PERIODS -> ScreenerConditionInstance(
+        instanceId = instanceId,
+        type = type,
+        enabled = enabled,
+        returnPeriodRules = defaultReturnPeriodRules().map { r ->
+            r.copy(
+                id = "${instanceId}_${r.id}",
+                enabled = r.period == ReturnPeriod.M1
+            )
+        }
+    )
+    ScreenerConditionType.MARGIN_SCORE -> ScreenerConditionInstance(
+        instanceId = instanceId,
+        type = type,
+        enabled = enabled,
+        marginScoreRules = defaultMarginScoreRules().map { r ->
+            r.copy(
+                id = "${instanceId}_${r.id}",
+                enabled = r.metric == MarginFilterMetric.MARGIN_SCORE
+            )
+        }
+    )
+}
+
+/**
+ * Default Chartink-style nested 5-group filter sequence for every newly created screener:
+ * Group 1 (ALL): #1 Market Cap > ₹1,000 Cr
+ * Group 2 (ANY 2 of 6): #4 FS, #10 Shareholding QoQ, #11 Returns, #12 MS, #7 Daily Price/MA, #8 Daily EMA/SMA Cross
+ * Group 3 (ANY 1 of 2): #13 Volume SMA(n) > 50k, #2 Volume & Relative Volume
+ * Group 4 (ANY 2 of 3): #3 Technical Score, #7 Multi-TF Price/MA (5m..1D), #8 Multi-TF EMA/SMA Cross (5m..1D)
+ * Group 5 (Optional Price Action Pool): #5 Down 52W High, #6 Up 52W Low, #9 Price Indicators (disabled until toggled)
+ */
+fun defaultChartinkFilterGroups(): List<ScreenerFilterGroup> = listOf(
+    ScreenerFilterGroup(
+        groupId = "grp_1_base",
+        title = "Base Mandatory Filter",
+        matchMode = ConditionMatchMode.ALL,
+        minPassN = 1,
+        conditions = listOf(
+            createDefaultConditionInstance(
+                type = ScreenerConditionType.MARKET_CAP,
+                instanceId = "inst_g1_mcap",
+                enabled = true
+            )
+        )
+    ),
+    ScreenerFilterGroup(
+        groupId = "grp_2_fund_daily",
+        title = "Fundamental, Margin, Shareholding & Daily Trend",
+        matchMode = ConditionMatchMode.AT_LEAST_N,
+        minPassN = 2,
+        conditions = listOf(
+            createDefaultConditionInstance(
+                type = ScreenerConditionType.FUNDAMENTAL_SCORE,
+                instanceId = "inst_g2_fs",
+                enabled = true
+            ),
+            createDefaultConditionInstance(
+                type = ScreenerConditionType.SHAREHOLDING_QOQ,
+                instanceId = "inst_g2_sh",
+                enabled = true
+            ),
+            createDefaultConditionInstance(
+                type = ScreenerConditionType.RETURN_PERIODS,
+                instanceId = "inst_g2_ret",
+                enabled = true
+            ),
+            createDefaultConditionInstance(
+                type = ScreenerConditionType.MARGIN_SCORE,
+                instanceId = "inst_g2_ms",
+                enabled = true
+            ),
+            createDefaultConditionInstance(
+                type = ScreenerConditionType.PRICE_VS_MA,
+                instanceId = "inst_g2_pma_daily",
+                enabled = true,
+                multiTimeframe = false
+            ),
+            createDefaultConditionInstance(
+                type = ScreenerConditionType.MA_CROSS,
+                instanceId = "inst_g2_mac_daily",
+                enabled = true,
+                multiTimeframe = false
+            )
+        )
+    ),
+    ScreenerFilterGroup(
+        groupId = "grp_3_vol_surge",
+        title = "Volume & Relative Volume Surge",
+        matchMode = ConditionMatchMode.AT_LEAST_N,
+        minPassN = 1,
+        conditions = listOf(
+            createDefaultConditionInstance(
+                type = ScreenerConditionType.VOLUME_SMA,
+                instanceId = "inst_g3_vol_sma",
+                enabled = true
+            ),
+            createDefaultConditionInstance(
+                type = ScreenerConditionType.VOLUME,
+                instanceId = "inst_g3_vol",
+                enabled = true
+            )
+        )
+    ),
+    ScreenerFilterGroup(
+        groupId = "grp_4_mtf_tech",
+        title = "Multi-Timeframe Technical & Moving Averages",
+        matchMode = ConditionMatchMode.AT_LEAST_N,
+        minPassN = 2,
+        conditions = listOf(
+            createDefaultConditionInstance(
+                type = ScreenerConditionType.TECHNICAL_SCORE,
+                instanceId = "inst_g4_ts",
+                enabled = true
+            ),
+            createDefaultConditionInstance(
+                type = ScreenerConditionType.PRICE_VS_MA,
+                instanceId = "inst_g4_pma_mtf",
+                enabled = true,
+                multiTimeframe = true
+            ),
+            createDefaultConditionInstance(
+                type = ScreenerConditionType.MA_CROSS,
+                instanceId = "inst_g4_mac_mtf",
+                enabled = true,
+                multiTimeframe = true
+            )
+        )
+    ),
+    ScreenerFilterGroup(
+        groupId = "grp_5_optional_pa",
+        title = "Optional Price Action Pool",
+        matchMode = ConditionMatchMode.AT_LEAST_N,
+        minPassN = 1,
+        conditions = listOf(
+            createDefaultConditionInstance(
+                type = ScreenerConditionType.DOWN_52W_HIGH,
+                instanceId = "inst_g5_h52",
+                enabled = false
+            ),
+            createDefaultConditionInstance(
+                type = ScreenerConditionType.UP_52W_LOW,
+                instanceId = "inst_g5_l52",
+                enabled = false
+            ),
+            createDefaultConditionInstance(
+                type = ScreenerConditionType.PRICE_INDICATORS,
+                instanceId = "inst_g5_pi",
+                enabled = false
+            )
+        )
+    )
+)
+
+fun defaultChartinkScreenerConditionConfig(): ScreenerConditionConfig = ScreenerConditionConfig(
+    isCustomized = true,
+    filterGroups = defaultChartinkFilterGroups()
+)
+
+@Serializable
 data class ScreenerConditionConfig(
     val isCustomized: Boolean = false,
     val marketCapEnabled: Boolean = true,
@@ -801,6 +1485,11 @@ data class ScreenerConditionConfig(
     val volumeEnabled: Boolean = false,
     val volumeJoin: ConditionLogic = ConditionLogic.AND,
     val volumeRules: List<VolumeConditionRule> = defaultVolumeConditionRules(),
+    val volumeSmaEnabled: Boolean = false,
+    val volumeSmaJoin: ConditionLogic = ConditionLogic.AND,
+    val volumeSmaMatchMode: ConditionMatchMode? = null,
+    val volumeSmaMinMatchCount: Int = 1,
+    val volumeSmaRules: List<VolumeSmaConditionRule> = defaultVolumeSmaConditionRules(),
     val technicalScoreEnabled: Boolean = false,
     val technicalScoreJoin: ConditionLogic = ConditionLogic.AND,
     val technicalScoreRules: List<TechnicalScoreConditionRule> = defaultTechnicalScoreConditionRules(),
@@ -895,22 +1584,129 @@ data class ScreenerConditionConfig(
     val marginScoreJoin: ConditionLogic = ConditionLogic.AND,
     val marginScoreMatchMode: ConditionMatchMode = ConditionMatchMode.ALL,
     val marginScoreMinMatchCount: Int = 1,
-    val marginScoreRules: List<MarginScoreConditionRule> = defaultMarginScoreRules()
+    val marginScoreRules: List<MarginScoreConditionRule> = defaultMarginScoreRules(),
+    val filterGroups: List<ScreenerFilterGroup> = emptyList()
 ) {
-    fun enabledSectionCount(): Int = listOf(
-        marketCapEnabled,
-        volumeEnabled,
-        technicalScoreEnabled,
-        fundamentalScoreEnabled,
-        downFrom52WHighEnabled,
-        upFrom52WLowEnabled,
-        priceVsMaEnabled,
-        maCrossEnabled,
-        priceIndicatorsEnabled,
-        shareholdingPdfEnabled,
-        returnPeriodEnabled,
-        marginScoreEnabled
-    ).count { it }
+    fun hasFilterGroups(): Boolean = filterGroups.isNotEmpty()
+
+    fun allEnabledInstances(): List<ScreenerConditionInstance> =
+        if (filterGroups.isNotEmpty()) {
+            filterGroups.flatMap { g -> g.conditions.filter { it.enabled } }
+        } else {
+            emptyList()
+        }
+
+    fun hasEnabledConditionType(type: ScreenerConditionType): Boolean = if (filterGroups.isNotEmpty()) {
+        filterGroups.any { g -> g.conditions.any { it.enabled && it.type == type } }
+    } else {
+        when (type) {
+            ScreenerConditionType.MARKET_CAP -> marketCapEnabled
+            ScreenerConditionType.VOLUME -> volumeEnabled
+            ScreenerConditionType.VOLUME_SMA -> volumeSmaEnabled
+            ScreenerConditionType.TECHNICAL_SCORE -> technicalScoreEnabled
+            ScreenerConditionType.FUNDAMENTAL_SCORE -> fundamentalScoreEnabled
+            ScreenerConditionType.DOWN_52W_HIGH -> downFrom52WHighEnabled
+            ScreenerConditionType.UP_52W_LOW -> upFrom52WLowEnabled
+            ScreenerConditionType.PRICE_VS_MA -> priceVsMaEnabled
+            ScreenerConditionType.MA_CROSS -> maCrossEnabled
+            ScreenerConditionType.PRICE_INDICATORS -> priceIndicatorsEnabled
+            ScreenerConditionType.SHAREHOLDING_QOQ -> shareholdingPdfEnabled
+            ScreenerConditionType.RETURN_PERIODS -> returnPeriodEnabled
+            ScreenerConditionType.MARGIN_SCORE -> marginScoreEnabled
+        }
+    }
+
+    /**
+     * Converts this config into editable nested Chartink-style filter groups.
+     * - If [filterGroups] is already populated, returns it verbatim.
+     * - If this is an uncustomized screener, returns [defaultChartinkFilterGroups].
+     * - If this is a legacy saved custom screener without [filterGroups], migrates its
+     *   exact active rules into a group preserving its match mode & thresholds so zero rules are lost.
+     */
+    fun toEffectiveFilterGroups(): List<ScreenerFilterGroup> {
+        if (filterGroups.isNotEmpty()) return filterGroups
+        if (!isCustomized) return defaultChartinkFilterGroups()
+
+        val legacyActive = mutableListOf<ScreenerConditionInstance>()
+        fun addLegacy(type: ScreenerConditionType, enabled: Boolean, id: String) {
+            if (!enabled) return
+            legacyActive += ScreenerConditionInstance(
+                instanceId = id,
+                type = type,
+                enabled = true
+            ).applySectionConfig(this)
+        }
+        addLegacy(ScreenerConditionType.MARKET_CAP, marketCapEnabled, "legacy_mcap")
+        addLegacy(ScreenerConditionType.VOLUME, volumeEnabled, "legacy_vol")
+        addLegacy(ScreenerConditionType.VOLUME_SMA, volumeSmaEnabled, "legacy_vol_sma")
+        addLegacy(ScreenerConditionType.TECHNICAL_SCORE, technicalScoreEnabled, "legacy_ts")
+        addLegacy(ScreenerConditionType.FUNDAMENTAL_SCORE, fundamentalScoreEnabled, "legacy_fs")
+        addLegacy(ScreenerConditionType.DOWN_52W_HIGH, downFrom52WHighEnabled, "legacy_h52")
+        addLegacy(ScreenerConditionType.UP_52W_LOW, upFrom52WLowEnabled, "legacy_l52")
+        addLegacy(ScreenerConditionType.PRICE_VS_MA, priceVsMaEnabled, "legacy_pma")
+        addLegacy(ScreenerConditionType.MA_CROSS, maCrossEnabled, "legacy_mac")
+        addLegacy(ScreenerConditionType.PRICE_INDICATORS, priceIndicatorsEnabled, "legacy_pi")
+        addLegacy(ScreenerConditionType.SHAREHOLDING_QOQ, shareholdingPdfEnabled, "legacy_sh")
+        addLegacy(ScreenerConditionType.RETURN_PERIODS, returnPeriodEnabled, "legacy_ret")
+        addLegacy(ScreenerConditionType.MARGIN_SCORE, marginScoreEnabled, "legacy_ms")
+
+        if (legacyActive.isEmpty()) return defaultChartinkFilterGroups()
+
+        val primaryGroup = ScreenerFilterGroup(
+            groupId = "grp_legacy_1",
+            title = "Saved Filter Group",
+            matchMode = overallMatchMode,
+            minPassN = overallMinMatchCount.coerceIn(1, legacyActive.size.coerceAtLeast(1)),
+            conditions = legacyActive
+        )
+        val optionalPool = listOf(
+            ScreenerConditionType.DOWN_52W_HIGH,
+            ScreenerConditionType.UP_52W_LOW,
+            ScreenerConditionType.PRICE_INDICATORS
+        ).filter { optType -> legacyActive.none { it.type == optType } }
+            .map { optType ->
+                createDefaultConditionInstance(
+                    type = optType,
+                    instanceId = "legacy_opt_${optType.name.lowercase()}",
+                    enabled = false
+                )
+            }
+        return if (optionalPool.isNotEmpty()) {
+            listOf(
+                primaryGroup,
+                ScreenerFilterGroup(
+                    groupId = "grp_optional_pa",
+                    title = "Optional Price Action Pool",
+                    matchMode = ConditionMatchMode.AT_LEAST_N,
+                    minPassN = 1,
+                    conditions = optionalPool
+                )
+            )
+        } else {
+            listOf(primaryGroup)
+        }
+    }
+
+    fun enabledSectionCount(): Int {
+        if (filterGroups.isNotEmpty()) {
+            return filterGroups.sumOf { g -> g.conditions.count { it.enabled } }
+        }
+        return listOf(
+            marketCapEnabled,
+            volumeEnabled,
+            volumeSmaEnabled,
+            technicalScoreEnabled,
+            fundamentalScoreEnabled,
+            downFrom52WHighEnabled,
+            upFrom52WLowEnabled,
+            priceVsMaEnabled,
+            maCrossEnabled,
+            priceIndicatorsEnabled,
+            shareholdingPdfEnabled,
+            returnPeriodEnabled,
+            marginScoreEnabled
+        ).count { it }
+    }
 
     fun withoutRemovedConditions(): ScreenerConditionConfig = copy(
         marketCapCategories = emptyList(),

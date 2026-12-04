@@ -77,10 +77,12 @@ import com.example.domain.model.ScoreRating
 import com.example.domain.model.ScreenerConditionConfig
 import com.example.domain.model.TechnicalScoreConditionRule
 import com.example.domain.model.VolumeConditionRule
+import com.example.domain.model.VolumeSmaConditionRule
 import com.example.domain.model.Week52ConditionRule
 import com.example.domain.model.defaultDown52WHighRules
 import com.example.domain.model.defaultMarketCapRules
 import com.example.domain.model.defaultUp52WLowRules
+import com.example.domain.model.defaultVolumeSmaConditionRules
 import com.example.ui.theme.LocalMarketColors
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
@@ -2480,3 +2482,237 @@ private fun CompactOperandRow(
         )
     }
 }
+
+internal fun formatCompactVolumeThreshold(value: Double): String {
+    if (!value.isFinite() || value <= 0.0) return "0"
+    return when {
+        value >= 10_000_000.0 -> "${formatCompactNumber(value / 10_000_000.0)}Cr"
+        value >= 100_000.0 -> "${formatCompactNumber(value / 100_000.0)}L"
+        value >= 1_000.0 -> "${formatCompactNumber(value / 1_000.0)}k"
+        else -> formatCompactNumber(value)
+    }
+}
+
+// =========================================================================================
+// 13. VOLUME SMA EDITOR: [Timeframe] Volume SMA([n]) [> / <] [threshold]
+// =========================================================================================
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun VolumeSmaSectionEditor(
+    cfg: ScreenerConditionConfig,
+    onUpdate: ((ScreenerConditionConfig) -> ScreenerConditionConfig) -> Unit
+) {
+    val rules = cfg.volumeSmaRules.ifEmpty { defaultVolumeSmaConditionRules() }
+
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        GroupLogicBar(
+            matchMode = cfg.volumeSmaMatchMode,
+            minMatchCount = cfg.volumeSmaMinMatchCount,
+            conditionCount = rules.size,
+            onSelectMatchAll = {
+                onUpdate { c ->
+                    val live = c.volumeSmaRules.ifEmpty { defaultVolumeSmaConditionRules() }
+                    c.copy(volumeSmaEnabled = true, volumeSmaRules = live, volumeSmaMatchMode = ConditionMatchMode.ALL)
+                }
+            },
+            onSelectMatchAnyN = { n ->
+                onUpdate { c ->
+                    val live = c.volumeSmaRules.ifEmpty { defaultVolumeSmaConditionRules() }
+                    c.copy(
+                        volumeSmaEnabled = true,
+                        volumeSmaRules = live,
+                        volumeSmaMatchMode = ConditionMatchMode.AT_LEAST_N,
+                        volumeSmaMinMatchCount = n.coerceIn(1, live.size.coerceAtLeast(1))
+                    )
+                }
+            },
+            onAddRule = {
+                val newRule = VolumeSmaConditionRule(
+                    id = nextRuleId("vol_sma"),
+                    timeframe = ChartTimeframe.D1,
+                    smaPeriod = 20,
+                    operator = RuleComparisonOperator.GREATER_THAN,
+                    thresholdVolume = 50_000.0
+                )
+                onUpdate { c ->
+                    val live = c.volumeSmaRules.ifEmpty { defaultVolumeSmaConditionRules() }
+                    c.copy(volumeSmaEnabled = true, volumeSmaRules = live.appendRuleCapped(newRule))
+                }
+            },
+            testTagPrefix = "vol_sma_group"
+        )
+
+        rules.forEach { rule ->
+            key(rule.id) {
+                val opSym = if (rule.operator == RuleComparisonOperator.LESS_THAN) "<" else ">"
+                val summary = "${rule.timeframe.compactLabel()} Vol SMA(${rule.smaPeriod}) $opSym ${formatCompactVolumeThreshold(rule.thresholdVolume)}"
+                CompactRuleCard(
+                    enabled = rule.enabled,
+                    onToggleEnabled = {
+                        onUpdate { c ->
+                            val live = c.volumeSmaRules.ifEmpty { defaultVolumeSmaConditionRules() }
+                            c.copy(
+                                volumeSmaEnabled = true,
+                                volumeSmaRules = live.updateRuleById(rule.id, { it.id }) { it.copy(enabled = !it.enabled) }
+                            )
+                        }
+                    },
+                    summaryLabel = summary,
+                    actions = {
+                        RuleRowActions(
+                            onDuplicate = {
+                                val clone = rule.copy(id = nextRuleId("vol_sma"))
+                                onUpdate { c ->
+                                    val live = c.volumeSmaRules.ifEmpty { defaultVolumeSmaConditionRules() }
+                                    c.copy(
+                                        volumeSmaEnabled = true,
+                                        volumeSmaRules = live.insertRuleAfterId(rule.id, clone) { it.id }
+                                    )
+                                }
+                            },
+                            onAddBelow = {
+                                val fresh = VolumeSmaConditionRule(
+                                    id = nextRuleId("vol_sma"),
+                                    timeframe = ChartTimeframe.D1,
+                                    smaPeriod = 20,
+                                    operator = RuleComparisonOperator.GREATER_THAN,
+                                    thresholdVolume = 50_000.0
+                                )
+                                onUpdate { c ->
+                                    val live = c.volumeSmaRules.ifEmpty { defaultVolumeSmaConditionRules() }
+                                    c.copy(
+                                        volumeSmaEnabled = true,
+                                        volumeSmaRules = live.insertRuleAfterId(rule.id, fresh) { it.id }
+                                    )
+                                }
+                            },
+                            onDelete = {
+                                onUpdate { c ->
+                                    val live = c.volumeSmaRules.ifEmpty { defaultVolumeSmaConditionRules() }
+                                    val remaining = live.filterNot { it.id == rule.id }
+                                    val nextRules = remaining.ifEmpty { defaultVolumeSmaConditionRules() }
+                                    c.copy(
+                                        volumeSmaEnabled = remaining.isNotEmpty(),
+                                        volumeSmaRules = nextRules,
+                                        volumeSmaMinMatchCount = c.volumeSmaMinMatchCount.coerceIn(1, nextRules.size.coerceAtLeast(1))
+                                    )
+                                }
+                            },
+                            canDelete = rules.size > 1,
+                            testTagPrefix = "vol_sma_rule_${rule.id}"
+                        )
+                    },
+                    testTag = "vol_sma_rule_card_${rule.id}"
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            verticalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            CompactDropdownPill(
+                                selectedLabel = rule.timeframe.compactLabel(),
+                                options = compactRuleTimeframes.map { it to it.compactLabel() },
+                                onSelect = { tf ->
+                                    onUpdate { c ->
+                                        val live = c.volumeSmaRules.ifEmpty { defaultVolumeSmaConditionRules() }
+                                        c.copy(
+                                            volumeSmaEnabled = true,
+                                            volumeSmaRules = live.updateRuleById(rule.id, { it.id }) { it.copy(timeframe = tf) }
+                                        )
+                                    }
+                                },
+                                accent = true,
+                                testTag = "vol_sma_tf_${rule.id}"
+                            )
+                            FormulaTokenText("Vol SMA(")
+                            CompactIntBox(
+                                value = rule.smaPeriod,
+                                minValue = 1,
+                                maxValue = 200,
+                                minWidth = 36.dp,
+                                onValueChanged = { p ->
+                                    onUpdate { c ->
+                                        val live = c.volumeSmaRules.ifEmpty { defaultVolumeSmaConditionRules() }
+                                        c.copy(
+                                            volumeSmaEnabled = true,
+                                            volumeSmaRules = live.updateRuleById(rule.id, { it.id }) { it.copy(smaPeriod = p) }
+                                        )
+                                    }
+                                },
+                                testTag = "vol_sma_period_${rule.id}"
+                            )
+                            FormulaTokenText(")")
+                            CompactDropdownPill(
+                                selectedLabel = opSym,
+                                options = listOf(
+                                    RuleComparisonOperator.GREATER_THAN to ">",
+                                    RuleComparisonOperator.LESS_THAN to "<"
+                                ),
+                                onSelect = { op ->
+                                    onUpdate { c ->
+                                        val live = c.volumeSmaRules.ifEmpty { defaultVolumeSmaConditionRules() }
+                                        c.copy(
+                                            volumeSmaEnabled = true,
+                                            volumeSmaRules = live.updateRuleById(rule.id, { it.id }) { it.copy(operator = op) }
+                                        )
+                                    }
+                                },
+                                accent = true,
+                                testTag = "vol_sma_op_${rule.id}"
+                            )
+                            CompactNumberBox(
+                                value = rule.thresholdVolume,
+                                allowDecimal = false,
+                                minWidth = 64.dp,
+                                maxWidth = 96.dp,
+                                onValueChanged = { v ->
+                                    onUpdate { c ->
+                                        val live = c.volumeSmaRules.ifEmpty { defaultVolumeSmaConditionRules() }
+                                        c.copy(
+                                            volumeSmaEnabled = true,
+                                            volumeSmaRules = live.updateRuleById(rule.id, { it.id }) {
+                                                it.copy(thresholdVolume = v.coerceAtLeast(0.0))
+                                            }
+                                        )
+                                    }
+                                },
+                                testTag = "vol_sma_threshold_${rule.id}"
+                            )
+                        }
+
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            verticalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            listOf(
+                                25_000.0 to "25k",
+                                50_000.0 to "50k",
+                                100_000.0 to "1L",
+                                500_000.0 to "5L",
+                                1_000_000.0 to "10L"
+                            ).forEach { (presetVal, label) ->
+                                CompactTogglePill(
+                                    label = label,
+                                    selected = kotlin.math.abs(rule.thresholdVolume - presetVal) < 1.0,
+                                    onClick = {
+                                        onUpdate { c ->
+                                            val live = c.volumeSmaRules.ifEmpty { defaultVolumeSmaConditionRules() }
+                                            c.copy(
+                                                volumeSmaEnabled = true,
+                                                volumeSmaRules = live.updateRuleById(rule.id, { it.id }) {
+                                                    it.copy(thresholdVolume = presetVal)
+                                                }
+                                            )
+                                        }
+                                    },
+                                    testTag = "vol_sma_preset_${label}_${rule.id}"
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+

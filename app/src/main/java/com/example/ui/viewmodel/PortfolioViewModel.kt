@@ -333,7 +333,7 @@ class PortfolioViewModel(
             pnlHistoryCandlesBySymbol = pnlHistory.candlesBySymbol,
             isLoadingPnlHistory = pnlHistory.isLoading
         )
-    }
+    }.flowOn(Dispatchers.Default)
         .catch { e ->
             Log.w(TAG, "Portfolio uiState error: ${e.message}")
         }

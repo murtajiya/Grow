@@ -616,7 +616,18 @@ fun PlatformWebLoginOverlay(
             )
         }
 
-        if (webError != null) {
+        val useExternalBrowserSafeMode = remember {
+            WebViewStabilityHelper.shouldAvoidHeavyExternalWebView()
+        }
+
+        androidx.compose.runtime.DisposableEffect(Unit) {
+            onDispose {
+                WebViewStabilityHelper.destroyWebViewSafely(webViewInstance)
+                webViewInstance = null
+            }
+        }
+
+        if (webError != null || useExternalBrowserSafeMode) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -641,7 +652,7 @@ fun PlatformWebLoginOverlay(
                         )
                     }
                     Text(
-                        text = webError.orEmpty(),
+                        text = webError ?: "Embedded WebView login is paused in emulator safe mode to prevent Chromium renderer crashes. Sign in using your browser, then tap Done & Sync.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onBackground
                     )
@@ -664,6 +675,7 @@ fun PlatformWebLoginOverlay(
                 factory = { ctx ->
                     val wv = WebView(ctx)
                     webViewInstance = wv
+                    WebViewStabilityHelper.applyStableWebViewConfig(wv)
                     wv.settings.apply {
                         javaScriptEnabled = true
                         domStorageEnabled = true
@@ -688,6 +700,17 @@ fun PlatformWebLoginOverlay(
                         }
                     }
                     wv.webViewClient = object : WebViewClient() {
+                        override fun shouldInterceptRequest(
+                            view: WebView?,
+                            request: WebResourceRequest?
+                        ): android.webkit.WebResourceResponse? {
+                            val url = request?.url?.toString()
+                            if (request?.isForMainFrame == false && WebViewStabilityHelper.shouldBlockAdOrTrackerUrl(url)) {
+                                return WebViewStabilityHelper.emptyNoContentResponse()
+                            }
+                            return super.shouldInterceptRequest(view, request)
+                        }
+
                         override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                             if (!url.isNullOrBlank()) currentUrl = url
                             isLoading = true

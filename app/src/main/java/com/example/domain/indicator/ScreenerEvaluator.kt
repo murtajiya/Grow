@@ -33,11 +33,15 @@ import com.example.domain.model.RuleComparisonOperator
 import com.example.domain.model.SavedScreener
 import com.example.domain.model.ScoreRating
 import com.example.domain.model.ScreenerConditionConfig
+import com.example.domain.model.ScreenerConditionInstance
+import com.example.domain.model.ScreenerConditionType
+import com.example.domain.model.ScreenerFilterGroup
 import com.example.domain.model.ScreenerPreset
 import com.example.domain.model.ShareholdingQoqConditionRule
 import com.example.domain.model.ShareholdingQoqMetric
 import com.example.domain.model.SortOption
 import com.example.domain.model.VolumeConditionRule
+import com.example.domain.model.VolumeSmaConditionRule
 import com.example.domain.model.VolumeWeekAvgFilter
 import com.example.domain.model.Week52ConditionRule
 import com.example.domain.model.Week52HighFilter
@@ -105,15 +109,33 @@ data class ScreenerCriteria(
         }
 
     val matchSummaryBadge: String
-        get() = when (effectiveMatchMode) {
-            ConditionMatchMode.ALL -> "ALL"
-            ConditionMatchMode.ANY -> "ANY"
-            ConditionMatchMode.AT_LEAST_N -> {
-                val total = activeConditionCountForMatch
-                if (total > 0) {
-                    "ANY ${effectiveMinMatchCount.coerceIn(1, total)}/$total"
-                } else {
-                    "ANY ${effectiveMinMatchCount.coerceAtLeast(1)}"
+        get() {
+            if (conditionConfig.isCustomized && conditionConfig.hasFilterGroups()) {
+                val activeGroups = conditionConfig.filterGroups.filter { g -> g.conditions.any { it.enabled } }
+                return when {
+                    activeGroups.isEmpty() -> "ALL"
+                    activeGroups.size == 1 -> {
+                        val g = activeGroups.first()
+                        val cnt = g.activeConditionCount().coerceAtLeast(1)
+                        when (g.matchMode) {
+                            ConditionMatchMode.ALL -> "ALL"
+                            ConditionMatchMode.ANY -> "ANY"
+                            ConditionMatchMode.AT_LEAST_N -> "ANY ${g.minPassN.coerceIn(1, cnt)}/$cnt"
+                        }
+                    }
+                    else -> "${activeGroups.size} Groups"
+                }
+            }
+            return when (effectiveMatchMode) {
+                ConditionMatchMode.ALL -> "ALL"
+                ConditionMatchMode.ANY -> "ANY"
+                ConditionMatchMode.AT_LEAST_N -> {
+                    val total = activeConditionCountForMatch
+                    if (total > 0) {
+                        "ANY ${effectiveMinMatchCount.coerceIn(1, total)}/$total"
+                    } else {
+                        "ANY ${effectiveMinMatchCount.coerceAtLeast(1)}"
+                    }
                 }
             }
         }
@@ -142,20 +164,21 @@ data class ScreenerCriteria(
         val parts = buildList {
             add(screenerTab.label)
             if (conditionConfig.isCustomized) {
-                if (conditionConfig.volumeEnabled) add("Vol")
-                if (conditionConfig.technicalScoreEnabled) add("TS")
-                if (conditionConfig.fundamentalScoreEnabled) add("FS")
+                if (conditionConfig.hasEnabledConditionType(ScreenerConditionType.VOLUME)) add("Vol")
+                if (conditionConfig.hasEnabledConditionType(ScreenerConditionType.VOLUME_SMA)) add("VolSMA")
+                if (conditionConfig.hasEnabledConditionType(ScreenerConditionType.TECHNICAL_SCORE)) add("TS")
+                if (conditionConfig.hasEnabledConditionType(ScreenerConditionType.FUNDAMENTAL_SCORE)) add("FS")
                 if (conditionConfig.sectorEnabled && conditionConfig.sectors.isNotEmpty()) {
                     add(conditionConfig.sectors.first())
                 }
                 if (conditionConfig.priceRangeEnabled) add("Price")
-                if (conditionConfig.priceVsMaEnabled) add("Close>MA")
-                if (conditionConfig.maCrossEnabled) add("MA Cross")
-                if (conditionConfig.priceIndicatorsEnabled) add("Price Ind")
-                if (conditionConfig.shareholdingPdfEnabled) add("F%")
-                if (conditionConfig.returnPeriodEnabled) add("RS")
-                if (conditionConfig.marginScoreEnabled) add("MS")
-                if (conditionConfig.overallMatchMode != ConditionMatchMode.ALL) {
+                if (conditionConfig.hasEnabledConditionType(ScreenerConditionType.PRICE_VS_MA)) add("Close>MA")
+                if (conditionConfig.hasEnabledConditionType(ScreenerConditionType.MA_CROSS)) add("MA Cross")
+                if (conditionConfig.hasEnabledConditionType(ScreenerConditionType.PRICE_INDICATORS)) add("Price Ind")
+                if (conditionConfig.hasEnabledConditionType(ScreenerConditionType.SHAREHOLDING_QOQ)) add("F%")
+                if (conditionConfig.hasEnabledConditionType(ScreenerConditionType.RETURN_PERIODS)) add("RS")
+                if (conditionConfig.hasEnabledConditionType(ScreenerConditionType.MARGIN_SCORE)) add("MS")
+                if (conditionConfig.hasFilterGroups() || conditionConfig.overallMatchMode != ConditionMatchMode.ALL) {
                     add(matchSummaryBadge)
                 }
             } else {
@@ -696,7 +719,237 @@ object ScreenerEvaluator {
         }
     }
 
+    fun evaluateVolumeSmaRule(stock: IntradayStock, rule: VolumeSmaConditionRule): Boolean {
+        val threshold = rule.thresholdVolume
+        if (!threshold.isFinite() || threshold < 0.0) return false
+        val candles = resolveOhlcCandles(stock, rule.timeframe)
+        if (candles.isNotEmpty()) {
+            val volSma = computeVolumeSmaAtOffset(
+                candles = candles,
+                candlesAgo = 0,
+                smaPeriod = rule.smaPeriod
+            )
+            if (volSma != null && volSma.isFinite() && volSma > 0.0) {
+                return when (rule.operator) {
+                    RuleComparisonOperator.LESS_THAN -> volSma < threshold
+                    else -> volSma > threshold
+                }
+            }
+        }
+        // Real live TradingView NSE/BSE volume averages fallback when deep OHLC candles are not yet hydrated
+        val liveAvgVol = when {
+            rule.timeframe == ChartTimeframe.D1 -> when {
+                rule.smaPeriod <= 7 -> stock.dailyWeekAvgVolume.toDouble()
+                rule.smaPeriod <= 16 -> stock.fifteenDayAvgVolume.toDouble()
+                rule.smaPeriod <= 24 -> {
+                    val d15 = stock.fifteenDayAvgVolume.toDouble()
+                    val d30 = stock.oneMonthAvgVolume.toDouble()
+                    when {
+                        d15 > 0.0 && d30 > 0.0 -> (d15 + d30) / 2.0
+                        d15 > 0.0 -> d15
+                        else -> d30
+                    }
+                }
+                else -> stock.oneMonthAvgVolume.toDouble()
+            }.takeIf { it > 0.0 } ?: stock.weekAvgVolume.toDouble().takeIf { it > 0.0 } ?: stock.volume.toDouble()
+            else -> stock.weekAvgVolume.toDouble().takeIf { it > 0.0 } ?: stock.volume.toDouble()
+        }
+        if (liveAvgVol <= 0.0) return false
+        return when (rule.operator) {
+            RuleComparisonOperator.LESS_THAN -> liveAvgVol < threshold
+            else -> liveAvgVol > threshold
+        }
+    }
+
+    fun evaluateConditionInstance(stock: IntradayStock, instance: ScreenerConditionInstance): Boolean {
+        if (!instance.enabled) return true
+        val sec = instance.toSectionConfig()
+        return when (instance.type) {
+            ScreenerConditionType.MARKET_CAP -> evaluateMarketCapGroup(stock, sec)
+            ScreenerConditionType.VOLUME -> {
+                val activeRules = sec.volumeRules.filter { it.enabled }
+                evaluateRuleGroup(
+                    clauses = activeRules.map { rule -> evaluateVolumeRule(stock, rule) to rule.joinOperator },
+                    matchMode = sec.volumeRulesMatchMode,
+                    minMatchCount = sec.volumeRulesMinMatchCount
+                )
+            }
+            ScreenerConditionType.VOLUME_SMA -> {
+                val activeRules = sec.volumeSmaRules.filter { it.enabled }
+                evaluateRuleGroup(
+                    clauses = activeRules.map { rule -> evaluateVolumeSmaRule(stock, rule) to rule.joinOperator },
+                    matchMode = sec.volumeSmaMatchMode,
+                    minMatchCount = sec.volumeSmaMinMatchCount
+                )
+            }
+            ScreenerConditionType.TECHNICAL_SCORE -> {
+                val activeTsRules = sec.technicalScoreRules.filter { it.enabled }
+                if (activeTsRules.isEmpty()) return true
+                val tsEvaluations = activeTsRules.map { rule ->
+                    val summary = stock.technicalsByTimeframe[rule.timeframe] ?: stock.technicals
+                    val passed = when {
+                        rule.minScore != null -> when (rule.operator) {
+                            RuleComparisonOperator.LESS_THAN -> summary.technicalScore < rule.minScore
+                            else -> summary.technicalScore >= rule.minScore
+                        }
+                        rule.ratings.isNotEmpty() -> summary.technicalRating in rule.ratings
+                        else -> true
+                    }
+                    passed to rule.joinOperator
+                }
+                evaluateRuleGroup(
+                    clauses = tsEvaluations,
+                    matchMode = sec.technicalScoreMatchMode,
+                    minMatchCount = sec.technicalScoreMinMatchCount
+                )
+            }
+            ScreenerConditionType.FUNDAMENTAL_SCORE -> {
+                val activeGrowthRules = sec.fundamentalGrowthRules.filter { it.enabled }
+                if (sec.fundamentalTiers.isEmpty() && activeGrowthRules.isEmpty()) return true
+                val tierPass = if (sec.fundamentalTiers.isEmpty()) {
+                    true
+                } else {
+                    val fsScore = stock.fundamentalSummary.fundamentalScore
+                    val matches = sec.fundamentalTiers.map { tier -> fsScore in tier.minScore..tier.maxScore }
+                    if (sec.fundamentalMatchMode != null) {
+                        evaluateMatchCount(matches, sec.fundamentalMatchMode, sec.fundamentalMinMatchCount)
+                    } else if (sec.fundamentalInnerJoin == ConditionLogic.AND) {
+                        matches.all { it }
+                    } else {
+                        matches.any { it }
+                    }
+                }
+                val growthPass = if (activeGrowthRules.isEmpty()) {
+                    true
+                } else {
+                    evaluateMatchCount(
+                        results = activeGrowthRules.map { rule -> evaluateFundamentalGrowthRule(stock, rule) },
+                        mode = sec.fundamentalGrowthMatchMode,
+                        minMatchCount = sec.fundamentalGrowthMinMatchCount
+                    )
+                }
+                tierPass && growthPass
+            }
+            ScreenerConditionType.DOWN_52W_HIGH -> {
+                val activeRules = sec.downFrom52WHighRules.filter { it.enabled }
+                if (activeRules.isNotEmpty()) {
+                    evaluateRuleGroup(
+                        clauses = activeRules.map { rule -> evaluateWeek52HighRule(stock, rule) to rule.joinOperator },
+                        matchMode = sec.downFrom52WHighMatchMode,
+                        minMatchCount = sec.downFrom52WHighMinMatchCount
+                    )
+                } else {
+                    val downPct = if (stock.week52High > 0.0) {
+                        ((stock.week52High - stock.lastPrice) / stock.week52High) * 100.0
+                    } else -stock.downFrom52WHighPercent
+                    downPct > 5.0
+                }
+            }
+            ScreenerConditionType.UP_52W_LOW -> {
+                val activeRules = sec.upFrom52WLowRules.filter { it.enabled }
+                if (activeRules.isNotEmpty()) {
+                    evaluateRuleGroup(
+                        clauses = activeRules.map { rule -> evaluateWeek52LowRule(stock, rule) to rule.joinOperator },
+                        matchMode = sec.upFrom52WLowMatchMode,
+                        minMatchCount = sec.upFrom52WLowMinMatchCount
+                    )
+                } else {
+                    val upPct = if (stock.week52Low > 0.0) {
+                        ((stock.lastPrice - stock.week52Low) / stock.week52Low) * 100.0
+                    } else stock.upFrom52WLowPercent
+                    upPct > 15.0
+                }
+            }
+            ScreenerConditionType.PRICE_VS_MA -> {
+                val activeRules = sec.priceVsMaRules.filter { it.enabled }
+                evaluateRuleGroup(
+                    clauses = activeRules.map { rule -> evaluatePriceVsMaRule(stock, rule) to rule.joinOperator },
+                    matchMode = sec.priceVsMaMatchMode,
+                    minMatchCount = sec.priceVsMaMinMatchCount
+                )
+            }
+            ScreenerConditionType.MA_CROSS -> {
+                val activeMaCrossRules = sec.maCrossRules.filter { it.enabled }
+                if (activeMaCrossRules.isEmpty()) return true
+                evaluateRuleGroup(
+                    clauses = activeMaCrossRules.map { rule -> evaluateMaCrossRule(stock, rule) to rule.joinOperator },
+                    matchMode = sec.maCrossMatchMode,
+                    minMatchCount = sec.maCrossMinMatchCount
+                )
+            }
+            ScreenerConditionType.PRICE_INDICATORS -> {
+                val activeRules = sec.priceIndicatorRules.filter { it.enabled }
+                when {
+                    activeRules.isEmpty() -> true
+                    sec.priceIndicatorsMatchMode != null -> evaluateMatchCount(
+                        results = activeRules.map { rule ->
+                            PriceIndicatorCalculator.evaluateRule(
+                                stock = stock,
+                                rule = rule,
+                                defaultUseIncomplete = sec.priceIndicatorsIncludeIncomplete
+                            )
+                        },
+                        mode = sec.priceIndicatorsMatchMode,
+                        minMatchCount = sec.priceIndicatorsMinMatchCount
+                    )
+                    else -> evaluateJoinedConditions(
+                        activeRules.map { rule ->
+                            PriceIndicatorCalculator.evaluateRule(
+                                stock = stock,
+                                rule = rule,
+                                defaultUseIncomplete = sec.priceIndicatorsIncludeIncomplete
+                            ) to rule.joinOperator
+                        }
+                    )
+                }
+            }
+            ScreenerConditionType.SHAREHOLDING_QOQ -> evaluateShareholdingPdfCondition(stock, sec)
+            ScreenerConditionType.RETURN_PERIODS -> {
+                val activeReturnRules = sec.returnPeriodRules.filter { it.enabled }
+                if (activeReturnRules.isEmpty()) return true
+                evaluateMatchCount(
+                    results = activeReturnRules.map { rule -> evaluateReturnPeriodRule(stock, rule) },
+                    mode = sec.returnPeriodMatchMode,
+                    minMatchCount = sec.returnPeriodMinMatchCount
+                )
+            }
+            ScreenerConditionType.MARGIN_SCORE -> {
+                val activeMarginRules = sec.marginScoreRules.filter { it.enabled }
+                if (activeMarginRules.isEmpty()) return true
+                evaluateMatchCount(
+                    results = activeMarginRules.map { rule -> evaluateMarginScoreRule(stock, rule) },
+                    mode = sec.marginScoreMatchMode,
+                    minMatchCount = sec.marginScoreMinMatchCount
+                )
+            }
+        }
+    }
+
+    /**
+     * Evaluates Chartink-style nested Filter Groups in sequence:
+     * Group 1 AND Group 2 AND Group 3 AND ...
+     * Each group independently evaluates ALL / ANY / AT_LEAST_N over its enabled child conditions.
+     * Groups with zero enabled child conditions (such as an untouched optional pool) are skipped.
+     */
+    fun evaluateFilterGroups(stock: IntradayStock, groups: List<ScreenerFilterGroup>): Boolean {
+        for (group in groups) {
+            val activeConditions = group.conditions.filter { it.enabled }
+            if (activeConditions.isEmpty()) continue
+            val results = activeConditions.map { inst -> evaluateConditionInstance(stock, inst) }
+            val passed = evaluateMatchCount(
+                results = results,
+                mode = group.matchMode,
+                minMatchCount = group.minPassN.coerceIn(1, activeConditions.size)
+            )
+            if (!passed) return false
+        }
+        return true
+    }
+
     fun evaluateConditionConfig(stock: IntradayStock, cfg: ScreenerConditionConfig): Boolean {
+        if (cfg.filterGroups.isNotEmpty()) {
+            return evaluateFilterGroups(stock, cfg.filterGroups)
+        }
         val topLevel = buildList<Pair<Boolean, ConditionLogic>> {
             if (cfg.marketCapEnabled) {
                 add(evaluateMarketCapGroup(stock, cfg) to cfg.marketCapJoin)
@@ -710,6 +963,16 @@ object ScreenerEvaluator {
                     minMatchCount = cfg.volumeRulesMinMatchCount
                 )
                 add(volMatch to cfg.volumeJoin)
+            }
+
+            if (cfg.volumeSmaEnabled) {
+                val activeRules = cfg.volumeSmaRules.filter { it.enabled }
+                val volSmaMatch = evaluateRuleGroup(
+                    clauses = activeRules.map { rule -> evaluateVolumeSmaRule(stock, rule) to rule.joinOperator },
+                    matchMode = cfg.volumeSmaMatchMode,
+                    minMatchCount = cfg.volumeSmaMinMatchCount
+                )
+                add(volSmaMatch to cfg.volumeSmaJoin)
             }
 
             val activeTsRules = cfg.technicalScoreRules.filter { it.enabled }
@@ -955,11 +1218,35 @@ object ScreenerEvaluator {
                 stock.metadata.marketCapCr > c.marketCapMin.minCrores
         }
 
+        if (cfg.filterGroups.isNotEmpty()) {
+            // Fast pre-filter for nested Chartink-style filter groups: fail fast on mandatory ALL-mode
+            // Market Cap / Fundamental / Technical / Margin checks without rejecting stocks awaiting OHLC or PDF hydration.
+            for (group in cfg.filterGroups) {
+                val active = group.conditions.filter { it.enabled }
+                if (active.isEmpty()) continue
+                if (group.matchMode == ConditionMatchMode.ALL) {
+                    for (inst in active) {
+                        when (inst.type) {
+                            ScreenerConditionType.MARKET_CAP,
+                            ScreenerConditionType.FUNDAMENTAL_SCORE,
+                            ScreenerConditionType.TECHNICAL_SCORE,
+                            ScreenerConditionType.MARGIN_SCORE -> {
+                                if (!evaluateConditionInstance(stock, inst)) return false
+                            }
+                            else -> Unit
+                        }
+                    }
+                }
+            }
+            return true
+        }
+
         // Only short-circuit strict AND clauses when overall mode is ALL and no OR top-level join exists.
         val hasTopLevelOr = cfg.overallMatchMode != ConditionMatchMode.ALL ||
             listOf(
                 cfg.marketCapEnabled to cfg.marketCapJoin,
                 cfg.volumeEnabled to cfg.volumeJoin,
+                cfg.volumeSmaEnabled to cfg.volumeSmaJoin,
                 cfg.technicalScoreEnabled to cfg.technicalScoreJoin,
                 cfg.fundamentalScoreEnabled to cfg.fundamentalScoreJoin,
                 cfg.downFrom52WHighEnabled to cfg.downFrom52WHighJoin,

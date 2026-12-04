@@ -1071,6 +1071,10 @@ fun ChartinkScreenerWebView(
                     view: WebView?,
                     request: WebResourceRequest?
                   ): WebResourceResponse? {
+                    val url = request?.url?.toString()
+                    if (request?.isForMainFrame == false && WebViewStabilityHelper.shouldBlockAdOrTrackerUrl(url)) {
+                      return WebViewStabilityHelper.emptyNoContentResponse()
+                    }
                     // Let Chromium/WebView fetch Chartink pages, assets, login and scans normally.
                     return super.shouldInterceptRequest(view, request)
                   }

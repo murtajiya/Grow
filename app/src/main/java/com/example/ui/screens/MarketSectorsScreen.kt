@@ -586,7 +586,6 @@ fun MarketSectorsScreen(
     }
 }
 
-@SuppressLint("SetJavaScriptEnabled")
 @Composable
 private fun D3SectorTreemapWebView(
     tiles: List<SectorTreemapTile>,
@@ -596,144 +595,13 @@ private fun D3SectorTreemapWebView(
     onSelectSector: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val useNativeTreemap = remember { WebViewStabilityHelper.shouldAvoidHeavyExternalWebView() }
-    val mainHandler = remember { Handler(Looper.getMainLooper()) }
-    var webViewRef by remember { mutableStateOf<WebView?>(null) }
-    var pageReady by remember { mutableStateOf(false) }
-    var rendererCrashed by remember { mutableStateOf(false) }
-
-    if (useNativeTreemap || rendererCrashed) {
-        NativeComposeSectorTreemap(
-            tiles = tiles,
-            sizingMode = sizingMode,
-            selectedSectorName = selectedSectorName,
-            onSelectSector = onSelectSector,
-            modifier = modifier
-        )
-        return
-    }
-
-    val payloadJson = remember(tiles, sizingMode, selectedSectorName, isDarkTheme) {
-        val arr = JSONArray()
-        tiles.forEach { tile ->
-            val obj = JSONObject()
-            obj.put("name", tile.name)
-            obj.put("shortLabel", tile.shortLabel)
-            obj.put("value", if (sizingMode == TreemapSizingMode.EQUAL) 1.0 else tile.weightValue)
-            obj.put("pct", tile.changePercent ?: JSONObject.NULL)
-            arr.put(obj)
-        }
-        JSONObject()
-            .put("items", arr)
-            .put("selected", selectedSectorName)
-            .put("dark", isDarkTheme)
-            .toString()
-    }
-
-    LaunchedEffect(payloadJson, pageReady, webViewRef, rendererCrashed) {
-        if (rendererCrashed) return@LaunchedEffect
-        val wv = webViewRef ?: return@LaunchedEffect
-        if (!pageReady) return@LaunchedEffect
-        val escaped = JSONObject.quote(payloadJson)
-        runCatching {
-            wv.evaluateJavascript("window.renderSectorTreemap && window.renderSectorTreemap($escaped);", null)
-        }
-    }
-
-    DisposableEffect(Unit) {
-        onDispose {
-            webViewRef?.let { wv ->
-                runCatching { wv.removeJavascriptInterface("SectorTreemapBridge") }
-                WebViewStabilityHelper.destroyWebViewSafely(wv, isRendererAlreadyDead = rendererCrashed)
-            }
-            webViewRef = null
-        }
-    }
-
-    AndroidView(
-        factory = { ctx ->
-            WebView(ctx).apply {
-                layoutParams = ViewGroup.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT
-                )
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    runCatching {
-                        setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_BOUND, true)
-                    }
-                }
-                setBackgroundColor(if (isDarkTheme) AndroidColor.parseColor("#11161C") else AndroidColor.parseColor("#F5F7FA"))
-                isVerticalScrollBarEnabled = false
-                isHorizontalScrollBarEnabled = false
-                settings.apply {
-                    javaScriptEnabled = true
-                    domStorageEnabled = false
-                    allowFileAccess = false
-                    allowContentAccess = false
-                    cacheMode = WebSettings.LOAD_DEFAULT
-                    setSupportZoom(false)
-                    builtInZoomControls = false
-                    displayZoomControls = false
-                }
-                addJavascriptInterface(
-                    object {
-                        @JavascriptInterface
-                        fun onSelectSector(name: String?) {
-                            val clean = name?.trim().orEmpty()
-                            if (clean.isNotEmpty()) {
-                                mainHandler.post { onSelectSector(clean) }
-                            }
-                        }
-                    },
-                    "SectorTreemapBridge"
-                )
-                webViewClient = object : WebViewClient() {
-                    override fun onPageFinished(view: WebView?, url: String?) {
-                        if (rendererCrashed) return
-                        pageReady = true
-                        val escaped = JSONObject.quote(payloadJson)
-                        runCatching {
-                            view?.evaluateJavascript(
-                                "window.renderSectorTreemap && window.renderSectorTreemap($escaped);",
-                                null
-                            )
-                        }
-                    }
-
-                    override fun onRenderProcessGone(
-                        view: WebView?,
-                        detail: RenderProcessGoneDetail?
-                    ): Boolean {
-                        Log.w(
-                            "MarketSectorsScreen",
-                            "Sector treemap WebView renderer gone (didCrash=${detail?.didCrash()}); recovering safely"
-                        )
-                        WebViewStabilityHelper.destroyWebViewSafely(view, isRendererAlreadyDead = true)
-                        if (webViewRef === view) {
-                            webViewRef = null
-                        }
-                        pageReady = false
-                        rendererCrashed = true
-                        return true
-                    }
-                }
-                loadDataWithBaseURL(
-                    "https://cdn.jsdelivr.net/",
-                    D3_TREEMAP_HTML,
-                    "text/html",
-                    "UTF-8",
-                    null
-                )
-                webViewRef = this
-            }
-        },
-        update = { wv ->
-            if (!rendererCrashed) {
-                runCatching {
-                    wv.setBackgroundColor(if (isDarkTheme) AndroidColor.parseColor("#11161C") else AndroidColor.parseColor("#F5F7FA"))
-                }
-            }
-        },
+    // Always render the pure Jetpack Compose treemap to avoid spawning a secondary Chromium
+    // renderer process (which causes aw_browser_terminator.cc code -1 crashes on tab switches).
+    NativeComposeSectorTreemap(
+        tiles = tiles,
+        sizingMode = sizingMode,
+        selectedSectorName = selectedSectorName,
+        onSelectSector = onSelectSector,
         modifier = modifier
     )
 }

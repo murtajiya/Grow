@@ -189,6 +189,7 @@ fun ScreenerScreen(
     onSelectScreenerTab: (GrowwScreenerTab) -> Unit,
     onSaveActiveScreener: (String?) -> Unit,
     onSaveAsNewScreener: (String, Boolean) -> Unit,
+    onCreateNewScreener: (String, Boolean) -> Unit = onSaveAsNewScreener,
     onApplySavedScreener: (SavedScreener) -> Unit,
     onDeleteSavedScreener: (String) -> Unit,
     onToggleWatchlist: (String) -> Unit,
@@ -223,6 +224,7 @@ fun ScreenerScreen(
     val context = LocalContext.current
     var showFilterSheet by remember { mutableStateOf(false) }
     var showSaveNewDialog by remember { mutableStateOf(false) }
+    var saveDialogIsFreshDefault by remember { mutableStateOf(false) }
     var saveDialogName by remember { mutableStateOf("") }
     var saveDialogEnableAlert by remember { mutableStateOf(false) }
     var renameBuiltInTab by remember { mutableStateOf<GrowwScreenerTab?>(null) }
@@ -303,6 +305,7 @@ fun ScreenerScreen(
             onSaveCurrent = onSaveActiveScreener,
             onSaveAsNew = {
                 showFilterSheet = false
+                saveDialogIsFreshDefault = false
                 saveDialogName = uiState.filters.defaultSaveName()
                 saveDialogEnableAlert = false
                 showSaveNewDialog = true
@@ -394,11 +397,17 @@ fun ScreenerScreen(
     if (showSaveNewDialog) {
         AlertDialog(
             onDismissRequest = { showSaveNewDialog = false },
-            title = { Text("Save as New Screener") },
+            title = {
+                Text(if (saveDialogIsFreshDefault) "Create New Screener" else "Save as New Screener")
+            },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "${uiState.displayNameForTab(uiState.filters.screenerTab)} • ${uiState.filters.timeframe.label} • Match ${uiState.filters.matchSummaryBadge} • ${uiState.filters.marketCapMin.label}",
+                        text = if (saveDialogIsFreshDefault) {
+                            "Starts with 5 Chartink-style Filter Groups: Base MCap (ALL), Fund/Margin/Daily (2/6), Vol SMA/RelVol (1/2), Multi-TF Tech/MA (2/3) & Optional Price Action"
+                        } else {
+                            "${uiState.displayNameForTab(uiState.filters.screenerTab)} • ${uiState.filters.timeframe.label} • Match ${uiState.filters.matchSummaryBadge} • ${uiState.filters.marketCapMin.label}"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = marketColors.subtleText
                     )
@@ -475,8 +484,14 @@ fun ScreenerScreen(
             confirmButton = {
                 Button(
                     onClick = {
-                        onSaveAsNewScreener(saveDialogName, saveDialogEnableAlert)
-                        showSaveNewDialog = false
+                        if (saveDialogIsFreshDefault) {
+                            onCreateNewScreener(saveDialogName, saveDialogEnableAlert)
+                            showSaveNewDialog = false
+                            showFilterSheet = true
+                        } else {
+                            onSaveAsNewScreener(saveDialogName, saveDialogEnableAlert)
+                            showSaveNewDialog = false
+                        }
                     },
                     modifier = Modifier.testTag("confirm_save_screener_button")
                 ) {
@@ -1538,7 +1553,8 @@ fun ScreenerScreen(
                     color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
                     onClick = {
-                        saveDialogName = uiState.filters.defaultSaveName()
+                        saveDialogIsFreshDefault = true
+                        saveDialogName = "My Screener ${uiState.savedScreeners.size + 1}"
                         saveDialogEnableAlert = false
                         showSaveNewDialog = true
                     },

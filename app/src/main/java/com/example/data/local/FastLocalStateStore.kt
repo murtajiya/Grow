@@ -21,10 +21,16 @@ class FastLocalStateStore(context: Context) {
 
     private val appContext = context.applicationContext
 
-    // Dedicated tiny preferences file for theme flag so Frame 1 never blocks waiting for
-    // Android to XML-parse the large cached market/screener JSON SharedPreferences file.
+    // Dedicated tiny preferences file for Frame-1 UI flags (theme, tab view mode, PnL range)
+    // so Frame 1 never blocks waiting for Android to XML-parse large cached JSON files.
     private val themePrefs by lazy {
         appContext.getSharedPreferences(THEME_PREFS_NAME, Context.MODE_PRIVATE)
+    }
+
+    // Dedicated preferences file for the large cached market snapshot JSON so smaller user-state
+    // reads/writes never contend with multi-MB snapshot serialization.
+    private val snapshotPrefs by lazy {
+        appContext.getSharedPreferences(SNAPSHOT_PREFS_NAME, Context.MODE_PRIVATE)
     }
 
     private val prefs by lazy {
@@ -132,29 +138,32 @@ class FastLocalStateStore(context: Context) {
     }
 
     fun getLastMarketSnapshot(): LastViewedMarketSnapshot? {
-        val raw = prefs.getString(KEY_LAST_MARKET_SNAPSHOT_JSON, null) ?: return null
+        val raw = snapshotPrefs.getString(KEY_LAST_MARKET_SNAPSHOT_JSON, null)
+            ?: prefs.getString(KEY_LAST_MARKET_SNAPSHOT_JSON, null)
+            ?: return null
         return runCatching { json.decodeFromString<LastViewedMarketSnapshot>(raw) }.getOrNull()
     }
 
     fun saveLastMarketSnapshot(snapshot: LastViewedMarketSnapshot) {
         val encoded = runCatching { json.encodeToString(snapshot) }.getOrNull() ?: return
-        prefs.edit().putString(KEY_LAST_MARKET_SNAPSHOT_JSON, encoded).apply()
+        snapshotPrefs.edit().putString(KEY_LAST_MARKET_SNAPSHOT_JSON, encoded).apply()
     }
 
-    fun getPortfolioPnlRangeName(): String? = prefs.getString(KEY_PORTFOLIO_PNL_RANGE, null)
+    fun getPortfolioPnlRangeName(): String? = themePrefs.getString(KEY_PORTFOLIO_PNL_RANGE, null)
 
     fun savePortfolioPnlRangeName(rangeName: String) {
-        prefs.edit().putString(KEY_PORTFOLIO_PNL_RANGE, rangeName).apply()
+        themePrefs.edit().putString(KEY_PORTFOLIO_PNL_RANGE, rangeName).apply()
     }
 
-    fun getTabViewType(tabKey: String): String? = prefs.getString("${KEY_TAB_VIEW_TYPE_PREFIX}$tabKey", null)
+    fun getTabViewType(tabKey: String): String? = themePrefs.getString("${KEY_TAB_VIEW_TYPE_PREFIX}$tabKey", null)
 
     fun saveTabViewType(tabKey: String, modeName: String) {
-        prefs.edit().putString("${KEY_TAB_VIEW_TYPE_PREFIX}$tabKey", modeName).apply()
+        themePrefs.edit().putString("${KEY_TAB_VIEW_TYPE_PREFIX}$tabKey", modeName).apply()
     }
 
     companion object {
         private const val THEME_PREFS_NAME = "grow_theme_pref_v1"
+        private const val SNAPSHOT_PREFS_NAME = "grow_last_market_snapshot_v1"
         private const val PREFS_NAME = "grow_fast_local_state_v1"
         private const val KEY_DARK_THEME = "dark_theme"
         private const val KEY_HAS_WATCHLIST = "has_watchlist"

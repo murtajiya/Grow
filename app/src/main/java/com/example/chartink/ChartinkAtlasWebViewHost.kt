@@ -502,9 +502,14 @@ class ChartinkAtlasWebViewHost(
         errorRecoveryAttempts = 0
         val wv = webView
         if (wv == null) {
+            val target = failedUrl ?: prefs.getString(KEY_LAST_DASHBOARD, null) ?: Config.HOME_URL
+            if (WebViewStabilityHelper.shouldAvoidHeavyExternalWebView()) {
+                openExternal(Uri.parse(target))
+                publishState()
+                return
+            }
             renderRecoveryCount = 0
             hideError()
-            val target = failedUrl ?: prefs.getString(KEY_LAST_DASHBOARD, null) ?: Config.HOME_URL
             try {
                 webView = createWebView(popup = false).also {
                     container.addView(it, 0)

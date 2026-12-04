@@ -36,11 +36,14 @@ import com.example.domain.model.RsiZone
 import com.example.domain.model.SavedScreener
 import com.example.domain.model.ScoreRating
 import com.example.domain.model.ScreenerConditionConfig
+import com.example.domain.model.ScreenerConditionInstance
+import com.example.domain.model.ScreenerFilterGroup
 import com.example.domain.model.ScreenerPreset
 import com.example.domain.model.SortOption
 import com.example.domain.model.TechnicalScoreConditionRule
 import com.example.domain.model.VolumeComparisonMetric
 import com.example.domain.model.VolumeConditionRule
+import com.example.domain.model.VolumeSmaConditionRule
 import com.example.domain.model.VolumeWeekAvgFilter
 import com.example.domain.model.Week52HighFilter
 import com.example.domain.model.Week52LowFilter
@@ -50,6 +53,7 @@ import com.example.domain.model.defaultPriceIndicatorRules
 import com.example.domain.model.defaultPriceVsMaRules
 import com.example.domain.model.defaultTechnicalScoreConditionRules
 import com.example.domain.model.defaultVolumeConditionRules
+import com.example.domain.model.defaultVolumeSmaConditionRules
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
@@ -58,6 +62,8 @@ import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.Json
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
@@ -842,6 +848,12 @@ private fun SavedScreener.toFirestoreMap(
     )
 }
 
+private val cloudScreenerJson = Json {
+    ignoreUnknownKeys = true
+    encodeDefaults = false
+    coerceInputValues = true
+}
+
 private fun Double.safeFirestoreDouble(fallback: Double): Double =
     if (this.isFinite()) this else fallback
 
@@ -1090,8 +1102,7 @@ private fun ScreenerConditionConfig.toFirestoreMap(): Map<String, Any> {
         put("marginScoreJoin", marginScoreJoin.name)
         put("marginScoreMatchMode", marginScoreMatchMode.name)
         put("marginScoreMinMatchCount", marginScoreMinMatchCount.coerceIn(1, 20))
-        put(
-            "marginScoreRules",
+        put("marginScoreRules",
             marginScoreRules.take(20).map { rule ->
                 mapOf(
                     "id" to rule.id,
@@ -1099,6 +1110,42 @@ private fun ScreenerConditionConfig.toFirestoreMap(): Map<String, Any> {
                     "operator" to rule.operator.name,
                     "threshold" to rule.threshold.safeFirestoreDouble(0.0).coerceIn(-200.0, 200.0),
                     "enabled" to rule.enabled
+                )
+            }
+        )
+        put("volumeSmaEnabled", volumeSmaEnabled)
+        put("volumeSmaJoin", volumeSmaJoin.name)
+        volumeSmaMatchMode?.let { put("volumeSmaMatchMode", it.name) }
+        put("volumeSmaMinMatchCount", volumeSmaMinMatchCount.coerceIn(1, 20))
+        put(
+            "volumeSmaRules",
+            volumeSmaRules.take(20).map { rule ->
+                mapOf(
+                    "id" to rule.id,
+                    "timeframe" to rule.timeframe.name,
+                    "smaPeriod" to rule.smaPeriod.coerceIn(1, 500),
+                    "operator" to rule.operator.name,
+                    "thresholdVolume" to rule.thresholdVolume.safeFirestoreDouble(50_000.0).coerceAtLeast(0.0),
+                    "joinOperator" to rule.joinOperator.name,
+                    "enabled" to rule.enabled
+                )
+            }
+        )
+        put(
+            "filterGroups",
+            filterGroups.take(25).map { group ->
+                val encodedConditions = runCatching {
+                    cloudScreenerJson.encodeToString(
+                        ListSerializer(ScreenerConditionInstance.serializer()),
+                        group.conditions.take(40)
+                    )
+                }.getOrDefault("[]")
+                mapOf(
+                    "groupId" to group.groupId,
+                    "title" to group.title.take(120),
+                    "matchMode" to group.matchMode.name,
+                    "minPassN" to group.minPassN.coerceIn(1, 50),
+                    "conditionsJson" to encodedConditions
                 )
             }
         )
@@ -1421,7 +1468,50 @@ private fun Map<*, *>.toScreenerConditionConfig(): ScreenerConditionConfig {
                 threshold = ((m["threshold"] as? Number)?.toDouble() ?: 0.0).safeFirestoreDouble(0.0).coerceIn(-200.0, 200.0),
                 enabled = (m["enabled"] as? Boolean) ?: false
             )
-        }?.takeIf { it.isNotEmpty() } ?: com.example.domain.model.defaultMarginScoreRules()
+        }?.takeIf { it.isNotEmpty() } ?: com.example.domain.model.defaultMarginScoreRules(),
+        volumeSmaEnabled = (this["volumeSmaEnabled"] as? Boolean) ?: false,
+        volumeSmaJoin = enumOrDefault(this["volumeSmaJoin"] as? String, ConditionLogic.AND),
+        volumeSmaMatchMode = enumOrNull<ConditionMatchMode>(this["volumeSmaMatchMode"] as? String),
+        volumeSmaMinMatchCount = ((this["volumeSmaMinMatchCount"] as? Number)?.toInt() ?: 1).coerceIn(1, 20),
+        volumeSmaRules = (this["volumeSmaRules"] as? List<*>)?.mapIndexedNotNull { idx, raw ->
+            val m = raw as? Map<*, *> ?: return@mapIndexedNotNull null
+            VolumeSmaConditionRule(
+                id = (m["id"] as? String).orEmpty().ifBlank { "vol_sma_${idx + 1}" },
+                timeframe = enumOrDefault(m["timeframe"] as? String, ChartTimeframe.D1),
+                smaPeriod = ((m["smaPeriod"] as? Number)?.toInt() ?: 20).coerceIn(1, 500),
+                operator = enumOrDefault(m["operator"] as? String, com.example.domain.model.RuleComparisonOperator.GREATER_THAN),
+                thresholdVolume = ((m["thresholdVolume"] as? Number)?.toDouble() ?: 50_000.0)
+                    .safeFirestoreDouble(50_000.0)
+                    .coerceAtLeast(0.0),
+                joinOperator = enumOrDefault(m["joinOperator"] as? String, ConditionLogic.AND),
+                enabled = (m["enabled"] as? Boolean) ?: true
+            )
+        }?.takeIf { it.isNotEmpty() } ?: defaultVolumeSmaConditionRules(),
+        filterGroups = (this["filterGroups"] as? List<*>)?.mapIndexedNotNull { idx, raw ->
+            val m = raw as? Map<*, *> ?: return@mapIndexedNotNull null
+            val groupId = (m["groupId"] as? String).orEmpty().ifBlank { "grp_${idx + 1}" }
+            val title = (m["title"] as? String).orEmpty().ifBlank { "Filter Group ${idx + 1}" }
+            val matchMode = enumOrDefault(m["matchMode"] as? String, ConditionMatchMode.AT_LEAST_N)
+            val minPassN = ((m["minPassN"] as? Number)?.toInt() ?: 1).coerceAtLeast(1)
+            val conditionsJson = m["conditionsJson"] as? String
+            val conditions = if (!conditionsJson.isNullOrBlank()) {
+                runCatching {
+                    cloudScreenerJson.decodeFromString(
+                        ListSerializer(ScreenerConditionInstance.serializer()),
+                        conditionsJson
+                    )
+                }.getOrDefault(emptyList())
+            } else {
+                emptyList()
+            }
+            ScreenerFilterGroup(
+                groupId = groupId,
+                title = title,
+                matchMode = matchMode,
+                minPassN = minPassN,
+                conditions = conditions
+            )
+        }.orEmpty()
     )
 }
 

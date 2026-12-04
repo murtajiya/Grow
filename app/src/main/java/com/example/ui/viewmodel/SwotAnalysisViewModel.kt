@@ -15,6 +15,7 @@ import com.example.domain.model.StockDeepFinancialData
 import com.example.domain.model.StockSwotAnalysis
 import com.example.domain.model.SwotUiState
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -22,6 +23,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -86,7 +88,7 @@ class SwotAnalysisViewModel(
             statesByKey = merged,
             cachedCount = cachedMap.size
         )
-    }.catch { e ->
+    }.flowOn(Dispatchers.Default).catch { e ->
         Log.w(TAG, "SWOT uiState error: ${e.message}")
     }.stateIn(
         scope = viewModelScope,
@@ -95,7 +97,7 @@ class SwotAnalysisViewModel(
     )
 
     init {
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
             runCatching { swotRepository.preloadCache() }
                 .onFailure { if (it is CancellationException) throw it }
         }

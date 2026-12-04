@@ -117,6 +117,7 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import java.util.UUID
 
@@ -398,11 +399,13 @@ fun IntradayPulseApp(
     val hasActivePriceAlerts = allPriceAlerts.any { it.isEnabled && !it.isTriggered }
     val hasActiveBackgroundAlerts = screenerState.activeScreenerAlertCount > 0 || hasActivePriceAlerts
     LaunchedEffect(hasActiveBackgroundAlerts, context) {
-        ScreenerAlertScheduler.syncSchedule(
-            context = context.applicationContext,
-            hasActiveAlerts = hasActiveBackgroundAlerts,
-            triggerExpeditedIfMarketOpen = true
-        )
+        withContext(Dispatchers.IO) {
+            ScreenerAlertScheduler.syncSchedule(
+                context = context.applicationContext,
+                hasActiveAlerts = hasActiveBackgroundAlerts,
+                triggerExpeditedIfMarketOpen = true
+            )
+        }
     }
 
     val portfolioViewModel: PortfolioViewModel = viewModel(
@@ -428,11 +431,13 @@ fun IntradayPulseApp(
     LaunchedEffect(portfolioState.holdings, portfolioState.totalCurrentValue, context) {
         if (!portfolioState.isMarketLoading || portfolioState.holdings.isNotEmpty()) {
             kotlinx.coroutines.delay(250L)
-            runCatching {
-                PortfolioWidgetDataStore.saveFromPortfolioState(
-                    context = context.applicationContext,
-                    state = portfolioState
-                )
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    PortfolioWidgetDataStore.saveFromPortfolioState(
+                        context = context.applicationContext,
+                        state = portfolioState
+                    )
+                }
             }
         }
     }
@@ -485,15 +490,6 @@ fun IntradayPulseApp(
     val isSecondaryRoute = currentDestination?.hasRoute<StockDetailRoute>() == true
     val isChartinkAtlasActive = currentDestination?.hasRoute<ChartinkAtlasRoute>() == true
     var hasVisitedChartinkAtlas by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
-        // On real Android devices, defer Chromium WebView pre-mount until after frame-1 settles.
-        // On virtualized cloud emulators, avoid spawning a hidden background Chromium renderer
-        // (which triggers aw_browser_terminator.cc code -1 crashes) unless the user opens the tab.
-        if (!com.example.util.WebViewStabilityHelper.shouldAvoidHeavyExternalWebView()) {
-            kotlinx.coroutines.delay(1500L)
-            hasVisitedChartinkAtlas = true
-        }
-    }
     LaunchedEffect(isChartinkAtlasActive) {
         if (isChartinkAtlasActive) {
             hasVisitedChartinkAtlas = true
@@ -668,6 +664,7 @@ fun IntradayPulseApp(
                             onSelectScreenerTab = screenerViewModel::selectScreenerTab,
                             onSaveActiveScreener = screenerViewModel::saveActiveScreener,
                             onSaveAsNewScreener = screenerViewModel::saveAsNewScreener,
+                            onCreateNewScreener = screenerViewModel::createNewScreenerWithDefaultGroups,
                             onApplySavedScreener = screenerViewModel::applySavedScreener,
                             onDeleteSavedScreener = screenerViewModel::deleteSavedScreener,
                             onToggleWatchlist = screenerViewModel::toggleWatchlist,

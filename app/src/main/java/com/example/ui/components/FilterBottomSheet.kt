@@ -1,6 +1,5 @@
 package com.example.ui.components
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -8,8 +7,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
@@ -17,20 +18,23 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.BookmarkAdd
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.NotificationsNone
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -48,11 +52,13 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.selected
@@ -62,7 +68,6 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.domain.model.ConditionLogic
 import com.example.domain.model.ConditionMatchMode
 import com.example.domain.model.MarginFilterMetric
 import com.example.domain.model.MarginScoreConditionRule
@@ -71,17 +76,22 @@ import com.example.domain.model.ReturnPeriod
 import com.example.domain.model.ReturnPeriodConditionRule
 import com.example.domain.model.RuleComparisonOperator
 import com.example.domain.model.ScreenerConditionConfig
+import com.example.domain.model.ScreenerConditionInstance
+import com.example.domain.model.ScreenerConditionType
+import com.example.domain.model.ScreenerFilterGroup
 import com.example.domain.model.ShareholdingQoqConditionRule
 import com.example.domain.model.ShareholdingQoqMetric
-import java.util.Locale
-import kotlin.math.abs
+import com.example.domain.model.createDefaultConditionInstance
 import com.example.domain.model.defaultDown52WHighRules
 import com.example.domain.model.defaultMarginScoreRules
 import com.example.domain.model.defaultMarketCapRules
 import com.example.domain.model.defaultReturnPeriodRules
 import com.example.domain.model.defaultShareholdingQoqRules
 import com.example.domain.model.defaultUp52WLowRules
+import com.example.domain.model.defaultVolumeSmaConditionRules
 import com.example.ui.theme.LocalMarketColors
+import java.util.Locale
+import kotlin.math.abs
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -102,8 +112,28 @@ fun FilterBottomSheet(
     var editedName by remember(activeScreenerName, isCustomScreener) {
         mutableStateOf(activeScreenerName)
     }
+    var addConditionTargetGroupId by remember { mutableStateOf<String?>(null) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val focusManager = LocalFocusManager.current
+    val marketColors = LocalMarketColors.current
+
+    val effectiveGroups = remember(conditionConfig) {
+        conditionConfig.toEffectiveFilterGroups()
+    }
+
+    fun updateGroups(transform: (List<ScreenerFilterGroup>) -> List<ScreenerFilterGroup>) {
+        onUpdateConditionConfig { cfg ->
+            val currentGroups = cfg.toEffectiveFilterGroups()
+            val nextGroups = transform(currentGroups).map { g ->
+                val maxN = g.conditions.count { it.enabled }.coerceAtLeast(1)
+                g.copy(minPassN = g.minPassN.coerceIn(1, maxN))
+            }
+            cfg.copy(
+                isCustomized = true,
+                filterGroups = nextGroups
+            )
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = {
@@ -116,16 +146,15 @@ fun FilterBottomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .fillMaxHeight(0.92f)
                 .navigationBarsPadding()
                 .imePadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp)
-                .padding(bottom = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // Header
+            // Pinned Header
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -163,469 +192,293 @@ fun FilterBottomSheet(
                 }
             }
 
-            OutlinedTextField(
-                value = editedName,
-                onValueChange = { editedName = it },
-                label = { Text("Screener Name") },
-                singleLine = true,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("edit_screener_name_input")
-            )
+            HorizontalDivider(color = marketColors.cardBorder.copy(alpha = 0.6f))
 
-            if (isCustomScreener && onToggleAlert != null) {
-                    val marketColors = LocalMarketColors.current
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (isAlertEnabled) {
-                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                        } else {
-                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
-                        },
-                        border = BorderStroke(
-                            1.dp,
-                            if (isAlertEnabled) MaterialTheme.colorScheme.primary else marketColors.cardBorder
-                        ),
+            // Vertically stacked LazyColumn with unique keys — prevents overlapping condition cards
+            LazyColumn(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .testTag("condition_builder_list"),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                item(key = "screener_name_input") {
+                    OutlinedTextField(
+                        value = editedName,
+                        onValueChange = { editedName = it },
+                        label = { Text("Screener Name") },
+                        singleLine = true,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .testTag("filter_sheet_set_alert_card")
+                            .testTag("edit_screener_name_input")
+                    )
+                }
+
+                if (isCustomScreener && onToggleAlert != null) {
+                    item(key = "screener_alert_card") {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (isAlertEnabled) {
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                            },
+                            border = BorderStroke(
+                                1.dp,
+                                if (isAlertEnabled) MaterialTheme.colorScheme.primary else marketColors.cardBorder
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("filter_sheet_set_alert_card")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (isAlertEnabled) {
+                                            Icons.Rounded.NotificationsActive
+                                        } else {
+                                            Icons.Rounded.NotificationsNone
+                                        },
+                                        contentDescription = null,
+                                        tint = if (isAlertEnabled) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            marketColors.subtleText
+                                        },
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Column {
+                                        Text(
+                                            text = if (isAlertEnabled) "Alert Active" else "Set Alert",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = "Toast alert when stocks match during live market hours",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = marketColors.subtleText
+                                        )
+                                    }
+                                }
+                                Switch(
+                                    checked = isAlertEnabled,
+                                    onCheckedChange = onToggleAlert,
+                                    modifier = Modifier.testTag("filter_sheet_set_alert_switch")
+                                )
+                            }
+                        }
+                    }
+                }
+
+                item(key = "nested_engine_summary") {
+                    val activeGroupCount = effectiveGroups.count { g -> g.conditions.any { it.enabled } }
+                    val activeFilterCount = effectiveGroups.sumOf { g -> g.conditions.count { it.enabled } }
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.35f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Row(
-                                modifier = Modifier.weight(1f),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.weight(1f)
                             ) {
                                 Icon(
-                                    imageVector = if (isAlertEnabled) {
-                                        Icons.Rounded.NotificationsActive
-                                    } else {
-                                        Icons.Rounded.NotificationsNone
-                                    },
+                                    imageVector = Icons.Rounded.Layers,
                                     contentDescription = null,
-                                    tint = if (isAlertEnabled) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        marketColors.subtleText
-                                    },
-                                    modifier = Modifier.size(20.dp)
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp)
                                 )
-                                Column {
-                                    Text(
-                                        text = if (isAlertEnabled) "Alert Active" else "Set Alert",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    Text(
-                                        text = "Toast alert when stocks match during live market hours",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = marketColors.subtleText
-                                    )
-                                }
+                                Text(
+                                    text = "Filter Groups evaluated in sequence (Group 1 AND Group 2 AND ...)",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
-                            Switch(
-                                checked = isAlertEnabled,
-                                onCheckedChange = onToggleAlert,
-                                modifier = Modifier.testTag("filter_sheet_set_alert_switch")
+                            Text(
+                                text = "$activeGroupCount grp • $activeFilterCount on",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
                             )
                         }
                     }
                 }
 
-            // Global Match ALL (AND) / Match ANY (OR) / At least N Bar
-            val enabledSectionCount = conditionConfig.enabledSectionCount().coerceAtLeast(1)
-            MatchConditionsBar(
-                title = "Match Conditions (${conditionConfig.enabledSectionCount()} active)",
-                mode = conditionConfig.overallMatchMode,
-                minCount = conditionConfig.overallMinMatchCount.coerceIn(1, enabledSectionCount),
-                maxCount = enabledSectionCount,
-                onSelectMode = { mode ->
-                    onUpdateConditionConfig { cfg ->
-                        val total = cfg.enabledSectionCount().coerceAtLeast(1)
-                        val defaultN = if (mode == ConditionMatchMode.AT_LEAST_N) {
-                            cfg.overallMinMatchCount.coerceIn(if (total >= 2) 2 else 1, total)
-                        } else {
-                            cfg.overallMinMatchCount.coerceIn(1, total)
-                        }
-                        cfg.copy(overallMatchMode = mode, overallMinMatchCount = defaultN)
-                    }
-                },
-                onChangeMinCount = { count ->
-                    onUpdateConditionConfig { cfg ->
-                        val maxN = cfg.enabledSectionCount().coerceAtLeast(1)
-                        cfg.copy(
-                            overallMatchMode = ConditionMatchMode.AT_LEAST_N,
-                            overallMinMatchCount = count.coerceIn(1, maxN)
-                        )
-                    }
-                },
-                testTagPrefix = "match"
-            )
-
-            // 1. Market Cap
-            val mcapFirst = conditionConfig.marketCapRules.firstOrNull { it.enabled }
-                ?: defaultMarketCapRules().first()
-            val mcapSubtitle = when (mcapFirst.operator) {
-                RuleComparisonOperator.BETWEEN ->
-                    "MCap between ${formatCompactNumber(mcapFirst.minCr)}–${formatCompactNumber(mcapFirst.maxCr)} Cr"
-                RuleComparisonOperator.LESS_THAN ->
-                    "MCap < ₹${formatCompactNumber(mcapFirst.minCr)} Cr"
-                RuleComparisonOperator.GREATER_THAN ->
-                    "MCap > ₹${formatCompactNumber(mcapFirst.minCr)} Cr"
-            }
-            ConditionSectionCard(
-                title = "1. Market Cap",
-                subtitle = mcapSubtitle,
-                enabled = conditionConfig.marketCapEnabled,
-                onToggleEnabled = { enabled ->
-                    onUpdateConditionConfig { it.copy(marketCapEnabled = enabled) }
-                },
-                joinOperator = null,
-                onToggleJoin = null,
-                initialExpanded = false,
-                testTag = "condition_card_market_cap"
-            ) {
-                MarketCapSectionEditor(
-                    cfg = conditionConfig,
-                    onUpdate = onUpdateConditionConfig
-                )
-            }
-
-            // 2. Volume
-            val activeVolCount = conditionConfig.volumeRules.count { it.enabled }
-            ConditionSectionCard(
-                title = "2. Volume",
-                subtitle = "$activeVolCount rule(s) • [TF] Vol >/< (SMA x) * y",
-                enabled = conditionConfig.volumeEnabled,
-                onToggleEnabled = { enabled ->
-                    onUpdateConditionConfig { it.copy(volumeEnabled = enabled) }
-                },
-                joinOperator = conditionConfig.volumeJoin,
-                onToggleJoin = {
-                    onUpdateConditionConfig { it.copy(volumeJoin = it.volumeJoin.toggle()) }
-                },
-                initialExpanded = false,
-                testTag = "condition_card_volume"
-            ) {
-                VolumeSectionEditor(
-                    cfg = conditionConfig,
-                    onUpdate = onUpdateConditionConfig
-                )
-            }
-
-            // 3. Technical Score
-            val activeTsCount = conditionConfig.technicalScoreRules.count { it.enabled }
-            ConditionSectionCard(
-                title = "3. Technical Score",
-                subtitle = "$activeTsCount rule(s) • Rating or Score threshold",
-                enabled = conditionConfig.technicalScoreEnabled,
-                onToggleEnabled = { enabled ->
-                    onUpdateConditionConfig { it.copy(technicalScoreEnabled = enabled) }
-                },
-                joinOperator = conditionConfig.technicalScoreJoin,
-                onToggleJoin = {
-                    onUpdateConditionConfig { it.copy(technicalScoreJoin = it.technicalScoreJoin.toggle()) }
-                },
-                initialExpanded = false,
-                testTag = "condition_card_technical_score"
-            ) {
-                TechnicalScoreSectionEditor(
-                    cfg = conditionConfig,
-                    onUpdate = onUpdateConditionConfig
-                )
-            }
-
-            // 4. Fundamental Score
-            val activeFgCount = conditionConfig.fundamentalGrowthRules.count { it.enabled }
-            ConditionSectionCard(
-                title = "4. Fundamental Score",
-                subtitle = "Quality Tier & $activeFgCount growth rule(s)",
-                enabled = conditionConfig.fundamentalScoreEnabled,
-                onToggleEnabled = { enabled ->
-                    onUpdateConditionConfig { it.copy(fundamentalScoreEnabled = enabled) }
-                },
-                joinOperator = conditionConfig.fundamentalScoreJoin,
-                onToggleJoin = {
-                    onUpdateConditionConfig { it.copy(fundamentalScoreJoin = it.fundamentalScoreJoin.toggle()) }
-                },
-                initialExpanded = false,
-                testTag = "condition_card_fundamental_score"
-            ) {
-                FundamentalScoreSectionEditor(
-                    cfg = conditionConfig,
-                    onUpdate = onUpdateConditionConfig
-                )
-            }
-
-            // 5. Down from 52-Week High
-            val h52First = conditionConfig.downFrom52WHighRules.firstOrNull { it.enabled }
-                ?: defaultDown52WHighRules().first()
-            ConditionSectionCard(
-                title = "5. Down from 52-Week High",
-                subtitle = "${h52First.timeframe.compactLabel()} • ${h52First.operator.symbol} ${formatCompactNumber(h52First.thresholdPercent)}%",
-                enabled = conditionConfig.downFrom52WHighEnabled,
-                onToggleEnabled = { enabled ->
-                    onUpdateConditionConfig { it.copy(downFrom52WHighEnabled = enabled) }
-                },
-                joinOperator = conditionConfig.downFrom52WHighJoin,
-                onToggleJoin = {
-                    onUpdateConditionConfig { it.copy(downFrom52WHighJoin = it.downFrom52WHighJoin.toggle()) }
-                },
-                initialExpanded = false,
-                testTag = "condition_card_52w_high"
-            ) {
-                Week52SectionEditor(
-                    isDownFromHigh = true,
-                    cfg = conditionConfig,
-                    onUpdate = onUpdateConditionConfig
-                )
-            }
-
-            // 6. Up from 52-Week Low
-            val l52First = conditionConfig.upFrom52WLowRules.firstOrNull { it.enabled }
-                ?: defaultUp52WLowRules().first()
-            ConditionSectionCard(
-                title = "6. Up from 52-Week Low",
-                subtitle = "${l52First.timeframe.compactLabel()} • ${l52First.operator.symbol} ${formatCompactNumber(l52First.thresholdPercent)}%",
-                enabled = conditionConfig.upFrom52WLowEnabled,
-                onToggleEnabled = { enabled ->
-                    onUpdateConditionConfig { it.copy(upFrom52WLowEnabled = enabled) }
-                },
-                joinOperator = conditionConfig.upFrom52WLowJoin,
-                onToggleJoin = {
-                    onUpdateConditionConfig { it.copy(upFrom52WLowJoin = it.upFrom52WLowJoin.toggle()) }
-                },
-                initialExpanded = false,
-                testTag = "condition_card_52w_low"
-            ) {
-                Week52SectionEditor(
-                    isDownFromHigh = false,
-                    cfg = conditionConfig,
-                    onUpdate = onUpdateConditionConfig
-                )
-            }
-
-            // 7. Price / Moving Average
-            val activePmaCount = conditionConfig.priceVsMaRules.count { it.enabled }
-            ConditionSectionCard(
-                title = "7. Price / Moving Average",
-                subtitle = "$activePmaCount rule(s) • Close >/< (EMA/SMA x) * y",
-                enabled = conditionConfig.priceVsMaEnabled,
-                onToggleEnabled = { enabled ->
-                    onUpdateConditionConfig { it.copy(priceVsMaEnabled = enabled) }
-                },
-                joinOperator = conditionConfig.priceVsMaJoin,
-                onToggleJoin = {
-                    onUpdateConditionConfig { it.copy(priceVsMaJoin = it.priceVsMaJoin.toggle()) }
-                },
-                initialExpanded = false,
-                testTag = "condition_card_price_vs_ma"
-            ) {
-                PriceVsMaSectionEditor(
-                    cfg = conditionConfig,
-                    onUpdate = onUpdateConditionConfig
-                )
-            }
-
-            // 8. EMA / SMA Crossover
-            val activeMacCount = conditionConfig.maCrossRules.count { it.enabled }
-            ConditionSectionCard(
-                title = "8. EMA / SMA Crossover",
-                subtitle = "$activeMacCount rule(s) • (EMA/SMA x) >/< (EMA/SMA y)",
-                enabled = conditionConfig.maCrossEnabled,
-                onToggleEnabled = { enabled ->
-                    onUpdateConditionConfig { it.copy(maCrossEnabled = enabled) }
-                },
-                joinOperator = conditionConfig.maCrossJoin,
-                onToggleJoin = {
-                    onUpdateConditionConfig { it.copy(maCrossJoin = it.maCrossJoin.toggle()) }
-                },
-                initialExpanded = false,
-                testTag = "condition_card_ma_cross"
-            ) {
-                MaCrossSectionEditor(
-                    cfg = conditionConfig,
-                    onUpdate = onUpdateConditionConfig
-                )
-            }
-
-            // 9. Price Indicators
-            val activePiCount = conditionConfig.priceIndicatorRules.count { it.enabled }
-            ConditionSectionCard(
-                title = "9. Price Indicators",
-                subtitle = "$activePiCount rule(s) • ${if (conditionConfig.priceIndicatorsIncludeIncomplete) "Live" else "Completed"} candles",
-                enabled = conditionConfig.priceIndicatorsEnabled,
-                onToggleEnabled = { enabled ->
-                    onUpdateConditionConfig { it.copy(priceIndicatorsEnabled = enabled) }
-                },
-                joinOperator = conditionConfig.priceIndicatorsJoin,
-                onToggleJoin = {
-                    onUpdateConditionConfig { it.copy(priceIndicatorsJoin = it.priceIndicatorsJoin.toggle()) }
-                },
-                initialExpanded = false,
-                collapseTestTag = "price_indicators_collapse_toggle",
-                testTag = "condition_card_price_indicators"
-            ) {
-                PriceIndicatorsSectionEditor(
-                    cfg = conditionConfig,
-                    onUpdate = onUpdateConditionConfig
-                )
-            }
-
-            // 10. Shareholding QoQ (FII%, DII%, PR%, F%)
-            val activeShQoqCount = conditionConfig.shareholdingQoqRules.count { it.enabled }
-            val shQoqModeLabel = when (conditionConfig.shareholdingQoqMatchMode) {
-                ConditionMatchMode.ALL -> "Match ALL"
-                ConditionMatchMode.ANY -> "Match ANY"
-                ConditionMatchMode.AT_LEAST_N -> "Any ${conditionConfig.shareholdingQoqMinMatchCount.coerceIn(1, activeShQoqCount.coerceAtLeast(1))} of $activeShQoqCount"
-            }
-            val pdfSubtitle = when {
-                activeShQoqCount > 0 -> "$activeShQoqCount metric(s) • $shQoqModeLabel"
-                conditionConfig.shareholdingPdfOperator == PdfComparisonOperator.GREATER_THAN_OR_EQUAL &&
-                    abs(conditionConfig.shareholdingPdfThresholdPct) < 1e-6 ->
-                    "Latest Qtr PDF ≥ Prev Qtr PDF (F% ≥ 0%)"
-                else ->
-                    "F% ${conditionConfig.shareholdingPdfOperator.symbol} ${formatCompactPdfThreshold(conditionConfig.shareholdingPdfThresholdPct)}%"
-            }
-            ConditionSectionCard(
-                title = "10. Shareholding QoQ (FII, DII, PR, F%)",
-                subtitle = pdfSubtitle,
-                enabled = conditionConfig.shareholdingPdfEnabled,
-                onToggleEnabled = { enabled ->
-                    onUpdateConditionConfig { cfg ->
-                        val base = cfg.shareholdingQoqRules.ifEmpty { defaultShareholdingQoqRules() }
-                        val ensuredRules = if (enabled && base.none { it.enabled }) {
-                            base.map { r ->
-                                if (r.metric == ShareholdingQoqMetric.PDF_F_PCT) {
-                                    r.copy(
-                                        operator = cfg.shareholdingPdfOperator,
-                                        thresholdPct = cfg.shareholdingPdfThresholdPct,
-                                        enabled = true
+                itemsIndexed(
+                    items = effectiveGroups,
+                    key = { _, group -> "filter_group_${group.groupId}" }
+                ) { index, group ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clipToBounds(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (index > 0) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                HorizontalDivider(
+                                    modifier = Modifier.weight(1f),
+                                    color = marketColors.cardBorder.copy(alpha = 0.65f)
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f))
+                                ) {
+                                    Text(
+                                        text = "AND",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp)
                                     )
-                                } else r
+                                }
+                                HorizontalDivider(
+                                    modifier = Modifier.weight(1f),
+                                    color = marketColors.cardBorder.copy(alpha = 0.65f)
+                                )
                             }
-                        } else {
-                            base
                         }
-                        cfg.copy(
-                            shareholdingPdfEnabled = enabled,
-                            shareholdingQoqRules = ensuredRules
-                        )
-                    }
-                },
-                joinOperator = conditionConfig.shareholdingPdfJoin,
-                onToggleJoin = {
-                    onUpdateConditionConfig { it.copy(shareholdingPdfJoin = it.shareholdingPdfJoin.toggle()) }
-                },
-                initialExpanded = false,
-                testTag = "condition_card_shareholding_pdf"
-            ) {
-                ShareholdingPdfSectionEditor(
-                    cfg = conditionConfig,
-                    onUpdate = onUpdateConditionConfig
-                )
-            }
 
-            // 11. Multi-Period Returns (RS)
-            val activeReturnCount = conditionConfig.returnPeriodRules.count { it.enabled }
-            val returnModeLabel = when (conditionConfig.returnPeriodMatchMode) {
-                ConditionMatchMode.ALL -> "Match ALL"
-                ConditionMatchMode.ANY -> "Match ANY"
-                ConditionMatchMode.AT_LEAST_N -> "Any ${conditionConfig.returnPeriodMinMatchCount.coerceIn(1, activeReturnCount.coerceAtLeast(1))} of $activeReturnCount"
-            }
-            val returnSubtitle = if (activeReturnCount == 0) {
-                "1D% to 5Y% returns • Select conditions below"
-            } else {
-                "$activeReturnCount period(s) • $returnModeLabel"
-            }
-            ConditionSectionCard(
-                title = "11. Multi-Period Returns (RS)",
-                subtitle = returnSubtitle,
-                enabled = conditionConfig.returnPeriodEnabled,
-                onToggleEnabled = { enabled ->
-                    onUpdateConditionConfig { cfg ->
-                        val ensuredRules = if (enabled && cfg.returnPeriodRules.none { it.enabled }) {
-                            val base = cfg.returnPeriodRules.ifEmpty { defaultReturnPeriodRules() }
-                            base.map { r -> if (r.period == ReturnPeriod.M1) r.copy(enabled = true) else r }
-                        } else {
-                            cfg.returnPeriodRules.ifEmpty { defaultReturnPeriodRules() }
-                        }
-                        cfg.copy(
-                            returnPeriodEnabled = enabled,
-                            returnPeriodRules = ensuredRules
-                        )
-                    }
-                },
-                joinOperator = conditionConfig.returnPeriodJoin,
-                onToggleJoin = {
-                    onUpdateConditionConfig { it.copy(returnPeriodJoin = it.returnPeriodJoin.toggle()) }
-                },
-                initialExpanded = false,
-                testTag = "condition_card_return_periods"
-            ) {
-                ReturnPeriodSectionEditor(
-                    cfg = conditionConfig,
-                    onUpdate = onUpdateConditionConfig
-                )
-            }
-
-            // 12. Margin Score (MS)
-            val activeMarginCount = conditionConfig.marginScoreRules.count { it.enabled }
-            val marginModeLabel = when (conditionConfig.marginScoreMatchMode) {
-                ConditionMatchMode.ALL -> "Match ALL"
-                ConditionMatchMode.ANY -> "Match ANY"
-                ConditionMatchMode.AT_LEAST_N -> "Any ${conditionConfig.marginScoreMinMatchCount.coerceIn(1, activeMarginCount.coerceAtLeast(1))} of $activeMarginCount"
-            }
-            val marginSubtitle = if (activeMarginCount == 0) {
-                "MS, OPM%, NPM%, EBITDA%, Margin Δ%"
-            } else {
-                "$activeMarginCount metric(s) • $marginModeLabel"
-            }
-            ConditionSectionCard(
-                title = "12. Margin Score (MS)",
-                subtitle = marginSubtitle,
-                enabled = conditionConfig.marginScoreEnabled,
-                onToggleEnabled = { enabled ->
-                    onUpdateConditionConfig { cfg ->
-                        val base = cfg.marginScoreRules.ifEmpty { defaultMarginScoreRules() }
-                        val ensuredRules = if (enabled && base.none { it.enabled }) {
-                            base.map { r ->
-                                if (r.metric == MarginFilterMetric.MARGIN_SCORE) r.copy(enabled = true) else r
+                        FilterGroupBlockCard(
+                            groupIndex = index,
+                            group = group,
+                            canDeleteGroup = effectiveGroups.size > 1,
+                            onSelectMatchMode = { mode ->
+                                updateGroups { groups ->
+                                    groups.map { g ->
+                                        if (g.groupId != group.groupId) g else {
+                                            val maxN = g.conditions.count { it.enabled }.coerceAtLeast(1)
+                                            val nextN = if (mode == ConditionMatchMode.AT_LEAST_N) {
+                                                g.minPassN.coerceIn(if (maxN >= 2) 2 else 1, maxN)
+                                            } else {
+                                                g.minPassN.coerceIn(1, maxN)
+                                            }
+                                            g.copy(matchMode = mode, minPassN = nextN)
+                                        }
+                                    }
+                                }
+                            },
+                            onChangeMinPassN = { nextN ->
+                                updateGroups { groups ->
+                                    groups.map { g ->
+                                        if (g.groupId != group.groupId) g else {
+                                            val maxN = g.conditions.count { it.enabled }.coerceAtLeast(1)
+                                            g.copy(
+                                                matchMode = ConditionMatchMode.AT_LEAST_N,
+                                                minPassN = nextN.coerceIn(1, maxN)
+                                            )
+                                        }
+                                    }
+                                }
+                            },
+                            onDeleteGroup = {
+                                updateGroups { groups ->
+                                    if (groups.size <= 1) groups
+                                    else groups.filterNot { it.groupId == group.groupId }
+                                }
+                            },
+                            onOpenAddCondition = {
+                                focusManager.clearFocus(force = true)
+                                addConditionTargetGroupId = group.groupId
+                            },
+                            onUpdateCondition = { instanceId, transformInstance ->
+                                updateGroups { groups ->
+                                    groups.map { g ->
+                                        if (g.groupId != group.groupId) g else {
+                                            g.copy(
+                                                conditions = g.conditions.map { inst ->
+                                                    if (inst.instanceId == instanceId) transformInstance(inst) else inst
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                            },
+                            onRemoveCondition = { instanceId ->
+                                updateGroups { groups ->
+                                    groups.map { g ->
+                                        if (g.groupId != group.groupId) g else {
+                                            g.copy(
+                                                conditions = g.conditions.filterNot { it.instanceId == instanceId }
+                                            )
+                                        }
+                                    }
+                                }
                             }
-                        } else {
-                            base
-                        }
-                        cfg.copy(
-                            marginScoreEnabled = enabled,
-                            marginScoreRules = ensuredRules
                         )
                     }
-                },
-                joinOperator = conditionConfig.marginScoreJoin,
-                onToggleJoin = {
-                    onUpdateConditionConfig { it.copy(marginScoreJoin = it.marginScoreJoin.toggle()) }
-                },
-                initialExpanded = false,
-                testTag = "condition_card_margin_score"
-            ) {
-                MarginScoreSectionEditor(
-                    cfg = conditionConfig,
-                    onUpdate = onUpdateConditionConfig
-                )
+                }
+
+                item(key = "add_pass_any_n_group_button") {
+                    OutlinedButton(
+                        onClick = {
+                            focusManager.clearFocus(force = true)
+                            val newGroupId = nextRuleId("grp")
+                            val nextIdx = effectiveGroups.size + 1
+                            updateGroups { groups ->
+                                groups + ScreenerFilterGroup(
+                                    groupId = newGroupId,
+                                    title = "Custom Filter Group $nextIdx",
+                                    matchMode = ConditionMatchMode.AT_LEAST_N,
+                                    minPassN = 1,
+                                    conditions = emptyList()
+                                )
+                            }
+                            addConditionTargetGroupId = newGroupId
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(44.dp)
+                            .testTag("add_filter_group_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "+ Add \"Pass Any N\" Group",
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
             }
 
-            HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
-
-            // Save Actions
+            // Pinned Bottom Save Bar
+            HorizontalDivider(color = marketColors.cardBorder.copy(alpha = 0.6f))
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 OutlinedButton(
@@ -668,10 +521,692 @@ fun FilterBottomSheet(
             }
         }
     }
+
+    val targetGroupId = addConditionTargetGroupId
+    if (targetGroupId != null) {
+        AddConditionPickerDialog(
+            onDismiss = { addConditionTargetGroupId = null },
+            onSelectCondition = { type, multiTimeframe ->
+                val newInstance = createDefaultConditionInstance(
+                    type = type,
+                    instanceId = nextRuleId("inst_${type.name.lowercase()}"),
+                    enabled = true,
+                    multiTimeframe = multiTimeframe
+                )
+                updateGroups { groups ->
+                    groups.map { g ->
+                        if (g.groupId != targetGroupId) g else {
+                            g.copy(conditions = g.conditions + newInstance)
+                        }
+                    }
+                }
+                addConditionTargetGroupId = null
+            }
+        )
+    }
 }
 
-private fun ConditionLogic.toggle(): ConditionLogic =
-    if (this == ConditionLogic.AND) ConditionLogic.OR else ConditionLogic.AND
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun FilterGroupBlockCard(
+    groupIndex: Int,
+    group: ScreenerFilterGroup,
+    canDeleteGroup: Boolean,
+    onSelectMatchMode: (ConditionMatchMode) -> Unit,
+    onChangeMinPassN: (Int) -> Unit,
+    onDeleteGroup: () -> Unit,
+    onOpenAddCondition: () -> Unit,
+    onUpdateCondition: (String, (ScreenerConditionInstance) -> ScreenerConditionInstance) -> Unit,
+    onRemoveCondition: (String) -> Unit
+) {
+    val marketColors = LocalMarketColors.current
+    val enabledCount = group.conditions.count { it.enabled }
+    val maxN = enabledCount.coerceAtLeast(1)
+    val clampedN = group.minPassN.coerceIn(1, maxN)
+    val isAnyNMode = group.matchMode == ConditionMatchMode.AT_LEAST_N || group.matchMode == ConditionMatchMode.ANY
+    val isActiveGroup = enabledCount > 0
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = if (isActiveGroup) {
+            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f)
+        } else {
+            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.14f)
+        },
+        border = BorderStroke(
+            width = if (isActiveGroup) 1.25.dp else 1.dp,
+            color = if (isActiveGroup) {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+            } else {
+                marketColors.cardBorder
+            }
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("filter_group_card_${group.groupId}")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            // Group Title Row
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = buildString {
+                            append("Group ${groupIndex + 1}")
+                            if (group.title.isNotBlank()) {
+                                append(" — ${group.title}")
+                            }
+                        },
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = if (isActiveGroup) MaterialTheme.colorScheme.primary else marketColors.subtleText,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (!isActiveGroup) {
+                        Text(
+                            text = "Optional (0 active — toggle any condition below to activate)",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            color = marketColors.subtleText
+                        )
+                    }
+                }
+                if (canDeleteGroup) {
+                    IconButton(
+                        onClick = onDeleteGroup,
+                        modifier = Modifier
+                            .size(32.dp)
+                            .testTag("delete_group_${group.groupId}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.DeleteOutline,
+                            contentDescription = "Delete filter group",
+                            tint = MaterialTheme.colorScheme.error.copy(alpha = 0.85f),
+                            modifier = Modifier.size(17.dp)
+                        )
+                    }
+                }
+            }
+
+            // Chartink-Style Group Match Header: Stock passes [ALL / ANY N (- X/Y +)] of the following filters:
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, marketColors.cardBorder.copy(alpha = 0.8f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                FlowRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        contentAlignment = Alignment.CenterStart,
+                        modifier = Modifier.height(26.dp)
+                    ) {
+                        Text(
+                            text = "Stock passes",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    CompactTogglePill(
+                        label = "ALL",
+                        selected = group.matchMode == ConditionMatchMode.ALL,
+                        onClick = { onSelectMatchMode(ConditionMatchMode.ALL) },
+                        testTag = "group_${group.groupId}_mode_all"
+                    )
+                    CompactTogglePill(
+                        label = "ANY N",
+                        selected = isAnyNMode,
+                        onClick = { onSelectMatchMode(ConditionMatchMode.AT_LEAST_N) },
+                        testTag = "group_${group.groupId}_mode_any_n"
+                    )
+                    if (isAnyNMode) {
+                        Surface(
+                            shape = RoundedCornerShape(7.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                            modifier = Modifier.height(26.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                modifier = Modifier.padding(horizontal = 2.dp)
+                            ) {
+                                IconButton(
+                                    onClick = { onChangeMinPassN((clampedN - 1).coerceAtLeast(1)) },
+                                    enabled = clampedN > 1,
+                                    modifier = Modifier
+                                        .size(24.dp)
+                                        .testTag("group_${group.groupId}_n_minus")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Remove,
+                                        contentDescription = "Decrease required count",
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                }
+                                Text(
+                                    text = "$clampedN/$maxN",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                IconButton(
+                                    onClick = { onChangeMinPassN((clampedN + 1).coerceAtMost(maxN)) },
+                                    enabled = clampedN < maxN,
+                                    modifier = Modifier
+                                        .size(24.dp)
+                                        .testTag("group_${group.groupId}_n_plus")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Add,
+                                        contentDescription = "Increase required count",
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Box(
+                        contentAlignment = Alignment.CenterStart,
+                        modifier = Modifier.height(26.dp)
+                    ) {
+                        Text(
+                            text = "of the following filters:",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                            color = marketColors.subtleText
+                        )
+                    }
+                }
+            }
+
+            // Vertically stacked Child Condition Cards keyed strictly by unique instanceId
+            if (group.conditions.isEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.7f),
+                    border = BorderStroke(1.dp, marketColors.cardBorder.copy(alpha = 0.7f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "No filters in this group yet. Tap \"+ Add Condition\" below.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = marketColors.subtleText,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp)
+                    )
+                }
+            } else {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    group.conditions.forEach { instance ->
+                        key(instance.instanceId) {
+                            ConditionInstanceCard(
+                                instance = instance,
+                                onToggleEnabled = { checked ->
+                                    onUpdateCondition(instance.instanceId) { inst ->
+                                        toggleConditionInstanceEnabled(inst, checked)
+                                    }
+                                },
+                                onRemove = { onRemoveCondition(instance.instanceId) },
+                                onUpdateSectionConfig = { transformSection ->
+                                    onUpdateCondition(instance.instanceId) { inst ->
+                                        val updatedSec = transformSection(inst.toSectionConfig())
+                                        inst.applySectionConfig(updatedSec)
+                                    }
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Add Condition inside this group
+            Surface(
+                shape = RoundedCornerShape(9.dp),
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
+                onClick = onOpenAddCondition,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(36.dp)
+                    .testTag("group_${group.groupId}_add_condition")
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Add,
+                        contentDescription = "Add condition to group",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = "+ Add Condition",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun toggleConditionInstanceEnabled(
+    instance: ScreenerConditionInstance,
+    enabled: Boolean
+): ScreenerConditionInstance {
+    if (!enabled) return instance.copy(enabled = false)
+    val sec = instance.toSectionConfig()
+    val updatedSec = when (instance.type) {
+        ScreenerConditionType.SHAREHOLDING_QOQ -> {
+            val base = sec.shareholdingQoqRules.ifEmpty { defaultShareholdingQoqRules() }
+            val ensured = if (base.none { it.enabled }) {
+                base.map { r -> if (r.metric == ShareholdingQoqMetric.PDF_F_PCT) r.copy(enabled = true) else r }
+            } else base
+            sec.copy(shareholdingPdfEnabled = true, shareholdingQoqRules = ensured)
+        }
+        ScreenerConditionType.RETURN_PERIODS -> {
+            val base = sec.returnPeriodRules.ifEmpty { defaultReturnPeriodRules() }
+            val ensured = if (base.none { it.enabled }) {
+                base.map { r -> if (r.period == ReturnPeriod.M1) r.copy(enabled = true) else r }
+            } else base
+            sec.copy(returnPeriodEnabled = true, returnPeriodRules = ensured)
+        }
+        ScreenerConditionType.MARGIN_SCORE -> {
+            val base = sec.marginScoreRules.ifEmpty { defaultMarginScoreRules() }
+            val ensured = if (base.none { it.enabled }) {
+                base.map { r -> if (r.metric == MarginFilterMetric.MARGIN_SCORE) r.copy(enabled = true) else r }
+            } else base
+            sec.copy(marginScoreEnabled = true, marginScoreRules = ensured)
+        }
+        else -> return instance.copy(enabled = true)
+    }
+    return instance.applySectionConfig(updatedSec).copy(enabled = true)
+}
+
+private fun buildConditionInstanceSubtitle(instance: ScreenerConditionInstance): String {
+    val sec = instance.toSectionConfig()
+    return when (instance.type) {
+        ScreenerConditionType.MARKET_CAP -> {
+            val first = sec.marketCapRules.firstOrNull { it.enabled } ?: defaultMarketCapRules().first()
+            when (first.operator) {
+                RuleComparisonOperator.BETWEEN ->
+                    "MCap between ${formatCompactNumber(first.minCr)}–${formatCompactNumber(first.maxCr)} Cr"
+                RuleComparisonOperator.LESS_THAN ->
+                    "MCap < ₹${formatCompactNumber(first.minCr)} Cr"
+                RuleComparisonOperator.GREATER_THAN ->
+                    "MCap > ₹${formatCompactNumber(first.minCr)} Cr"
+            }
+        }
+        ScreenerConditionType.VOLUME -> {
+            val active = sec.volumeRules.filter { it.enabled }
+            val first = active.firstOrNull()
+            if (first != null && active.size == 1) {
+                val op = if (first.operator == RuleComparisonOperator.LESS_THAN) "<" else ">"
+                "${first.timeframe.compactLabel()} Vol $op SMA(${first.smaPeriod}) × ${formatCompactNumber(first.multiplier)}"
+            } else {
+                "${active.size} rule(s) • Relative Volume surge"
+            }
+        }
+        ScreenerConditionType.VOLUME_SMA -> {
+            val active = sec.volumeSmaRules.filter { it.enabled }
+            val first = active.firstOrNull() ?: defaultVolumeSmaConditionRules().first()
+            val op = if (first.operator == RuleComparisonOperator.LESS_THAN) "<" else ">"
+            if (active.size <= 1) {
+                "${first.timeframe.compactLabel()} Vol SMA(${first.smaPeriod}) $op ${formatCompactVolumeThreshold(first.thresholdVolume)}"
+            } else {
+                "${active.size} rule(s) • Vol SMA(${first.smaPeriod}) $op ${formatCompactVolumeThreshold(first.thresholdVolume)}"
+            }
+        }
+        ScreenerConditionType.TECHNICAL_SCORE -> {
+            val active = sec.technicalScoreRules.filter { it.enabled }
+            val tfSummary = active.map { it.timeframe.compactLabel() }.distinct().joinToString(", ")
+            "${active.size} rule(s)${if (tfSummary.isNotEmpty()) " • $tfSummary" else ""}"
+        }
+        ScreenerConditionType.FUNDAMENTAL_SCORE -> {
+            val activeFg = sec.fundamentalGrowthRules.count { it.enabled }
+            "${sec.fundamentalTiers.size} tier(s) & $activeFg growth rule(s)"
+        }
+        ScreenerConditionType.DOWN_52W_HIGH -> {
+            val first = sec.downFrom52WHighRules.firstOrNull { it.enabled } ?: defaultDown52WHighRules().first()
+            "${first.timeframe.compactLabel()} • ${first.operator.symbol} ${formatCompactNumber(first.thresholdPercent)}%"
+        }
+        ScreenerConditionType.UP_52W_LOW -> {
+            val first = sec.upFrom52WLowRules.firstOrNull { it.enabled } ?: defaultUp52WLowRules().first()
+            "${first.timeframe.compactLabel()} • ${first.operator.symbol} ${formatCompactNumber(first.thresholdPercent)}%"
+        }
+        ScreenerConditionType.PRICE_VS_MA -> {
+            val active = sec.priceVsMaRules.filter { it.enabled }
+            val tfs = active.map { it.timeframe.compactLabel() }.distinct().joinToString(", ")
+            val tfPrefix = if (tfs.isNotEmpty()) tfs else (instance.labelHint ?: "Daily")
+            "$tfPrefix • ${active.size} rule(s)"
+        }
+        ScreenerConditionType.MA_CROSS -> {
+            val active = sec.maCrossRules.filter { it.enabled }
+            val tfs = active.map { it.timeframe.compactLabel() }.distinct().joinToString(", ")
+            val tfPrefix = if (tfs.isNotEmpty()) tfs else (instance.labelHint ?: "Daily")
+            "$tfPrefix • ${active.size} rule(s)"
+        }
+        ScreenerConditionType.PRICE_INDICATORS -> {
+            val active = sec.priceIndicatorRules.count { it.enabled }
+            "$active rule(s) • ${if (sec.priceIndicatorsIncludeIncomplete) "Live" else "Completed"} candles"
+        }
+        ScreenerConditionType.SHAREHOLDING_QOQ -> {
+            val active = sec.shareholdingQoqRules.count { it.enabled }
+            val modeLabel = when (sec.shareholdingQoqMatchMode) {
+                ConditionMatchMode.ALL -> "ALL"
+                ConditionMatchMode.ANY -> "ANY"
+                ConditionMatchMode.AT_LEAST_N -> "Any ${sec.shareholdingQoqMinMatchCount.coerceIn(1, active.coerceAtLeast(1))}/$active"
+            }
+            if (active > 0) "$active metric(s) • $modeLabel" else "F% ${sec.shareholdingPdfOperator.symbol} ${formatCompactPdfThreshold(sec.shareholdingPdfThresholdPct)}%"
+        }
+        ScreenerConditionType.RETURN_PERIODS -> {
+            val active = sec.returnPeriodRules.count { it.enabled }
+            if (active == 0) "1D% to 5Y% returns" else "$active period(s) active"
+        }
+        ScreenerConditionType.MARGIN_SCORE -> {
+            val active = sec.marginScoreRules.count { it.enabled }
+            if (active == 0) "MS, OPM%, NPM%, EBITDA%, Δ%" else "$active metric(s) active"
+        }
+    }
+}
+
+@Composable
+private fun ConditionInstanceCard(
+    instance: ScreenerConditionInstance,
+    onToggleEnabled: (Boolean) -> Unit,
+    onRemove: () -> Unit,
+    onUpdateSectionConfig: ((ScreenerConditionConfig) -> ScreenerConditionConfig) -> Unit
+) {
+    val marketColors = LocalMarketColors.current
+    var expanded by remember(instance.instanceId) { mutableStateOf(false) }
+    val sectionCfg = remember(instance) { instance.toSectionConfig() }
+    val subtitle = remember(instance) { buildConditionInstanceSubtitle(instance) }
+    val displayTitle = remember(instance.type, instance.labelHint) {
+        if (!instance.labelHint.isNullOrBlank()) {
+            "${instance.type.title} (${instance.labelHint})"
+        } else {
+            instance.type.title
+        }
+    }
+
+    Surface(
+        shape = RoundedCornerShape(11.dp),
+        color = if (instance.enabled) {
+            MaterialTheme.colorScheme.surface
+        } else {
+            MaterialTheme.colorScheme.surface.copy(alpha = 0.65f)
+        },
+        border = BorderStroke(
+            width = if (instance.enabled) 1.15.dp else 0.9.dp,
+            color = if (instance.enabled) {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+            } else {
+                marketColors.cardBorder
+            }
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clipToBounds()
+            .testTag("condition_instance_${instance.instanceId}")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 9.dp, vertical = 7.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable { expanded = !expanded }
+                        .padding(vertical = 2.dp)
+                        .testTag("condition_instance_expand_${instance.instanceId}")
+                ) {
+                    Icon(
+                        imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        contentDescription = if (expanded) "Collapse $displayTitle" else "Expand $displayTitle",
+                        tint = marketColors.subtleText,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = displayTitle,
+                            style = MaterialTheme.typography.titleSmall.copy(fontSize = 13.sp),
+                            fontWeight = FontWeight.Bold,
+                            color = if (instance.enabled) {
+                                MaterialTheme.colorScheme.onSurface
+                            } else {
+                                marketColors.subtleText
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                            color = marketColors.subtleText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    IconButton(
+                        onClick = onRemove,
+                        modifier = Modifier
+                            .size(28.dp)
+                            .testTag("remove_condition_${instance.instanceId}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Remove condition",
+                            tint = marketColors.subtleText,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
+                    Switch(
+                        checked = instance.enabled,
+                        onCheckedChange = { checked ->
+                            onToggleEnabled(checked)
+                            if (checked) expanded = true
+                        },
+                        modifier = Modifier.testTag("switch_condition_${instance.instanceId}")
+                    )
+                }
+            }
+
+            // Crisp non-animated expansion avoids AnimatedVisibility overlap artifacts inside ModalBottomSheet
+            if (expanded) {
+                HorizontalDivider(
+                    modifier = Modifier.padding(vertical = 7.dp),
+                    color = marketColors.cardBorder.copy(alpha = 0.55f)
+                )
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    when (instance.type) {
+                        ScreenerConditionType.MARKET_CAP -> MarketCapSectionEditor(
+                            cfg = sectionCfg,
+                            onUpdate = onUpdateSectionConfig
+                        )
+                        ScreenerConditionType.VOLUME -> VolumeSectionEditor(
+                            cfg = sectionCfg,
+                            onUpdate = onUpdateSectionConfig
+                        )
+                        ScreenerConditionType.VOLUME_SMA -> VolumeSmaSectionEditor(
+                            cfg = sectionCfg,
+                            onUpdate = onUpdateSectionConfig
+                        )
+                        ScreenerConditionType.TECHNICAL_SCORE -> TechnicalScoreSectionEditor(
+                            cfg = sectionCfg,
+                            onUpdate = onUpdateSectionConfig
+                        )
+                        ScreenerConditionType.FUNDAMENTAL_SCORE -> FundamentalScoreSectionEditor(
+                            cfg = sectionCfg,
+                            onUpdate = onUpdateSectionConfig
+                        )
+                        ScreenerConditionType.DOWN_52W_HIGH -> Week52SectionEditor(
+                            isDownFromHigh = true,
+                            cfg = sectionCfg,
+                            onUpdate = onUpdateSectionConfig
+                        )
+                        ScreenerConditionType.UP_52W_LOW -> Week52SectionEditor(
+                            isDownFromHigh = false,
+                            cfg = sectionCfg,
+                            onUpdate = onUpdateSectionConfig
+                        )
+                        ScreenerConditionType.PRICE_VS_MA -> PriceVsMaSectionEditor(
+                            cfg = sectionCfg,
+                            onUpdate = onUpdateSectionConfig
+                        )
+                        ScreenerConditionType.MA_CROSS -> MaCrossSectionEditor(
+                            cfg = sectionCfg,
+                            onUpdate = onUpdateSectionConfig
+                        )
+                        ScreenerConditionType.PRICE_INDICATORS -> PriceIndicatorsSectionEditor(
+                            cfg = sectionCfg,
+                            onUpdate = onUpdateSectionConfig
+                        )
+                        ScreenerConditionType.SHAREHOLDING_QOQ -> ShareholdingPdfSectionEditor(
+                            cfg = sectionCfg,
+                            onUpdate = onUpdateSectionConfig
+                        )
+                        ScreenerConditionType.RETURN_PERIODS -> ReturnPeriodSectionEditor(
+                            cfg = sectionCfg,
+                            onUpdate = onUpdateSectionConfig
+                        )
+                        ScreenerConditionType.MARGIN_SCORE -> MarginScoreSectionEditor(
+                            cfg = sectionCfg,
+                            onUpdate = onUpdateSectionConfig
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private data class ConditionPickerOption(
+    val id: String,
+    val type: ScreenerConditionType,
+    val label: String,
+    val hint: String,
+    val multiTimeframe: Boolean = false
+)
+
+@Composable
+private fun AddConditionPickerDialog(
+    onDismiss: () -> Unit,
+    onSelectCondition: (ScreenerConditionType, Boolean) -> Unit
+) {
+    val marketColors = LocalMarketColors.current
+    val options = remember {
+        listOf(
+            ConditionPickerOption("mcap", ScreenerConditionType.MARKET_CAP, "1. Market Cap", "Market Cap > / < / between ₹ Cr"),
+            ConditionPickerOption("vol", ScreenerConditionType.VOLUME, "2. Volume & Relative Volume", "Volume vs SMA(x) * multiplier"),
+            ConditionPickerOption("vol_sma", ScreenerConditionType.VOLUME_SMA, "13. Volume SMA(n) > n", "Average volume threshold (e.g., 50k)"),
+            ConditionPickerOption("ts", ScreenerConditionType.TECHNICAL_SCORE, "3. Technical Score (TS)", "Rating or numeric TS threshold"),
+            ConditionPickerOption("fs", ScreenerConditionType.FUNDAMENTAL_SCORE, "4. Fundamental Score (FS)", "Quality tier & QoQ / YoY / TTM growth"),
+            ConditionPickerOption("pma_daily", ScreenerConditionType.PRICE_VS_MA, "7. Price / Moving Average (Daily)", "Daily Close vs EMA / SMA", multiTimeframe = false),
+            ConditionPickerOption("pma_mtf", ScreenerConditionType.PRICE_VS_MA, "7. Price / Moving Average (Multi-TF)", "5m, 15m, 30m, 1h, 1D preset", multiTimeframe = true),
+            ConditionPickerOption("mac_daily", ScreenerConditionType.MA_CROSS, "8. EMA / SMA Crossover (Daily)", "Daily EMA / SMA cross", multiTimeframe = false),
+            ConditionPickerOption("mac_mtf", ScreenerConditionType.MA_CROSS, "8. EMA / SMA Crossover (Multi-TF)", "5m, 15m, 30m, 1h, 1D preset", multiTimeframe = true),
+            ConditionPickerOption("sh", ScreenerConditionType.SHAREHOLDING_QOQ, "10. Shareholding QoQ (FII/DII/PR/F%)", "Quarterly institutional & promoter change"),
+            ConditionPickerOption("ret", ScreenerConditionType.RETURN_PERIODS, "11. Multi-Period Returns (RS)", "1D% to 5Y% return thresholds"),
+            ConditionPickerOption("ms", ScreenerConditionType.MARGIN_SCORE, "12. Margin Score (MS)", "MS, OPM%, NPM%, EBITDA%, Margin Δ%"),
+            ConditionPickerOption("h52", ScreenerConditionType.DOWN_52W_HIGH, "5. Down from 52-Week High", "Pullback % below 52W High"),
+            ConditionPickerOption("l52", ScreenerConditionType.UP_52W_LOW, "6. Up from 52-Week Low", "Recovery % above 52W Low"),
+            ConditionPickerOption("pi", ScreenerConditionType.PRICE_INDICATORS, "9. Price Indicators", "Close, HL2, HLC3, OHLC4 formulas")
+        )
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = "Add Filter Condition",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(420.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                itemsIndexed(
+                    items = options,
+                    key = { _, opt -> opt.id }
+                ) { _, opt ->
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                        border = BorderStroke(1.dp, marketColors.cardBorder),
+                        onClick = { onSelectCondition(opt.type, opt.multiTimeframe) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("pick_condition_${opt.id}")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = opt.label,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = opt.hint,
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                                color = marketColors.subtleText
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Close")
+            }
+        }
+    )
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -767,123 +1302,6 @@ private fun MatchConditionsBar(
                             Icon(Icons.Rounded.Add, contentDescription = "Increase N", modifier = Modifier.size(14.dp))
                         }
                     }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ConditionSectionCard(
-    title: String,
-    subtitle: String,
-    enabled: Boolean,
-    onToggleEnabled: (Boolean) -> Unit,
-    joinOperator: ConditionLogic?,
-    onToggleJoin: (() -> Unit)?,
-    initialExpanded: Boolean,
-    collapseTestTag: String? = null,
-    testTag: String,
-    content: @Composable () -> Unit
-) {
-    val marketColors = LocalMarketColors.current
-    var expanded by remember(testTag) { mutableStateOf(initialExpanded) }
-
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = if (enabled) {
-            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.14f)
-        } else {
-            MaterialTheme.colorScheme.surface
-        },
-        border = BorderStroke(
-            width = if (enabled) 1.25.dp else 1.dp,
-            color = if (enabled) MaterialTheme.colorScheme.primary.copy(alpha = 0.65f) else marketColors.cardBorder
-        ),
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag(testTag)
-    ) {
-        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .weight(1f)
-                        .clickable { expanded = !expanded }
-                        .testTag(collapseTestTag ?: "${testTag}_collapse_toggle")
-                ) {
-                    Icon(
-                        imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                        contentDescription = if (expanded) "Collapse $title" else "Expand $title",
-                        tint = marketColors.subtleText,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = title,
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = subtitle,
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                            color = marketColors.subtleText,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    if (joinOperator != null && onToggleJoin != null) {
-                        Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = MaterialTheme.colorScheme.secondaryContainer,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
-                            onClick = onToggleJoin,
-                            modifier = Modifier
-                                .height(24.dp)
-                                .semantics { selected = joinOperator == ConditionLogic.AND }
-                                .testTag("${testTag}_join")
-                        ) {
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier.padding(horizontal = 8.dp)
-                            ) {
-                                Text(
-                                    text = joinOperator.shortLabel,
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                            }
-                        }
-                    }
-                    Switch(
-                        checked = enabled,
-                        onCheckedChange = { checked ->
-                            onToggleEnabled(checked)
-                            if (checked) expanded = true
-                        },
-                        modifier = Modifier.testTag("${testTag}_switch")
-                    )
-                }
-            }
-
-            AnimatedVisibility(visible = expanded) {
-                Column(modifier = Modifier.padding(top = 8.dp)) {
-                    content()
                 }
             }
         }

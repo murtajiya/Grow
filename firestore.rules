@@ -105,7 +105,9 @@ service cloud.firestore {
                'shareholdingPdfEnabled', 'shareholdingPdfJoin', 'shareholdingPdfOperator', 'shareholdingPdfThresholdPct',
                'shareholdingQoqMatchMode', 'shareholdingQoqMinMatchCount', 'shareholdingQoqRules',
                'returnPeriodEnabled', 'returnPeriodJoin', 'returnPeriodMatchMode', 'returnPeriodMinMatchCount', 'returnPeriodRules',
-               'marginScoreEnabled', 'marginScoreJoin', 'marginScoreMatchMode', 'marginScoreMinMatchCount', 'marginScoreRules'
+               'marginScoreEnabled', 'marginScoreJoin', 'marginScoreMatchMode', 'marginScoreMinMatchCount', 'marginScoreRules',
+               'volumeSmaEnabled', 'volumeSmaJoin', 'volumeSmaMatchMode', 'volumeSmaMinMatchCount', 'volumeSmaRules',
+               'filterGroups'
              ]) &&
              [
                cfg.isCustomized, cfg.marketCapEnabled, cfg.volumeEnabled,
@@ -115,7 +117,8 @@ service cloud.firestore {
                cfg.get('priceIndicatorsIncludeIncomplete', false),
                cfg.get('shareholdingPdfEnabled', false),
                cfg.get('returnPeriodEnabled', false),
-               cfg.get('marginScoreEnabled', false)
+               cfg.get('marginScoreEnabled', false),
+               cfg.get('volumeSmaEnabled', false)
              ].toSet().hasOnly([true, false]) &&
              [
                cfg.marketCapJoin, cfg.volumeJoin, cfg.technicalScoreJoin,
@@ -126,7 +129,8 @@ service cloud.firestore {
                cfg.get('priceIndicatorsJoin', 'AND'),
                cfg.get('shareholdingPdfJoin', 'AND'),
                cfg.get('returnPeriodJoin', 'AND'),
-               cfg.get('marginScoreJoin', 'AND')
+               cfg.get('marginScoreJoin', 'AND'),
+               cfg.get('volumeSmaJoin', 'AND')
              ].toSet().hasOnly(['AND', 'OR']) &&
              [
                cfg.downFrom52WHighTimeframe,
@@ -149,7 +153,8 @@ service cloud.firestore {
                cfg.get('upFrom52WLowMatchMode', 'ALL'),
                cfg.get('shareholdingQoqMatchMode', 'ALL'),
                cfg.get('returnPeriodMatchMode', 'ALL'),
-               cfg.get('marginScoreMatchMode', 'ALL')
+               cfg.get('marginScoreMatchMode', 'ALL'),
+               cfg.get('volumeSmaMatchMode', 'ALL')
              ].toSet().hasOnly(['ALL', 'ANY', 'AT_LEAST_N']) &&
              [
                cfg.get('overallMinMatchCount', 1),
@@ -164,7 +169,8 @@ service cloud.firestore {
                cfg.get('upFrom52WLowMinMatchCount', 1),
                cfg.get('shareholdingQoqMinMatchCount', 1),
                cfg.get('returnPeriodMinMatchCount', 1),
-               cfg.get('marginScoreMinMatchCount', 1)
+               cfg.get('marginScoreMinMatchCount', 1),
+               cfg.get('volumeSmaMinMatchCount', 1)
              ].toSet().hasOnly([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]) &&
              [
                cfg.get('volumeSurgeMinMatchCount', 1),
@@ -192,7 +198,9 @@ service cloud.firestore {
              cfg.get('upFrom52WLowRules', []) is list &&
              cfg.get('shareholdingQoqRules', []) is list &&
              cfg.get('returnPeriodRules', []) is list &&
-             cfg.get('marginScoreRules', []) is list;
+             cfg.get('marginScoreRules', []) is list &&
+             cfg.get('volumeSmaRules', []) is list &&
+             cfg.get('filterGroups', []) is list;
     }
 
     function isValidScreener(data, userId) {

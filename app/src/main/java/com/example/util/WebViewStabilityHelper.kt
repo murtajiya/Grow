@@ -85,11 +85,17 @@ object WebViewStabilityHelper {
     }
   }
 
+  private val cachedIsVirtualizedEmulator: Boolean by lazy {
+    detectVirtualizedEmulatorEnvironment()
+  }
+
   /**
-   * Detects virtualized Android emulator environments (AVD, Cuttlefish, vsoc, QEMU, SwiftShader),
-   * including cloud streaming emulators where Chromium WebView renderers crash (`code -1`).
+   * Detects virtualized Android emulator environments (AVD, Cuttlefish, vsoc, QEMU, SwiftShader,
+   * cloud streaming emulators) where Chromium WebView renderers crash (`code -1`).
    */
-  fun isVirtualizedEmulatorEnvironment(): Boolean {
+  fun isVirtualizedEmulatorEnvironment(): Boolean = cachedIsVirtualizedEmulator
+
+  private fun detectVirtualizedEmulatorEnvironment(): Boolean {
     return try {
       val fingerprint = Build.FINGERPRINT.orEmpty().lowercase()
       val model = Build.MODEL.orEmpty().lowercase()
@@ -99,6 +105,7 @@ object WebViewStabilityHelper {
       val product = Build.PRODUCT.orEmpty().lowercase()
       val hardware = Build.HARDWARE.orEmpty().lowercase()
       val board = Build.BOARD.orEmpty().lowercase()
+      val host = Build.HOST.orEmpty().lowercase()
 
       val buildMatches = fingerprint.startsWith("generic") ||
         fingerprint.startsWith("unknown") ||
@@ -139,9 +146,16 @@ object WebViewStabilityHelper {
         board.contains("goldfish") ||
         board.contains("ranchu") ||
         board.contains("cutf") ||
-        board.contains("vsoc")
+        board.contains("vsoc") ||
+        host.contains("cuttlefish")
 
       if (buildMatches) return true
+
+      // x86 / x86_64 ABIs are used by Android emulators (physical Android phones are ARM/ARM64)
+      val abis = Build.SUPPORTED_ABIS.orEmpty()
+      if (abis.any { it.equals("x86", ignoreCase = true) || it.equals("x86_64", ignoreCase = true) }) {
+        return true
+      }
 
       val qemuProp = readSystemProperty("ro.kernel.qemu")
       val bootQemuProp = readSystemProperty("ro.boot.qemu")
@@ -169,9 +183,25 @@ object WebViewStabilityHelper {
         return true
       }
 
-      File("/dev/qemu_pipe").exists() ||
+      if (File("/dev/qemu_pipe").exists() ||
         File("/dev/goldfish_pipe").exists() ||
-        File("/dev/socket/qemud").exists()
+        File("/dev/socket/qemud").exists() ||
+        File("/dev/virtio-ports").exists() ||
+        File("/sys/bus/virtio").exists() ||
+        File("/dev/vboxguest").exists()
+      ) {
+        return true
+      }
+
+      // Inspect /proc/cpuinfo for hypervisor / virtualized CPU markers (works on API 34+ without reflection)
+      val cpuInfo = runCatching {
+        File("/proc/cpuinfo").takeIf { it.canRead() }?.readText()?.lowercase().orEmpty()
+      }.getOrDefault("")
+      cpuInfo.contains("hypervisor") ||
+        cpuInfo.contains("goldfish") ||
+        cpuInfo.contains("ranchu") ||
+        cpuInfo.contains("cuttlefish") ||
+        cpuInfo.contains("qemu")
     } catch (_: Throwable) {
       false
     }

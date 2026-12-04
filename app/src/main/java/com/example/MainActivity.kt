@@ -96,8 +96,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         com.example.util.MarketHoursUtil.ensureIstDefaultTimeZone()
         super.onCreate(savedInstanceState)
-        configureAppCheck(this, intent)
+        val launchIntent = intent
         lifecycleScope.launch(Dispatchers.IO) {
+            runCatching { configureAppCheck(applicationContext, launchIntent) }
             runCatching { PriceAlertNotifier.ensureChannel(applicationContext) }
             runCatching { ScreenerAlertNotifier.ensureChannel(applicationContext) }
             runCatching { AtlasLiveAlertStore.initIfNeeded(applicationContext) }
@@ -165,7 +166,9 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         if (!intent.getStringExtra(DEBUG_TOKEN_EXTRA).isNullOrEmpty()) {
-            configureAppCheck(this, intent)
+            lifecycleScope.launch(Dispatchers.IO) {
+                runCatching { configureAppCheck(applicationContext, intent) }
+            }
         }
         val sym = intent.getStringExtra(PriceAlertNotifier.EXTRA_ALERT_SYMBOL)
         if (!sym.isNullOrBlank()) {

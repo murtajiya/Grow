@@ -46,6 +46,9 @@ import com.example.domain.model.RuleComparisonOperator
 import com.example.domain.model.SavedScreener
 import com.example.domain.model.ScoreRating
 import com.example.domain.model.ScreenerConditionConfig
+import com.example.domain.model.ScreenerConditionInstance
+import com.example.domain.model.ScreenerConditionType
+import com.example.domain.model.ScreenerFilterGroup
 import com.example.domain.model.ScreenerPreset
 import com.example.domain.model.ScreenerViewMode
 import com.example.domain.model.ShareholdingPdfMetric
@@ -55,6 +58,7 @@ import com.example.domain.model.TechnicalSummary
 import com.example.domain.model.VolumeWeekAvgFilter
 import com.example.domain.model.Week52HighFilter
 import com.example.domain.model.Week52LowFilter
+import com.example.domain.model.defaultChartinkScreenerConditionConfig
 import com.example.domain.model.defaultMarketCapRules
 import com.example.notifications.NewDetectedStockEntry
 import com.example.notifications.NewStockAlertNotificationItem
@@ -995,27 +999,72 @@ class ScreenerViewModel(
             filterFlow
                 .map { f ->
                     val cfg = f.conditionConfig
-                    val activePriceIndRules = cfg.priceIndicatorRules.filter { it.enabled }
-                    val activeVolumeRules = cfg.volumeRules.filter { it.enabled }
-                    val activePriceMaRules = cfg.priceVsMaRules.filter { it.enabled }
-                    val activeMaCrossRules = cfg.maCrossRules.filter { it.enabled && it.isDynamicFormula() }
-                    val needsIntraday =
+                    val groupActiveInstances = if (cfg.hasFilterGroups()) {
+                        cfg.allEnabledInstances()
+                    } else {
+                        emptyList()
+                    }
+                    val needsIntraday = if (cfg.hasFilterGroups()) {
+                        groupActiveInstances.any { inst ->
+                            val sec = inst.toSectionConfig()
+                            when (inst.type) {
+                                ScreenerConditionType.PRICE_INDICATORS -> sec.priceIndicatorRules.any {
+                                    it.enabled && (it.left.timeframe.isIntraday || it.right.timeframe.isIntraday)
+                                }
+                                ScreenerConditionType.VOLUME -> sec.volumeRules.any { it.enabled && it.timeframe.isIntraday }
+                                ScreenerConditionType.VOLUME_SMA -> sec.volumeSmaRules.any { it.enabled && it.timeframe.isIntraday }
+                                ScreenerConditionType.PRICE_VS_MA -> sec.priceVsMaRules.any { it.enabled && it.timeframe.isIntraday }
+                                ScreenerConditionType.MA_CROSS -> sec.maCrossRules.any {
+                                    it.enabled && it.isDynamicFormula() && it.timeframe.isIntraday
+                                }
+                                else -> false
+                            }
+                        }
+                    } else {
+                        val activePriceIndRules = cfg.priceIndicatorRules.filter { it.enabled }
+                        val activeVolumeRules = cfg.volumeRules.filter { it.enabled }
+                        val activeVolumeSmaRules = cfg.volumeSmaRules.filter { it.enabled }
+                        val activePriceMaRules = cfg.priceVsMaRules.filter { it.enabled }
+                        val activeMaCrossRules = cfg.maCrossRules.filter { it.enabled && it.isDynamicFormula() }
                         (cfg.priceIndicatorsEnabled && activePriceIndRules.any {
                             it.left.timeframe.isIntraday || it.right.timeframe.isIntraday
                         }) ||
                         (cfg.volumeEnabled && activeVolumeRules.any { it.timeframe.isIntraday }) ||
+                        (cfg.volumeSmaEnabled && activeVolumeSmaRules.any { it.timeframe.isIntraday }) ||
                         (cfg.priceVsMaEnabled && activePriceMaRules.any { it.timeframe.isIntraday }) ||
                         (cfg.maCrossEnabled && activeMaCrossRules.any { it.timeframe.isIntraday })
-                    val needsDailyOrHigher =
+                    }
+                    val needsDailyOrHigher = if (cfg.hasFilterGroups()) {
+                        groupActiveInstances.any { inst ->
+                            val sec = inst.toSectionConfig()
+                            when (inst.type) {
+                                ScreenerConditionType.PRICE_INDICATORS -> sec.priceIndicatorRules.any {
+                                    it.enabled && (!it.left.timeframe.isIntraday || !it.right.timeframe.isIntraday)
+                                }
+                                ScreenerConditionType.VOLUME -> sec.volumeRules.any { it.enabled && !it.timeframe.isIntraday }
+                                ScreenerConditionType.VOLUME_SMA -> sec.volumeSmaRules.any { it.enabled && !it.timeframe.isIntraday }
+                                ScreenerConditionType.PRICE_VS_MA -> sec.priceVsMaRules.any { it.enabled && !it.timeframe.isIntraday }
+                                ScreenerConditionType.MA_CROSS -> sec.maCrossRules.any {
+                                    it.enabled && it.isDynamicFormula() && !it.timeframe.isIntraday
+                                }
+                                else -> false
+                            }
+                        }
+                    } else {
+                        val activePriceIndRules = cfg.priceIndicatorRules.filter { it.enabled }
+                        val activeVolumeRules = cfg.volumeRules.filter { it.enabled }
+                        val activeVolumeSmaRules = cfg.volumeSmaRules.filter { it.enabled }
+                        val activePriceMaRules = cfg.priceVsMaRules.filter { it.enabled }
+                        val activeMaCrossRules = cfg.maCrossRules.filter { it.enabled && it.isDynamicFormula() }
                         (cfg.priceIndicatorsEnabled && activePriceIndRules.any {
                             !it.left.timeframe.isIntraday || !it.right.timeframe.isIntraday
                         }) ||
                         (cfg.volumeEnabled && activeVolumeRules.any { !it.timeframe.isIntraday }) ||
+                        (cfg.volumeSmaEnabled && activeVolumeSmaRules.any { !it.timeframe.isIntraday }) ||
                         (cfg.priceVsMaEnabled && activePriceMaRules.any { !it.timeframe.isIntraday }) ||
                         (cfg.maCrossEnabled && activeMaCrossRules.any { !it.timeframe.isIntraday })
-                    val anyOhlcRuleEnabled =
-                        cfg.priceIndicatorsEnabled || cfg.volumeEnabled || cfg.priceVsMaEnabled ||
-                            (cfg.maCrossEnabled && activeMaCrossRules.isNotEmpty())
+                    }
+                    val anyOhlcRuleEnabled = needsIntraday || needsDailyOrHigher
                     PriceHydrationSpec(
                         enabled = anyOhlcRuleEnabled,
                         needsIntraday = needsIntraday,
@@ -1036,7 +1085,8 @@ class ScreenerViewModel(
                                 if (stocks.isEmpty()) return@map spec to emptyList<String>()
                                 val criteria = spec.criteriaWithoutQuery
                                 val preferVolumeOrder = criteria.conditionConfig.isCustomized &&
-                                    criteria.conditionConfig.volumeEnabled
+                                    (criteria.conditionConfig.hasEnabledConditionType(ScreenerConditionType.VOLUME) ||
+                                        criteria.conditionConfig.hasEnabledConditionType(ScreenerConditionType.VOLUME_SMA))
 
                                 val fastMatched = stocks.asSequence()
                                     .filter { ScreenerEvaluator.matchesFastPreFilter(it, criteria) }
@@ -1061,7 +1111,13 @@ class ScreenerViewModel(
                                     for (stock in stocks) {
                                         if (prioritized.size >= 48) break
                                         val mcapOk = if (criteria.conditionConfig.isCustomized) {
-                                            ScreenerEvaluator.evaluateMarketCapGroup(stock, criteria.conditionConfig)
+                                            if (criteria.conditionConfig.hasFilterGroups()) {
+                                                val mcapInst = criteria.conditionConfig.allEnabledInstances()
+                                                    .firstOrNull { it.type == ScreenerConditionType.MARKET_CAP }
+                                                mcapInst == null || ScreenerEvaluator.evaluateConditionInstance(stock, mcapInst)
+                                            } else {
+                                                ScreenerEvaluator.evaluateMarketCapGroup(stock, criteria.conditionConfig)
+                                            }
                                         } else {
                                             criteria.marketCapMin == MarketCapMinFilter.ALL ||
                                                 stock.metadata.marketCapCr > criteria.marketCapMin.minCrores
@@ -1131,8 +1187,9 @@ class ScreenerViewModel(
                     marketRepository.observeStocks()
                 ) { criteria, stocks ->
                     val cfg = criteria.conditionConfig
-                    val pdfFilterActive = cfg.isCustomized && cfg.shareholdingPdfEnabled
-                    val filterKey = "${criteria.screenerTab.name}|${pdfFilterActive}|${cfg.shareholdingPdfOperator}|${cfg.shareholdingPdfThresholdPct}|${cfg.shareholdingQoqMatchMode}|${cfg.shareholdingQoqMinMatchCount}|${cfg.shareholdingQoqRules}|${criteria.sortOption.name}|${criteria.query.trim().lowercase()}"
+                    val pdfFilterActive = cfg.isCustomized &&
+                        cfg.hasEnabledConditionType(ScreenerConditionType.SHAREHOLDING_QOQ)
+                    val filterKey = "${criteria.screenerTab.name}|${pdfFilterActive}|${cfg.shareholdingPdfOperator}|${cfg.shareholdingPdfThresholdPct}|${cfg.shareholdingQoqMatchMode}|${cfg.shareholdingQoqMinMatchCount}|${cfg.shareholdingQoqRules}|${cfg.filterGroups.hashCode()}|${criteria.sortOption.name}|${criteria.query.trim().lowercase()}"
                     if (stocks.isEmpty()) return@combine filterKey to emptyList<String>()
                     val pdfMap = enrichmentRepository.shareholdingPdfBySymbol.value
                     val targetLimit = if (pdfFilterActive) 60 else 28
@@ -1681,10 +1738,12 @@ class ScreenerViewModel(
         val current = filterFlow.value.let { criteria ->
             val sanitizedCfg = criteria.conditionConfig.sanitizedNumericValues()
             val hasAdvancedConditions = sanitizedCfg.isCustomized ||
+                sanitizedCfg.hasFilterGroups() ||
                 sanitizedCfg.shareholdingPdfEnabled ||
                 sanitizedCfg.returnPeriodEnabled ||
                 sanitizedCfg.marginScoreEnabled ||
                 sanitizedCfg.volumeEnabled ||
+                sanitizedCfg.volumeSmaEnabled ||
                 sanitizedCfg.technicalScoreEnabled ||
                 sanitizedCfg.fundamentalScoreEnabled ||
                 sanitizedCfg.priceIndicatorsEnabled
@@ -1821,14 +1880,29 @@ class ScreenerViewModel(
         }
     }
 
+    fun createNewScreenerWithDefaultGroups(name: String, enableAlert: Boolean = false) {
+        val defaultCfg = defaultChartinkScreenerConditionConfig().sanitizedNumericValues()
+        val base = filterFlow.value.copy(
+            conditionLogic = ConditionLogic.AND,
+            conditionMatchMode = ConditionMatchMode.ALL,
+            minMatchCount = 1,
+            marketCapMin = MarketCapMinFilter.ABOVE_1000_CR,
+            conditionConfig = defaultCfg
+        )
+        filterFlow.value = base
+        saveAsNewScreener(name = name, enableAlert = enableAlert)
+    }
+
     fun saveAsNewScreener(name: String, enableAlert: Boolean = false) {
         val safeCurrent = filterFlow.value.let { criteria ->
             val sanitizedCfg = criteria.conditionConfig.sanitizedNumericValues()
             val hasAdvancedConditions = sanitizedCfg.isCustomized ||
+                sanitizedCfg.hasFilterGroups() ||
                 sanitizedCfg.shareholdingPdfEnabled ||
                 sanitizedCfg.returnPeriodEnabled ||
                 sanitizedCfg.marginScoreEnabled ||
                 sanitizedCfg.volumeEnabled ||
+                sanitizedCfg.volumeSmaEnabled ||
                 sanitizedCfg.technicalScoreEnabled ||
                 sanitizedCfg.fundamentalScoreEnabled ||
                 sanitizedCfg.priceIndicatorsEnabled
@@ -2405,8 +2479,28 @@ class ScreenerViewModel(
             r.copy(
                 threshold = r.threshold.safeFinite(0.0).coerceIn(-200.0, 200.0)
             )
+        },
+        volumeSmaMinMatchCount = volumeSmaMinMatchCount.coerceIn(1, volumeSmaRules.size.coerceAtLeast(1)),
+        volumeSmaRules = volumeSmaRules.take(20).map { r ->
+            r.copy(
+                smaPeriod = r.smaPeriod.coerceIn(1, 200),
+                thresholdVolume = r.thresholdVolume.safeFinite(50_000.0).coerceAtLeast(0.0)
+            )
+        },
+        filterGroups = filterGroups.take(25).map { group ->
+            val sanitizedConditions = group.conditions.take(25).map { inst ->
+                inst.applySectionConfig(inst.toSectionConfig().sanitizedNumericValuesFlat())
+            }
+            val activeMax = sanitizedConditions.count { it.enabled }.coerceAtLeast(1)
+            group.copy(
+                minPassN = group.minPassN.coerceIn(1, activeMax),
+                conditions = sanitizedConditions
+            )
         }
     )
+
+    private fun ScreenerConditionConfig.sanitizedNumericValuesFlat(): ScreenerConditionConfig =
+        copy(filterGroups = emptyList()).sanitizedNumericValues()
 
     private fun SavedScreener.sanitizedForUi(): SavedScreener = copy(
         selectedPresets = emptyList(),
@@ -2426,7 +2520,7 @@ class ScreenerViewModel(
                 conditionMatchMode = ConditionMatchMode.ALL,
                 minMatchCount = 1,
                 marketCapMin = MarketCapMinFilter.ABOVE_1000_CR,
-                conditionConfig = ScreenerConditionConfig()
+                conditionConfig = defaultChartinkScreenerConditionConfig()
             )
         }
     }
