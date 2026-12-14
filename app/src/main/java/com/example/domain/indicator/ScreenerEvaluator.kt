@@ -1452,6 +1452,13 @@ object ScreenerEvaluator {
                 val direct = stock.candlesByTimeframe[ChartTimeframe.M5].orEmpty()
                 if (deep.size >= direct.size) deep else direct
             }
+            ChartTimeframe.M10 -> {
+                val direct = stock.candlesByTimeframe[ChartTimeframe.M10].orEmpty()
+                val deep5m = stock.candlesByPriceTimeframe[PriceIndicatorTimeframe.M5].orEmpty()
+                    .ifEmpty { stock.candlesByTimeframe[ChartTimeframe.M5].orEmpty() }
+                val resampled = if (deep5m.isNotEmpty()) TechnicalIndicators.resampleIntradayCandles(deep5m, 600L) else emptyList()
+                if (resampled.size > direct.size) resampled else direct
+            }
             ChartTimeframe.M15 -> {
                 val direct = stock.candlesByTimeframe[ChartTimeframe.M15].orEmpty()
                 val deep5m = stock.candlesByPriceTimeframe[PriceIndicatorTimeframe.M5].orEmpty()

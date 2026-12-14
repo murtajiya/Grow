@@ -8,7 +8,9 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -124,7 +126,7 @@ fun MultiTimeframeTechnicalScoreCard(
                     val subtitle = if (activeSummary != null) {
                         "${activeSummary.timeframeLabel}: Buy ${activeSummary.totalBuy} • Neutral ${activeSummary.totalNeutral} • Sell ${activeSummary.totalSell}"
                     } else if (isLoadingMultiTimeframe) {
-                        "Computing 5m, 15m, 30m, 1h & 1D consensus…"
+                        "Computing 1m–1W consensus…"
                     } else {
                         "RSI ${String.format(Locale.US, "%.1f", technicals.rsi14)} • MACD ${if (technicals.isMacdBullish) "Bull" else "Bear"}"
                     }
@@ -179,10 +181,12 @@ fun MultiTimeframeTechnicalScoreCard(
                         .padding(top = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    // 5-Timeframe Matrix (5m, 15m, 30m, 1h, 1D)
+                    // 8-Timeframe Matrix (1m, 5m, 10m, 15m, 30m, 1h, 1D, 1W)
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         MultiTimeframeTechnicalCalculator.TIMEFRAME_ORDER.forEach { tf ->
                             val tfSummary = multiTimeframeTechnicals[tf]
@@ -201,13 +205,13 @@ fun MultiTimeframeTechnicalScoreCard(
                                     color = if (isSelected) cellFg else marketColors.cardBorder
                                 ),
                                 modifier = Modifier
-                                    .weight(1f)
+                                    .width(54.dp)
                                     .clickable { selectedTf = tf }
                                     .testTag("mtf_ts_tf_${tf.lowercase(Locale.US)}")
                             ) {
                                 Column(
                                     horizontalAlignment = Alignment.CenterHorizontally,
-                                    modifier = Modifier.padding(vertical = 6.dp, horizontal = 2.dp)
+                                    modifier = Modifier.padding(vertical = 6.dp, horizontal = 3.dp)
                                 ) {
                                     Text(
                                         text = tf,
@@ -488,11 +492,7 @@ private fun IndicatorReadingRow(reading: com.example.domain.indicator.TechnicalI
 private fun mtfScoreColors(
     rating: ScoreRating,
     marketColors: com.example.ui.theme.MarketColors
-): Pair<Color, Color> = when (rating) {
-    ScoreRating.STRONG_BUY, ScoreRating.BUY -> marketColors.gain to marketColors.gainContainer
-    ScoreRating.NEUTRAL -> marketColors.signalAmber to marketColors.signalAmberContainer
-    ScoreRating.SELL, ScoreRating.STRONG_SELL -> marketColors.loss to marketColors.lossContainer
-}
+): Pair<Color, Color> = scoreColors(rating, marketColors)
 
 /**
  * Margin Score (MS) Breakdown Card displaying OPM, Net Profit Margin, EBITDA Margin,

@@ -695,20 +695,40 @@ fun PortfolioHoldingCard(
                 Spacer(modifier = Modifier.height(5.dp))
 
                 // Multi-Timeframe Technical Score (TS) Matrix
+                val (hdrTsColor, hdrTsBg) = scoreColors(stock.technicals.technicalRating, marketColors)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "Technical Score (TS) • Multi-Timeframe",
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                         modifier = Modifier.weight(1f, fill = false)
-                    )
+                    ) {
+                        Text(
+                            text = "Technical Score (TS)",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(5.dp),
+                            color = hdrTsBg,
+                            modifier = Modifier.testTag("portfolio_ts_rating_${ticker}")
+                        ) {
+                            Text(
+                                text = "${stock.technicals.technicalScore} · ${stock.technicals.technicalRating.label}",
+                                style = TabularPriceStyle.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
+                                color = hdrTsColor,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp)
+                            )
+                        }
+                    }
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = "RSI ${String.format("%.1f", stock.technicals.rsi14)} • ${if (stock.technicals.isMacdBullish) "MACD+" else "MACD-"}",

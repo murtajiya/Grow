@@ -963,6 +963,7 @@ fun InteractiveCandlestickChart(
                     selectedInterval != null -> when (selectedInterval) {
                         ChartCandleInterval.M1,
                         ChartCandleInterval.M5,
+                        ChartCandleInterval.M10,
                         ChartCandleInterval.M15,
                         ChartCandleInterval.M30,
                         ChartCandleInterval.H1 -> if (spanSeconds <= 86_400L) "HH:mm" else "dd MMM HH:mm"

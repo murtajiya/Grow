@@ -26,7 +26,9 @@ object TechnicalIndicators {
         dayHigh: Double,
         dayLow: Double,
         previousClose: Double,
-        volumeVsWeekAvgPercent: Double = 0.0
+        volumeVsWeekAvgPercent: Double = 0.0,
+        symbol: String? = null,
+        timeframe: ChartTimeframe? = null
     ): TechnicalSummary {
         if (candles.isEmpty()) {
             return TechnicalSummary(
@@ -64,9 +66,20 @@ object TechnicalIndicators {
         val vwapSeries = computeVwapSeries(candles)
         val vwap = vwapSeries.lastOrNull() ?: lastPrice
 
-        val volumes = candles.map { it.volume }.filter { it > 0L }
-        val avgVol = if (volumes.isNotEmpty()) volumes.average() else 1.0
-        val recentVol = candles.takeLast(3).map { it.volume }.average()
+        var volSum = 0.0
+        var volCount = 0
+        for (i in candles.indices) {
+            val v = candles[i].volume
+            if (v > 0L) {
+                volSum += v.toDouble()
+                volCount++
+            }
+        }
+        val avgVol = if (volCount > 0) volSum / volCount else 1.0
+        val recentStart = (candles.size - 3).coerceAtLeast(0)
+        var recentSum = 0.0
+        for (i in recentStart until candles.size) recentSum += candles[i].volume.toDouble()
+        val recentVol = recentSum / (candles.size - recentStart).coerceAtLeast(1)
         val volumeRatio = if (avgVol > 0.0) recentVol / avgVol else 1.0
 
         val pivots = computePivots(dayHigh, dayLow, previousClose)
@@ -83,7 +96,13 @@ object TechnicalIndicators {
             else -> IntradaySignal.CONSOLIDATING
         }
 
-        val tradingViewRecAll = computeTradingViewRecommendAll(candles, lastPrice)
+        val tradingViewRecAll = MultiTimeframeTechnicalCalculator.evaluateRecommendAllFast(
+            rawCandles = candles,
+            lastPrice = lastPrice,
+            includeVwap = timeframe?.isIntraday ?: true,
+            symbol = symbol,
+            timeframeLabel = timeframe?.label ?: "5m"
+        )
         val technicalScore = scoreFromRecommendAll(tradingViewRecAll)
 
         return TechnicalSummary(
@@ -105,187 +124,24 @@ object TechnicalIndicators {
     }
 
     /**
-     * TradingView / Investing.com consensus formula:
-     * Combines the Oscillators group mean (RSI, Stochastic, CCI, ADX, AO, Momentum, MACD, Williams %R, UO, BBP)
-     * and the Moving Averages group mean (EMA & SMA 10,20,30,50,100,200 + VWMA20 + Ichimoku Base26)
-     * into Recommend.All in [-1.0 .. +1.0].
+     * TradingView / Investing.com / Groww consensus formula:
+     * Delegates to [MultiTimeframeTechnicalCalculator.evaluateRecommendAllFast] (zero-allocation
+     * primitive DoubleArray math + shared ConcurrentHashMap cache) combining 50% Oscillators and
+     * 50% Moving Averages & Trend into Recommend.All in [-1.0 .. +1.0].
      */
     fun computeTradingViewRecommendAll(
         candles: List<OhlcCandle>,
-        lastPrice: Double = candles.lastOrNull()?.close ?: 0.0
-    ): Double {
-        if (candles.size < 2 || lastPrice <= 0.0) return 0.0
-
-        val closes = candles.map { it.close }
-        val highs = candles.map { it.high }
-        val lows = candles.map { it.low }
-
-        // --- 1. Oscillators (+1 Buy, 0 Neutral, -1 Sell) ---
-        val oscVotes = mutableListOf<Int>()
-
-        // RSI(14)
-        val rsi = computeRsi(closes, 14)
-        oscVotes += when {
-            rsi < 30.0 -> 1
-            rsi > 70.0 -> -1
-            else -> 0
-        }
-
-        // Stochastic %K(14, 3, 3)
-        if (candles.size >= 14) {
-            val rawK = ArrayList<Double>(candles.size)
-            for (i in candles.indices) {
-                val start = (i - 13).coerceAtLeast(0)
-                val hh = highs.subList(start, i + 1).maxOrNull() ?: highs[i]
-                val ll = lows.subList(start, i + 1).minOrNull() ?: lows[i]
-                val span = hh - ll
-                rawK.add(if (span > 0.0) ((closes[i] - ll) / span) * 100.0 else 50.0)
-            }
-            val slowKSeries = computeSmaSeries(rawK, 3)
-            val dSeries = computeSmaSeries(slowKSeries, 3)
-            val k = slowKSeries.last()
-            val d = dSeries.last()
-            oscVotes += when {
-                k < 20.0 && k > d -> 1
-                k > 80.0 && k < d -> -1
-                else -> 0
-            }
-        }
-
-        // CCI(20)
-        if (candles.size >= 21) {
-            val tp = candles.map { (it.high + it.low + it.close) / 3.0 }
-            val cciNow = computeCciAt(tp, tp.lastIndex, 20)
-            val cciPrev = computeCciAt(tp, tp.lastIndex - 1, 20)
-            oscVotes += when {
-                cciNow < -100.0 && cciNow > cciPrev -> 1
-                cciNow > 100.0 && cciNow < cciPrev -> -1
-                else -> 0
-            }
-        }
-
-        // ADX(14) with +DI / -DI
-        if (candles.size >= 15) {
-            val (adx, plusDi, minusDi) = computeAdx(candles, 14)
-            oscVotes += when {
-                adx > 20.0 && plusDi > minusDi -> 1
-                adx > 20.0 && minusDi > plusDi -> -1
-                else -> 0
-            }
-        }
-
-        // Awesome Oscillator (5, 34)
-        if (candles.size >= 35) {
-            val hl2 = candles.map { (it.high + it.low) / 2.0 }
-            val sma5 = computeSmaSeries(hl2, 5)
-            val sma34 = computeSmaSeries(hl2, 34)
-            val aoNow = sma5.last() - sma34.last()
-            val aoPrev = sma5[sma5.lastIndex - 1] - sma34[sma34.lastIndex - 1]
-            oscVotes += when {
-                aoNow > 0.0 && aoNow > aoPrev -> 1
-                aoNow < 0.0 && aoNow < aoPrev -> -1
-                else -> 0
-            }
-        }
-
-        // Momentum(10)
-        if (candles.size >= 11) {
-            val mom = closes.last() - closes[closes.lastIndex - 10]
-            oscVotes += when {
-                mom > 0.0 -> 1
-                mom < 0.0 -> -1
-                else -> 0
-            }
-        }
-
-        // MACD(12, 26, 9)
-        val ema12 = computeEmaSeries(closes, 12)
-        val ema26 = computeEmaSeries(closes, 26)
-        val macdSeries = closes.indices.map { idx -> ema12[idx] - ema26[idx] }
-        val signalSeries = computeEmaSeries(macdSeries, 9)
-        val macdLine = macdSeries.last()
-        val macdSignal = signalSeries.last()
-        oscVotes += when {
-            macdLine > macdSignal -> 1
-            macdLine < macdSignal -> -1
-            else -> 0
-        }
-
-        // Williams %R(14)
-        if (candles.size >= 14) {
-            val hh14 = highs.takeLast(14).maxOrNull() ?: highs.last()
-            val ll14 = lows.takeLast(14).minOrNull() ?: lows.last()
-            val span = hh14 - ll14
-            val willR = if (span > 0.0) -100.0 * (hh14 - closes.last()) / span else -50.0
-            oscVotes += when {
-                willR < -80.0 -> 1
-                willR > -20.0 -> -1
-                else -> 0
-            }
-        }
-
-        // Bull Bear Power(13)
-        if (candles.size >= 14) {
-            val ema13 = computeEmaSeries(closes, 13)
-            val bullNow = highs.last() - ema13.last()
-            val bearNow = lows.last() - ema13.last()
-            val bullPrev = highs[highs.lastIndex - 1] - ema13[ema13.lastIndex - 1]
-            val bearPrev = lows[lows.lastIndex - 1] - ema13[ema13.lastIndex - 1]
-            val emaRising = ema13.last() > ema13[ema13.lastIndex - 1]
-            oscVotes += when {
-                emaRising && bearNow < 0.0 && bearNow > bearPrev -> 1
-                !emaRising && bullNow > 0.0 && bullNow < bullPrev -> -1
-                else -> 0
-            }
-        }
-
-        // Ultimate Oscillator(7, 14, 28)
-        if (candles.size >= 29) {
-            val uo = computeUltimateOscillator(candles)
-            oscVotes += when {
-                uo > 70.0 -> 1
-                uo < 30.0 -> -1
-                else -> 0
-            }
-        }
-
-        val recommendOther = if (oscVotes.isNotEmpty()) oscVotes.average() else 0.0
-
-        // --- 2. Moving Averages (+1 if Close > MA, -1 if Close < MA) ---
-        val maVotes = mutableListOf<Int>()
-        val maPeriods = listOf(10, 20, 30, 50, 100, 200)
-        for (period in maPeriods) {
-            if (closes.size >= period) {
-                val emaVal = computeEmaSeries(closes, period).last()
-                maVotes += if (lastPrice > emaVal) 1 else if (lastPrice < emaVal) -1 else 0
-                val smaVal = computeSmaSeries(closes, period).last()
-                maVotes += if (lastPrice > smaVal) 1 else if (lastPrice < smaVal) -1 else 0
-            }
-        }
-        // Fallback shorter MAs if fewer than 10 bars exist
-        if (maVotes.isEmpty()) {
-            val ema5 = computeEmaSeries(closes, 5).last()
-            maVotes += if (lastPrice > ema5) 1 else if (lastPrice < ema5) -1 else 0
-        }
-        // VWMA(20)
-        if (candles.size >= 20) {
-            val slice = candles.takeLast(20)
-            val volSum = slice.sumOf { it.volume.toDouble() }
-            if (volSum > 0.0) {
-                val vwma = slice.sumOf { it.close * it.volume.toDouble() } / volSum
-                maVotes += if (lastPrice > vwma) 1 else if (lastPrice < vwma) -1 else 0
-            }
-        }
-        // Ichimoku Base Line (Kijun-sen 26)
-        if (candles.size >= 26) {
-            val slice = candles.takeLast(26)
-            val kijun = ((slice.maxOf { it.high }) + (slice.minOf { it.low })) / 2.0
-            maVotes += if (lastPrice > kijun) 1 else if (lastPrice < kijun) -1 else 0
-        }
-
-        val recommendMa = if (maVotes.isNotEmpty()) maVotes.average() else 0.0
-        return ((recommendOther + recommendMa) / 2.0).coerceIn(-1.0, 1.0)
-    }
+        lastPrice: Double = candles.lastOrNull()?.close ?: 0.0,
+        includeVwap: Boolean = true,
+        symbol: String? = null,
+        timeframeLabel: String = "5m"
+    ): Double = MultiTimeframeTechnicalCalculator.evaluateRecommendAllFast(
+        rawCandles = candles,
+        lastPrice = lastPrice,
+        includeVwap = includeVwap,
+        symbol = symbol,
+        timeframeLabel = timeframeLabel
+    )
 
     private fun computeCciAt(tp: List<Double>, index: Int, period: Int): Double {
         val start = (index - period + 1).coerceAtLeast(0)
@@ -367,17 +223,17 @@ object TechnicalIndicators {
     fun scoreFromRecommendAll(recAll: Double): Int {
         val clamped = recAll.coerceIn(-1.0, 1.0)
         return when {
-            clamped >= 0.5 -> (75.0 + ((clamped - 0.5) / 0.5) * 23.0).roundToInt().coerceIn(75, 98)
-            clamped >= 0.1 -> (60.0 + ((clamped - 0.1) / 0.4) * 14.0).roundToInt().coerceIn(60, 74)
+            clamped >= 0.5 -> (80.0 + ((clamped - 0.5) / 0.5) * 20.0).roundToInt().coerceIn(80, 100)
+            clamped >= 0.1 -> (60.0 + ((clamped - 0.1) / 0.4) * 19.0).roundToInt().coerceIn(60, 79)
             clamped > -0.1 -> (50.0 + (clamped / 0.1) * 9.0).roundToInt().coerceIn(41, 59)
-            clamped > -0.5 -> (40.0 + ((clamped + 0.1) / 0.4) * 14.0).roundToInt().coerceIn(26, 40)
-            else -> (25.0 + ((clamped + 0.5) / 0.5) * 20.0).roundToInt().coerceIn(5, 25)
+            clamped > -0.5 -> (40.0 + ((clamped + 0.1) / 0.4) * 19.0).roundToInt().coerceIn(21, 40)
+            else -> (20.0 + ((clamped + 0.5) / 0.5) * 20.0).roundToInt().coerceIn(0, 20)
         }
     }
 
     /**
-     * Multi-factor Technical Score (0..100) combining RSI, MACD, VWAP, EMA-20/50 trend,
-     * Pivot positioning, and Volume confirmation.
+     * Multi-factor Technical Score (0..100) fallback when only snapshot indicator metrics
+     * (no candle history) are available.
      */
     fun computeTechnicalScore(
         lastPrice: Double,
@@ -434,14 +290,22 @@ object TechnicalIndicators {
             score += if (priceUp) 8.0 else -6.0
         }
 
-        return score.roundToInt().coerceIn(5, 98)
+        return score.roundToInt().coerceIn(0, 100)
     }
 
+    /**
+     * Consensus Technical Score (TS 0–100) rating bands:
+     * - 80–100: Strong Buy
+     * - 60–79:  Buy
+     * - 41–59:  Neutral
+     * - 21–40:  Sell
+     * - 0–20:   Strong Sell
+     */
     fun ratingForScore(score: Int): ScoreRating = when {
-        score >= 75 -> ScoreRating.STRONG_BUY
+        score >= 80 -> ScoreRating.STRONG_BUY
         score >= 60 -> ScoreRating.BUY
         score >= 41 -> ScoreRating.NEUTRAL
-        score >= 26 -> ScoreRating.SELL
+        score >= 21 -> ScoreRating.SELL
         else -> ScoreRating.STRONG_SELL
     }
 
@@ -920,8 +784,15 @@ object TechnicalIndicators {
             return created
         }
 
+        val rec10m = when {
+            rec5m != null && rec15m != null -> (rec5m + rec15m) * 0.5
+            rec5m != null -> rec5m
+            rec15m != null -> rec15m
+            else -> recDaily
+        }
         map[ChartTimeframe.M1] = summaryFor(rec1m)
         map[ChartTimeframe.M5] = summaryFor(rec5m)
+        map[ChartTimeframe.M10] = summaryFor(rec10m)
         map[ChartTimeframe.M15] = summaryFor(rec15m)
         map[ChartTimeframe.M30] = summaryFor(rec30m)
         map[ChartTimeframe.H1] = summaryFor(rec1h)
@@ -1082,249 +953,44 @@ object TechnicalIndicators {
     fun computeIndicatorBreakdown(
         candles: List<OhlcCandle>,
         lastPrice: Double = candles.lastOrNull()?.close ?: 0.0,
-        scannerFallbackScore: Int? = null
+        scannerFallbackScore: Int? = null,
+        includeVwap: Boolean = true,
+        symbol: String? = null,
+        timeframeLabel: String = "5m"
     ): TechnicalIndicatorBreakdown? {
         if (candles.size < 2 || lastPrice <= 0.0) return null
+        val summary = MultiTimeframeTechnicalCalculator.evaluate(
+            timeframeLabel = timeframeLabel,
+            rawCandles = candles,
+            includeVwap = includeVwap,
+            symbol = symbol,
+            livePriceOverride = lastPrice
+        ) ?: return null
 
-        val closes = candles.map { it.close }
-        val highs = candles.map { it.high }
-        val lows = candles.map { it.low }
-
-        val oscRows = mutableListOf<IndicatorSignalRow>()
-        val oscVotes = mutableListOf<Int>()
-
-        fun addOsc(name: String, valueText: String, voteInt: Int) {
-            oscVotes += voteInt
-            val vote = when {
-                voteInt > 0 -> IndicatorVote.BUY
-                voteInt < 0 -> IndicatorVote.SELL
-                else -> IndicatorVote.NEUTRAL
+        val oscRows = ArrayList<IndicatorSignalRow>(12)
+        val maRows = ArrayList<IndicatorSignalRow>(18)
+        for (r in summary.readings) {
+            val vote = when (r.signal) {
+                IndicatorSignal.BUY -> IndicatorVote.BUY
+                IndicatorSignal.SELL -> IndicatorVote.SELL
+                IndicatorSignal.NEUTRAL -> IndicatorVote.NEUTRAL
             }
-            oscRows += IndicatorSignalRow(name, valueText, vote)
+            val row = IndicatorSignalRow(r.name, r.formattedValue, vote)
+            if (r.isOscillator) oscRows.add(row) else maRows.add(row)
         }
 
-        // 1. RSI (14)
-        val rsi = computeRsi(closes, 14)
-        addOsc(
-            "RSI (14)",
-            String.format(Locale.US, "%.1f", rsi),
-            when {
-                rsi < 30.0 -> 1
-                rsi > 70.0 -> -1
-                else -> 0
-            }
-        )
-
-        // 2. Stochastic %K (14, 3, 3)
-        if (candles.size >= 14) {
-            val rawK = ArrayList<Double>(candles.size)
-            for (i in candles.indices) {
-                val start = (i - 13).coerceAtLeast(0)
-                val hh = highs.subList(start, i + 1).maxOrNull() ?: highs[i]
-                val ll = lows.subList(start, i + 1).minOrNull() ?: lows[i]
-                val span = hh - ll
-                rawK.add(if (span > 0.0) ((closes[i] - ll) / span) * 100.0 else 50.0)
-            }
-            val slowKSeries = computeSmaSeries(rawK, 3)
-            val dSeries = computeSmaSeries(slowKSeries, 3)
-            val k = slowKSeries.last()
-            val d = dSeries.last()
-            addOsc(
-                "Stoch %K (14,3)",
-                String.format(Locale.US, "%.1f", k),
-                when {
-                    k < 20.0 && k > d -> 1
-                    k > 80.0 && k < d -> -1
-                    else -> 0
-                }
-            )
-        }
-
-        // 3. CCI (20)
-        if (candles.size >= 21) {
-            val tp = candles.map { (it.high + it.low + it.close) / 3.0 }
-            val cciNow = computeCciAt(tp, tp.lastIndex, 20)
-            val cciPrev = computeCciAt(tp, tp.lastIndex - 1, 20)
-            addOsc(
-                "CCI (20)",
-                String.format(Locale.US, "%.1f", cciNow),
-                when {
-                    cciNow < -100.0 && cciNow > cciPrev -> 1
-                    cciNow > 100.0 && cciNow < cciPrev -> -1
-                    else -> 0
-                }
-            )
-        }
-
-        // 4. ADX (14)
-        if (candles.size >= 15) {
-            val (adx, plusDi, minusDi) = computeAdx(candles, 14)
-            addOsc(
-                "ADX (14)",
-                String.format(Locale.US, "%.1f", adx),
-                when {
-                    adx > 20.0 && plusDi > minusDi -> 1
-                    adx > 20.0 && minusDi > plusDi -> -1
-                    else -> 0
-                }
-            )
-        }
-
-        // 5. Awesome Oscillator
-        if (candles.size >= 35) {
-            val hl2 = candles.map { (it.high + it.low) / 2.0 }
-            val sma5 = computeSmaSeries(hl2, 5)
-            val sma34 = computeSmaSeries(hl2, 34)
-            val aoNow = sma5.last() - sma34.last()
-            val aoPrev = sma5[sma5.lastIndex - 1] - sma34[sma34.lastIndex - 1]
-            addOsc(
-                "Awesome Osc",
-                String.format(Locale.US, "%.2f", aoNow),
-                when {
-                    aoNow > 0.0 && aoNow > aoPrev -> 1
-                    aoNow < 0.0 && aoNow < aoPrev -> -1
-                    else -> 0
-                }
-            )
-        }
-
-        // 6. Momentum (10)
-        if (candles.size >= 11) {
-            val mom = closes.last() - closes[closes.lastIndex - 10]
-            addOsc(
-                "Momentum (10)",
-                String.format(Locale.US, "%+.2f", mom),
-                when {
-                    mom > 0.0 -> 1
-                    mom < 0.0 -> -1
-                    else -> 0
-                }
-            )
-        }
-
-        // 7. MACD (12, 26, 9)
-        val ema12 = computeEmaSeries(closes, 12)
-        val ema26 = computeEmaSeries(closes, 26)
-        val macdSeries = closes.indices.map { idx -> ema12[idx] - ema26[idx] }
-        val signalSeries = computeEmaSeries(macdSeries, 9)
-        val macdLine = macdSeries.last()
-        val macdSig = signalSeries.last()
-        addOsc(
-            "MACD (12,26)",
-            String.format(Locale.US, "%.2f", macdLine),
-            when {
-                macdLine > macdSig -> 1
-                macdLine < macdSig -> -1
-                else -> 0
-            }
-        )
-
-        // 8. Williams %R (14)
-        if (candles.size >= 14) {
-            val hh14 = highs.takeLast(14).maxOrNull() ?: highs.last()
-            val ll14 = lows.takeLast(14).minOrNull() ?: lows.last()
-            val span = hh14 - ll14
-            val willR = if (span > 0.0) -100.0 * (hh14 - closes.last()) / span else -50.0
-            addOsc(
-                "Williams %R (14)",
-                String.format(Locale.US, "%.1f", willR),
-                when {
-                    willR < -80.0 -> 1
-                    willR > -20.0 -> -1
-                    else -> 0
-                }
-            )
-        }
-
-        // 9. Bull Bear Power (13)
-        if (candles.size >= 14) {
-            val ema13 = computeEmaSeries(closes, 13)
-            val bullNow = highs.last() - ema13.last()
-            val bearNow = lows.last() - ema13.last()
-            val bullPrev = highs[highs.lastIndex - 1] - ema13[ema13.lastIndex - 1]
-            val bearPrev = lows[lows.lastIndex - 1] - ema13[ema13.lastIndex - 1]
-            val emaRising = ema13.last() > ema13[ema13.lastIndex - 1]
-            val bbp = bullNow + bearNow
-            addOsc(
-                "Bull Bear Power",
-                String.format(Locale.US, "%+.2f", bbp),
-                when {
-                    emaRising && bearNow < 0.0 && bearNow > bearPrev -> 1
-                    !emaRising && bullNow > 0.0 && bullNow < bullPrev -> -1
-                    else -> 0
-                }
-            )
-        }
-
-        // 10. Ultimate Oscillator
-        if (candles.size >= 29) {
-            val uo = computeUltimateOscillator(candles)
-            addOsc(
-                "Ultimate Osc",
-                String.format(Locale.US, "%.1f", uo),
-                when {
-                    uo > 70.0 -> 1
-                    uo < 30.0 -> -1
-                    else -> 0
-                }
-            )
-        }
-
-        val maRows = mutableListOf<IndicatorSignalRow>()
-        val maVotes = mutableListOf<Int>()
-
-        fun addMa(name: String, maVal: Double) {
-            val v = if (lastPrice > maVal) 1 else if (lastPrice < maVal) -1 else 0
-            maVotes += v
-            val vote = when {
-                v > 0 -> IndicatorVote.BUY
-                v < 0 -> IndicatorVote.SELL
-                else -> IndicatorVote.NEUTRAL
-            }
-            maRows += IndicatorSignalRow(name, String.format(Locale.US, "%.2f", maVal), vote)
-        }
-
-        val maPeriods = listOf(10, 20, 30, 50, 100, 200)
-        for (period in maPeriods) {
-            if (closes.size >= period) {
-                addMa("EMA ($period)", computeEmaSeries(closes, period).last())
-                addMa("SMA ($period)", computeSmaSeries(closes, period).last())
-            }
-        }
-        if (maVotes.isEmpty()) {
-            addMa("EMA (5)", computeEmaSeries(closes, 5).last())
-        }
-        if (candles.size >= 20) {
-            val slice = candles.takeLast(20)
-            val volSum = slice.sumOf { it.volume.toDouble() }
-            if (volSum > 0.0) {
-                val vwma = slice.sumOf { it.close * it.volume.toDouble() } / volSum
-                addMa("VWMA (20)", vwma)
-            }
-        }
-        if (candles.size >= 26) {
-            val slice = candles.takeLast(26)
-            val kijun = (slice.maxOf { it.high } + slice.minOf { it.low }) / 2.0
-            addMa("Ichimoku Base", kijun)
-        }
-
-        val oscAvg = if (oscVotes.isNotEmpty()) oscVotes.average() else 0.0
-        val maAvg = if (maVotes.isNotEmpty()) maVotes.average() else 0.0
-        val overallRec = ((oscAvg + maAvg) / 2.0).coerceIn(-1.0, 1.0)
-        val computedScore = scoreFromRecommendAll(overallRec)
-        val finalScore = scannerFallbackScore?.takeIf { candles.size < 15 } ?: computedScore
-
+        val finalScore = scannerFallbackScore?.takeIf { candles.size < 15 } ?: summary.score
         return TechnicalIndicatorBreakdown(
             score = finalScore,
             rating = ratingForScore(finalScore),
-            oscillatorsSummary = ratingForScore(scoreFromRecommendAll(oscAvg)),
-            movingAveragesSummary = ratingForScore(scoreFromRecommendAll(maAvg)),
-            oscBuyCount = oscVotes.count { it > 0 },
-            oscNeutralCount = oscVotes.count { it == 0 },
-            oscSellCount = oscVotes.count { it < 0 },
-            maBuyCount = maVotes.count { it > 0 },
-            maNeutralCount = maVotes.count { it == 0 },
-            maSellCount = maVotes.count { it < 0 },
+            oscillatorsSummary = ratingForScore(scoreFromRecommendAll(summary.oscillatorRec)),
+            movingAveragesSummary = ratingForScore(scoreFromRecommendAll(summary.maRec)),
+            oscBuyCount = summary.oscillatorBuy,
+            oscNeutralCount = summary.oscillatorNeutral,
+            oscSellCount = summary.oscillatorSell,
+            maBuyCount = summary.maBuy,
+            maNeutralCount = summary.maNeutral,
+            maSellCount = summary.maSell,
             oscillators = oscRows,
             movingAverages = maRows
         )

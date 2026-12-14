@@ -1,8 +1,11 @@
 package com.example.notifications
 
+import com.example.domain.indicator.ScreenerCriteria
 import com.example.domain.model.IntradayStock
 import com.example.util.MarketHoursUtil
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -61,6 +64,31 @@ object ScreenerNewStockAlertTracker {
     const val ACTIVE_SCREENER_ALERT_ID = "__active_screener__"
     const val BUILTIN_ALERT_PREFIX = "builtin_"
     private val indianLocale = Locale("en", "IN")
+    private val stableHashJson = Json {
+        encodeDefaults = true
+        ignoreUnknownKeys = true
+    }
+
+    /**
+     * Computes a deterministic, cross-process hash for [ScreenerCriteria].
+     * Kotlin/JVM `Enum.hashCode()` uses identity hash codes that change on every process restart,
+     * which previously caused every app launch or background WorkManager run to falsely treat
+     * unchanged criteria as "changed" and silently suppress new-stock notifications.
+     */
+    fun stableCriteriaHash(criteria: ScreenerCriteria): Int {
+        val canonical = runCatching {
+            val snapshot = criteria.copy(query = "").toSavedScreener(
+                id = "__stable__",
+                name = "__stable__",
+                createdAtMillis = 0L
+            )
+            stableHashJson.encodeToString(snapshot)
+        }.getOrElse {
+            "${criteria.screenerTab.name}|${criteria.timeframe.name}|${criteria.marketCapMin.name}|${criteria.conditionConfig.isCustomized}"
+        }
+        val h = canonical.hashCode()
+        return if (h == 0) 1 else h
+    }
 
     fun builtInAlertId(tab: com.example.domain.model.GrowwScreenerTab): String =
         "$BUILTIN_ALERT_PREFIX${tab.name.lowercase(Locale.US)}"

@@ -96,11 +96,12 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         com.example.util.MarketHoursUtil.ensureIstDefaultTimeZone()
         super.onCreate(savedInstanceState)
-        val launchIntent = intent
+        configureAppCheck(this, intent)
+        val app = GrowApplication.from(applicationContext)
         lifecycleScope.launch(Dispatchers.IO) {
-            runCatching { configureAppCheck(applicationContext, launchIntent) }
             runCatching { PriceAlertNotifier.ensureChannel(applicationContext) }
             runCatching { ScreenerAlertNotifier.ensureChannel(applicationContext) }
+            runCatching { com.example.service.LiveMarketForegroundService.ensureChannel(applicationContext) }
             runCatching { AtlasLiveAlertStore.initIfNeeded(applicationContext) }
             runCatching { com.example.data.local.AiStockCacheStore.initIfNeeded(applicationContext) }
             runCatching { FastLocalStateStore.clearLegacyGitHubGistPrefs(applicationContext) }
@@ -109,28 +110,26 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
 
         setContent {
-            val database = remember { MarketDatabase.getInstance(applicationContext) }
-            val prefsRepository = remember { UserPreferencesRepository(applicationContext) }
-            val cloudSyncRepository = remember { CloudSyncRepository(applicationContext) }
+            val database = remember { app?.database ?: MarketDatabase.getInstance(applicationContext) }
+            val prefsRepository = remember { app?.prefsRepository ?: UserPreferencesRepository(applicationContext) }
+            val cloudSyncRepository = remember { app?.cloudSyncRepository ?: CloudSyncRepository(applicationContext) }
             val marketRepository = remember {
-                MarketRepository(
-                    api = NetworkModule.yahooFinanceApi,
-                    dao = database.stockSnapshotDao(),
-                    offlineCacheDao = database.offlineCacheDao()
-                )
+                app?.marketRepository ?: MarketRepository.getSharedInstance(applicationContext)
             }
             val portfolioPdfRepository = remember {
-                PortfolioPdfRepository(
+                app?.portfolioPdfRepository ?: PortfolioPdfRepository(
                     context = applicationContext,
                     dao = database.portfolioPdfDao()
                 )
             }
             val searchHistoryRepository = remember {
-                SearchHistoryRepository(dao = database.searchHistoryDao())
+                app?.searchHistoryRepository ?: SearchHistoryRepository(dao = database.searchHistoryDao())
             }
-            val enrichmentRepository = remember { StockEnrichmentRepository() }
+            val enrichmentRepository = remember {
+                app?.enrichmentRepository ?: StockEnrichmentRepository(appContext = applicationContext)
+            }
             val swotRepository = remember {
-                SwotAnalysisRepository(
+                app?.swotRepository ?: SwotAnalysisRepository(
                     enrichmentRepository = enrichmentRepository,
                     cacheStore = SwotCacheStore(applicationContext)
                 )
@@ -162,13 +161,25 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        GrowApplication.setAppInForeground(true)
+        com.example.service.LiveMarketServiceController.syncServiceState(
+            context = applicationContext,
+            fromBackgroundReceiver = false
+        )
+    }
+
+    override fun onStop() {
+        GrowApplication.setAppInForeground(false)
+        super.onStop()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         if (!intent.getStringExtra(DEBUG_TOKEN_EXTRA).isNullOrEmpty()) {
-            lifecycleScope.launch(Dispatchers.IO) {
-                runCatching { configureAppCheck(applicationContext, intent) }
-            }
+            configureAppCheck(this, intent)
         }
         val sym = intent.getStringExtra(PriceAlertNotifier.EXTRA_ALERT_SYMBOL)
         if (!sym.isNullOrBlank()) {

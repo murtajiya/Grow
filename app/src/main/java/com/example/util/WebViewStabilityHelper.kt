@@ -141,7 +141,6 @@ object WebViewStabilityHelper {
         hardware.contains("cutf") ||
         hardware.contains("cuttlefish") ||
         hardware.contains("vsoc") ||
-        hardware.contains("virtio") ||
         hardware.contains("qemu") ||
         board.contains("goldfish") ||
         board.contains("ranchu") ||
@@ -186,19 +185,17 @@ object WebViewStabilityHelper {
       if (File("/dev/qemu_pipe").exists() ||
         File("/dev/goldfish_pipe").exists() ||
         File("/dev/socket/qemud").exists() ||
-        File("/dev/virtio-ports").exists() ||
-        File("/sys/bus/virtio").exists() ||
         File("/dev/vboxguest").exists()
       ) {
         return true
       }
 
-      // Inspect /proc/cpuinfo for hypervisor / virtualized CPU markers (works on API 34+ without reflection)
+      // Inspect /proc/cpuinfo only for explicit emulator names (never generic "hypervisor",
+      // because modern physical ARM64 Android phones with pKVM/AVF expose hypervisor/virtio).
       val cpuInfo = runCatching {
         File("/proc/cpuinfo").takeIf { it.canRead() }?.readText()?.lowercase().orEmpty()
       }.getOrDefault("")
-      cpuInfo.contains("hypervisor") ||
-        cpuInfo.contains("goldfish") ||
+      cpuInfo.contains("goldfish") ||
         cpuInfo.contains("ranchu") ||
         cpuInfo.contains("cuttlefish") ||
         cpuInfo.contains("qemu")

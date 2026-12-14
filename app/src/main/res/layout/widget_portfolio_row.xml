@@ -14,7 +14,7 @@
         android:id="@+id/widget_row_symbol"
         android:layout_width="0dp"
         android:layout_height="wrap_content"
-        android:layout_weight="1.25"
+        android:layout_weight="1.20"
         android:ellipsize="end"
         android:maxLines="1"
         android:textColor="#FFFFFF"
@@ -22,14 +22,15 @@
         android:textStyle="bold" />
 
     <TextView
-        android:id="@+id/widget_row_ltp"
+        android:id="@+id/widget_row_day_inr"
         android:layout_width="0dp"
         android:layout_height="wrap_content"
         android:layout_weight="0.95"
         android:gravity="end"
         android:maxLines="1"
         android:textColor="#ECEFF1"
-        android:textSize="11sp" />
+        android:textSize="10.5sp"
+        android:textStyle="bold" />
 
     <TextView
         android:id="@+id/widget_row_day_pct"
@@ -38,7 +39,7 @@
         android:layout_weight="0.85"
         android:gravity="end"
         android:maxLines="1"
-        android:textSize="11sp"
+        android:textSize="10.5sp"
         android:textStyle="bold" />
 
     <TextView
@@ -46,12 +47,12 @@
         android:layout_width="0dp"
         android:layout_height="wrap_content"
         android:layout_marginStart="4dp"
-        android:layout_weight="0.95"
+        android:layout_weight="1.00"
         android:background="@drawable/widget_pill_gain"
         android:gravity="center"
         android:maxLines="1"
         android:paddingHorizontal="4dp"
         android:paddingVertical="2dp"
-        android:textSize="10.5sp"
+        android:textSize="10sp"
         android:textStyle="bold" />
 </LinearLayout>

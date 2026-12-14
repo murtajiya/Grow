@@ -30,6 +30,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -40,14 +41,18 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.domain.indicator.ExchangeDeduplicator
+import com.example.domain.model.IntradayStock
 import com.example.notifications.NewStockAlertNotificationItem
 import com.example.notifications.ScreenerNewStockAlertTracker
 import com.example.ui.theme.LocalMarketColors
 import com.example.ui.theme.TabularPriceStyle
+import java.util.Locale
 
 @Composable
 fun NewStockNotificationHistoryDialog(
     history: List<NewStockAlertNotificationItem>,
+    allStocks: List<IntradayStock> = emptyList(),
     unreadCount: Int,
     hasNotificationPermission: Boolean,
     onRequestNotificationPermission: () -> Unit,
@@ -59,6 +64,22 @@ fun NewStockNotificationHistoryDialog(
     onDismiss: () -> Unit
 ) {
     val marketColors = LocalMarketColors.current
+    val liveBySymbol = remember(allStocks) {
+        allStocks.associateBy { it.metadata.symbol.uppercase(Locale.US) }
+    }
+    val liveByTicker = remember(allStocks) {
+        HashMap<String, IntradayStock>(allStocks.size * 2).apply {
+            for (stock in allStocks) {
+                val norm = ExchangeDeduplicator.normalizeTicker(stock.metadata.ticker, stock.metadata.symbol)
+                if (norm.isNotEmpty()) {
+                    val prev = this[norm]
+                    if (prev == null || stock.lastUpdatedMillis > prev.lastUpdatedMillis) {
+                        this[norm] = stock
+                    }
+                }
+            }
+        }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -199,7 +220,12 @@ fun NewStockNotificationHistoryDialog(
                             .testTag("notification_history_list")
                     ) {
                         items(history, key = { it.id }) { item ->
-                            val isGain = item.detectedChangePercent >= 0.0
+                            val symUpper = item.symbol.uppercase(Locale.US)
+                            val normTicker = ExchangeDeduplicator.normalizeTicker(item.ticker, item.symbol)
+                            val liveStock = liveBySymbol[symUpper] ?: liveByTicker[normTicker]
+                            val livePrice = liveStock?.lastPrice?.takeIf { it > 0.0 } ?: item.detectedPrice
+                            val liveChangePct = liveStock?.changePercent ?: item.detectedChangePercent
+                            val isGain = liveChangePct >= 0.0
                             val pctColor = if (isGain) marketColors.gain else marketColors.loss
                             val detectedText = ScreenerNewStockAlertTracker.formatDetectionDateTimeIst(item.detectedAtMillis)
 
@@ -269,9 +295,9 @@ fun NewStockNotificationHistoryDialog(
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                         }
-                                        if (item.detectedPrice > 0.0) {
+                                        if (livePrice > 0.0) {
                                             Text(
-                                                text = "${Formatters.formatInr(item.detectedPrice)} (${Formatters.formatSignedPercent(item.detectedChangePercent)})",
+                                                text = "${Formatters.formatInr(livePrice)} (${Formatters.formatSignedPercent(liveChangePct)})",
                                                 style = TabularPriceStyle.copy(
                                                     fontSize = 10.sp,
                                                     fontWeight = FontWeight.SemiBold

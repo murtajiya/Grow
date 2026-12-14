@@ -361,6 +361,132 @@ object PageScripts {
       } catch (e) {}
     }
 
+    function parsePriceNum(txt) {
+      if (!txt) return NaN;
+      var s = String(txt).replace(/[\u20B9,\s]/g, '').replace(/Rs\.?/i, '');
+      if (s.indexOf('%') >= 0) return NaN;
+      var m = s.match(/^-?\d+(?:\.\d+)?/);
+      return m ? parseFloat(m[0]) : NaN;
+    }
+
+    function parsePercentNum(txt) {
+      if (!txt) return NaN;
+      var s = String(txt).replace(/[,\s%]/g, '');
+      var m = s.match(/^[+-]?\d+(?:\.\d+)?/);
+      return m ? parseFloat(m[0]) : NaN;
+    }
+
+    function parseVolumeNum(txt) {
+      if (!txt) return -1;
+      var s = String(txt).replace(/[,\s]/g, '').toUpperCase();
+      var m = s.match(/^(\d+(?:\.\d+)?)([KMLC]R?)?$/);
+      if (!m) return -1;
+      var n = parseFloat(m[1]);
+      if (!isFinite(n) || n <= 0) return -1;
+      var suf = m[2] || '';
+      if (suf === 'K') n *= 1e3;
+      else if (suf === 'L') n *= 1e5;
+      else if (suf === 'M') n *= 1e6;
+      else if (suf === 'CR' || suf === 'C') n *= 1e7;
+      return Math.round(n);
+    }
+
+    function pushLiveTableTicks() {
+      try {
+        if (!window.AndroidBridge || typeof window.AndroidBridge.onLiveTick !== 'function') {
+          return;
+        }
+        var tables = document.querySelectorAll('table, [role="table"]');
+        if (!tables || tables.length === 0) return;
+        if (!window.__growLastLiveTicks) window.__growLastLiveTicks = {};
+        var changedTicks = [];
+
+        for (var t = 0; t < tables.length && t < 30; t++) {
+          var tbl = tables[t];
+          if (!tbl) continue;
+          var priceIdx = -1, chgIdx = -1, volIdx = -1;
+          var headers = tbl.querySelectorAll('thead th, thead td, tr:first-child th');
+          for (var h = 0; h < headers.length; h++) {
+            var ht = (headers[h].textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
+            if (priceIdx < 0 && (/\b(ltp|price|close|cmp|last)\b/.test(ht))) priceIdx = h;
+            else if (chgIdx < 0 && (/%|chg|change/.test(ht))) chgIdx = h;
+            else if (volIdx < 0 && (/\b(vol|volume)\b/.test(ht))) volIdx = h;
+          }
+
+          var rows = tbl.querySelectorAll('tbody tr, tr');
+          for (var r = 0; r < rows.length && r < 250 && changedTicks.length < 120; r++) {
+            var row = rows[r];
+            if (!row || (row.closest && row.closest('thead'))) continue;
+            var sym = null;
+            var link = row.querySelector('a[href*="/stocks/"], a[href*="/stocks-new"], a[href*="/fundamentals/"], a[href]');
+            if (link) {
+              sym = extractSymbolFromHref(link.getAttribute('href'));
+              if (!sym) {
+                var lt = (link.textContent || '').replace(/\u2197/g, '').trim();
+                var cand = normalizeSymbol(lt);
+                if (cand && !HEADER_SKIP_RE.test(cand)) sym = cand;
+              }
+            }
+            if (!sym) {
+              var firstCell = row.querySelector('td');
+              if (firstCell) {
+                var firstToken = (firstCell.textContent || '').replace(/\u2197/g, '').trim().split(/\s+/)[0] || '';
+                var cand2 = normalizeSymbol(firstToken);
+                if (cand2 && !HEADER_SKIP_RE.test(cand2) && !/^\d+$/.test(cand2)) sym = cand2;
+              }
+            }
+            if (!sym) continue;
+
+            var cells = row.querySelectorAll('td');
+            var price = NaN, chg = NaN, vol = -1;
+            if (priceIdx >= 0 && priceIdx < cells.length) {
+              price = parsePriceNum(cells[priceIdx].textContent);
+            }
+            if (chgIdx >= 0 && chgIdx < cells.length) {
+              chg = parsePercentNum(cells[chgIdx].textContent);
+            }
+            if (volIdx >= 0 && volIdx < cells.length) {
+              vol = parseVolumeNum(cells[volIdx].textContent);
+            }
+
+            // Heuristic fallback if Chartink widget uses unlabeled compact columns
+            if (!isFinite(price)) {
+              for (var c = 1; c < cells.length && c < 8; c++) {
+                var cTxt = (cells[c].textContent || '').trim();
+                if (!cTxt) continue;
+                if (cTxt.indexOf('%') >= 0) {
+                  if (!isFinite(chg)) chg = parsePercentNum(cTxt);
+                  continue;
+                }
+                var num = parsePriceNum(cTxt);
+                if (isFinite(num) && num > 0 && num < 500000) {
+                  price = num;
+                  break;
+                }
+              }
+            }
+
+            var sigKey = (isFinite(price) ? price.toFixed(2) : 'NA') + '|' +
+              (isFinite(chg) ? chg.toFixed(2) : 'NA') + '|' + (vol > 0 ? String(vol) : 'NA');
+            if (window.__growLastLiveTicks[sym] !== sigKey) {
+              window.__growLastLiveTicks[sym] = sigKey;
+              var item = { symbol: sym };
+              if (isFinite(price) && price > 0) item.price = price;
+              if (isFinite(chg)) item.changePct = chg;
+              if (vol > 0) item.volume = vol;
+              changedTicks.push(item);
+            }
+          }
+        }
+
+        if (changedTicks.length > 0) {
+          try {
+            window.AndroidBridge.onLiveTick(JSON.stringify(changedTicks));
+          } catch (tickErr) {}
+        }
+      } catch (e) {}
+    }
+
     if (!window.__growClickDelegated) {
       window.__growClickDelegated = true;
       document.addEventListener('click', function (ev) {
@@ -381,10 +507,18 @@ object PageScripts {
 
     annotateTables();
     extractAtlasWidgets();
+    pushLiveTableTicks();
 
     if (!window.__growBridgeObserver && document.body) {
       var timer = null;
+      var tickTimer = null;
       var obs = new MutationObserver(function () {
+        if (!tickTimer) {
+          tickTimer = setTimeout(function () {
+            tickTimer = null;
+            try { pushLiveTableTicks(); } catch (e) {}
+          }, 35);
+        }
         if (timer) clearTimeout(timer);
         timer = setTimeout(function () {
           try { annotateTables(); } catch (e) {}

@@ -18,6 +18,7 @@ import com.example.data.local.MarketDatabase
 import com.example.data.local.UserPreferencesRepository
 import com.example.data.remote.NetworkModule
 import com.example.data.repository.MarketRepository
+import com.example.service.LiveMarketForegroundService
 import com.example.util.MarketHoursUtil
 import kotlinx.coroutines.flow.first
 import java.util.Locale
@@ -36,56 +37,18 @@ class PortfolioWidgetRefreshWorker(
     override suspend fun doWork(): Result {
         val forceRefresh = inputData.getBoolean(KEY_FORCE_REFRESH, false)
         val nowMillis = System.currentTimeMillis()
-        if (!forceRefresh && !MarketHoursUtil.isIndianMarketOpen(nowMillis)) {
+        if (!forceRefresh &&
+            (!MarketHoursUtil.isIndianMarketOpen(nowMillis) || LiveMarketForegroundService.isRunning())
+        ) {
             return Result.success()
         }
 
         return try {
-            val prefs = UserPreferencesRepository(applicationContext)
-            val holdings = prefs.portfolioHoldings.first()
-            if (holdings.isEmpty()) {
-                PortfolioWidgetDataStore.saveSnapshot(
-                    applicationContext,
-                    PortfolioWidgetSnapshot(updatedAtMillis = nowMillis)
-                )
-                runCatching { PortfolioGlanceWidget().updateAll(applicationContext) }
-                return Result.success()
-            }
-
-            val symbols = holdings.mapTo(LinkedHashSet(holdings.size * 2)) {
-                it.symbol.uppercase(Locale.US)
-            }
-            val db = MarketDatabase.getInstance(applicationContext)
-            val marketRepository = MarketRepository(
-                api = NetworkModule.yahooFinanceApi,
-                dao = db.stockSnapshotDao(),
-                offlineCacheDao = db.offlineCacheDao()
-            )
-
-            val freshStocks = runCatching {
-                marketRepository.refreshSymbolsFast(
-                    symbols = symbols,
-                    forceRefresh = true
-                )
-            }.getOrElse { emptyList() }
-
-            val effectiveStocks = if (freshStocks.isNotEmpty()) {
-                freshStocks
-            } else {
-                marketRepository.getCachedStocksForSymbols(symbols)
-            }
-
-            val snapshot = PortfolioWidgetDataStore.buildSnapshotFromLiveQuotes(
-                holdings = holdings,
-                stocks = effectiveStocks,
-                nowMillis = nowMillis
-            )
-            PortfolioWidgetDataStore.saveSnapshot(applicationContext, snapshot)
-            runCatching { PortfolioGlanceWidget().updateAll(applicationContext) }
+            PortfolioHoldingsWidgetProvider.fetchAndPushLivePortfolio(applicationContext)
             Result.success()
         } catch (e: Exception) {
             Log.w(TAG, "Portfolio widget refresh failed: ${e.message}")
-            runCatching { PortfolioGlanceWidget().updateAll(applicationContext) }
+            PortfolioHoldingsWidgetProvider.updateAllWidgets(applicationContext, isSyncing = false)
             Result.retry()
         }
     }

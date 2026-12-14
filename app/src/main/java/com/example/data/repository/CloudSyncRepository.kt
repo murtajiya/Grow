@@ -527,6 +527,7 @@ class CloudSyncRepository private constructor(
     }
 
     suspend fun setWatchlistSymbol(userId: String, symbol: String, pinned: Boolean) = withContext(Dispatchers.IO) {
+        if (userId.isBlank()) return@withContext
         val cleanSymbol = symbol.trim().take(32)
         if (cleanSymbol.isEmpty()) return@withContext
         val docId = symbolDocId(cleanSymbol)
@@ -534,54 +535,73 @@ class CloudSyncRepository private constructor(
         val cacheKey = watchlistCacheKey(userId, docId)
         try {
             if (pinned) {
-                val existingSnap = runCatching { docRef.get().await() }.getOrNull()
-                val exists = existingSnap?.exists() == true || watchlistCreatedAtCache.containsKey(cacheKey)
-                existingSnap?.takeIf { it.exists() }?.getTimestamp("createdAt")?.let {
-                    watchlistCreatedAtCache[cacheKey] = it
-                }
+                val createPayload = mapOf<String, Any>(
+                    "userId" to userId,
+                    "symbol" to cleanSymbol,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
                 val mutableFields = mapOf<String, Any>(
                     "symbol" to cleanSymbol,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
-                if (exists) {
+                val existingSnap = runCatching { docRef.get().await() }.getOrNull()
+                val existingCreatedAt = existingSnap?.takeIf { it.exists() }?.getTimestamp("createdAt")
+                val existingOwner = existingSnap?.takeIf { it.exists() }?.getString("userId")
+                if (existingCreatedAt != null) {
+                    watchlistCreatedAtCache[cacheKey] = existingCreatedAt
+                }
+                val exists = existingSnap?.exists() == true || watchlistCreatedAtCache.containsKey(cacheKey)
+
+                suspend fun repairOrCreateFromServer(originalErr: Exception) {
+                    val serverSnap = runCatching { docRef.get(Source.SERVER).await() }.getOrNull()
+                    if (serverSnap == null) {
+                        throw originalErr
+                    }
+                    if (!serverSnap.exists()) {
+                        watchlistCreatedAtCache.remove(cacheKey)
+                        docRef.set(createPayload).await()
+                        return
+                    }
+                    val serverCreatedAt = serverSnap.getTimestamp("createdAt")
+                    val serverOwner = serverSnap.getString("userId")
+                    if (serverCreatedAt != null && serverOwner == userId) {
+                        watchlistCreatedAtCache[cacheKey] = serverCreatedAt
+                        docRef.update(mutableFields).await()
+                    } else {
+                        // Legacy/incomplete document missing required createdAt or userId: recreate cleanly
+                        watchlistCreatedAtCache.remove(cacheKey)
+                        docRef.delete().await()
+                        docRef.set(createPayload).await()
+                    }
+                }
+
+                if (exists && (existingSnap == null || !existingSnap.exists() || (existingCreatedAt != null && existingOwner == userId))) {
                     try {
                         docRef.update(mutableFields).await()
                     } catch (updateErr: Exception) {
                         if (updateErr is CancellationException) throw updateErr
-                        if (unwrapFirestoreError(updateErr)?.code == FirebaseFirestoreException.Code.NOT_FOUND) {
-                            watchlistCreatedAtCache.remove(cacheKey)
-                            docRef.set(
-                                mapOf(
-                                    "userId" to userId,
-                                    "symbol" to cleanSymbol,
-                                    "createdAt" to FieldValue.serverTimestamp(),
-                                    "updatedAt" to FieldValue.serverTimestamp()
-                                )
-                            ).await()
+                        val code = unwrapFirestoreError(updateErr)?.code
+                        if (code == FirebaseFirestoreException.Code.NOT_FOUND ||
+                            code == FirebaseFirestoreException.Code.PERMISSION_DENIED
+                        ) {
+                            repairOrCreateFromServer(updateErr)
                         } else {
                             throw updateErr
                         }
                     }
+                } else if (exists) {
+                    // Existing doc is missing createdAt or userId; replace cleanly
+                    watchlistCreatedAtCache.remove(cacheKey)
+                    runCatching { docRef.delete().await() }
+                    docRef.set(createPayload).await()
                 } else {
                     try {
-                        docRef.set(
-                            mapOf(
-                                "userId" to userId,
-                                "symbol" to cleanSymbol,
-                                "createdAt" to FieldValue.serverTimestamp(),
-                                "updatedAt" to FieldValue.serverTimestamp()
-                            )
-                        ).await()
+                        docRef.set(createPayload).await()
                     } catch (setErr: Exception) {
                         if (setErr is CancellationException) throw setErr
                         if (unwrapFirestoreError(setErr)?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
-                            val serverSnap = runCatching { docRef.get(Source.SERVER).await() }.getOrNull()
-                            if (serverSnap?.exists() == true) {
-                                serverSnap.getTimestamp("createdAt")?.let { watchlistCreatedAtCache[cacheKey] = it }
-                                docRef.update(mutableFields).await()
-                            } else {
-                                throw setErr
-                            }
+                            repairOrCreateFromServer(setErr)
                         } else {
                             throw setErr
                         }

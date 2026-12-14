@@ -13,6 +13,7 @@ import com.example.data.local.RecentSearchEntity
 import com.example.data.local.SearchHistoryEntryType
 import com.example.data.local.UserPreferencesRepository
 import com.example.data.remote.OperationType
+import com.example.data.remote.broker.BrokerLiveWebSocketManager
 import com.example.data.remote.handleFirestoreError
 import com.example.data.remote.unwrapFirestoreError
 import com.example.data.repository.CloudSyncRepository
@@ -198,7 +199,8 @@ class ScreenerViewModel(
     private val currentUserId: String? = null,
     private val marketDataCacheStore: MarketDataCacheStore? = null,
     private val searchHistoryRepository: SearchHistoryRepository? = null,
-    private val enrichmentRepository: StockEnrichmentRepository? = null
+    private val enrichmentRepository: StockEnrichmentRepository? = null,
+    private val brokerLiveWebSocketManager: BrokerLiveWebSocketManager? = null
 ) : ViewModel() {
 
     private val defaultInitialCriteria: ScreenerCriteria = defaultCriteriaForTab(GrowwScreenerTab.INTRADAY)
@@ -222,6 +224,10 @@ class ScreenerViewModel(
     private var latestPortfolioSymbols: Set<String> = emptySet()
     private var latestAlertSymbols: Set<String> = emptySet()
     @Volatile
+    private var latestNewStocksWatchlistSymbols: List<String> = emptyList()
+    @Volatile
+    private var latestNotificationHistorySymbols: List<String> = emptyList()
+    @Volatile
     private var latestScreenerAlertIds: Set<String> = emptySet()
     @Volatile
     private var latestVisibleScreenerSymbols: Set<String> = emptySet()
@@ -231,9 +237,9 @@ class ScreenerViewModel(
     private var activeHydrationKey: PriceHydrationSpec? = null
     private var activePdfHydrationJob: Job? = null
 
-    private val _alertToastEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    private val _alertToastEvents = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val alertToastEvents: SharedFlow<String> = _alertToastEvents.asSharedFlow()
-    private val _newStockAlertEvents = MutableSharedFlow<ScreenerNewStockEvent>(extraBufferCapacity = 16)
+    private val _newStockAlertEvents = MutableSharedFlow<ScreenerNewStockEvent>(extraBufferCapacity = 32)
     val newStockAlertEvents: SharedFlow<ScreenerNewStockEvent> = _newStockAlertEvents.asSharedFlow()
     private val freshlyArmedScreenerIds: MutableSet<String> = Collections.synchronizedSet(HashSet())
     private val pendingSavedUpserts = ConcurrentHashMap<String, SavedScreener>()
@@ -291,6 +297,18 @@ class ScreenerViewModel(
         prefsRepository.deletedBuiltInTabs.onStart { emit(emptySet()) }
     ) { activeEnabled, newWatchlist, alertHistory, deletedBuiltIns ->
         latestDeletedBuiltInTabs = deletedBuiltIns
+        latestNewStocksWatchlistSymbols = newWatchlist
+            .sortedByDescending { it.detectedAtMillis }
+            .map { it.symbol.trim().uppercase(Locale.US) }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .take(24)
+        latestNotificationHistorySymbols = alertHistory
+            .sortedByDescending { it.detectedAtMillis }
+            .map { it.symbol.trim().uppercase(Locale.US) }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .take(20)
         NewStockAlertsBundle(
             activeScreenerAlertsEnabled = activeEnabled,
             newStocksWatchlist = newWatchlist,
@@ -655,8 +673,23 @@ class ScreenerViewModel(
                 val alertIds: Set<String>
             )
 
-            combine(
+            val enrichedAlertStocksFlow: Flow<List<IntradayStock>> = combine(
                 marketRepository.observeStocks(),
+                enrichmentRepository?.shareholdingPdfBySymbol ?: flowOf(emptyMap())
+            ) { stocks, pdfMap ->
+                if (pdfMap.isEmpty() || stocks.isEmpty()) {
+                    stocks
+                } else {
+                    stocks.map { stock ->
+                        val metric = pdfMap[StockEnrichmentRepository.tickerKey(stock.metadata.symbol)]
+                            ?: pdfMap[StockEnrichmentRepository.tickerKey(stock.metadata.ticker)]
+                        if (metric != null) stock.copy(shareholdingPdf = metric) else stock
+                    }
+                }
+            }
+
+            combine(
+                enrichedAlertStocksFlow,
                 prefsRepository.savedScreeners,
                 prefsRepository.builtInScreenerConfigs,
                 prefsRepository.deletedBuiltInTabs,
@@ -676,9 +709,12 @@ class ScreenerViewModel(
                 }
                 .collect { input ->
                     val nowMillis = System.currentTimeMillis()
+                    val hasFreshLiveQuotes = input.stocks.any {
+                        !it.isFromCache && (nowMillis - it.lastUpdatedMillis) < 15L * 60L * 1000L
+                    }
                     if (input.stocks.isEmpty() ||
                         !MarketHoursUtil.isIndianMarketOpen(nowMillis) ||
-                        input.stocks.none { !it.isFromCache }
+                        !hasFreshLiveQuotes
                     ) {
                         return@collect
                     }
@@ -726,7 +762,7 @@ class ScreenerViewModel(
                             currentMatches = matches,
                             previousBaseline = seenBaselines[screenerId],
                             nowMillis = nowMillis,
-                            criteriaHash = criteria.hashCode()
+                            criteriaHash = ScreenerNewStockAlertTracker.stableCriteriaHash(criteria)
                         )
                         if (seenBaselines[screenerId] != diff.updatedBaseline) {
                             seenBaselines[screenerId] = diff.updatedBaseline
@@ -787,7 +823,7 @@ class ScreenerViewModel(
                         runCatching { prefsRepository.recordNewStockAlertNotifications(historyAdditions) }
                     }
                     newStockEvents.forEach { event ->
-                        _newStockAlertEvents.tryEmit(event)
+                        _newStockAlertEvents.emit(event)
                     }
                     toastMessages.forEach { message ->
                         _alertToastEvents.tryEmit(message)
@@ -919,26 +955,35 @@ class ScreenerViewModel(
         }
 
         // Dedicated real-time index sync service for NIFTY 50, SENSEX, BANK NIFTY, and INDIA VIX.
-        // Runs independently of heavy 5,400+ stock scans so index value and % change always match
-        // the live market feed immediately on startup and throughout the session.
+        // Pauses automatically when the app is backgrounded to eliminate idle battery & data burn,
+        // and refreshes immediately on returning to foreground.
         viewModelScope.launch {
             refreshIndicesSafely()
-            syncMetaFlow
-                .map { Triple(it.isAutoLiveEnabled, it.autoRefreshIntervalSec, it.isAfterHoursAutoEnabled) }
-                .distinctUntilChanged()
-                .collectLatest { (enabled, intervalSec, afterHours) ->
-                    val liveDelayMs = (intervalSec.coerceIn(2, 60)) * 1_000L
+            combine(
+                syncMetaFlow.map { Triple(it.isAutoLiveEnabled, it.autoRefreshIntervalSec, it.isAfterHoursAutoEnabled) }
+                    .distinctUntilChanged(),
+                com.example.GrowApplication.isAppInForegroundFlow
+            ) { triple, inForeground ->
+                triple to inForeground
+            }.distinctUntilChanged()
+                .collectLatest { (triple, inForeground) ->
+                    if (!inForeground) return@collectLatest
+                    val (enabled, intervalSec, afterHours) = triple
+                    val liveDelayMs = (intervalSec.coerceIn(5, 60)) * 1_000L
                     var lastIndexRefreshMillis = System.currentTimeMillis()
+                    if (MarketHoursUtil.isIndianMarketOpen() || uiState.value.indices.isEmpty()) {
+                        refreshIndicesSafely()
+                        lastIndexRefreshMillis = System.currentTimeMillis()
+                    }
                     while (isActive) {
                         val marketOpen = MarketHoursUtil.isIndianMarketOpen()
-                        val waitMs = if (enabled && (marketOpen || afterHours)) liveDelayMs else 15_000L
+                        val waitMs = if (enabled && (marketOpen || afterHours)) liveDelayMs else 60_000L
                         delay(waitMs)
                         val now = System.currentTimeMillis()
                         val stillOpen = MarketHoursUtil.isIndianMarketOpen(now)
                         val currentIndices = uiState.value.indices
-                        val isStaleOrEmpty = currentIndices.isEmpty() ||
-                            (now - lastIndexRefreshMillis) >= 60_000L
-                        if ((enabled && (stillOpen || afterHours)) || isStaleOrEmpty) {
+                        val isEmpty = currentIndices.isEmpty()
+                        if ((enabled && (stillOpen || afterHours)) || isEmpty) {
                             refreshIndicesSafely()
                             lastIndexRefreshMillis = System.currentTimeMillis()
                         }
@@ -946,21 +991,96 @@ class ScreenerViewModel(
                 }
         }
 
-        // Fast real-time partial & full-universe quote refresh starting at Pre-Market 09:00 AM IST
-        // through 15:30 IST (supports 2s..60s live ticks). Runs rapid full-universe sweeps whenever
-        // any per-screener alert is armed so screener triggers and notifications fire immediately.
+        // TIER 1 — FAST LANE (Every 3.5s during 09:00–15:30 IST while app is in foreground):
+        // Polls ONLY active visible symbols (open Chart, Portfolio, Watchlist, Notification Watchlist,
+        // Notification History, top 25 visible Screener results, active Price Alerts, and promoted matches)
+        // via a single batched Yahoo v7 quote request (~150ms, ~12 KB gzipped). Pauses cleanly in
+        // background so LiveMarketForegroundService handles low-power background sync without duplication.
         viewModelScope.launch {
-            syncMetaFlow
-                .map { Triple(it.isAutoLiveEnabled, it.autoRefreshIntervalSec, it.isAfterHoursAutoEnabled) }
-                .distinctUntilChanged()
-                .collectLatest { (enabled, intervalSec, afterHours) ->
-                    val delayMs = (intervalSec.coerceIn(2, 60)) * 1_000L
-                    val defaultFullSweepEvery = (24 / intervalSec.coerceAtLeast(1)).coerceAtLeast(3)
-                    var tickCount = 0
+            combine(
+                syncMetaFlow.map { Pair(it.isAutoLiveEnabled, it.isAfterHoursAutoEnabled) }
+                    .distinctUntilChanged(),
+                com.example.GrowApplication.isAppInForegroundFlow
+            ) { pair, inForeground ->
+                pair to inForeground
+            }.distinctUntilChanged()
+                .collectLatest { (pair, inForeground) ->
+                    if (!inForeground) return@collectLatest
+                    val (enabled, afterHours) = pair
+                    // Instant refresh on foreground resume when market is open
+                    if (enabled && (MarketHoursUtil.isIndianMarketOpen() || afterHours) && !syncMetaFlow.value.isOffline) {
+                        val resumeSymbols = buildFastLaneVisibleSymbols()
+                        if (resumeSymbols.isNotEmpty()) {
+                            brokerLiveWebSocketManager?.updateTrackedSymbols(resumeSymbols)
+                            runCatching {
+                                marketRepository.pollFastLaneQuotes(
+                                    visibleSymbols = resumeSymbols,
+                                    timeframe = filterFlow.value.timeframe,
+                                    forceRefresh = false
+                                )
+                            }
+                        }
+                    }
+                    while (isActive) {
+                        val marketOpen = MarketHoursUtil.isIndianMarketOpen()
+                        if (syncMetaFlow.value.isMarketOpen != marketOpen) {
+                            syncMetaFlow.update { it.copy(isMarketOpen = marketOpen) }
+                        }
+                        val sessionEligible = marketOpen || afterHours
+                        val brokerStreaming = brokerLiveWebSocketManager?.isConnectedAndStreaming == true
+                        val fastSymbols = buildFastLaneVisibleSymbols()
+                        if (fastSymbols.isNotEmpty()) {
+                            brokerLiveWebSocketManager?.updateTrackedSymbols(fastSymbols)
+                        }
+                        val waitMs = when {
+                            !enabled || !sessionEligible -> 30_000L
+                            brokerStreaming -> 10_000L
+                            else -> FAST_LANE_POLL_INTERVAL_MS
+                        }
+                        delay(waitMs)
+                        val stillOpen = MarketHoursUtil.isIndianMarketOpen()
+                        val stillEligible = stillOpen || afterHours
+                        if (enabled && stillEligible && !syncMetaFlow.value.isOffline) {
+                            val currentFastSymbols = buildFastLaneVisibleSymbols()
+                            if (currentFastSymbols.isNotEmpty()) {
+                                brokerLiveWebSocketManager?.updateTrackedSymbols(currentFastSymbols)
+                                runCatching {
+                                    marketRepository.pollFastLaneQuotes(
+                                        visibleSymbols = currentFastSymbols,
+                                        timeframe = filterFlow.value.timeframe,
+                                        forceRefresh = false
+                                    )
+                                }.onFailure { err ->
+                                    if (err is CancellationException) throw err
+                                    Log.w("ScreenerViewModel", "Fast Lane poll error: ${err.message}")
+                                }
+                            }
+                        }
+                    }
+                }
+        }
+
+        // TIER 2 — SLOW LANE (Every 45–60s during 09:00–15:30 IST while app is in foreground):
+        // Runs background universe scans (₹1,000 Cr – ₹2.5 Lakh Cr Market Cap) to discover new
+        // screener matches and evaluate armed screener alerts. Pauses when app is backgrounded
+        // so LiveMarketForegroundService owns background sync without double-fetching.
+        viewModelScope.launch {
+            combine(
+                syncMetaFlow.map { Triple(it.isAutoLiveEnabled, it.autoRefreshIntervalSec, it.isAfterHoursAutoEnabled) }
+                    .distinctUntilChanged(),
+                com.example.GrowApplication.isAppInForegroundFlow
+            ) { triple, inForeground ->
+                triple to inForeground
+            }.distinctUntilChanged()
+                .collectLatest { (triple, inForeground) ->
+                    if (!inForeground) return@collectLatest
+                    val (enabled, _, afterHours) = triple
                     var wasMarketOpen = MarketHoursUtil.isIndianMarketOpen()
                     while (isActive) {
                         val marketOpenNow = MarketHoursUtil.isIndianMarketOpen()
-                        val waitMs = if (enabled && (marketOpenNow || afterHours)) delayMs else 10_000L
+                        val hasArmedAlerts = latestScreenerAlertIds.isNotEmpty()
+                        val slowIntervalMs = if (hasArmedAlerts) SLOW_LANE_ARMED_INTERVAL_MS else SLOW_LANE_POLL_INTERVAL_MS
+                        val waitMs = if (enabled && (marketOpenNow || afterHours)) slowIntervalMs else 60_000L
                         delay(waitMs)
                         val marketOpen = MarketHoursUtil.isIndianMarketOpen()
                         val justOpenedMarket = !wasMarketOpen && marketOpen
@@ -969,23 +1089,61 @@ class ScreenerViewModel(
                             syncMetaFlow.update { it.copy(isMarketOpen = marketOpen) }
                         }
                         val sessionEligible = marketOpen || afterHours
-                        if (enabled && sessionEligible && !syncMetaFlow.value.isRefreshing) {
-                            tickCount++
-                            val hasArmedAlerts = latestScreenerAlertIds.isNotEmpty()
-                            val effectiveSweepEvery = if (hasArmedAlerts) 2 else defaultFullSweepEvery
-                            val isFullSweep = justOpenedMarket || (tickCount % effectiveSweepEvery == 0)
+                        if (enabled && (sessionEligible || justOpenedMarket) && !syncMetaFlow.value.isRefreshing) {
                             refreshMarket(
                                 timeframe = filterFlow.value.timeframe,
                                 silent = true,
                                 liveQuoteOnly = true,
-                                priorityQuoteOnly = !isFullSweep,
-                                prioritySymbols = latestVisibleScreenerSymbols +
-                                    latestWatchlistSymbols +
-                                    latestPortfolioSymbols +
-                                    latestAlertSymbols +
-                                    AtlasLiveAlertStore.state.value.symbolsInOrder.map { "$it.NS" }
+                                priorityQuoteOnly = false,
+                                prioritySymbols = buildFastLaneVisibleSymbols()
                             )
                         }
+                    }
+                }
+        }
+
+        // Immediate Fast-Lane promotion & real-time overlay whenever visible screener results
+        // change (tab switch, filter edit, search, or a Slow-Lane scan discovering a new match).
+        // Newly matched symbols are promoted directly into the Fast Lane and polled immediately.
+        viewModelScope.launch {
+            var previousVisibleSet = emptySet<String>()
+            uiState
+                .map { state ->
+                    state.filteredStocks.asSequence()
+                        .take(FAST_LANE_VISIBLE_SCREENER_LIMIT)
+                        .map { it.metadata.symbol }
+                        .toList()
+                }
+                .distinctUntilChanged()
+                .collectLatest { visibleSymbols ->
+                    if (visibleSymbols.isEmpty()) {
+                        previousVisibleSet = emptySet()
+                        return@collectLatest
+                    }
+                    val newlyMatched = if (previousVisibleSet.isNotEmpty()) {
+                        visibleSymbols.filter { it !in previousVisibleSet }
+                    } else {
+                        emptyList()
+                    }
+                    previousVisibleSet = visibleSymbols.toSet()
+
+                    if (newlyMatched.isNotEmpty()) {
+                        marketRepository.promoteToFastLane(newlyMatched)
+                    }
+                    val combinedFastSet = buildFastLaneVisibleSymbols(extraVisible = visibleSymbols)
+                    brokerLiveWebSocketManager?.updateTrackedSymbols(combinedFastSet)
+
+                    if (syncMetaFlow.value.isOffline) return@collectLatest
+                    delay(120L)
+                    runCatching {
+                        marketRepository.pollFastLaneQuotes(
+                            visibleSymbols = combinedFastSet,
+                            timeframe = filterFlow.value.timeframe,
+                            forceRefresh = newlyMatched.isNotEmpty()
+                        )
+                    }.onFailure { err ->
+                        if (err is CancellationException) throw err
+                        Log.w("ScreenerViewModel", "Visible screener Fast Lane overlay error: ${err.message}")
                     }
                 }
         }
@@ -1064,17 +1222,29 @@ class ScreenerViewModel(
                         (cfg.priceVsMaEnabled && activePriceMaRules.any { !it.timeframe.isIntraday }) ||
                         (cfg.maCrossEnabled && activeMaCrossRules.any { !it.timeframe.isIntraday })
                     }
-                    val anyOhlcRuleEnabled = needsIntraday || needsDailyOrHigher
+                    val needs1m = if (cfg.hasFilterGroups()) {
+                        groupActiveInstances.any { inst ->
+                            inst.type == ScreenerConditionType.TECHNICAL_SCORE &&
+                                inst.toSectionConfig().technicalScoreRules.any {
+                                    it.enabled && it.timeframe == ChartTimeframe.M1
+                                }
+                        }
+                    } else {
+                        cfg.technicalScoreEnabled &&
+                            cfg.technicalScoreRules.any { it.enabled && it.timeframe == ChartTimeframe.M1 }
+                    }
+                    val anyOhlcRuleEnabled = needsIntraday || needsDailyOrHigher || needs1m
                     PriceHydrationSpec(
                         enabled = anyOhlcRuleEnabled,
                         needsIntraday = needsIntraday,
                         needsDailyOrHigher = needsDailyOrHigher,
+                        needs1m = needs1m,
                         criteriaWithoutQuery = f.copy(query = "")
                     )
                 }
                 .distinctUntilChanged()
                 .flatMapLatest { spec ->
-                    if (!spec.enabled || (!spec.needsIntraday && !spec.needsDailyOrHigher)) {
+                    if (!spec.enabled || (!spec.needsIntraday && !spec.needsDailyOrHigher && !spec.needs1m)) {
                         activeHydrationJob?.cancel()
                         activeHydrationJob = null
                         activeHydrationKey = null
@@ -1099,17 +1269,17 @@ class ScreenerViewModel(
                                         }
                                     }
 
-                                val prioritized = ArrayList<IntradayStock>(72)
-                                val addedSymbols = HashSet<String>(96)
+                                val prioritized = ArrayList<IntradayStock>(48)
+                                val addedSymbols = HashSet<String>(64)
                                 for (stock in fastMatched) {
-                                    if (prioritized.size >= 72) break
+                                    if (prioritized.size >= 48) break
                                     if (addedSymbols.add(stock.metadata.symbol)) {
                                         prioritized.add(stock)
                                     }
                                 }
-                                if (prioritized.size < 36) {
+                                if (prioritized.size < 24) {
                                     for (stock in stocks) {
-                                        if (prioritized.size >= 48) break
+                                        if (prioritized.size >= 36) break
                                         val mcapOk = if (criteria.conditionConfig.isCustomized) {
                                             if (criteria.conditionConfig.hasFilterGroups()) {
                                                 val mcapInst = criteria.conditionConfig.allEnabledInstances()
@@ -1134,7 +1304,9 @@ class ScreenerViewModel(
                                             stock.candlesByPriceTimeframe[com.example.domain.model.PriceIndicatorTimeframe.M5].isNullOrEmpty()
                                         val missingDaily = spec.needsDailyOrHigher &&
                                             (stock.candlesByPriceTimeframe[com.example.domain.model.PriceIndicatorTimeframe.D1]?.size ?: 0) < 250
-                                        missingIntraday || missingDaily
+                                        val missing1m = spec.needs1m &&
+                                            stock.candlesByTimeframe[ChartTimeframe.M1].isNullOrEmpty()
+                                        missingIntraday || missingDaily || missing1m
                                     }
                                     .map { it.metadata.symbol }
                                     .toList()
@@ -1154,7 +1326,7 @@ class ScreenerViewModel(
                         activeHydrationJob?.cancel()
                         activeHydrationKey = spec
                     }
-                    if (candidates.isEmpty()) return@collect
+                    if (candidates.isEmpty() || syncMetaFlow.value.isOffline) return@collect
                     if (!specChanged && activeHydrationJob?.isActive == true) {
                         // Never interrupt an active hydration chunk on 5-second live price ticks
                         return@collect
@@ -1162,11 +1334,16 @@ class ScreenerViewModel(
                     activeHydrationJob = viewModelScope.launch {
                         delay(if (specChanged) 120L else 50L)
                         try {
-                            marketRepository.hydratePriceIndicatorCandles(
-                                symbols = candidates,
-                                needsIntraday = spec.needsIntraday,
-                                needsDailyOrHigher = spec.needsDailyOrHigher
-                            )
+                            if (spec.needsIntraday || spec.needsDailyOrHigher) {
+                                marketRepository.hydratePriceIndicatorCandles(
+                                    symbols = candidates,
+                                    needsIntraday = spec.needsIntraday,
+                                    needsDailyOrHigher = spec.needsDailyOrHigher
+                                )
+                            }
+                            if (spec.needs1m) {
+                                marketRepository.hydrate1mCandlesBatch(candidates)
+                            }
                         } catch (e: CancellationException) {
                             throw e
                         } catch (t: Throwable) {
@@ -1376,6 +1553,7 @@ class ScreenerViewModel(
         val enabled: Boolean,
         val needsIntraday: Boolean,
         val needsDailyOrHigher: Boolean,
+        val needs1m: Boolean = false,
         val criteriaWithoutQuery: ScreenerCriteria
     )
 
@@ -1600,7 +1778,10 @@ class ScreenerViewModel(
         silent: Boolean = false,
         liveQuoteOnly: Boolean = false,
         priorityQuoteOnly: Boolean = false,
-        prioritySymbols: Set<String> = latestWatchlistSymbols + latestPortfolioSymbols
+        prioritySymbols: Set<String> = latestVisibleScreenerSymbols +
+            latestWatchlistSymbols +
+            latestPortfolioSymbols +
+            latestAlertSymbols
     ) {
         if (!syncInFlight.compareAndSet(false, true)) return
         viewModelScope.launch {
@@ -1634,7 +1815,7 @@ class ScreenerViewModel(
                         syncMetaFlow.update {
                             it.copy(
                                 isRefreshing = false,
-                                isLiveFeed = true,
+                                isLiveFeed = false,
                                 isOffline = false,
                                 statusMessage = result.message,
                                 hasCompletedInitialSync = true
@@ -2789,6 +2970,57 @@ class ScreenerViewModel(
         }
     }
 
+    /**
+     * Immediately promotes & fetches 0-delay batched live quotes for the given symbols
+     * (used when opening Notification History, Notification Watchlist, or Watchlist so live prices
+     * refresh in ~150–300ms instead of waiting for Slow Lane scans).
+     */
+    fun refreshPrioritySymbols(
+        symbols: Collection<String>,
+        forceRefresh: Boolean = true
+    ) {
+        val clean = symbols.asSequence()
+            .map { it.trim().uppercase(Locale.US) }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .take(40)
+            .toSet()
+        if (clean.isEmpty() || syncMetaFlow.value.isOffline) return
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                marketRepository.promoteToFastLane(clean)
+                marketRepository.pollFastLaneQuotes(
+                    visibleSymbols = clean,
+                    timeframe = filterFlow.value.timeframe,
+                    forceRefresh = forceRefresh
+                )
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                Log.w("ScreenerViewModel", "Priority symbol fast refresh error: ${err.message}")
+            }
+        }
+    }
+
+    private fun buildFastLaneVisibleSymbols(extraVisible: Collection<String> = emptyList()): Set<String> {
+        val fast = LinkedHashSet<String>(64)
+        marketRepository.getActiveOpenChartSymbol()?.let { fast.add(it) }
+        marketRepository.getPromotedFastLaneSymbols(limit = 16).forEach { fast.add(it) }
+        latestPortfolioSymbols.forEach { fast.add(it) }
+        latestWatchlistSymbols.forEach { fast.add(it) }
+        latestAlertSymbols.forEach { fast.add(it) }
+        latestNewStocksWatchlistSymbols.asSequence().take(18).forEach { fast.add(it) }
+        latestNotificationHistorySymbols.asSequence().take(12).forEach { fast.add(it) }
+        extraVisible.asSequence().take(FAST_LANE_VISIBLE_SCREENER_LIMIT).forEach { fast.add(it) }
+        latestVisibleScreenerSymbols.asSequence().take(FAST_LANE_VISIBLE_SCREENER_LIMIT).forEach { fast.add(it) }
+        AtlasLiveAlertStore.state.value.symbolsInOrder.asSequence().take(10).forEach { raw ->
+            val sym = raw.trim().uppercase(Locale.US)
+            if (sym.isNotEmpty()) {
+                fast.add(if (sym.contains('.')) sym else "$sym.NS")
+            }
+        }
+        return fast
+    }
+
     private fun <T> Set<T>.toggle(item: T): Set<T> {
         return if (item in this) this - item else this + item
     }
@@ -2800,7 +3032,8 @@ class ScreenerViewModel(
         private val currentUserId: String? = null,
         private val marketDataCacheStore: MarketDataCacheStore? = null,
         private val searchHistoryRepository: SearchHistoryRepository? = null,
-        private val enrichmentRepository: StockEnrichmentRepository? = null
+        private val enrichmentRepository: StockEnrichmentRepository? = null,
+        private val brokerLiveWebSocketManager: BrokerLiveWebSocketManager? = null
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -2811,8 +3044,16 @@ class ScreenerViewModel(
                 currentUserId = currentUserId,
                 marketDataCacheStore = marketDataCacheStore,
                 searchHistoryRepository = searchHistoryRepository,
-                enrichmentRepository = enrichmentRepository
+                enrichmentRepository = enrichmentRepository,
+                brokerLiveWebSocketManager = brokerLiveWebSocketManager
             ) as T
         }
+    }
+
+    companion object {
+        private const val FAST_LANE_POLL_INTERVAL_MS = 3_500L
+        private const val SLOW_LANE_POLL_INTERVAL_MS = 60_000L
+        private const val SLOW_LANE_ARMED_INTERVAL_MS = 45_000L
+        private const val FAST_LANE_VISIBLE_SCREENER_LIMIT = 25
     }
 }

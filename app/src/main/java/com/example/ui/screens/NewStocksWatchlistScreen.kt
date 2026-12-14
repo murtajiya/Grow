@@ -46,6 +46,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.domain.indicator.ExchangeDeduplicator
 import com.example.domain.model.IntradayStock
 import com.example.notifications.NewDetectedStockEntry
 import com.example.notifications.ScreenerNewStockAlertTracker
@@ -67,6 +68,19 @@ fun NewStocksWatchlistScreen(
     val marketColors = LocalMarketColors.current
     val liveBySymbol = remember(allStocks) {
         allStocks.associateBy { it.metadata.symbol.uppercase(Locale.US) }
+    }
+    val liveByTicker = remember(allStocks) {
+        HashMap<String, IntradayStock>(allStocks.size * 2).apply {
+            for (stock in allStocks) {
+                val norm = ExchangeDeduplicator.normalizeTicker(stock.metadata.ticker, stock.metadata.symbol)
+                if (norm.isNotEmpty()) {
+                    val prev = this[norm]
+                    if (prev == null || stock.lastUpdatedMillis > prev.lastUpdatedMillis) {
+                        this[norm] = stock
+                    }
+                }
+            }
+        }
     }
     val orderedEntries = remember(entries) {
         entries.distinctBy { it.symbol.uppercase(Locale.US) }
@@ -202,8 +216,10 @@ fun NewStocksWatchlistScreen(
                     .testTag("new_stocks_watchlist_list")
             ) {
                 items(orderedEntries, key = { it.symbol.uppercase(Locale.US) }) { entry ->
-                    val liveStock = liveBySymbol[entry.symbol.uppercase(Locale.US)]
-                    val displayPrice = liveStock?.lastPrice ?: entry.detectedPrice
+                    val symUpper = entry.symbol.uppercase(Locale.US)
+                    val normTicker = ExchangeDeduplicator.normalizeTicker(entry.ticker, entry.symbol)
+                    val liveStock = liveBySymbol[symUpper] ?: liveByTicker[normTicker]
+                    val displayPrice = liveStock?.lastPrice?.takeIf { it > 0.0 } ?: entry.detectedPrice
                     val displayChangePct = liveStock?.changePercent ?: entry.detectedChangePercent
                     val isGain = displayChangePct >= 0.0
                     val changeColor = if (isGain) marketColors.gain else marketColors.loss

@@ -495,9 +495,16 @@ class PortfolioViewModel(
                         }
                         revalidatePortfolioSymbols(symbols, forceRefresh = false)
                         while (isActive) {
+                            if (!com.example.GrowApplication.isAppInForeground()) {
+                                com.example.GrowApplication.isAppInForegroundFlow.first { it }
+                                if (MarketHoursUtil.isIndianMarketOpen()) {
+                                    revalidatePortfolioSymbols(symbols, forceRefresh = false)
+                                }
+                                continue
+                            }
                             val marketOpen = MarketHoursUtil.isIndianMarketOpen()
                             delay(if (marketOpen) LIVE_PORTFOLIO_POLL_MS else CLOSED_MARKET_CHECK_MS)
-                            if (MarketHoursUtil.isIndianMarketOpen()) {
+                            if (com.example.GrowApplication.isAppInForeground() && MarketHoursUtil.isIndianMarketOpen()) {
                                 revalidatePortfolioSymbols(symbols, forceRefresh = false)
                             }
                         }
@@ -1834,8 +1841,8 @@ class PortfolioViewModel(
 
     companion object {
         private const val TAG = "PortfolioVM"
-        private const val LIVE_PORTFOLIO_POLL_MS = 8_000L
-        private const val CLOSED_MARKET_CHECK_MS = 60_000L
+        private const val LIVE_PORTFOLIO_POLL_MS = 20_000L
+        private const val CLOSED_MARKET_CHECK_MS = 90_000L
 
         internal fun meaningfulStockSignalSignature(stock: IntradayStock): String {
             val fs = stock.fundamentalSummary

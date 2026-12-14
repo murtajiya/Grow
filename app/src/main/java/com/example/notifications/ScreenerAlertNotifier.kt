@@ -1,6 +1,7 @@
 package com.example.notifications
 
 import android.Manifest
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -15,6 +16,7 @@ import android.media.RingtoneManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
@@ -30,7 +32,8 @@ import com.example.ui.components.Formatters
  */
 object ScreenerAlertNotifier {
 
-    const val CHANNEL_ID = "grow_screener_new_stock_alerts"
+    const val CHANNEL_ID = "grow_screener_new_stock_alerts_v2"
+    private const val LEGACY_CHANNEL_ID = "grow_screener_new_stock_alerts"
     private const val GROUP_KEY = "com.example.SCREENER_NEW_STOCK_ALERTS"
     private const val MAX_INDIVIDUAL_PER_BATCH = 5
     private const val SOUND_COOLDOWN_MS = 2_200L
@@ -165,6 +168,7 @@ object ScreenerAlertNotifier {
             runCatching {
                 val mgr = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
                     ?: return
+                runCatching { mgr.deleteNotificationChannel(LEGACY_CHANNEL_ID) }
                 if (mgr.getNotificationChannel(CHANNEL_ID) == null) {
                     val soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
                         ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
@@ -177,7 +181,9 @@ object ScreenerAlertNotifier {
                         "New Screener Stock Alerts",
                         NotificationManager.IMPORTANCE_HIGH
                     ).apply {
-                        description = "Audible alerts when a new stock enters monitored screener results"
+                        description = "Audible heads-up alerts when a new stock enters monitored screener results"
+                        lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                        enableLights(true)
                         enableVibration(true)
                         vibrationPattern = longArrayOf(0L, 280L, 120L, 280L)
                         if (soundUri != null) {
@@ -213,7 +219,10 @@ object ScreenerAlertNotifier {
             playAlertSoundWithFocus(context, forceBypassCooldown = true)
         }
 
-        if (!hasNotificationPermission(context)) return 0
+        if (!hasNotificationPermission(context)) {
+            Log.w("ScreenerAlertNotifier", "Skipping mobile alert for $screenerName: POST_NOTIFICATIONS permission not granted")
+            return 0
+        }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(
@@ -227,6 +236,7 @@ object ScreenerAlertNotifier {
         val soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
             ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
         val manager = NotificationManagerCompat.from(context)
+        val dayKey = ScreenerNewStockAlertTracker.istTradingDayKey(detectedAtMillis)
         val detectedTimeText = ScreenerNewStockAlertTracker.formatDetectionTimeIst(detectedAtMillis)
         var postedCount = 0
 
@@ -247,7 +257,7 @@ object ScreenerAlertNotifier {
             val title = "New Alert • $ticker ($screenerName)"
             val body = "$companyName ($symbol) entered $screenerName$pricePart • $detectedTimeText"
 
-            val notifId = ("screener_new|$screenerId|$symbol").hashCode()
+            val notifId = ("screener_new|$dayKey|$screenerId|$symbol").hashCode()
             val tapIntent = Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or
                     Intent.FLAG_ACTIVITY_CLEAR_TOP or
@@ -267,28 +277,33 @@ object ScreenerAlertNotifier {
                 .setContentText(body)
                 .setStyle(NotificationCompat.BigTextStyle().bigText(body))
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .setCategory(NotificationCompat.CATEGORY_ALARM)
                 .setGroup(GROUP_KEY)
                 .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
+                .setWhen(detectedAtMillis)
+                .setShowWhen(true)
                 .setAutoCancel(true)
-                .setSilent(!isAudibleLead)
-                .setOnlyAlertOnce(!isAudibleLead)
                 .setContentIntent(pendingIntent)
 
             if (isAudibleLead) {
+                builder.setDefaults(NotificationCompat.DEFAULT_ALL)
                 builder.setVibrate(longArrayOf(0L, 280L, 120L, 280L))
                 if (soundUri != null) {
                     builder.setSound(soundUri)
                 }
+            } else {
+                builder.setDefaults(NotificationCompat.DEFAULT_LIGHTS or NotificationCompat.DEFAULT_VIBRATE)
             }
 
             try {
                 manager.notify(notifId, builder.build())
                 postedCount++
-            } catch (_: SecurityException) {
+            } catch (se: SecurityException) {
+                Log.w("ScreenerAlertNotifier", "Notification SecurityException: ${se.message}")
                 return postedCount
-            } catch (_: Throwable) {
-                // Ignore transient notification system errors
+            } catch (t: Throwable) {
+                Log.w("ScreenerAlertNotifier", "Notification notify failed: ${t.message}")
             }
         }
 

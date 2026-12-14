@@ -24,7 +24,10 @@ import com.example.domain.indicator.defaultCriteriaForTab
 import com.example.domain.indicator.toCriteria
 import com.example.domain.model.GrowwScreenerTab
 import com.example.domain.model.IntradayStock
+import com.example.GrowApplication
+import com.example.service.LiveMarketForegroundService
 import com.example.util.MarketHoursUtil
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import java.util.concurrent.TimeUnit
 
@@ -41,55 +44,54 @@ class ScreenerAlertWorker(
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result {
-        val nowMillis = System.currentTimeMillis()
-        // Respect market hours: avoid unnecessary network/battery use when NSE/BSE is closed.
-        if (!MarketHoursUtil.isIndianMarketOpen(nowMillis)) {
-            return Result.success()
-        }
-
-        val prefs = UserPreferencesRepository(applicationContext)
-        val alertIds = prefs.screenerAlertIds.first()
-        val savedScreeners = prefs.savedScreeners.first()
-        val builtInConfigs = prefs.builtInScreenerConfigs.first()
-        val deletedBuiltIns = prefs.deletedBuiltInTabs.first()
-        val activePriceAlerts = prefs.priceAlerts.first().filter { it.isEnabled && !it.isTriggered }
-
-        data class MonitoredTarget(
-            val id: String,
-            val name: String,
-            val criteria: ScreenerCriteria
-        )
-
-        val monitoredTargets = buildList {
-            for (tab in GrowwScreenerTab.entries) {
-                if (tab in deletedBuiltIns) continue
-                val builtInId = ScreenerNewStockAlertTracker.builtInAlertId(tab)
-                if (builtInId in alertIds) {
-                    val customConfig = builtInConfigs[tab]
-                    val name = customConfig?.name?.trim()?.takeIf { it.isNotEmpty() } ?: tab.label
-                    val criteria = customConfig?.toCriteria() ?: defaultCriteriaForTab(tab)
-                    add(MonitoredTarget(builtInId, name, criteria))
-                }
-            }
-            for (saved in savedScreeners) {
-                if (saved.id in alertIds) {
-                    add(MonitoredTarget(saved.id, saved.name, saved.toCriteria()))
-                }
-            }
-        }
-
-        if (monitoredTargets.isEmpty() && activePriceAlerts.isEmpty()) {
-            ScreenerAlertScheduler.cancel(applicationContext)
-            return Result.success()
-        }
-
         return try {
-            val db = MarketDatabase.getInstance(applicationContext)
-            val marketRepository = MarketRepository(
-                api = NetworkModule.yahooFinanceApi,
-                dao = db.stockSnapshotDao(),
-                offlineCacheDao = db.offlineCacheDao()
+            val nowMillis = System.currentTimeMillis()
+            // Respect market hours and avoid duplicating work already performed by the live
+            // foreground app or active LiveMarketForegroundService.
+            if (!MarketHoursUtil.isIndianMarketOpen(nowMillis) ||
+                LiveMarketForegroundService.isRunning() ||
+                GrowApplication.isAppInForeground()
+            ) {
+                return Result.success()
+            }
+
+            val prefs = UserPreferencesRepository(applicationContext)
+            val alertIds = prefs.screenerAlertIds.first()
+            val savedScreeners = prefs.savedScreeners.first()
+            val builtInConfigs = prefs.builtInScreenerConfigs.first()
+            val deletedBuiltIns = prefs.deletedBuiltInTabs.first()
+            val activePriceAlerts = prefs.priceAlerts.first().filter { it.isEnabled && !it.isTriggered }
+
+            data class MonitoredTarget(
+                val id: String,
+                val name: String,
+                val criteria: ScreenerCriteria
             )
+
+            val monitoredTargets = buildList {
+                for (tab in GrowwScreenerTab.entries) {
+                    if (tab in deletedBuiltIns) continue
+                    val builtInId = ScreenerNewStockAlertTracker.builtInAlertId(tab)
+                    if (builtInId in alertIds) {
+                        val customConfig = builtInConfigs[tab]
+                        val name = customConfig?.name?.trim()?.takeIf { it.isNotEmpty() } ?: tab.label
+                        val criteria = customConfig?.toCriteria() ?: defaultCriteriaForTab(tab)
+                        add(MonitoredTarget(builtInId, name, criteria))
+                    }
+                }
+                for (saved in savedScreeners) {
+                    if (saved.id in alertIds) {
+                        add(MonitoredTarget(saved.id, saved.name, saved.toCriteria()))
+                    }
+                }
+            }
+
+            if (monitoredTargets.isEmpty() && activePriceAlerts.isEmpty()) {
+                ScreenerAlertScheduler.cancel(applicationContext)
+                return Result.success()
+            }
+
+            val marketRepository = MarketRepository.getSharedInstance(applicationContext)
 
             val priceAlertSymbols = activePriceAlerts.mapTo(HashSet(activePriceAlerts.size)) { it.symbol }
 
@@ -99,10 +101,14 @@ class ScreenerAlertWorker(
                 // Fetch genuine market data; do not fire alerts on cached/stale fallback data.
                 marketRepository.refreshMarket(
                     timeframe = monitoredTargets.first().criteria.timeframe,
+                    liveQuoteOnly = true,
                     prioritySymbols = priceAlertSymbols
                 )
                 val rawStocks = marketRepository.observeStocks().first()
-                if (rawStocks.isNotEmpty() && rawStocks.any { !it.isFromCache }) {
+                val hasFreshLiveQuotes = rawStocks.any {
+                    !it.isFromCache && (nowMillis - it.lastUpdatedMillis) < 15L * 60L * 1000L
+                }
+                if (rawStocks.isNotEmpty() && hasFreshLiveQuotes) {
                     liveUniverseStocks = rawStocks
                     val dedupedStocks = ExchangeDeduplicator.deduplicateDomainStocks(rawStocks)
                     val seenBaselines = prefs.screenerAlertSeenBaselines.first().toMutableMap()
@@ -119,7 +125,7 @@ class ScreenerAlertWorker(
                             currentMatches = matches,
                             previousBaseline = seenBaselines[target.id],
                             nowMillis = nowMillis,
-                            criteriaHash = target.criteria.hashCode()
+                            criteriaHash = ScreenerNewStockAlertTracker.stableCriteriaHash(target.criteria)
                         )
                         seenBaselines[target.id] = diff.updatedBaseline
                         baselinesChanged = true
@@ -220,8 +226,10 @@ class ScreenerAlertWorker(
             }
 
             Result.success()
-        } catch (e: Exception) {
-            Log.w("ScreenerAlertWorker", "Background alert check failed: ${e.message}")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Log.w("ScreenerAlertWorker", "Background alert check failed: ${t.message}")
             Result.retry()
         }
     }

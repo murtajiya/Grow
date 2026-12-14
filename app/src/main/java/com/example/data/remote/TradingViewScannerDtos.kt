@@ -234,6 +234,19 @@ object ScannerColumns {
         const val PERF_1Y = 27
         const val PERF_5Y = 28
 
+        val minimalColumns: List<String> = listOf(
+            "name",
+            "description",
+            "exchange",
+            "close",
+            "open",
+            "high",
+            "low",
+            "change",
+            "volume",
+            "relative_volume_10d_calc"
+        )
+
         val columns: List<String> = listOf(
             "name",
             "description",

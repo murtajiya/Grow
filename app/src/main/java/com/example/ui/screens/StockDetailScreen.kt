@@ -467,7 +467,7 @@ fun StockDetailScreen(
                                 modifier = Modifier.testTag("detail_ts_badge")
                             ) {
                                 Text(
-                                    text = "TS ${tech.technicalScore} · ${tech.technicalRating.shortCode}",
+                                    text = "TS ${tech.technicalScore} · ${tech.technicalRating.label}",
                                     style = TabularPriceStyle.copy(fontSize = 10.5.sp, fontWeight = FontWeight.Bold),
                                     color = tsColor,
                                     maxLines = 1,

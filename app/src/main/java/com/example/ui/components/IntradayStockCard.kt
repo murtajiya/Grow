@@ -805,8 +805,10 @@ fun formatShareholdingDelta(value: Double?, fallbackNa: String = "N/A"): String 
 
 fun scoreColors(rating: ScoreRating, marketColors: MarketColors): Pair<Color, Color> {
     return when (rating) {
-        ScoreRating.STRONG_BUY, ScoreRating.BUY -> marketColors.gain to marketColors.gainContainer
+        ScoreRating.STRONG_BUY -> marketColors.strongGain to marketColors.strongGainContainer
+        ScoreRating.BUY -> marketColors.gain to marketColors.gainContainer
         ScoreRating.NEUTRAL -> marketColors.signalAmber to marketColors.signalAmberContainer
-        ScoreRating.SELL, ScoreRating.STRONG_SELL -> marketColors.loss to marketColors.lossContainer
+        ScoreRating.SELL -> marketColors.loss to marketColors.lossContainer
+        ScoreRating.STRONG_SELL -> marketColors.strongLoss to marketColors.strongLossContainer
     }
 }

@@ -124,9 +124,21 @@ internal val compactRuleTimeframes: List<ChartTimeframe> = listOf(
     ChartTimeframe.D1
 )
 
+internal val tsRuleTimeframes: List<ChartTimeframe> = listOf(
+    ChartTimeframe.M1,
+    ChartTimeframe.M5,
+    ChartTimeframe.M10,
+    ChartTimeframe.M15,
+    ChartTimeframe.M30,
+    ChartTimeframe.H1,
+    ChartTimeframe.D1,
+    ChartTimeframe.W1
+)
+
 internal fun ChartTimeframe.compactLabel(): String = when (this) {
     ChartTimeframe.M1 -> "1m"
     ChartTimeframe.M5 -> "5m"
+    ChartTimeframe.M10 -> "10m"
     ChartTimeframe.M15 -> "15m"
     ChartTimeframe.M30 -> "30m"
     ChartTimeframe.H1 -> "1h"
@@ -1247,7 +1259,7 @@ internal fun TechnicalScoreSectionEditor(
                     ) {
                         CompactDropdownPill(
                             selectedLabel = rule.timeframe.compactLabel(),
-                            options = compactRuleTimeframes.map { it to it.compactLabel() },
+                            options = tsRuleTimeframes.map { it to it.compactLabel() },
                             onSelect = { tf ->
                                 onUpdate { c ->
                                     c.copy(

@@ -33,9 +33,12 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -270,12 +273,23 @@ class ChartinkViewModel(
     // Immediate startup sync so market indices & quotes are never stale pre-fetched placeholders
     triggerAutoRefreshTick(isManual = false)
 
-    // Single Coordinated Auto-Refresh Timer (Supports Chartink Premium High-Speed Intervals)
+    // Lifecycle-aware Auto-Refresh Timer: runs ONLY when Atlas tab is visible AND app is foregrounded
     viewModelScope.launch {
-      while (true) {
-        delay(1000L)
-        evaluateMarketAndCountdownTick()
-      }
+      combine(
+        _isAtlasTabActive,
+        com.example.GrowApplication.isAppInForegroundFlow
+      ) { atlasActive, inForeground ->
+        atlasActive && inForeground
+      }.distinctUntilChanged()
+        .collectLatest { active ->
+          evaluateMarketAndCountdownTick()
+          if (!active) return@collectLatest
+          while (isActive) {
+            val open = com.example.util.MarketHoursUtil.isIndianMarketOpen()
+            delay(if (open) 1_000L else 60_000L)
+            evaluateMarketAndCountdownTick()
+          }
+        }
     }
   }
 

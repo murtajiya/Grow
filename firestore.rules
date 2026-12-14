@@ -58,6 +58,15 @@ service cloud.firestore {
              (!('updatedAt' in data) || (data.updatedAt is timestamp && data.updatedAt <= request.time));
     }
 
+    function isValidWatchlistItemUpdate(data, userId) {
+      return data.userId == userId &&
+             data.symbol is string &&
+             data.symbol.size() >= 1 &&
+             data.symbol.size() <= 32 &&
+             data.createdAt is timestamp &&
+             (!('updatedAt' in data) || (data.updatedAt is timestamp && data.updatedAt <= request.time));
+    }
+
     function isValidPortfolioItem(data, userId) {
       return data.userId == userId &&
              data.symbol is string &&
@@ -268,7 +277,7 @@ service cloud.firestore {
 
       allow update: if isOwner(userId) &&
                        isValidId(itemId) &&
-                       isValidWatchlistItem(incoming(), userId) &&
+                       isValidWatchlistItemUpdate(incoming(), userId) &&
                        incoming().userId == existing().userId &&
                        incoming().createdAt == existing().createdAt &&
                        incoming().diff(existing()).affectedKeys().hasOnly(['symbol', 'updatedAt']);

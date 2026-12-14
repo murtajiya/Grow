@@ -73,6 +73,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.domain.indicator.TechnicalIndicators
 import com.example.data.local.FastLocalStateStore
 import com.example.data.repository.MarketRepository
 import com.example.domain.model.ChartCandleInterval
@@ -124,11 +125,14 @@ enum class MultiChartTimeframeOption(
     val emaPeriod: ChartPeriodTimeframe,
     val interval: ChartCandleInterval
 ) {
+    M1("1m", ChartPeriodTimeframe.D1, ChartPeriodTimeframe.D1, ChartCandleInterval.M1),
     M5("5m", ChartPeriodTimeframe.D1, ChartPeriodTimeframe.W1, ChartCandleInterval.M5),
+    M10("10m", ChartPeriodTimeframe.D1, ChartPeriodTimeframe.W1, ChartCandleInterval.M10),
     M15("15m", ChartPeriodTimeframe.W1, ChartPeriodTimeframe.M1, ChartCandleInterval.M15),
     M30("30m", ChartPeriodTimeframe.W1, ChartPeriodTimeframe.M1, ChartCandleInterval.M30),
     H1("1h", ChartPeriodTimeframe.M1, ChartPeriodTimeframe.M3, ChartCandleInterval.H1),
-    D1("1D", ChartPeriodTimeframe.M3, ChartPeriodTimeframe.Y1, ChartCandleInterval.D1)
+    D1("1D", ChartPeriodTimeframe.M3, ChartPeriodTimeframe.Y1, ChartCandleInterval.D1),
+    W1("1W", ChartPeriodTimeframe.Y1, ChartPeriodTimeframe.Y5, ChartCandleInterval.W1)
 }
 
 data class MultiModeStockItem(
@@ -523,7 +527,27 @@ fun TradingViewCompactTable(
                             modifier = Modifier.weight(pnlWeight)
                         )
                     }
-                    CompactValueCell(item.ts.toString(), compactScoreColor(item.ts, marketColors), Modifier.weight(scoreWeight))
+                    val tsRating = TechnicalIndicators.ratingForScore(item.ts)
+                    val (tsFg, tsBg) = scoreColors(tsRating, marketColors)
+                    Box(
+                        modifier = Modifier.weight(scoreWeight),
+                        contentAlignment = Alignment.CenterEnd
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(4.dp),
+                            color = tsBg
+                        ) {
+                            Text(
+                                text = "${item.ts}·${tsRating.shortCode}",
+                                style = TabularPriceStyle.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
+                                color = tsFg,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Clip,
+                                modifier = Modifier.padding(horizontal = 3.dp, vertical = 1.dp)
+                            )
+                        }
+                    }
                     CompactValueCell(item.fs.toString(), compactScoreColor(item.fs, marketColors), Modifier.weight(scoreWeight))
                     CompactValueCell(
                         text = item.rs?.toString() ?: "—",
@@ -758,7 +782,7 @@ fun TradingViewWideChartsList(
     // Cache fetched live candles + aligned EMA 20/50/200 series keyed by "SYMBOL|TF|EMA"
     val candlesCache = remember { mutableStateMapOf<String, CachedChartSeries>() }
     val initialSeriesCache = remember { mutableStateMapOf<String, CachedChartSeries>() }
-    val fetchSemaphore = remember { Semaphore(3) }
+    val fetchSemaphore = remember { Semaphore(6) }
 
     // Pre-compute initial seed candles (if already available in memory) strictly on Dispatchers.Default
     LaunchedEffect(uniqueItems, showEma50And200) {
@@ -1089,7 +1113,9 @@ fun TradingViewWideChartsList(
                                         )
                                     }
                                 }
-                                MiniScoreChip("TS ${item.ts}", compactScoreColor(item.ts, marketColors))
+                                val tsRating = TechnicalIndicators.ratingForScore(item.ts)
+                                val (tsFg, tsBg) = scoreColors(tsRating, marketColors)
+                                MiniScoreChip("TS ${item.ts} · ${tsRating.label}", tsFg, tsBg)
                                 MiniScoreChip("FS ${item.fs}", compactScoreColor(item.fs, marketColors))
                                 item.rs?.let { rs ->
                                     MiniScoreChip("RS $rs", compactScoreColor(rs, marketColors))
@@ -1175,10 +1201,14 @@ private fun EmaLegendItem(periodLabel: String, color: Color) {
 }
 
 @Composable
-private fun MiniScoreChip(text: String, accent: Color) {
+private fun MiniScoreChip(
+    text: String,
+    accent: Color,
+    bgColor: Color = accent.copy(alpha = 0.14f)
+) {
     Surface(
         shape = RoundedCornerShape(4.dp),
-        color = accent.copy(alpha = 0.14f)
+        color = bgColor
     ) {
         Text(
             text = text,

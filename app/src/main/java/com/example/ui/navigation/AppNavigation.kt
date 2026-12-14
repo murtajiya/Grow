@@ -40,6 +40,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -64,6 +65,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -72,9 +74,12 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
+import com.example.GrowApplication
 import com.example.R
 import com.example.data.local.MarketDataCacheStore
 import com.example.data.local.UserPreferencesRepository
+import com.example.data.remote.broker.BrokerFeedConfig
+import com.example.data.remote.broker.BrokerFeedStatus
 import com.example.data.repository.CloudSyncRepository
 import com.example.data.repository.MarketRepository
 import com.example.data.repository.PortfolioPdfRepository
@@ -353,11 +358,22 @@ fun IntradayPulseApp(
             }
     }
 
-    val marketDataCacheStore = remember(context) {
-        MarketDataCacheStore(context.applicationContext)
+    val appInstance = remember(context) { GrowApplication.from(context) }
+    val appViewModelStoreOwner = appInstance ?: checkNotNull(LocalViewModelStoreOwner.current)
+    val marketDataCacheStore = remember(context, appInstance) {
+        appInstance?.marketDataCacheStore ?: MarketDataCacheStore(context.applicationContext)
     }
+    val brokerCredentialStore = remember(appInstance) { appInstance?.brokerCredentialStore }
+    val brokerLiveWebSocketManager = remember(appInstance) { appInstance?.brokerLiveWebSocketManager }
+    val brokerConfig by (brokerCredentialStore?.configFlow
+        ?: kotlinx.coroutines.flow.flowOf(BrokerFeedConfig()))
+        .collectAsStateWithLifecycle(initialValue = BrokerFeedConfig())
+    val brokerStatus by (brokerLiveWebSocketManager?.status
+        ?: kotlinx.coroutines.flow.flowOf(BrokerFeedStatus()))
+        .collectAsStateWithLifecycle(initialValue = BrokerFeedStatus())
 
     val screenerViewModel: ScreenerViewModel = viewModel(
+        viewModelStoreOwner = appViewModelStoreOwner,
         key = "screener_${currentUserId ?: "local"}",
         factory = ScreenerViewModel.Factory(
             marketRepository = marketRepository,
@@ -366,7 +382,8 @@ fun IntradayPulseApp(
             currentUserId = currentUserId,
             marketDataCacheStore = marketDataCacheStore,
             searchHistoryRepository = searchHistoryRepository,
-            enrichmentRepository = sharedEnrichmentRepo
+            enrichmentRepository = sharedEnrichmentRepo,
+            brokerLiveWebSocketManager = brokerLiveWebSocketManager
         )
     )
     val screenerState by screenerViewModel.uiState.collectAsStateWithLifecycle()
@@ -405,10 +422,15 @@ fun IntradayPulseApp(
                 hasActiveAlerts = hasActiveBackgroundAlerts,
                 triggerExpeditedIfMarketOpen = true
             )
+            com.example.service.LiveMarketServiceController.syncServiceState(
+                context = context.applicationContext,
+                fromBackgroundReceiver = false
+            )
         }
     }
 
     val portfolioViewModel: PortfolioViewModel = viewModel(
+        viewModelStoreOwner = appViewModelStoreOwner,
         key = "portfolio_${currentUserId ?: "local"}",
         factory = PortfolioViewModel.Factory(
             marketRepository = marketRepository,
@@ -421,6 +443,7 @@ fun IntradayPulseApp(
         )
     )
     val swotViewModel: SwotAnalysisViewModel = viewModel(
+        viewModelStoreOwner = appViewModelStoreOwner,
         key = "swot_${currentUserId ?: "local"}",
         factory = SwotAnalysisViewModel.Factory(swotRepository = sharedSwotRepo)
     )
@@ -698,6 +721,9 @@ fun IntradayPulseApp(
                             liveConditionConfig = liveScreenerFilters.conditionConfig,
                             onOpenSettingsSync = { showSettingsDialog = true },
                             onSelectAtlasLive = screenerViewModel::selectAtlasLiveTab,
+                            onRefreshPrioritySymbols = { symbols ->
+                                screenerViewModel.refreshPrioritySymbols(symbols, forceRefresh = true)
+                            },
                             marketRepository = marketRepository
                         )
                     }
@@ -741,6 +767,14 @@ fun IntradayPulseApp(
                     }
 
                     composable<WatchlistRoute> {
+                        LaunchedEffect(screenerState.watchlistSymbols) {
+                            if (screenerState.watchlistSymbols.isNotEmpty()) {
+                                screenerViewModel.refreshPrioritySymbols(
+                                    symbols = screenerState.watchlistSymbols,
+                                    forceRefresh = true
+                                )
+                            }
+                        }
                         WatchlistScreen(
                             watchlistStocks = screenerState.watchlistStocks,
                             onStockClick = { symbol ->
@@ -802,6 +836,14 @@ fun IntradayPulseApp(
                     }
 
                     composable<NewStocksWatchlistRoute> {
+                        LaunchedEffect(screenerState.newStocksWatchlist) {
+                            if (screenerState.newStocksWatchlist.isNotEmpty()) {
+                                screenerViewModel.refreshPrioritySymbols(
+                                    symbols = screenerState.newStocksWatchlist.map { it.symbol },
+                                    forceRefresh = true
+                                )
+                            }
+                        }
                         NewStocksWatchlistScreen(
                             entries = screenerState.newStocksWatchlist,
                             allStocks = screenerState.allStocks,
@@ -817,6 +859,22 @@ fun IntradayPulseApp(
 
                     composable<StockDetailRoute> { entry ->
                         val args = entry.toRoute<StockDetailRoute>()
+                        DisposableEffect(args.symbol) {
+                            marketRepository.setActiveOpenChartSymbol(args.symbol)
+                            appScope.launch(Dispatchers.IO) {
+                                runCatching {
+                                    marketRepository.pollFastLaneQuotes(
+                                        visibleSymbols = setOf(args.symbol),
+                                        forceRefresh = true
+                                    )
+                                }
+                            }
+                            onDispose {
+                                if (marketRepository.getActiveOpenChartSymbol().equals(args.symbol, ignoreCase = true)) {
+                                    marketRepository.setActiveOpenChartSymbol(null)
+                                }
+                            }
+                        }
                         val detailViewModel: StockDetailViewModel = viewModel(
                             key = "${args.symbol}_${currentUserId ?: "local"}",
                             factory = StockDetailViewModel.Factory(
@@ -956,7 +1014,18 @@ fun IntradayPulseApp(
             isDarkTheme = isDarkTheme,
             onToggleTheme = onToggleTheme,
             onSignOut = onSignOut,
-            onDismiss = { showSettingsDialog = false }
+            onDismiss = { showSettingsDialog = false },
+            brokerConfig = brokerConfig,
+            brokerStatus = brokerStatus,
+            onSaveBrokerConfig = { updatedConfig ->
+                brokerCredentialStore?.saveConfig(updatedConfig)
+                if (updatedConfig.isReadyToConnect) {
+                    brokerLiveWebSocketManager?.forceReconnect()
+                }
+            },
+            onClearBrokerConfig = {
+                brokerCredentialStore?.clearCredentials()
+            }
         )
     }
 }

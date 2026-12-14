@@ -119,6 +119,7 @@ fun FilterBottomSheet(
 
     val effectiveGroups = remember(conditionConfig) {
         conditionConfig.toEffectiveFilterGroups()
+            .distinctBy { it.groupId }
     }
 
     fun updateGroups(transform: (List<ScreenerFilterGroup>) -> List<ScreenerFilterGroup>) {
@@ -327,7 +328,7 @@ fun FilterBottomSheet(
 
                 itemsIndexed(
                     items = effectiveGroups,
-                    key = { _, group -> "filter_group_${group.groupId}" }
+                    key = { index, group -> "filter_group_${index}_${group.groupId}" }
                 ) { index, group ->
                     Column(
                         modifier = Modifier
@@ -753,8 +754,8 @@ private fun FilterGroupBlockCard(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    group.conditions.forEach { instance ->
-                        key(instance.instanceId) {
+                    group.conditions.distinctBy { it.instanceId }.forEachIndexed { cIdx, instance ->
+                        key("${group.groupId}_${cIdx}_${instance.instanceId}") {
                             ConditionInstanceCard(
                                 instance = instance,
                                 onToggleEnabled = { checked ->

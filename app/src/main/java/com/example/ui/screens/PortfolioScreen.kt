@@ -1254,7 +1254,7 @@ private fun UniverseSearchResultsPanel(
                                     }
                                     Surface(shape = RoundedCornerShape(4.dp), color = tsBg) {
                                         Text(
-                                            text = "TS ${stock.technicals.technicalScore}",
+                                            text = "TS ${stock.technicals.technicalScore} · ${stock.technicals.technicalRating.shortCode}",
                                             style = TabularPriceStyle.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
                                             color = tsColor,
                                             modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)

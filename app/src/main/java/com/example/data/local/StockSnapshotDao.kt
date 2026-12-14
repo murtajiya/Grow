@@ -31,10 +31,13 @@ interface StockSnapshotDao {
     @Query("DELETE FROM stock_snapshots")
     suspend fun clearAllStocks()
 
+    @Query("UPDATE stock_snapshots SET candlesJson = '[]', intradayCandlesJson = '[]', dailyCandlesJson = '[]'")
+    suspend fun clearAllCandleBlobs()
+
     @Transaction
     suspend fun replaceAllStocks(items: List<StockSnapshotEntity>) {
         clearAllStocks()
-        items.chunked(500).forEach { batch ->
+        items.chunked(250).forEach { batch ->
             upsertStocks(batch)
         }
     }

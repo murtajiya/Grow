@@ -3,6 +3,11 @@ package com.example.ui.theme
 import androidx.compose.ui.graphics.Color
 
 // Core Brand & Financial Semantic Tokens
+val StrongGainDark = Color(0xFF34D399)
+val StrongGainLight = Color(0xFF047857)
+val StrongGainContainerDark = Color(0xFF064E3B)
+val StrongGainContainerLight = Color(0xFFA7F3D0)
+
 val EmeraldPrimaryDark = Color(0xFF00D09C)
 val EmeraldPrimaryLight = Color(0xFF00B386)
 val EmeraldContainerDark = Color(0xFF07382C)
@@ -12,6 +17,11 @@ val CoralLossDark = Color(0xFFFF6B57)
 val CoralLossLight = Color(0xFFEB5B3C)
 val CoralContainerDark = Color(0xFF3D1714)
 val CoralContainerLight = Color(0xFFFDE6E1)
+
+val StrongLossDark = Color(0xFFF87171)
+val StrongLossLight = Color(0xFF991B1B)
+val StrongLossContainerDark = Color(0xFF7F1D1D)
+val StrongLossContainerLight = Color(0xFFFECACA)
 
 val AmberSignalDark = Color(0xFFFBBF24)
 val AmberSignalLight = Color(0xFFD97706)

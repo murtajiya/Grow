@@ -8,6 +8,7 @@ import android.app.DownloadManager
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import android.content.MutableContextWrapper
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
@@ -44,10 +45,18 @@ import androidx.webkit.UserAgentMetadata
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewFeature
 import com.example.R
+import com.example.data.remote.broker.LiveMarketTick
+import com.example.data.repository.MarketRepository
 import com.example.util.WebViewStabilityHelper
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.ByteArrayInputStream
@@ -94,12 +103,18 @@ data class ChartinkUiSnapshot(
  * - Only injects safe DOM-API scripts from [PageScripts] on verified HTTPS chartink.com origins.
  */
 class ChartinkAtlasWebViewHost(
-    private val context: Context,
-    private val onLaunchFileChooser: (Intent, ValueCallback<Array<Uri>>) -> Boolean,
-    private val onOpenStockChart: (String) -> Unit = {},
+    initialContext: Context,
+    @Volatile
+    private var onLaunchFileChooser: (Intent, ValueCallback<Array<Uri>>) -> Boolean,
+    @Volatile
+    private var onOpenStockChart: (String) -> Unit = {},
 ) : RefreshController.Host {
 
-    val container: FrameLayout = FrameLayout(context).apply {
+    private val appContext: Context = initialContext.applicationContext
+    private val contextWrapper: MutableContextWrapper = MutableContextWrapper(initialContext)
+    private val context: Context get() = contextWrapper
+
+    val container: FrameLayout = FrameLayout(contextWrapper).apply {
         layoutParams = ViewGroup.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT
@@ -108,13 +123,16 @@ class ChartinkAtlasWebViewHost(
         visibility = View.INVISIBLE
     }
 
-    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val handler = Handler(Looper.getMainLooper())
+    private val bridgeIoScope = CoroutineScope(
+        SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, _ -> }
+    )
     private val popups = ArrayList<Pair<Dialog, WebView>>()
 
-    private val calendar: MarketCalendar = loadMarketCalendar(context)
+    private val calendar: MarketCalendar = loadMarketCalendar(appContext)
     val controller: RefreshController = RefreshController(calendar, this)
-    val network: NetworkMonitor = NetworkMonitor(context) { online -> onNetworkChanged(online) }
+    val network: NetworkMonitor = NetworkMonitor(appContext) { online -> onNetworkChanged(online) }
 
     override var webView: WebView? = null
         private set
@@ -173,30 +191,22 @@ class ChartinkAtlasWebViewHost(
     init {
         network.start()
         val initialUrl = prefs.getString(KEY_LAST_DASHBOARD, null) ?: Config.HOME_URL
-        if (WebViewStabilityHelper.shouldAvoidHeavyExternalWebView()) {
+        try {
+            webView = createWebView(popup = false).also { wv ->
+                if (!prefs.getBoolean(KEY_CACHE_CLEARED_V4, false)) {
+                    runCatching { wv.clearCache(true) }
+                    prefs.edit().putBoolean(KEY_CACHE_CLEARED_V4, true).apply()
+                }
+                container.addView(wv, 0)
+                wv.setNetworkAvailable(network.online)
+                loadChartinkUrl(wv, initialUrl)
+            }
+        } catch (t: Throwable) {
             webView = null
             showError(
-                "Chartink WebView paused in emulator safe mode to prevent Chromium renderer crashes. Tap Retry to load or open in browser.",
+                "Chartink WebView failed to initialize (${t.localizedMessage ?: "system WebView error"}). Tap Retry to reload.",
                 initialUrl
             )
-        } else {
-            try {
-                webView = createWebView(popup = false).also { wv ->
-                    if (!prefs.getBoolean(KEY_CACHE_CLEARED_V4, false)) {
-                        runCatching { wv.clearCache(true) }
-                        prefs.edit().putBoolean(KEY_CACHE_CLEARED_V4, true).apply()
-                    }
-                    container.addView(wv, 0)
-                    wv.setNetworkAvailable(network.online)
-                    loadChartinkUrl(wv, initialUrl)
-                }
-            } catch (t: Throwable) {
-                webView = null
-                showError(
-                    "Chartink WebView failed to initialize (${t.localizedMessage ?: "system WebView error"}). Tap Retry to reload.",
-                    initialUrl
-                )
-            }
         }
         AtlasLiveAlertStore.initIfNeeded(context)
         controller.configureAutoRefresh(
@@ -282,6 +292,29 @@ class ChartinkAtlasWebViewHost(
         runCatching { CookieManager.getInstance().flush() }
     }
 
+    fun isDestroyed(): Boolean = destroyed
+
+    fun rebindActivityContext(
+        activityContext: Context,
+        onLaunchFileChooser: (Intent, ValueCallback<Array<Uri>>) -> Boolean,
+        onOpenStockChart: (String) -> Unit
+    ) {
+        if (destroyed) return
+        contextWrapper.baseContext = activityContext
+        this.onLaunchFileChooser = onLaunchFileChooser
+        this.onOpenStockChart = onOpenStockChart
+        (container.parent as? ViewGroup)?.removeView(container)
+    }
+
+    fun detachFromParent() {
+        if (destroyed) return
+        handler.removeCallbacks(statusTick)
+        (container.parent as? ViewGroup)?.removeView(container)
+        runCatching { CookieManager.getInstance().flush() }
+        // Release Activity reference to avoid leaks while keeping the live WebView intact in memory
+        contextWrapper.baseContext = appContext
+    }
+
     fun destroy() {
         if (destroyed) return
         destroyed = true
@@ -294,7 +327,9 @@ class ChartinkAtlasWebViewHost(
             WebViewStabilityHelper.destroyWebViewSafely(popupView)
         }
         popups.clear()
+        runCatching { bridgeIoScope.cancel() }
         runCatching { webView?.removeJavascriptInterface(JS_BRIDGE_NAME) }
+        runCatching { webView?.removeJavascriptInterface(ANDROID_BRIDGE_NAME) }
         WebViewStabilityHelper.destroyWebViewSafely(webView)
         webView = null
         container.removeAllViews()
@@ -498,16 +533,133 @@ class ChartinkAtlasWebViewHost(
         }
     }
 
+    /**
+     * Ultra-low-latency Chartink DOM MutationObserver push bridge (`window.AndroidBridge.onLiveTick`).
+     * Bound ONLY on the main Chartink WebView (never popups), validates HTTPS `chartink.com` origin,
+     * sanitizes every symbol & numeric field, and dispatches updates strictly on [Dispatchers.IO].
+     */
+    private inner class AndroidLiveTickBridge {
+        @JavascriptInterface
+        fun onLiveTick(payloadJson: String?) {
+            try {
+                val raw = payloadJson?.takeIf { it.isNotBlank() && it.length <= 65_536 } ?: return
+                val parsedTicks = ArrayList<LiveMarketTick>(32)
+                val promotedSymbols = LinkedHashSet<String>(32)
+                val now = System.currentTimeMillis()
+
+                fun parseTickObject(obj: org.json.JSONObject?) {
+                    if (obj == null) return
+                    val cleanTicker = sanitizeTickerSymbol(obj.optString("symbol")) ?: return
+                    promotedSymbols.add("$cleanTicker.NS")
+                    val price = obj.optDouble("price", Double.NaN)
+                    if (!price.isFinite() || price <= 0.0 || price > 1_000_000.0) return
+                    val rawChange = obj.optDouble("changePct", Double.NaN)
+                    val cleanChange = rawChange.takeIf { it.isFinite() && it in -100.0..500.0 }
+                    val rawVol = obj.optLong("volume", -1L)
+                    val cleanVol = rawVol.takeIf { it > 0L && it <= 10_000_000_000L }
+                    parsedTicks.add(
+                        LiveMarketTick(
+                            symbol = "$cleanTicker.NS",
+                            lastPrice = price,
+                            changePercent = cleanChange,
+                            volume = cleanVol,
+                            timestampMillis = now,
+                            source = "Chartink Live DOM"
+                        )
+                    )
+                }
+
+                val trimmed = raw.trim()
+                if (trimmed.startsWith("[")) {
+                    val arr = org.json.JSONArray(trimmed)
+                    val limit = arr.length().coerceAtMost(120)
+                    for (i in 0 until limit) {
+                        parseTickObject(arr.optJSONObject(i))
+                    }
+                } else if (trimmed.startsWith("{")) {
+                    parseTickObject(org.json.JSONObject(trimmed))
+                } else {
+                    return
+                }
+
+                if (parsedTicks.isEmpty() && promotedSymbols.isEmpty()) return
+
+                handler.post {
+                    runCatching {
+                        if (destroyed) return@runCatching
+                        if (!isVerifiedChartinkOrigin(webView?.url)) return@runCatching
+                        bridgeIoScope.launch {
+                            runCatching {
+                                val repo = MarketRepository.getSharedInstance(appContext)
+                                if (promotedSymbols.isNotEmpty()) {
+                                    repo.promoteToFastLane(promotedSymbols)
+                                }
+                                if (parsedTicks.isNotEmpty()) {
+                                    repo.ingestExternalLiveTicks(parsedTicks)
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (_: Throwable) {
+                // Never allow uncaught exceptions across JavascriptInterface boundary
+            }
+        }
+
+        @JavascriptInterface
+        fun onLiveTick(
+            rawSymbol: String?,
+            rawPrice: String?,
+            rawChangePct: String?,
+            rawVolume: String?
+        ) {
+            try {
+                val cleanTicker = sanitizeTickerSymbol(rawSymbol) ?: return
+                val price = rawPrice?.replace(",", "")?.replace("₹", "")?.trim()?.toDoubleOrNull()
+                val cleanChange = rawChangePct?.replace("%", "")?.replace(",", "")?.trim()?.toDoubleOrNull()
+                    ?.takeIf { it.isFinite() && it in -100.0..500.0 }
+                val cleanVol = rawVolume?.replace(",", "")?.trim()?.toDoubleOrNull()
+                    ?.takeIf { it.isFinite() && it > 0.0 && it <= 10_000_000_000.0 }
+                    ?.toLong()
+                val tick = if (price != null && price.isFinite() && price > 0.0 && price <= 1_000_000.0) {
+                    LiveMarketTick(
+                        symbol = "$cleanTicker.NS",
+                        lastPrice = price,
+                        changePercent = cleanChange,
+                        volume = cleanVol,
+                        timestampMillis = System.currentTimeMillis(),
+                        source = "Chartink Live DOM"
+                    )
+                } else {
+                    null
+                }
+
+                handler.post {
+                    runCatching {
+                        if (destroyed) return@runCatching
+                        if (!isVerifiedChartinkOrigin(webView?.url)) return@runCatching
+                        bridgeIoScope.launch {
+                            runCatching {
+                                val repo = MarketRepository.getSharedInstance(appContext)
+                                repo.promoteToFastLane(listOf("$cleanTicker.NS"))
+                                if (tick != null) {
+                                    repo.ingestExternalLiveTicks(listOf(tick))
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (_: Throwable) {
+                // Never allow uncaught exceptions across JavascriptInterface boundary
+            }
+        }
+    }
+
     fun retry() {
         errorRecoveryAttempts = 0
         val wv = webView
         if (wv == null) {
             val target = failedUrl ?: prefs.getString(KEY_LAST_DASHBOARD, null) ?: Config.HOME_URL
-            if (WebViewStabilityHelper.shouldAvoidHeavyExternalWebView()) {
-                openExternal(Uri.parse(target))
-                publishState()
-                return
-            }
             renderRecoveryCount = 0
             hideError()
             try {
@@ -631,7 +783,11 @@ class ChartinkAtlasWebViewHost(
     }
 
     private fun isActivityFinishing(): Boolean {
-        val act = context as? Activity ?: return false
+        var current: Context? = contextWrapper.baseContext
+        while (current is android.content.ContextWrapper && current !is Activity) {
+            current = current.baseContext
+        }
+        val act = current as? Activity ?: return true
         return act.isFinishing || act.isDestroyed
     }
 
@@ -703,6 +859,7 @@ class ChartinkAtlasWebViewHost(
             wv.webChromeClient = PopupChrome()
         } else {
             wv.addJavascriptInterface(GrowChartBridge(), JS_BRIDGE_NAME)
+            wv.addJavascriptInterface(AndroidLiveTickBridge(), ANDROID_BRIDGE_NAME)
             wv.webViewClient = MainClient()
             wv.webChromeClient = MainChrome()
             val slop = ViewConfiguration.get(context).scaledTouchSlop
@@ -1224,6 +1381,7 @@ class ChartinkAtlasWebViewHost(
         const val KEY_AUTO_OUTSIDE_MARKET = "auto_refresh_outside_market"
         const val KEY_INTERCEPT_STOCK_LINKS = "intercept_stock_links"
         const val JS_BRIDGE_NAME = "GrowChartBridge"
+        const val ANDROID_BRIDGE_NAME = "AndroidBridge"
         const val STATUS_TICK_INTERVAL_MS = 5_000L
         const val MAX_RENDER_RECOVERIES = 2
         const val MAX_ERROR_RECOVERIES = 1

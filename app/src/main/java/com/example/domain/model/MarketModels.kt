@@ -1747,6 +1747,7 @@ enum class ChartTimeframe(
 ) {
     M1("1m", "1m", "1d", true),
     M5("5m", "5m", "5d", true),
+    M10("10m", "5m", "5d", true),
     M15("15m", "15m", "5d", true),
     M30("30m", "30m", "1mo", true),
     H1("1H", "60m", "1mo", true),
@@ -1791,6 +1792,7 @@ enum class ChartCandleInterval(
 ) {
     M1("1m", "1m", "1d", true, 60L),
     M5("5m", "5m", "5d", true, 300L),
+    M10("10m", "5m", "5d", true, 600L),
     M15("15m", "15m", "5d", true, 900L),
     M30("30m", "30m", "1mo", true, 1800L),
     H1("1h", "60m", "1mo", true, 3600L),
@@ -1802,7 +1804,7 @@ enum class ChartCandleInterval(
             ChartPeriodTimeframe.D1 -> "1d"
             else -> "5d"
         }
-        M5 -> when (period) {
+        M5, M10 -> when (period) {
             ChartPeriodTimeframe.D1 -> "1d"
             ChartPeriodTimeframe.W1 -> "5d"
             else -> "1mo"

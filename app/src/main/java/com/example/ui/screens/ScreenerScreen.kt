@@ -218,6 +218,7 @@ fun ScreenerScreen(
     liveConditionConfig: ScreenerConditionConfig = uiState.filters.conditionConfig,
     onOpenSettingsSync: (() -> Unit)? = null,
     onSelectAtlasLive: () -> Unit = {},
+    onRefreshPrioritySymbols: (Collection<String>) -> Unit = {},
     marketRepository: com.example.data.repository.MarketRepository? = null
 ) {
     val marketColors = LocalMarketColors.current
@@ -268,6 +269,24 @@ fun ScreenerScreen(
 
     LaunchedEffect(showNotificationHistoryDialog, showScreenerAlertsDialog) {
         hasNotificationPermission = ScreenerAlertNotifier.hasNotificationPermission(context)
+        if (showNotificationHistoryDialog && uiState.newStockAlertHistory.isNotEmpty()) {
+            onRefreshPrioritySymbols(uiState.newStockAlertHistory.map { it.symbol })
+        }
+    }
+
+    LaunchedEffect(uiState.activeScreenerAlertCount) {
+        val allowed = ScreenerAlertNotifier.hasNotificationPermission(context)
+        hasNotificationPermission = allowed
+        if (uiState.activeScreenerAlertCount > 0 &&
+            !allowed &&
+            !hasAskedNotificationPermission &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+        ) {
+            hasAskedNotificationPermission = true
+            runCatching {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
     }
 
     // Synchronous local input state prevents async ViewModel filtering of 5,000+ stocks
@@ -509,6 +528,7 @@ fun ScreenerScreen(
     if (showNotificationHistoryDialog) {
         NewStockNotificationHistoryDialog(
             history = uiState.newStockAlertHistory,
+            allStocks = uiState.allStocks,
             unreadCount = uiState.unreadNewStockAlertCount,
             hasNotificationPermission = hasNotificationPermission,
             onRequestNotificationPermission = ::requestNotificationPermissionOrOpenSettings,

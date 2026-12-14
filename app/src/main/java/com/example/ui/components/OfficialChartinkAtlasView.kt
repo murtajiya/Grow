@@ -75,7 +75,9 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import android.view.ViewGroup
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.GrowApplication
 import com.example.chartink.AtlasLiveAlertStore
 import com.example.chartink.ChartinkAtlasWebViewHost
 import com.example.chartink.ChartinkConnState
@@ -112,22 +114,29 @@ fun OfficialChartinkAtlasView(
 
     val latestOpenStockChart = androidx.compose.runtime.rememberUpdatedState(onOpenStockChart)
 
-    val host = remember(context) {
-        ChartinkAtlasWebViewHost(
-            context = context,
-            onLaunchFileChooser = { intent, callback ->
-                pendingFileCallback?.onReceiveValue(null)
-                pendingFileCallback = callback
-                try {
-                    fileChooserLauncher.launch(intent)
-                    true
-                } catch (_: Exception) {
-                    pendingFileCallback = null
-                    callback.onReceiveValue(null)
-                    false
-                }
-            },
-            onOpenStockChart = { ticker -> latestOpenStockChart.value(ticker) }
+    val appInstance = remember(context) { GrowApplication.from(context) }
+    val host = remember(context, appInstance) {
+        val fileChooserHandler: (android.content.Intent, ValueCallback<Array<Uri>>) -> Boolean = { intent, callback ->
+            pendingFileCallback?.onReceiveValue(null)
+            pendingFileCallback = callback
+            try {
+                fileChooserLauncher.launch(intent)
+                true
+            } catch (_: Exception) {
+                pendingFileCallback = null
+                callback.onReceiveValue(null)
+                false
+            }
+        }
+        val stockChartHandler: (String) -> Unit = { ticker -> latestOpenStockChart.value(ticker) }
+        appInstance?.getOrCreateChartinkHost(
+            activityContext = context,
+            onLaunchFileChooser = fileChooserHandler,
+            onOpenStockChart = stockChartHandler
+        ) ?: ChartinkAtlasWebViewHost(
+            initialContext = context,
+            onLaunchFileChooser = fileChooserHandler,
+            onOpenStockChart = stockChartHandler
         )
     }
 
@@ -139,7 +148,7 @@ fun OfficialChartinkAtlasView(
         host.setTabVisible(isVisible)
     }
 
-    DisposableEffect(lifecycleOwner, host) {
+    DisposableEffect(lifecycleOwner, host, appInstance) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_START -> host.onActivityStart()
@@ -154,7 +163,11 @@ fun OfficialChartinkAtlasView(
             lifecycleOwner.lifecycle.removeObserver(observer)
             pendingFileCallback?.onReceiveValue(null)
             pendingFileCallback = null
-            host.destroy()
+            if (appInstance != null) {
+                host.detachFromParent()
+            } else {
+                host.destroy()
+            }
         }
     }
 
@@ -516,7 +529,10 @@ fun OfficialChartinkAtlasView(
                 .fillMaxWidth()
         ) {
             AndroidView(
-                factory = { host.container },
+                factory = {
+                    (host.container.parent as? ViewGroup)?.removeView(host.container)
+                    host.container
+                },
                 modifier = Modifier
                     .fillMaxSize()
                     .testTag("chartink_atlas_webview")

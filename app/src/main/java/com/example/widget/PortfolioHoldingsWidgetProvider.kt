@@ -1,28 +1,50 @@
 package com.example.widget
 
+import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
+import android.appwidget.AppWidgetProvider
+import android.content.ComponentName
 import android.content.Context
-import androidx.glance.appwidget.GlanceAppWidget
-import androidx.glance.appwidget.GlanceAppWidgetReceiver
-import androidx.glance.appwidget.updateAll
+import android.content.Intent
+import android.graphics.Color
+import android.net.Uri
+import android.os.Build
+import android.util.Log
+import android.widget.RemoteViews
+import com.example.GrowApplication
+import com.example.MainActivity
+import com.example.R
+import com.example.data.local.UserPreferencesRepository
+import com.example.data.repository.MarketRepository
+import com.example.service.LiveMarketServiceController
+import com.example.ui.components.Formatters
 import com.example.util.MarketHoursUtil
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.math.abs
 
 /**
- * GlanceAppWidgetReceiver for the Grow Portfolio Homescreen Widget.
- * Schedules periodic WorkManager live quote syncs during active IST market hours (09:00–15:30 IST).
+ * Active-push [AppWidgetProvider] for the Grow Portfolio Homescreen Widget.
+ *
+ * Updates the launcher widget instantaneously via [AppWidgetManager.updateAppWidget] and
+ * [AppWidgetManager.notifyAppWidgetViewDataChanged] whenever the foreground app or the
+ * IST market-hours [com.example.service.LiveMarketForegroundService] fetches live prices,
+ * and supports instant on-tap refresh via [ACTION_MANUAL_REFRESH] broadcast PendingIntent.
  */
-class PortfolioHoldingsWidgetProvider : GlanceAppWidgetReceiver() {
-
-    override val glanceAppWidget: GlanceAppWidget = PortfolioGlanceWidget()
+class PortfolioHoldingsWidgetProvider : AppWidgetProvider() {
 
     override fun onEnabled(context: Context) {
         super.onEnabled(context)
-        PortfolioWidgetWorkScheduler.schedulePeriodic(context.applicationContext)
-        PortfolioWidgetWorkScheduler.enqueueImmediateRefresh(context.applicationContext, forceRefresh = true)
+        val appContext = context.applicationContext
+        PortfolioWidgetWorkScheduler.schedulePeriodic(appContext)
+        LiveMarketServiceController.syncServiceState(appContext, fromBackgroundReceiver = true)
+        updateAllWidgets(appContext)
     }
 
     override fun onDisabled(context: Context) {
@@ -37,22 +59,268 @@ class PortfolioHoldingsWidgetProvider : GlanceAppWidgetReceiver() {
     ) {
         super.onUpdate(context, appWidgetManager, appWidgetIds)
         val appContext = context.applicationContext
+        pushUpdateForIds(appContext, appWidgetManager, appWidgetIds, isSyncing = false)
         PortfolioWidgetWorkScheduler.schedulePeriodic(appContext)
+        LiveMarketServiceController.syncServiceState(appContext, fromBackgroundReceiver = true)
+
         val snapshot = PortfolioWidgetDataStore.loadSnapshot(appContext)
         if (snapshot.updatedAtMillis == 0L || MarketHoursUtil.isIndianMarketOpen()) {
-            PortfolioWidgetWorkScheduler.enqueueImmediateRefresh(appContext, forceRefresh = false)
+            val pendingResult = goAsync()
+            widgetScope.launch {
+                try {
+                    fetchAndPushLivePortfolio(appContext)
+                } finally {
+                    runCatching { pendingResult.finish() }
+                }
+            }
+        }
+    }
+
+    override fun onReceive(context: Context, intent: Intent) {
+        super.onReceive(context, intent)
+        if (intent.action == ACTION_MANUAL_REFRESH) {
+            val appContext = context.applicationContext
+            // Immediately show "Syncing..." visual feedback on the widget header
+            updateAllWidgets(appContext, isSyncing = true)
+            LiveMarketServiceController.syncServiceState(appContext, fromBackgroundReceiver = false)
+
+            val pendingResult = goAsync()
+            widgetScope.launch {
+                try {
+                    fetchAndPushLivePortfolio(appContext)
+                } finally {
+                    runCatching { pendingResult.finish() }
+                }
+            }
         }
     }
 
     companion object {
-        private val updateScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        private const val TAG = "PortfolioWidgetProvider"
+        const val ACTION_MANUAL_REFRESH = "com.example.widget.ACTION_MANUAL_REFRESH"
 
-        fun updateAllWidgets(context: Context) {
+        private val COLOR_GAIN = Color.parseColor("#26D07C")
+        private val COLOR_LOSS = Color.parseColor("#FF5C6C")
+        private val COLOR_MUTED = Color.parseColor("#90A4AE")
+
+        private val widgetScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+        /**
+         * Immediately pushes the latest persisted [PortfolioWidgetSnapshot] to every pinned
+         * homescreen widget instance via `updateAppWidget` + `notifyAppWidgetViewDataChanged`.
+         */
+        fun updateAllWidgets(context: Context, isSyncing: Boolean = false) {
             val appContext = context.applicationContext
-            updateScope.launch {
-                runCatching {
-                    PortfolioGlanceWidget().updateAll(appContext)
+            runCatching {
+                val appWidgetManager = AppWidgetManager.getInstance(appContext)
+                val componentName = ComponentName(appContext, PortfolioHoldingsWidgetProvider::class.java)
+                val appWidgetIds = appWidgetManager.getAppWidgetIds(componentName)
+                if (appWidgetIds.isNotEmpty()) {
+                    pushUpdateForIds(appContext, appWidgetManager, appWidgetIds, isSyncing = isSyncing)
                 }
+            }.onFailure { err ->
+                Log.w(TAG, "updateAllWidgets failed: ${err.message}")
+            }
+        }
+
+        private fun pushUpdateForIds(
+            context: Context,
+            appWidgetManager: AppWidgetManager,
+            appWidgetIds: IntArray,
+            isSyncing: Boolean
+        ) {
+            if (appWidgetIds.isEmpty()) return
+            val snapshot = PortfolioWidgetDataStore.loadSnapshot(context)
+            for (appWidgetId in appWidgetIds) {
+                val views = buildWidgetRemoteViews(context, appWidgetId, snapshot, isSyncing)
+                appWidgetManager.updateAppWidget(appWidgetId, views)
+            }
+            appWidgetManager.notifyAppWidgetViewDataChanged(appWidgetIds, R.id.widget_holdings_list)
+        }
+
+        private fun buildWidgetRemoteViews(
+            context: Context,
+            appWidgetId: Int,
+            snapshot: PortfolioWidgetSnapshot,
+            isSyncing: Boolean
+        ): RemoteViews {
+            val views = RemoteViews(context.packageName, R.layout.widget_portfolio_holdings)
+            val hasHoldings = snapshot.holdings.isNotEmpty()
+            val overallPnlInr = snapshot.totalValue - snapshot.totalInvested
+            val pnlPositive = overallPnlInr >= 0.0
+            val dayPositive = snapshot.dayChangePct >= 0.0
+
+            // Header title + IST updated time
+            views.setTextViewText(
+                R.id.widget_title,
+                if (hasHoldings) "Grow Portfolio (${snapshot.holdings.size})" else "Grow Portfolio"
+            )
+            val updatedLabel = when {
+                isSyncing -> "Syncing…"
+                snapshot.updatedAtMillis > 0L -> {
+                    val fmt = SimpleDateFormat("HH:mm", Locale.US).apply {
+                        timeZone = MarketHoursUtil.IST_TIME_ZONE
+                    }
+                    "${fmt.format(Date(snapshot.updatedAtMillis))} IST"
+                }
+                else -> ""
+            }
+            views.setTextViewText(R.id.widget_updated_time, updatedLabel)
+
+            // Summary strip: Total Value, Overall P&L (₹ & %), Today 1D %
+            views.setTextViewText(
+                R.id.widget_total_value,
+                if (hasHoldings) Formatters.formatInr(snapshot.totalValue, decimals = 0) else "—"
+            )
+
+            val pnlText = if (hasHoldings) {
+                val sign = if (pnlPositive) "+" else "-"
+                val pctSign = if (snapshot.overallPnlPct >= 0.0) "+" else ""
+                String.format(
+                    Locale.US,
+                    "%s₹%s (%s%.1f%%)",
+                    sign,
+                    Formatters.formatNumber(abs(overallPnlInr), 0),
+                    pctSign,
+                    snapshot.overallPnlPct
+                )
+            } else {
+                "—"
+            }
+            views.setTextViewText(R.id.widget_overall_pnl_pct, pnlText)
+            views.setTextColor(
+                R.id.widget_overall_pnl_pct,
+                when {
+                    !hasHoldings -> COLOR_MUTED
+                    pnlPositive -> COLOR_GAIN
+                    else -> COLOR_LOSS
+                }
+            )
+
+            val dayText = if (hasHoldings) {
+                val daySign = if (dayPositive) "+" else ""
+                String.format(Locale.US, "%s%.2f%%", daySign, snapshot.dayChangePct)
+            } else {
+                "—"
+            }
+            views.setTextViewText(R.id.widget_day_chg_pct, dayText)
+            views.setTextColor(
+                R.id.widget_day_chg_pct,
+                when {
+                    !hasHoldings -> COLOR_MUTED
+                    dayPositive -> COLOR_GAIN
+                    else -> COLOR_LOSS
+                }
+            )
+
+            // Bind RemoteViewsService adapter for scrollable 4-column holdings ListView
+            val serviceIntent = Intent(context, PortfolioWidgetRemoteViewsService::class.java).apply {
+                putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
+                data = Uri.parse(toUri(Intent.URI_INTENT_SCHEME))
+            }
+            @Suppress("DEPRECATION")
+            views.setRemoteAdapter(R.id.widget_holdings_list, serviceIntent)
+            views.setEmptyView(R.id.widget_holdings_list, R.id.widget_empty_view)
+
+            // Tap header / root to open MainActivity cleanly without recreating task
+            val openAppIntent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP
+            }
+            val openAppPendingIntent = PendingIntent.getActivity(
+                context,
+                appWidgetId,
+                openAppIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            views.setOnClickPendingIntent(R.id.widget_title, openAppPendingIntent)
+            views.setOnClickPendingIntent(R.id.widget_total_value, openAppPendingIntent)
+            views.setOnClickPendingIntent(R.id.widget_empty_view, openAppPendingIntent)
+
+            // ListView row click template (uses mutable flag on Android 12+ so fillInIntent extras pass through)
+            val rowTemplateIntent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP
+            }
+            val rowTemplateFlags = PendingIntent.FLAG_UPDATE_CURRENT or
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    PendingIntent.FLAG_MUTABLE
+                } else {
+                    0
+                }
+            val rowTemplatePendingIntent = PendingIntent.getActivity(
+                context,
+                appWidgetId + 10_000,
+                rowTemplateIntent,
+                rowTemplateFlags
+            )
+            views.setPendingIntentTemplate(R.id.widget_holdings_list, rowTemplatePendingIntent)
+
+            // Manual Refresh broadcast PendingIntent on header refresh icon
+            val refreshIntent = Intent(context, PortfolioHoldingsWidgetProvider::class.java).apply {
+                action = ACTION_MANUAL_REFRESH
+                putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
+            }
+            val refreshPendingIntent = PendingIntent.getBroadcast(
+                context,
+                appWidgetId + 20_000,
+                refreshIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            views.setOnClickPendingIntent(R.id.widget_refresh_btn, refreshPendingIntent)
+
+            return views
+        }
+
+        /**
+         * Fetches live portfolio quotes directly on Dispatchers.IO via the singleton
+         * [MarketRepository] and immediately pushes the updated snapshot to all pinned widgets.
+         */
+        suspend fun fetchAndPushLivePortfolio(context: Context) {
+            val appContext = context.applicationContext
+            val nowMillis = System.currentTimeMillis()
+            try {
+                val app = GrowApplication.from(appContext)
+                val prefs = app?.prefsRepository ?: UserPreferencesRepository(appContext)
+                val holdings = prefs.portfolioHoldings.first()
+                if (holdings.isEmpty()) {
+                    PortfolioWidgetDataStore.saveSnapshot(
+                        appContext,
+                        PortfolioWidgetSnapshot(updatedAtMillis = nowMillis)
+                    )
+                    updateAllWidgets(appContext, isSyncing = false)
+                    return
+                }
+
+                val symbols = holdings.mapTo(LinkedHashSet(holdings.size * 2)) {
+                    it.symbol.uppercase(Locale.US)
+                }
+                val marketRepository = app?.marketRepository ?: MarketRepository.getSharedInstance(appContext)
+                val freshStocks = runCatching {
+                    marketRepository.refreshSymbolsFast(
+                        symbols = symbols,
+                        forceRefresh = true
+                    )
+                }.getOrElse { emptyList() }
+
+                val effectiveStocks = if (freshStocks.isNotEmpty()) {
+                    freshStocks
+                } else {
+                    marketRepository.getCachedStocksForSymbols(symbols)
+                }
+
+                val snapshot = PortfolioWidgetDataStore.buildSnapshotFromLiveQuotes(
+                    holdings = holdings,
+                    stocks = effectiveStocks,
+                    nowMillis = nowMillis
+                )
+                PortfolioWidgetDataStore.saveSnapshot(appContext, snapshot)
+                updateAllWidgets(appContext, isSyncing = false)
+            } catch (t: Throwable) {
+                Log.w(TAG, "Direct live widget refresh failed: ${t.message}")
+                updateAllWidgets(appContext, isSyncing = false)
             }
         }
     }

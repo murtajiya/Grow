@@ -6,18 +6,24 @@ import com.squareup.moshi.JsonWriter
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import okhttp3.ConnectionPool
+import okhttp3.Cookie
+import okhttp3.CookieJar
 import okhttp3.Dispatcher
+import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import retrofit2.Retrofit
 import retrofit2.converter.moshi.MoshiConverterFactory
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 object NetworkModule {
     private const val PRIMARY_BASE_URL = "https://query1.finance.yahoo.com/"
     private const val FALLBACK_BASE_URL = "https://query2.finance.yahoo.com/"
     private const val SCANNER_BASE_URL = "https://scanner.tradingview.com/"
+    internal const val BROWSER_USER_AGENT =
+        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
-    private val sharedConnectionPool = ConnectionPool(12, 5, TimeUnit.MINUTES)
+    private val sharedConnectionPool = ConnectionPool(8, 2, TimeUnit.MINUTES)
 
     private val sharedDispatcher: Dispatcher by lazy {
         Dispatcher().apply {
@@ -27,9 +33,84 @@ object NetworkModule {
     }
 
     /**
-     * Single shared base [OkHttpClient] singleton owning the process-wide [ConnectionPool] and
-     * [Dispatcher] (`maxRequestsPerHost = 6`). All specialized clients derive from
-     * [newSharedClientBuilder] so sockets, HTTP/2 streams, and worker threads are reused cleanly.
+     * Thread-safe persistent session [CookieJar] used by the shared [OkHttpClient] singleton.
+     * Captures NSE India (`nseindia.com`) and Yahoo Finance (`fc.yahoo.com` / `query1.finance.yahoo.com`)
+     * session cookies automatically while enforcing strict domain/path/HTTPS cookie matching.
+     */
+    private class PersistentSessionCookieJar : CookieJar {
+        private val store = ConcurrentHashMap<String, ConcurrentHashMap<String, Cookie>>()
+
+        override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
+            if (cookies.isEmpty()) return
+            val now = System.currentTimeMillis()
+            for (cookie in cookies) {
+                val domainKey = cookie.domain.lowercase().removePrefix(".")
+                val bucket = store.computeIfAbsent(domainKey) { ConcurrentHashMap() }
+                val cookieKey = "${cookie.name}|${cookie.path}"
+                if (cookie.expiresAt <= now) {
+                    bucket.remove(cookieKey)
+                } else {
+                    bucket[cookieKey] = cookie
+                }
+            }
+        }
+
+        override fun loadForRequest(url: HttpUrl): List<Cookie> {
+            val host = url.host.lowercase()
+            val now = System.currentTimeMillis()
+            val matched = ArrayList<Cookie>()
+            val entries = store.entries.iterator()
+            while (entries.hasNext()) {
+                val (domainKey, bucket) = entries.next()
+                if (host == domainKey || host.endsWith(".$domainKey")) {
+                    val cookieIt = bucket.entries.iterator()
+                    while (cookieIt.hasNext()) {
+                        val cookie = cookieIt.next().value
+                        if (cookie.expiresAt <= now) {
+                            cookieIt.remove()
+                        } else if (cookie.matches(url)) {
+                            matched.add(cookie)
+                        }
+                    }
+                }
+            }
+            return matched
+        }
+
+        fun clearForHost(hostSuffix: String) {
+            val clean = hostSuffix.lowercase().removePrefix(".")
+            val it = store.keys.iterator()
+            while (it.hasNext()) {
+                val domainKey = it.next()
+                if (domainKey == clean || domainKey.endsWith(".$clean")) {
+                    it.remove()
+                }
+            }
+        }
+
+        fun hasCookiesForHost(hostSuffix: String): Boolean {
+            val clean = hostSuffix.lowercase().removePrefix(".")
+            val now = System.currentTimeMillis()
+            return store.any { (domainKey, bucket) ->
+                (domainKey == clean || domainKey.endsWith(".$clean")) &&
+                    bucket.values.any { it.expiresAt > now }
+            }
+        }
+    }
+
+    private val sessionCookieJar = PersistentSessionCookieJar()
+
+    fun clearSessionCookiesForHost(hostSuffix: String) {
+        sessionCookieJar.clearForHost(hostSuffix)
+    }
+
+    fun hasSessionCookiesForHost(hostSuffix: String): Boolean =
+        sessionCookieJar.hasCookiesForHost(hostSuffix)
+
+    /**
+     * Single shared base [OkHttpClient] singleton owning the process-wide [ConnectionPool],
+     * [Dispatcher] (`maxRequestsPerHost = 6`), and persistent [CookieJar]. All specialized clients
+     * derive from [newSharedClientBuilder] so sockets, HTTP/2 streams, and worker threads are reused.
      */
     val baseHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -45,35 +126,68 @@ object NetworkModule {
 
     fun newSharedClientBuilder(): OkHttpClient.Builder = baseHttpClient.newBuilder()
 
+    /**
+     * Shared WebSocket client derived from [baseHttpClient] with no read timeout and periodic pings
+     * so broker live ticker WebSockets reuse the single process-wide ConnectionPool & Dispatcher.
+     */
+    val webSocketHttpClient: OkHttpClient by lazy {
+        baseHttpClient.newBuilder()
+            .readTimeout(0, TimeUnit.MILLISECONDS)
+            .pingInterval(20, TimeUnit.SECONDS)
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .writeTimeout(8, TimeUnit.SECONDS)
+            .build()
+    }
+
     private val okHttpClient: OkHttpClient by lazy {
         baseHttpClient.newBuilder()
-            .connectTimeout(4, TimeUnit.SECONDS)
-            .readTimeout(8, TimeUnit.SECONDS)
-            .callTimeout(10, TimeUnit.SECONDS)
+            .cookieJar(sessionCookieJar)
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(12, TimeUnit.SECONDS)
+            .writeTimeout(8, TimeUnit.SECONDS)
+            .callTimeout(16, TimeUnit.SECONDS)
             .addInterceptor { chain ->
-                val request = chain.request().newBuilder()
-                    .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36")
-                    .header("Accept", "application/json")
-                    .header("Connection", "keep-alive")
-                    .header("Cache-Control", "no-cache, no-store, max-age=0")
-                    .header("Pragma", "no-cache")
-                    .build()
-                chain.proceed(request)
+                val orig = chain.request()
+                val builder = orig.newBuilder()
+                if (orig.header("User-Agent") == null) {
+                    builder.header("User-Agent", BROWSER_USER_AGENT)
+                }
+                if (orig.header("Accept") == null) {
+                    builder.header("Accept", "application/json, text/plain, */*")
+                }
+                if (orig.header("Accept-Language") == null) {
+                    builder.header("Accept-Language", "en-US,en;q=0.9")
+                }
+                if (orig.header("Connection") == null) {
+                    builder.header("Connection", "keep-alive")
+                }
+                if (orig.header("Cache-Control") == null) {
+                    builder.header("Cache-Control", "no-cache, no-store, max-age=0")
+                }
+                if (orig.header("Pragma") == null) {
+                    builder.header("Pragma", "no-cache")
+                }
+                chain.proceed(builder.build())
             }
             .build()
     }
 
     private val scannerOkHttpClient: OkHttpClient by lazy {
         baseHttpClient.newBuilder()
-            .connectTimeout(5, TimeUnit.SECONDS)
-            .readTimeout(10, TimeUnit.SECONDS)
-            .callTimeout(14, TimeUnit.SECONDS)
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .writeTimeout(10, TimeUnit.SECONDS)
+            .callTimeout(28, TimeUnit.SECONDS)
             .addInterceptor { chain ->
                 val request = chain.request().newBuilder()
-                    .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36")
-                    .header("Accept", "application/json")
-                    .header("Origin", "https://in.tradingview.com")
-                    .header("Referer", "https://in.tradingview.com/")
+                    .header(
+                        "User-Agent",
+                        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+                    )
+                    .header("Accept", "application/json, text/plain, */*")
+                    .header("Accept-Language", "en-US,en;q=0.9")
+                    .header("Origin", "https://www.tradingview.com")
+                    .header("Referer", "https://www.tradingview.com/")
                     .header("Connection", "keep-alive")
                     .header("Cache-Control", "no-cache, no-store, max-age=0")
                     .build()

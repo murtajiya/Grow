@@ -226,6 +226,16 @@ function validConditionConfig() {
       { id: "ms_score", metric: "MARGIN_SCORE", operator: "GREATER_THAN", threshold: 60.0, enabled: true },
       { id: "ms_ebitda", metric: "EBITDA_PCT", operator: "GREATER_THAN", threshold: 18.0, enabled: true },
     ],
+    volumeSmaEnabled: true,
+    volumeSmaJoin: "AND",
+    volumeSmaMatchMode: "ALL",
+    volumeSmaMinMatchCount: 1,
+    volumeSmaRules: [
+      { id: "vol_sma_1", timeframe: "D1", smaPeriod: 20, operator: "GREATER_THAN", thresholdVolume: 50000.0, joinOperator: "AND", enabled: true },
+    ],
+    filterGroups: [
+      { groupId: "grp_1", title: "Base Mandatory Filter", matchMode: "ALL", minPassN: 1, conditionsJson: "[]" },
+    ],
   };
 }
 
@@ -380,10 +390,25 @@ test("Owner watchlist: Alice can add, list, and remove pinned symbols with safe 
     })
   );
 
+  await assertSucceeds(
+    watchlistCol.doc("ITCHOTELS_DOT_NS").set({
+      userId: ALICE_UID,
+      symbol: "ITCHOTELS.NS",
+      createdAt: serverTimestampFor(aliceDb),
+      updatedAt: serverTimestampFor(aliceDb),
+    })
+  );
+
   // Partial update preserving immutable createdAt & userId must succeed
   await assertSucceeds(
     watchlistCol.doc("M_AMP_M_DOT_NS").update({
       symbol: "M&M.NS",
+      updatedAt: serverTimestampFor(aliceDb),
+    })
+  );
+  await assertSucceeds(
+    watchlistCol.doc("ITCHOTELS_DOT_NS").update({
+      symbol: "ITCHOTELS.NS",
       updatedAt: serverTimestampFor(aliceDb),
     })
   );

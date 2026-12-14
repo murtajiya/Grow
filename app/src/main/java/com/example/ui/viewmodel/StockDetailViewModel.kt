@@ -27,6 +27,7 @@ import com.example.domain.model.ChartDrawingTool
 import com.example.domain.model.ChartIndicatorSettings
 import com.example.domain.model.ChartPeriodTimeframe
 import com.example.domain.model.ChartStyle
+import com.example.domain.model.ChartTimeframe
 import com.example.domain.model.DataFreshnessInfo
 import com.example.domain.model.DataFreshnessLevel
 import com.example.domain.model.IntradayStock
@@ -65,6 +66,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import java.util.UUID
 
 sealed interface AiFundamentalUiState {
@@ -239,6 +241,17 @@ class StockDetailViewModel(
             ?: 0.0
         val livePrice = stock?.lastPrice ?: candles.lastOrNull()?.close ?: 0.0
 
+        val activeChartTf = when (controls.selectedInterval) {
+            ChartCandleInterval.M1 -> ChartTimeframe.M1
+            ChartCandleInterval.M5 -> ChartTimeframe.M5
+            ChartCandleInterval.M10 -> ChartTimeframe.M10
+            ChartCandleInterval.M15 -> ChartTimeframe.M15
+            ChartCandleInterval.M30 -> ChartTimeframe.M30
+            ChartCandleInterval.H1 -> ChartTimeframe.H1
+            ChartCandleInterval.D1 -> ChartTimeframe.D1
+            ChartCandleInterval.W1 -> ChartTimeframe.W1
+            null -> if (period == ChartPeriodTimeframe.D1) ChartTimeframe.M5 else ChartTimeframe.D1
+        }
         val technicals = if (stock != null && candles.isNotEmpty()) {
             TechnicalIndicators.compute(
                 candles = candles,
@@ -246,7 +259,9 @@ class StockDetailViewModel(
                 dayHigh = if (period == ChartPeriodTimeframe.D1) stock.dayHigh else candles.maxOf { it.high },
                 dayLow = if (period == ChartPeriodTimeframe.D1) stock.dayLow else candles.minOf { it.low },
                 previousClose = prevClose.takeIf { it > 0.0 } ?: stock.previousClose,
-                volumeVsWeekAvgPercent = stock.volumeVsWeekAvgPercent
+                volumeVsWeekAvgPercent = stock.volumeVsWeekAvgPercent,
+                symbol = symbol,
+                timeframe = activeChartTf
             )
         } else if (candles.isNotEmpty()) {
             TechnicalIndicators.compute(
@@ -255,7 +270,9 @@ class StockDetailViewModel(
                 dayHigh = candles.maxOf { it.high },
                 dayLow = candles.minOf { it.low },
                 previousClose = prevClose.takeIf { it > 0.0 } ?: candles.first().open,
-                volumeVsWeekAvgPercent = 0.0
+                volumeVsWeekAvgPercent = 0.0,
+                symbol = symbol,
+                timeframe = activeChartTf
             )
         } else {
             stock?.technicals
@@ -264,7 +281,10 @@ class StockDetailViewModel(
         val breakdown = TechnicalIndicators.computeIndicatorBreakdown(
             candles = candles,
             lastPrice = livePrice,
-            scannerFallbackScore = stock?.technicals?.technicalScore
+            scannerFallbackScore = stock?.technicals?.technicalScore,
+            symbol = symbol,
+            includeVwap = activeChartTf.isIntraday,
+            timeframeLabel = activeChartTf.label
         )
 
         val closes = candles.map { it.close }
@@ -495,25 +515,17 @@ class StockDetailViewModel(
         loadMultiTimeframeTechnicals()
         hydrateCachedSwot()
 
-        // Preload adjacent timeframes & candle intervals in background batch after initial render
-        viewModelScope.launch {
-            delay(1_200L)
-            val activePeriod = controlsFlow.value.selectedPeriod ?: ChartPeriodTimeframe.D1
-            val rest = ChartPeriodTimeframe.entries.filter { it != activePeriod }
-            runCatching {
-                marketRepository.preloadChartTimeframesBatch(symbol, rest)
-            }
-            val intervalsToWarm = ChartCandleInterval.entries.filter { it != activePeriod.defaultCandleInterval() }
-            runCatching {
-                marketRepository.preloadChartIntervalsBatch(symbol, activePeriod, intervalsToWarm)
-            }
-        }
-
-        // Fast 5s market-hours auto-refresh (09:00 AM–15:30 IST) for intraday timeframes/intervals
+        // Market-hours auto-refresh (09:00 AM–15:30 IST) for intraday timeframes/intervals.
+        // Pauses cleanly when app is backgrounded; uses 15s cadence because Fast Lane already
+        // streams live LTP and tail-candle updates every 3.5s with minimal bandwidth.
         viewModelScope.launch {
             while (isActive) {
-                delay(5_000L)
-                if (!MarketHoursUtil.isIndianMarketOpen()) continue
+                if (!com.example.GrowApplication.isAppInForeground()) {
+                    com.example.GrowApplication.isAppInForegroundFlow.first { it }
+                }
+                val waitMs = if (MarketHoursUtil.isIndianMarketOpen()) 15_000L else 60_000L
+                delay(waitMs)
+                if (!com.example.GrowApplication.isAppInForeground() || !MarketHoursUtil.isIndianMarketOpen()) continue
                 val snapshot = controlsFlow.value
                 val period = snapshot.selectedPeriod ?: continue
                 val customInterval = snapshot.selectedInterval
@@ -564,15 +576,18 @@ class StockDetailViewModel(
     private fun loadMultiTimeframeTechnicals() {
         viewModelScope.launch(Dispatchers.IO) {
             researchFlow.update { it.copy(isLoadingMultiTimeframeTs = true) }
-            val semaphore = kotlinx.coroutines.sync.Semaphore(3)
+            val semaphore = kotlinx.coroutines.sync.Semaphore(6)
+            val livePrice = marketRepository.observeStock(symbol).first()?.lastPrice?.takeIf { it > 0.0 }
             val specs = listOf(
+                Triple("1m", ChartPeriodTimeframe.D1, ChartCandleInterval.M1),
                 Triple("5m", ChartPeriodTimeframe.W1, ChartCandleInterval.M5),
                 Triple("15m", ChartPeriodTimeframe.W1, ChartCandleInterval.M15),
                 Triple("30m", ChartPeriodTimeframe.M1, ChartCandleInterval.M30),
                 Triple("1h", ChartPeriodTimeframe.M3, ChartCandleInterval.H1),
-                Triple("1D", ChartPeriodTimeframe.Y1, ChartCandleInterval.D1)
+                Triple("1D", ChartPeriodTimeframe.Y1, ChartCandleInterval.D1),
+                Triple("1W", ChartPeriodTimeframe.Y5, ChartCandleInterval.W1)
             )
-            val results = LinkedHashMap<String, TimeframeTechnicalSummary>()
+            val fetchedByLabel = HashMap<String, Pair<TimeframeTechnicalSummary?, List<OhlcCandle>>>(8)
             val jobs = specs.map { (label, period, interval) ->
                 async {
                     semaphore.withPermit {
@@ -588,25 +603,55 @@ class StockDetailViewModel(
                             Result.failure(e)
                         }
                         val candles = fetched.getOrNull()?.candles.orEmpty()
-                        val evaluated = runCatching {
-                            MultiTimeframeTechnicalCalculator.evaluate(
-                                timeframeLabel = label,
-                                rawCandles = candles,
-                                includeVwap = interval.isIntraday
-                            )
-                        }.getOrNull()
-                        label to evaluated
+                        val evaluated = withContext(Dispatchers.Default) {
+                            runCatching {
+                                MultiTimeframeTechnicalCalculator.evaluate(
+                                    timeframeLabel = label,
+                                    rawCandles = candles,
+                                    includeVwap = interval.isIntraday,
+                                    symbol = symbol,
+                                    livePriceOverride = livePrice
+                                )
+                            }.getOrNull()
+                        }
+                        Triple(label, evaluated, candles)
                     }
                 }
             }
             for (job in jobs) {
-                val (label, summary) = runCatching { job.await() }.getOrElse { e ->
+                val (label, summary, candles) = runCatching { job.await() }.getOrElse { e ->
                     if (e is CancellationException) throw e
-                    null to null
+                    Triple<String?, TimeframeTechnicalSummary?, List<OhlcCandle>>(null, null, emptyList())
                 }
-                if (label != null && summary != null) {
-                    results[label] = summary
+                if (label != null) {
+                    fetchedByLabel[label] = summary to candles
                 }
+            }
+            // Derive 10m consensus directly from fetched 5m candles on Dispatchers.Default (zero extra HTTP call)
+            val bars5m = fetchedByLabel["5m"]?.second.orEmpty()
+            val summary10m = if (bars5m.isNotEmpty()) {
+                withContext(Dispatchers.Default) {
+                    runCatching {
+                        val bars10m = TechnicalIndicators.resampleIntradayCandles(bars5m, 600L)
+                        MultiTimeframeTechnicalCalculator.evaluate(
+                            timeframeLabel = "10m",
+                            rawCandles = bars10m,
+                            includeVwap = true,
+                            symbol = symbol,
+                            livePriceOverride = livePrice
+                        )
+                    }.getOrNull()
+                }
+            } else {
+                null
+            }
+            if (summary10m != null) {
+                fetchedByLabel["10m"] = summary10m to emptyList()
+            }
+
+            val results = LinkedHashMap<String, TimeframeTechnicalSummary>(8)
+            for (tfLabel in MultiTimeframeTechnicalCalculator.TIMEFRAME_ORDER) {
+                fetchedByLabel[tfLabel]?.first?.let { results[tfLabel] = it }
             }
             researchFlow.update {
                 it.copy(

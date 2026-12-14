@@ -15,10 +15,14 @@ import androidx.compose.ui.unit.dp
 
 @Immutable
 data class MarketColors(
+    val strongGain: Color,
+    val strongGainContainer: Color,
     val gain: Color,
     val gainContainer: Color,
     val loss: Color,
     val lossContainer: Color,
+    val strongLoss: Color,
+    val strongLossContainer: Color,
     val signalAmber: Color,
     val signalAmberContainer: Color,
     val vwapCyan: Color,
@@ -28,10 +32,14 @@ data class MarketColors(
 )
 
 private val DarkMarketColors = MarketColors(
+    strongGain = StrongGainDark,
+    strongGainContainer = StrongGainContainerDark,
     gain = EmeraldPrimaryDark,
     gainContainer = EmeraldContainerDark,
     loss = CoralLossDark,
     lossContainer = CoralContainerDark,
+    strongLoss = StrongLossDark,
+    strongLossContainer = StrongLossContainerDark,
     signalAmber = AmberSignalDark,
     signalAmberContainer = AmberContainerDark,
     vwapCyan = CyanAccentDark,
@@ -41,10 +49,14 @@ private val DarkMarketColors = MarketColors(
 )
 
 private val LightMarketColors = MarketColors(
+    strongGain = StrongGainLight,
+    strongGainContainer = StrongGainContainerLight,
     gain = EmeraldPrimaryLight,
     gainContainer = EmeraldContainerLight,
     loss = CoralLossLight,
     lossContainer = CoralContainerLight,
+    strongLoss = StrongLossLight,
+    strongLossContainer = StrongLossContainerLight,
     signalAmber = AmberSignalLight,
     signalAmberContainer = AmberContainerLight,
     vwapCyan = CyanAccentLight,
