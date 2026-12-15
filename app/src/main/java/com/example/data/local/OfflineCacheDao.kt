@@ -58,4 +58,18 @@ interface OfflineCacheDao {
 
     @Query("DELETE FROM cached_chart_candles WHERE syncedAtMillis < :olderThanMillis")
     suspend fun pruneStaleChartCandles(olderThanMillis: Long)
+
+    @Query(
+        "DELETE FROM cached_chart_candles WHERE (symbol || '|' || periodKey) NOT IN (" +
+            "SELECT (symbol || '|' || periodKey) FROM cached_chart_candles ORDER BY syncedAtMillis DESC LIMIT :maxRows" +
+            ")"
+    )
+    suspend fun pruneExcessChartCandles(maxRows: Int)
+
+    @Query(
+        "DELETE FROM cached_screener_results WHERE screenerKey NOT IN (" +
+            "SELECT screenerKey FROM cached_screener_results ORDER BY syncedAtMillis DESC LIMIT :maxRows" +
+            ")"
+    )
+    suspend fun pruneExcessScreenerResults(maxRows: Int)
 }

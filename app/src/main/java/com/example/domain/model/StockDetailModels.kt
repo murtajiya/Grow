@@ -1,5 +1,6 @@
 package com.example.domain.model
 
+import androidx.compose.runtime.Immutable
 import kotlinx.serialization.Serializable
 
 enum class PriceAlertType(val label: String, val conditionDescription: String) {
@@ -7,6 +8,7 @@ enum class PriceAlertType(val label: String, val conditionDescription: String) {
     SELL("Sell Target", "Notify when price rises to or above target")
 }
 
+@Immutable
 @Serializable
 data class StockPriceAlert(
     val id: String,
@@ -28,6 +30,7 @@ enum class DataFreshnessLevel(val label: String) {
     STALE("STALE")
 }
 
+@Immutable
 data class DataFreshnessInfo(
     val level: DataFreshnessLevel,
     val label: String,
@@ -40,12 +43,14 @@ enum class IndicatorVote(val label: String) {
     SELL("Sell")
 }
 
+@Immutable
 data class IndicatorSignalRow(
     val name: String,
     val valueText: String,
     val vote: IndicatorVote
 )
 
+@Immutable
 data class TechnicalIndicatorBreakdown(
     val score: Int,
     val rating: ScoreRating,
@@ -61,6 +66,7 @@ data class TechnicalIndicatorBreakdown(
     val movingAverages: List<IndicatorSignalRow>
 )
 
+@Immutable
 data class PnlGrowthRow(
     val metricName: String,
     val qoqPct: Double?,
@@ -70,6 +76,7 @@ data class PnlGrowthRow(
     val cagr5YPct: Double?
 )
 
+@Immutable
 data class OtherFinancialMetrics(
     val opmPct: Double? = null,
     val ebitdaCr: Double? = null,
@@ -88,6 +95,7 @@ data class OtherFinancialMetrics(
     val opmTrendDeltaPct: Double? = null
 )
 
+@Immutable
 data class ShareholdingRow(
     val holderGroup: String,
     val latestPct: Double?,
@@ -95,6 +103,7 @@ data class ShareholdingRow(
     val qoqChangePp: Double?
 )
 
+@Immutable
 data class ShareholdingPatternData(
     val latestQuarterLabel: String? = null,
     val previousQuarterLabel: String? = null,
@@ -122,6 +131,7 @@ enum class NewsFeedSourceType(val label: String) {
     NEWS("News")
 }
 
+@Immutable
 data class StockNewsArticle(
     val id: String,
     val title: String,
@@ -135,6 +145,7 @@ data class StockNewsArticle(
     val displayDateText: String = ""
 )
 
+@Immutable
 data class NewsSentimentSummary(
     val articles: List<StockNewsArticle> = emptyList(),
     val bullishCount: Int = 0,
@@ -147,6 +158,7 @@ data class NewsSentimentSummary(
     val newsCount: Int = 0
 )
 
+@Immutable
 data class AiFundamentalAnalysis(
     val symbol: String,
     val overallVerdict: String,
@@ -162,6 +174,7 @@ data class FinancialPeriodPoint(
     val value: Double
 )
 
+@Immutable
 data class StockDeepFinancialData(
     val pnlGrowthRows: List<PnlGrowthRow>,
     val metrics: OtherFinancialMetrics,
@@ -176,6 +189,7 @@ data class PeerValuationSnapshot(
     val dividendYieldPct: Double? = null
 )
 
+@Immutable
 data class PeerComparisonRow(
     val symbol: String,
     val ticker: String,

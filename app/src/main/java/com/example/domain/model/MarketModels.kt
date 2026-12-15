@@ -1,5 +1,6 @@
 package com.example.domain.model
 
+import androidx.compose.runtime.Immutable
 import kotlinx.serialization.Serializable
 
 enum class GrowwScreenerTab(val label: String, val subtitle: String) {
@@ -48,6 +49,7 @@ enum class PdfComparisonOperator(val symbol: String, val label: String) {
     LESS_THAN("<", "<")
 }
 
+@Immutable
 @Serializable
 data class ShareholdingPdfMetric(
     val latestPdfPct: Double,
@@ -75,6 +77,7 @@ enum class ShareholdingScoreRating(val label: String, val shortCode: String) {
     WEAK("Weak", "W")
 }
 
+@Immutable
 @Serializable
 data class ShareholdingScoreSummary(
     val score: Int = 50,
@@ -100,6 +103,7 @@ enum class MarginScoreRating(val label: String, val shortCode: String) {
     WEAK("Weak", "W")
 }
 
+@Immutable
 @Serializable
 data class MarginScoreSummary(
     val score: Int = 50,
@@ -235,6 +239,7 @@ enum class ReturnPeriod(val label: String, val shortLabel: String) {
     Y5("5Y%", "5Y")
 }
 
+@Immutable
 @Serializable
 data class ReturnScoreSummary(
     val return1D: Double? = null,
@@ -1902,6 +1907,7 @@ enum class IntradaySignal(val label: String, val isBullish: Boolean?) {
     CONSOLIDATING("Consolidating", null)
 }
 
+@Immutable
 data class OhlcCandle(
     val timestampSec: Long,
     val open: Double,
@@ -1911,6 +1917,7 @@ data class OhlcCandle(
     val volume: Long
 )
 
+@Immutable
 data class PivotLevels(
     val pivot: Double,
     val r1: Double,
@@ -1921,6 +1928,7 @@ data class PivotLevels(
     val s3: Double = s2 - (pivot - s1)
 )
 
+@Immutable
 data class TechnicalSummary(
     val rsi14: Double,
     val macdLine: Double,
@@ -1938,6 +1946,7 @@ data class TechnicalSummary(
     val technicalRating: ScoreRating
 )
 
+@Immutable
 data class FundamentalMetrics(
     val qoqGrowthPct: Double,
     val qoqYoyGrowthPct: Double,
@@ -1968,12 +1977,14 @@ data class FundamentalMetrics(
     val ebitdaMarginPct: Double? = null
 )
 
+@Immutable
 data class FundamentalSummary(
     val metrics: FundamentalMetrics,
     val fundamentalScore: Int,
     val fundamentalRating: ScoreRating
 )
 
+@Immutable
 data class MarketIndex(
     val symbol: String,
     val displayName: String,
@@ -1987,6 +1998,7 @@ data class MarketIndex(
     val dataSource: String = ""
 )
 
+@Immutable
 data class StockMetadata(
     val symbol: String,
     val ticker: String,
@@ -2001,6 +2013,7 @@ data class StockMetadata(
     val exchange: String = "NSE"
 )
 
+@Immutable
 @Serializable
 data class SavedScreener(
     val id: String,
@@ -2028,6 +2041,7 @@ data class SavedScreener(
     val selectedPriceRanges: List<PriceRangeFilter> = emptyList()
 )
 
+@Immutable
 data class IntradayStock(
     val metadata: StockMetadata,
     val lastPrice: Double,

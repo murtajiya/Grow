@@ -151,6 +151,7 @@ class MarketRepository(
     private val fastSymbolCache = ConcurrentHashMap<String, Pair<Long, IntradayStock>>()
     private val inFlightFastSymbols = ConcurrentHashMap<String, CompletableDeferred<List<IntradayStock>>>()
     private val inFlightSingleQuotes = ConcurrentHashMap<String, CompletableDeferred<RealTimeEquityQuote?>>()
+    private val inFlightFastLanePolls = ConcurrentHashMap<String, CompletableDeferred<Int>>()
     private val promotedFastLaneBySymbol = ConcurrentHashMap<String, Long>()
     private val activeOpenChartSymbol = AtomicReference<String?>(null)
     private val refreshMutex = Mutex()
@@ -1270,130 +1271,177 @@ class MarketRepository(
         timeframe: ChartTimeframe = ChartTimeframe.M5,
         forceRefresh: Boolean = false
     ): Int = withContext(Dispatchers.IO) {
-        val missingFromDb = LinkedHashSet<String>()
-        val updatedCount = fastLaneMutex.withLock {
-            val now = System.currentTimeMillis()
-            val existingBySymbol = loadExistingBySymbol()
-            if (existingBySymbol.isEmpty()) {
-                if (forceRefresh) {
-                    visibleSymbols.forEach { raw ->
-                        val clean = raw.trim().uppercase(Locale.US)
-                        if (clean.isNotEmpty() && missingFromDb.size < 20) missingFromDb.add(clean)
-                    }
+        val coalesceKey = buildString(128) {
+            append(timeframe.name)
+            append('|')
+            append(if (forceRefresh) '1' else '0')
+            append('|')
+            val openChartKey = activeOpenChartSymbol.get()
+            if (openChartKey != null) {
+                append(openChartKey)
+                append(',')
+            }
+            visibleSymbols.asSequence()
+                .map { it.trim().uppercase(Locale.US) }
+                .filter { it.isNotEmpty() }
+                .sorted()
+                .take(FAST_LANE_MAX_SYMBOLS)
+                .forEach { sym ->
+                    append(sym)
+                    append(',')
                 }
-                return@withLock 0
-            }
+        }
+        val inFlightDeferred = CompletableDeferred<Int>()
+        val existingPoll = inFlightFastLanePolls.putIfAbsent(coalesceKey, inFlightDeferred)
+        if (existingPoll != null) {
+            return@withContext runCatching { existingPoll.await() }.getOrDefault(0)
+        }
 
-            val openChart = activeOpenChartSymbol.get()
-            val prioritized = LinkedHashSet<String>(64)
-            if (openChart != null) prioritized.add(openChart)
-            getPromotedFastLaneSymbols(limit = 16).forEach { prioritized.add(it) }
-            visibleSymbols.forEach { raw ->
-                val clean = raw.trim().uppercase(Locale.US)
-                if (clean.isNotEmpty()) prioritized.add(clean)
-            }
-
-            val resolvedTargets = LinkedHashSet<String>(64)
-            for (sym in prioritized) {
-                if (resolvedTargets.size >= FAST_LANE_MAX_SYMBOLS) break
-                val resolved = when {
-                    sym in existingBySymbol -> sym
-                    !sym.contains('.') && "$sym.NS" in existingBySymbol -> "$sym.NS"
-                    !sym.contains('.') && "$sym.BO" in existingBySymbol -> "$sym.BO"
-                    else -> {
-                        if (forceRefresh && missingFromDb.size < 20) {
-                            missingFromDb.add(sym)
+        try {
+            val missingFromDb = LinkedHashSet<String>()
+            val updatedCount = fastLaneMutex.withLock {
+                val now = System.currentTimeMillis()
+                val existingBySymbol = loadExistingBySymbol()
+                if (existingBySymbol.isEmpty()) {
+                    if (forceRefresh) {
+                        visibleSymbols.forEach { raw ->
+                            val clean = raw.trim().uppercase(Locale.US)
+                            if (clean.isNotEmpty() && missingFromDb.size < 20) missingFromDb.add(clean)
                         }
-                        continue
                     }
+                    return@withLock 0
                 }
-                resolvedTargets.add(resolved)
-            }
-            if (resolvedTargets.isEmpty()) return@withLock 0
 
-            // 1. Primary Fast Lane: single batched Yahoo v7/finance/quote?symbols=SYM1.NS,SYM2.NS,...
-            val v7Quotes = fetchYahooV7BatchQuotes(
-                symbols = resolvedTargets,
-                existingBySymbol = existingBySymbol,
-                nowMillis = now
-            )
+                val openChart = activeOpenChartSymbol.get()
+                val prioritized = LinkedHashSet<String>(64)
+                if (openChart != null) prioritized.add(openChart)
+                getPromotedFastLaneSymbols(limit = 16).forEach { prioritized.add(it) }
+                visibleSymbols.forEach { raw ->
+                    val clean = raw.trim().uppercase(Locale.US)
+                    if (clean.isNotEmpty()) prioritized.add(clean)
+                }
 
-            val updatedBySymbol = HashMap<String, StockSnapshotEntity>(resolvedTargets.size * 2)
-            for ((sym, quote) in v7Quotes) {
-                val base = existingBySymbol[sym] ?: continue
-                realTimeQuotesBySymbol[sym] = quote
-                updatedBySymbol[sym] = applyFastLaneQuoteAndCandleTail(base, quote, timeframe)
-            }
+                val resolvedTargets = LinkedHashSet<String>(64)
+                for (sym in prioritized) {
+                    if (resolvedTargets.size >= FAST_LANE_MAX_SYMBOLS) break
+                    val resolved = when {
+                        sym in existingBySymbol -> sym
+                        !sym.contains('.') && "$sym.NS" in existingBySymbol -> "$sym.NS"
+                        !sym.contains('.') && "$sym.BO" in existingBySymbol -> "$sym.BO"
+                        else -> {
+                            if (forceRefresh && missingFromDb.size < 20) {
+                                missingFromDb.add(sym)
+                            }
+                            continue
+                        }
+                    }
+                    resolvedTargets.add(resolved)
+                }
+                if (resolvedTargets.isEmpty()) return@withLock 0
 
-            // 2. Fallback for any symbol missed or delayed by v7 (e.g., BSE .BO or temporary v7 crumb miss):
-            //    Try NSE Direct session-cookie batch (NIFTY 500) first, then deduplicated per-symbol 0-delay quotes.
-            val missingTargets = resolvedTargets.filterTo(LinkedHashSet()) { it !in updatedBySymbol }
-            if (missingTargets.isNotEmpty()) {
-                val nseBatch = fetchDirectNseLiveQuotesIfDue(
+                // 1. Primary Fast Lane: single batched gzipped Yahoo v7/finance/quote?symbols=...
+                val v7Quotes = fetchYahooV7BatchQuotes(
+                    symbols = resolvedTargets,
                     existingBySymbol = existingBySymbol,
-                    timeframe = timeframe,
-                    nowMillis = now,
-                    force = v7Quotes.isEmpty()
+                    nowMillis = now
                 )
-                for ((sym, rtEntity) in nseBatch) {
-                    val rtQuote = realTimeQuotesBySymbol[sym]
-                    val enriched = if (rtQuote != null) {
-                        applyFastLaneQuoteAndCandleTail(existingBySymbol[sym] ?: rtEntity, rtQuote, timeframe)
-                    } else {
-                        rtEntity
-                    }
-                    updatedBySymbol[sym] = enriched
-                    missingTargets.remove(sym)
-                }
-            }
 
-            if (missingTargets.isNotEmpty()) {
-                val perSymbolCap = if (forceRefresh) 16 else 10
-                val perSymbolFallback = withTimeoutOrNull(3_200L) {
-                    fetchRealTimePriorityQuotes(
-                        baseBySymbol = existingBySymbol,
-                        prioritySymbols = missingTargets,
-                        alreadyFreshSymbols = updatedBySymbol.keys,
+                val updatedBySymbol = HashMap<String, StockSnapshotEntity>(resolvedTargets.size * 2)
+                for ((sym, quote) in v7Quotes) {
+                    val base = existingBySymbol[sym] ?: continue
+                    realTimeQuotesBySymbol[sym] = quote
+                    updatedBySymbol[sym] = applyFastLaneQuoteAndCandleTail(base, quote, timeframe)
+                }
+
+                // 2. Fallback for any symbol missed or delayed by v7 (e.g., BSE .BO or temporary v7 crumb miss):
+                //    Try NSE Direct session-cookie batch (NIFTY 500) first, then deduplicated per-symbol 0-delay quotes.
+                val missingTargets = resolvedTargets.filterTo(LinkedHashSet()) { it !in updatedBySymbol }
+                if (missingTargets.isNotEmpty()) {
+                    val nseBatch = fetchDirectNseLiveQuotesIfDue(
+                        existingBySymbol = existingBySymbol,
                         timeframe = timeframe,
-                        nowMillis = System.currentTimeMillis(),
-                        forceRefresh = forceRefresh,
-                        maxTargets = missingTargets.size.coerceAtMost(perSymbolCap),
-                        skipV7Batch = true
+                        nowMillis = now,
+                        force = v7Quotes.isEmpty()
                     )
-                }.orEmpty()
-                for ((sym, rtEntity) in perSymbolFallback) {
-                    val rtQuote = realTimeQuotesBySymbol[sym]
-                    updatedBySymbol[sym] = if (rtQuote != null) {
-                        applyFastLaneQuoteAndCandleTail(existingBySymbol[sym] ?: rtEntity, rtQuote, timeframe)
-                    } else {
-                        rtEntity
+                    for ((sym, rtEntity) in nseBatch) {
+                        val rtQuote = realTimeQuotesBySymbol[sym]
+                        val enriched = if (rtQuote != null) {
+                            applyFastLaneQuoteAndCandleTail(existingBySymbol[sym] ?: rtEntity, rtQuote, timeframe)
+                        } else {
+                            rtEntity
+                        }
+                        updatedBySymbol[sym] = enriched
+                        missingTargets.remove(sym)
                     }
                 }
+
+                if (missingTargets.isNotEmpty()) {
+                    val perSymbolCap = if (forceRefresh) 16 else 10
+                    val perSymbolFallback = withTimeoutOrNull(3_200L) {
+                        fetchRealTimePriorityQuotes(
+                            baseBySymbol = existingBySymbol,
+                            prioritySymbols = missingTargets,
+                            alreadyFreshSymbols = updatedBySymbol.keys,
+                            timeframe = timeframe,
+                            nowMillis = System.currentTimeMillis(),
+                            forceRefresh = forceRefresh,
+                            maxTargets = missingTargets.size.coerceAtMost(perSymbolCap),
+                            skipV7Batch = true
+                        )
+                    }.orEmpty()
+                    for ((sym, rtEntity) in perSymbolFallback) {
+                        val rtQuote = realTimeQuotesBySymbol[sym]
+                        updatedBySymbol[sym] = if (rtQuote != null) {
+                            applyFastLaneQuoteAndCandleTail(existingBySymbol[sym] ?: rtEntity, rtQuote, timeframe)
+                        } else {
+                            rtEntity
+                        }
+                    }
+                }
+
+                if (updatedBySymbol.isEmpty()) return@withLock 0
+
+                val updatedList = updatedBySymbol.values.toList()
+                for (entity in updatedList) {
+                    val meta = resolveMetadata(entity)
+                    val domain = entity.toDomain(meta, isFromCache = false)
+                    fastSymbolCache[entity.symbol.uppercase(Locale.US)] = now to domain
+                    if (openChart != null && entity.symbol.equals(openChart, ignoreCase = true)) {
+                        patchCachedChartsWithLiveQuote(
+                            symbol = entity.symbol,
+                            livePrice = entity.lastPrice,
+                            liveVolume = entity.volume,
+                            nowMillis = now
+                        )
+                    }
+                }
+                upsertDifferential(existingBySymbol, updatedList)
+                updatedList.size
             }
 
-            if (updatedBySymbol.isEmpty()) return@withLock 0
-
-            val updatedList = updatedBySymbol.values.toList()
-            for (entity in updatedList) {
-                val meta = resolveMetadata(entity)
-                val domain = entity.toDomain(meta, isFromCache = false)
-                fastSymbolCache[entity.symbol.uppercase(Locale.US)] = now to domain
+            val totalUpdated = if (forceRefresh && missingFromDb.isNotEmpty()) {
+                val fetchedMissing = runCatching {
+                    refreshSymbolsFast(
+                        symbols = missingFromDb,
+                        timeframe = timeframe,
+                        forceRefresh = true
+                    )
+                }.getOrElse { emptyList() }
+                updatedCount + fetchedMissing.size
+            } else {
+                updatedCount
             }
-            upsertDifferential(existingBySymbol, updatedList)
-            updatedList.size
+            inFlightDeferred.complete(totalUpdated)
+            totalUpdated
+        } catch (e: CancellationException) {
+            inFlightDeferred.cancel(e)
+            throw e
+        } catch (t: Throwable) {
+            inFlightDeferred.complete(0)
+            0
+        } finally {
+            inFlightFastLanePolls.remove(coalesceKey, inFlightDeferred)
         }
-
-        if (forceRefresh && missingFromDb.isNotEmpty()) {
-            val fetchedMissing = runCatching {
-                refreshSymbolsFast(
-                    symbols = missingFromDb,
-                    timeframe = timeframe,
-                    forceRefresh = true
-                )
-            }.getOrElse { emptyList() }
-            return@withContext updatedCount + fetchedMissing.size
-        }
-        updatedCount
     }
 
     /**
@@ -2685,7 +2733,9 @@ class MarketRepository(
 
         val client = NetworkModule.sharedHttpClient
         val encodedSymbols = java.net.URLEncoder.encode(nseAndBse.joinToString(","), "UTF-8")
-        val fields = "symbol,regularMarketPrice,regularMarketPreviousClose,regularMarketOpen,regularMarketDayHigh,regularMarketDayLow,regularMarketVolume,fiftyTwoWeekHigh,fiftyTwoWeekLow,exchangeDataDelayedBy,regularMarketChange"
+        // Request ONLY minimal live quote fields; OkHttp automatically injects `Accept-Encoding: gzip`
+        // and transparently decompresses responses when the header is not manually overridden.
+        val fields = "symbol,regularMarketPrice,regularMarketChange,regularMarketChangePercent,regularMarketPreviousClose,regularMarketDayHigh,regularMarketDayLow,regularMarketVolume,exchangeDataDelayedBy"
         val crumb = ensureYahooCrumb(nowMillis)
         val crumbParam = if (crumb.isNotBlank()) "&crumb=${java.net.URLEncoder.encode(crumb, "UTF-8")}" else ""
 
@@ -2728,19 +2778,16 @@ class MarketRepository(
                             metaChange != null && (ltp - metaChange) > 0.0 -> ltp - metaChange
                             else -> existing.previousClose
                         }
-                        val open = item.optDouble("regularMarketOpen", Double.NaN)
-                            .takeIf { it.isFinite() && it > 0.0 } ?: existing.openPrice
+                        val open = existing.openPrice.takeIf { it > 0.0 } ?: ltp
                         val high = item.optDouble("regularMarketDayHigh", Double.NaN)
                             .takeIf { it.isFinite() && it > 0.0 } ?: max(ltp, existing.dayHigh)
                         val low = item.optDouble("regularMarketDayLow", Double.NaN)
                             .takeIf { it.isFinite() && it > 0.0 } ?: min(ltp, existing.dayLow)
                         val vol = item.optLong("regularMarketVolume", -1L)
                             .takeIf { it >= 0L } ?: existing.volume
-                        val w52High = item.optDouble("fiftyTwoWeekHigh", Double.NaN)
-                            .takeIf { it.isFinite() && it > 0.0 }
+                        val w52High = existing.week52High.takeIf { it > 0.0 }
                             ?.let { max(it, max(high, ltp)) }
-                        val w52Low = item.optDouble("fiftyTwoWeekLow", Double.NaN)
-                            .takeIf { it.isFinite() && it > 0.0 }
+                        val w52Low = existing.week52Low.takeIf { it > 0.0 }
                             ?.let { min(it, min(low, ltp)).coerceAtLeast(0.01) }
                         out[sym] = RealTimeEquityQuote(
                             lastPrice = ltp,
@@ -3882,9 +3929,9 @@ class MarketRepository(
         val key = "$symbol|$periodKey"
         val now = System.currentTimeMillis()
         val ttl = when {
-            interval == ChartCandleInterval.M1 -> 60_000L
-            interval.isIntraday -> 120_000L
-            else -> 900_000L
+            interval == ChartCandleInterval.M1 -> 180_000L
+            interval.isIntraday -> 300_000L
+            else -> 1_800_000L
         }
 
         val mem = synchronized(chartCacheLock) { chartPeriodCache[key] }
@@ -5139,6 +5186,53 @@ class MarketRepository(
         else -> raw.trim().substringBefore(' ').take(12)
     }
 
+    private fun patchCachedChartsWithLiveQuote(
+        symbol: String,
+        livePrice: Double,
+        liveVolume: Long,
+        nowMillis: Long
+    ) {
+        if (!livePrice.isFinite() || livePrice <= 0.0) return
+        val prefix = "$symbol|"
+        synchronized(chartCacheLock) {
+            val matchingKeys = chartPeriodCache.keys.filter { it.startsWith(prefix, ignoreCase = true) }
+            for (key in matchingKeys) {
+                val cached = chartPeriodCache[key] ?: continue
+                if (cached.candles.isEmpty()) continue
+                val bucketSec = resolveIntervalSecondsFromCacheKey(key)
+                val patched = patchCandlesWithLiveQuote(
+                    candles = cached.candles,
+                    livePrice = livePrice,
+                    liveVolume = liveVolume,
+                    intervalSeconds = bucketSec,
+                    nowMillis = nowMillis
+                )
+                if (patched !== cached.candles) {
+                    chartPeriodCache[key] = cached.copy(
+                        candles = patched,
+                        fetchedAtMillis = max(cached.fetchedAtMillis, nowMillis),
+                        isFromCache = false
+                    )
+                }
+            }
+        }
+    }
+
+    private fun resolveIntervalSecondsFromCacheKey(cacheKey: String): Long {
+        val part = cacheKey.substringAfter("__", "")
+        return when (part) {
+            ChartCandleInterval.M1.name -> 60L
+            ChartCandleInterval.M5.name -> 300L
+            ChartCandleInterval.M10.name -> 600L
+            ChartCandleInterval.M15.name -> 900L
+            ChartCandleInterval.M30.name -> 1800L
+            ChartCandleInterval.H1.name -> 3600L
+            ChartCandleInterval.D1.name -> 86400L
+            ChartCandleInterval.W1.name -> 604800L
+            else -> if (cacheKey.endsWith("|${ChartPeriodTimeframe.D1.name}")) 300L else 86400L
+        }
+    }
+
     companion object {
         @Volatile
         private var sharedInstance: MarketRepository? = null
@@ -5153,6 +5247,67 @@ class MarketRepository(
                         offlineCacheDao = db.offlineCacheDao()
                     ).also { sharedInstance = it }
                 }
+            }
+        }
+
+        /**
+         * Delta / incremental candle update: patches ONLY the rightmost active OHLC candle
+         * (or rolls over to a new bar when crossing an interval bucket boundary) from a live
+         * quote tick without re-downloading full historical OHLC series.
+         */
+        fun patchCandlesWithLiveQuote(
+            candles: List<OhlcCandle>,
+            livePrice: Double,
+            liveVolume: Long = 0L,
+            intervalSeconds: Long = 300L,
+            nowMillis: Long = System.currentTimeMillis()
+        ): List<OhlcCandle> {
+            if (candles.isEmpty() || !livePrice.isFinite() || livePrice <= 0.0) return candles
+            val last = candles.last()
+            val bucketSec = intervalSeconds.coerceAtLeast(60L)
+            val nowSec = nowMillis / 1000L
+            val alignedBucket = (nowSec / bucketSec) * bucketSec
+
+            // Roll over to a fresh live bar only for intraday intervals when market is open and
+            // we are strictly within the same trading session (<= 6h after last bar).
+            val shouldAppendNewBar = bucketSec < 86_400L &&
+                alignedBucket > last.timestampSec &&
+                (alignedBucket - last.timestampSec) <= 6L * 3600L &&
+                com.example.util.MarketHoursUtil.isIndianMarketOpen(nowMillis)
+
+            if (shouldAppendNewBar) {
+                val nextBar = OhlcCandle(
+                    timestampSec = alignedBucket,
+                    open = last.close.takeIf { it > 0.0 } ?: livePrice,
+                    high = max(last.close.takeIf { it > 0.0 } ?: livePrice, livePrice),
+                    low = min(last.close.takeIf { it > 0.0 } ?: livePrice, livePrice).coerceAtLeast(0.01),
+                    close = livePrice,
+                    volume = 0L
+                )
+                return if (candles.size >= 600) {
+                    candles.drop(1) + nextBar
+                } else {
+                    candles + nextBar
+                }
+            }
+
+            val updatedHigh = max(last.high, livePrice)
+            val updatedLow = min(last.low, livePrice).coerceAtLeast(0.01)
+            val updatedVol = if (bucketSec >= 86_400L && liveVolume > last.volume) liveVolume else last.volume
+            if (last.close == livePrice && last.high == updatedHigh && last.low == updatedLow && last.volume == updatedVol) {
+                return candles
+            }
+            val updatedLast = last.copy(
+                high = updatedHigh,
+                low = updatedLow,
+                close = livePrice,
+                volume = updatedVol
+            )
+            return ArrayList<OhlcCandle>(candles.size).apply {
+                for (i in 0 until candles.lastIndex) {
+                    add(candles[i])
+                }
+                add(updatedLast)
             }
         }
 

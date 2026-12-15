@@ -382,10 +382,18 @@ object WebViewStabilityHelper {
     }
   }
 
-  fun setPausedSafe(webView: WebView?, paused: Boolean) {
+  fun setPausedSafe(webView: WebView?, paused: Boolean, pauseJsTimers: Boolean = false) {
     if (webView == null || destroyedWebViews.contains(webView)) return
     try {
-      if (paused) webView.onPause() else webView.onResume()
+      if (paused) {
+        webView.onPause()
+        if (pauseJsTimers) {
+          webView.pauseTimers()
+        }
+      } else {
+        webView.resumeTimers()
+        webView.onResume()
+      }
     } catch (_: Throwable) {
     }
   }

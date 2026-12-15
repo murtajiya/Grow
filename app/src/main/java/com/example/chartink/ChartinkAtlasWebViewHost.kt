@@ -138,6 +138,8 @@ class ChartinkAtlasWebViewHost(
         private set
 
     private var activityResumed = true
+    @Volatile
+    private var screenInteractive = com.example.GrowApplication.isScreenInteractive()
     private var tabVisible = false
     private var destroyed = false
     private var pageLoading = false
@@ -224,16 +226,36 @@ class ChartinkAtlasWebViewHost(
     // ---- lifecycle hooks ---------------------------------------------------------------------
 
     private fun shouldStayActiveInBackground(): Boolean =
-        !destroyed && activityResumed && liveAlertsEnabled &&
+        !destroyed && activityResumed && screenInteractive && liveAlertsEnabled &&
             (controller.runOutsideMarketHours || calendar.isOpen())
+
+    fun onScreenInteractiveChanged(interactive: Boolean) {
+        screenInteractive = interactive
+        handler.post {
+            if (destroyed) return@post
+            if (!interactive) {
+                controller.onBackground()
+                handler.removeCallbacks(statusTick)
+                WebViewStabilityHelper.setPausedSafe(webView, paused = true, pauseJsTimers = true)
+            } else if (activityResumed && (tabVisible || shouldStayActiveInBackground())) {
+                WebViewStabilityHelper.setPausedSafe(webView, paused = false)
+                controller.onForeground()
+                if (tabVisible) {
+                    handler.removeCallbacks(statusTick)
+                    handler.post(statusTick)
+                }
+            }
+            publishState()
+        }
+    }
 
     fun setTabVisible(visible: Boolean) {
         if (destroyed) return
         val changed = tabVisible != visible
         tabVisible = visible
         container.visibility = if (visible) View.VISIBLE else View.INVISIBLE
-        if (visible && activityResumed) {
-            runCatching { webView?.onResume() }
+        if (visible && activityResumed && screenInteractive) {
+            WebViewStabilityHelper.setPausedSafe(webView, paused = false)
             controller.onForeground()
             handler.removeCallbacks(statusTick)
             handler.post(statusTick)
@@ -243,10 +265,11 @@ class ChartinkAtlasWebViewHost(
                 // Keep persistent WebView and RefreshController active in memory during
                 // market hours (09:00–15:30 IST, including pre-market) so live Atlas alerts fire
                 // immediately even while viewing Screener, Portfolio, Sectors, or Watchlist.
-                runCatching { webView?.onResume() }
+                WebViewStabilityHelper.setPausedSafe(webView, paused = false)
                 controller.onForeground()
             } else {
                 controller.onBackground()
+                WebViewStabilityHelper.setPausedSafe(webView, paused = true, pauseJsTimers = true)
             }
             if (changed) {
                 runCatching { CookieManager.getInstance().flush() }
@@ -265,13 +288,17 @@ class ChartinkAtlasWebViewHost(
     fun onActivityResume() {
         if (destroyed) return
         activityResumed = true
-        runCatching { webView?.onResume() }
-        if (tabVisible || shouldStayActiveInBackground()) {
+        screenInteractive = com.example.GrowApplication.isScreenInteractive()
+        if (screenInteractive && (tabVisible || shouldStayActiveInBackground())) {
+            WebViewStabilityHelper.setPausedSafe(webView, paused = false)
             controller.onForeground()
-        }
-        if (tabVisible) {
-            handler.removeCallbacks(statusTick)
-            handler.post(statusTick)
+            if (tabVisible) {
+                handler.removeCallbacks(statusTick)
+                handler.post(statusTick)
+            }
+        } else {
+            controller.onBackground()
+            WebViewStabilityHelper.setPausedSafe(webView, paused = true, pauseJsTimers = true)
         }
         publishState()
     }
@@ -281,7 +308,7 @@ class ChartinkAtlasWebViewHost(
         activityResumed = false
         controller.onBackground()
         handler.removeCallbacks(statusTick)
-        WebViewStabilityHelper.setPausedSafe(webView, paused = true)
+        WebViewStabilityHelper.setPausedSafe(webView, paused = true, pauseJsTimers = true)
         runCatching { CookieManager.getInstance().flush() }
         publishState()
     }
@@ -340,7 +367,7 @@ class ChartinkAtlasWebViewHost(
     override fun isOnline(): Boolean = network.online
 
     override fun canAutoRefresh(): Boolean =
-        !destroyed && activityResumed && (tabVisible || shouldStayActiveInBackground()) &&
+        !destroyed && activityResumed && screenInteractive && (tabVisible || shouldStayActiveInBackground()) &&
             loadError == null && !pageLoading &&
             popups.isEmpty() && UrlPolicy.isRefreshablePage(webView?.url)
 

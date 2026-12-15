@@ -1,6 +1,7 @@
 package com.example.ui.viewmodel
 
 import android.util.Log
+import androidx.compose.runtime.Stable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -99,6 +100,7 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
+@Stable
 data class ScreenerUiState(
     val isLoading: Boolean = true,
     val isRefreshing: Boolean = false,
@@ -962,7 +964,7 @@ class ScreenerViewModel(
             combine(
                 syncMetaFlow.map { Triple(it.isAutoLiveEnabled, it.autoRefreshIntervalSec, it.isAfterHoursAutoEnabled) }
                     .distinctUntilChanged(),
-                com.example.GrowApplication.isAppInForegroundFlow
+                com.example.GrowApplication.isActivePollingAllowedFlow
             ) { triple, inForeground ->
                 triple to inForeground
             }.distinctUntilChanged()
@@ -1000,7 +1002,7 @@ class ScreenerViewModel(
             combine(
                 syncMetaFlow.map { Pair(it.isAutoLiveEnabled, it.isAfterHoursAutoEnabled) }
                     .distinctUntilChanged(),
-                com.example.GrowApplication.isAppInForegroundFlow
+                com.example.GrowApplication.isActivePollingAllowedFlow
             ) { pair, inForeground ->
                 pair to inForeground
             }.distinctUntilChanged()
@@ -1068,7 +1070,7 @@ class ScreenerViewModel(
             combine(
                 syncMetaFlow.map { Triple(it.isAutoLiveEnabled, it.autoRefreshIntervalSec, it.isAfterHoursAutoEnabled) }
                     .distinctUntilChanged(),
-                com.example.GrowApplication.isAppInForegroundFlow
+                com.example.GrowApplication.isActivePollingAllowedFlow
             ) { triple, inForeground ->
                 triple to inForeground
             }.distinctUntilChanged()

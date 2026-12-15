@@ -277,9 +277,9 @@ class ChartinkViewModel(
     viewModelScope.launch {
       combine(
         _isAtlasTabActive,
-        com.example.GrowApplication.isAppInForegroundFlow
-      ) { atlasActive, inForeground ->
-        atlasActive && inForeground
+        com.example.GrowApplication.isActivePollingAllowedFlow
+      ) { atlasActive, pollingAllowed ->
+        atlasActive && pollingAllowed
       }.distinctUntilChanged()
         .collectLatest { active ->
           evaluateMarketAndCountdownTick()

@@ -1,16 +1,24 @@
 package com.example
 
 import android.app.Application
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.net.Uri
+import android.os.PowerManager
 import android.webkit.ValueCallback
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
 import com.example.chartink.AtlasLiveAlertStore
 import com.example.chartink.ChartinkAtlasWebViewHost
 import com.example.data.local.AiStockCacheStore
 import com.example.data.local.FastLocalStateStore
+import com.example.data.local.LocalCachePruner
 import com.example.data.local.MarketDataCacheStore
 import com.example.data.local.MarketDatabase
 import com.example.data.local.SwotCacheStore
@@ -50,6 +58,22 @@ class GrowApplication : Application(), ViewModelStoreOwner {
 
     @Volatile
     private var retainedChartinkHost: ChartinkAtlasWebViewHost? = null
+
+    private val screenStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> {
+                    setScreenInteractive(false)
+                    retainedChartinkHost?.onScreenInteractiveChanged(false)
+                }
+                Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
+                    val interactive = queryPowerManagerInteractive()
+                    setScreenInteractive(interactive)
+                    retainedChartinkHost?.onScreenInteractiveChanged(interactive)
+                }
+            }
+        }
+    }
 
     val database: MarketDatabase by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         MarketDatabase.getInstance(applicationContext)
@@ -109,6 +133,8 @@ class GrowApplication : Application(), ViewModelStoreOwner {
     override fun onCreate() {
         MarketHoursUtil.ensureIstDefaultTimeZone()
         super.onCreate()
+        setScreenInteractive(queryPowerManagerInteractive())
+        registerLifecycleAndScreenObservers()
         appInitScope.launch {
             runCatching { PriceAlertNotifier.ensureChannel(applicationContext) }
             runCatching { ScreenerAlertNotifier.ensureChannel(applicationContext) }
@@ -116,6 +142,41 @@ class GrowApplication : Application(), ViewModelStoreOwner {
             runCatching { AtlasLiveAlertStore.initIfNeeded(applicationContext) }
             runCatching { AiStockCacheStore.initIfNeeded(applicationContext) }
             runCatching { FastLocalStateStore.clearLegacyGitHubGistPrefs(applicationContext) }
+            runCatching { LocalCachePruner.pruneIfNeeded(applicationContext, database) }
+        }
+    }
+
+    private fun queryPowerManagerInteractive(): Boolean = runCatching {
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        pm?.isInteractive ?: true
+    }.getOrDefault(true)
+
+    private fun registerLifecycleAndScreenObservers() {
+        runCatching {
+            ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
+                override fun onStart(owner: LifecycleOwner) {
+                    setScreenInteractive(queryPowerManagerInteractive())
+                    setAppInForeground(true)
+                }
+
+                override fun onStop(owner: LifecycleOwner) {
+                    setAppInForeground(false)
+                    retainedChartinkHost?.onScreenInteractiveChanged(false)
+                }
+            })
+        }
+        runCatching {
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_USER_PRESENT)
+            }
+            ContextCompat.registerReceiver(
+                applicationContext,
+                screenStateReceiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
         }
     }
 
@@ -146,12 +207,37 @@ class GrowApplication : Application(), ViewModelStoreOwner {
         private val _isAppInForeground = MutableStateFlow(true)
         val isAppInForegroundFlow: StateFlow<Boolean> = _isAppInForeground.asStateFlow()
 
+        private val _isScreenInteractive = MutableStateFlow(true)
+        val isScreenInteractiveFlow: StateFlow<Boolean> = _isScreenInteractive.asStateFlow()
+
+        private val _isActivePollingAllowed = MutableStateFlow(true)
+        val isActivePollingAllowedFlow: StateFlow<Boolean> = _isActivePollingAllowed.asStateFlow()
+
         fun isAppInForeground(): Boolean = _isAppInForeground.value
+
+        fun isScreenInteractive(): Boolean = _isScreenInteractive.value
+
+        fun isActivePollingAllowed(): Boolean = _isActivePollingAllowed.value
+
+        private fun updateActivePollingAllowed() {
+            val allowed = _isAppInForeground.value && _isScreenInteractive.value
+            if (_isActivePollingAllowed.value != allowed) {
+                _isActivePollingAllowed.value = allowed
+            }
+        }
 
         fun setAppInForeground(inForeground: Boolean) {
             if (_isAppInForeground.value != inForeground) {
                 _isAppInForeground.value = inForeground
             }
+            updateActivePollingAllowed()
+        }
+
+        fun setScreenInteractive(interactive: Boolean) {
+            if (_isScreenInteractive.value != interactive) {
+                _isScreenInteractive.value = interactive
+            }
+            updateActivePollingAllowed()
         }
 
         fun from(context: Context): GrowApplication? =

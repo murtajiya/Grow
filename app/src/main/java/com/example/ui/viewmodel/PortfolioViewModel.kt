@@ -2,6 +2,7 @@ package com.example.ui.viewmodel
 
 import android.net.Uri
 import android.util.Log
+import androidx.compose.runtime.Stable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -79,6 +80,7 @@ sealed interface AiPortfolioUiState {
     data class Error(val message: String) : AiPortfolioUiState
 }
 
+@Stable
 data class PortfolioHoldingUi(
     val holding: PortfolioHolding,
     val stock: IntradayStock?,
@@ -142,6 +144,7 @@ data class PdfExtractionPreviewState(
     val errorMessage: String? = null
 )
 
+@Stable
 data class PortfolioUiState(
     val isMarketLoading: Boolean = true,
     val searchQuery: String = "",
@@ -495,8 +498,8 @@ class PortfolioViewModel(
                         }
                         revalidatePortfolioSymbols(symbols, forceRefresh = false)
                         while (isActive) {
-                            if (!com.example.GrowApplication.isAppInForeground()) {
-                                com.example.GrowApplication.isAppInForegroundFlow.first { it }
+                            if (!com.example.GrowApplication.isActivePollingAllowed()) {
+                                com.example.GrowApplication.isActivePollingAllowedFlow.first { it }
                                 if (MarketHoursUtil.isIndianMarketOpen()) {
                                     revalidatePortfolioSymbols(symbols, forceRefresh = false)
                                 }
@@ -504,7 +507,7 @@ class PortfolioViewModel(
                             }
                             val marketOpen = MarketHoursUtil.isIndianMarketOpen()
                             delay(if (marketOpen) LIVE_PORTFOLIO_POLL_MS else CLOSED_MARKET_CHECK_MS)
-                            if (com.example.GrowApplication.isAppInForeground() && MarketHoursUtil.isIndianMarketOpen()) {
+                            if (com.example.GrowApplication.isActivePollingAllowed() && MarketHoursUtil.isIndianMarketOpen()) {
                                 revalidatePortfolioSymbols(symbols, forceRefresh = false)
                             }
                         }

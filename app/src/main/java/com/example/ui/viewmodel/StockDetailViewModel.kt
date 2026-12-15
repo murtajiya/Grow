@@ -1,5 +1,6 @@
 package com.example.ui.viewmodel
 
+import androidx.compose.runtime.Stable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -76,6 +77,7 @@ sealed interface AiFundamentalUiState {
     data class Error(val message: String) : AiFundamentalUiState
 }
 
+@Stable
 data class StockDetailUiState(
     val stock: IntradayStock? = null,
     val candles: List<OhlcCandle> = emptyList(),
@@ -225,7 +227,7 @@ class StockDetailViewModel(
         } else {
             emptyList()
         }
-        val candles = if (controls.selectedInterval != null) {
+        val rawCandles = if (controls.selectedInterval != null) {
             controls.intervalCandles[activeIntervalKey]?.takeIf { it.isNotEmpty() }
                 ?: periodFallbackCandles
         } else {
@@ -237,9 +239,32 @@ class StockDetailViewModel(
             null
         }) ?: controls.periodPrevClose[period]
             ?: stock?.previousClose
-            ?: candles.firstOrNull()?.open
+            ?: rawCandles.firstOrNull()?.open
             ?: 0.0
-        val livePrice = stock?.lastPrice ?: candles.lastOrNull()?.close ?: 0.0
+        val livePrice = stock?.lastPrice ?: rawCandles.lastOrNull()?.close ?: 0.0
+        val activeBucketSec = when (activeInterval) {
+            ChartCandleInterval.M1 -> 60L
+            ChartCandleInterval.M5 -> 300L
+            ChartCandleInterval.M10 -> 600L
+            ChartCandleInterval.M15 -> 900L
+            ChartCandleInterval.M30 -> 1800L
+            ChartCandleInterval.H1 -> 3600L
+            ChartCandleInterval.D1 -> 86400L
+            ChartCandleInterval.W1 -> 604800L
+        }
+        // Delta / incremental candle update: patch only the latest active candle from the live quote
+        // tick instead of re-downloading full historical OHLC series every few seconds.
+        val candles = if (stock != null && rawCandles.isNotEmpty() && livePrice > 0.0) {
+            MarketRepository.patchCandlesWithLiveQuote(
+                candles = rawCandles,
+                livePrice = livePrice,
+                liveVolume = stock.volume,
+                intervalSeconds = activeBucketSec,
+                nowMillis = stock.lastUpdatedMillis.takeIf { it > 0L } ?: System.currentTimeMillis()
+            )
+        } else {
+            rawCandles
+        }
 
         val activeChartTf = when (controls.selectedInterval) {
             ChartCandleInterval.M1 -> ChartTimeframe.M1
@@ -515,17 +540,18 @@ class StockDetailViewModel(
         loadMultiTimeframeTechnicals()
         hydrateCachedSwot()
 
-        // Market-hours auto-refresh (09:00 AM–15:30 IST) for intraday timeframes/intervals.
-        // Pauses cleanly when app is backgrounded; uses 15s cadence because Fast Lane already
-        // streams live LTP and tail-candle updates every 3.5s with minimal bandwidth.
+        // Market-hours reconciliation loop (09:00 AM–15:30 IST):
+        // Live price ticks already patch the active rightmost OHLC candle in-memory every 3.5s via
+        // Fast Lane delta updates, so full historical candle reconciliation runs only once every
+        // 5 minutes while screen is on and app is foregrounded, cutting chart mobile data by >95%.
         viewModelScope.launch {
             while (isActive) {
-                if (!com.example.GrowApplication.isAppInForeground()) {
-                    com.example.GrowApplication.isAppInForegroundFlow.first { it }
+                if (!com.example.GrowApplication.isActivePollingAllowed()) {
+                    com.example.GrowApplication.isActivePollingAllowedFlow.first { it }
                 }
-                val waitMs = if (MarketHoursUtil.isIndianMarketOpen()) 15_000L else 60_000L
+                val waitMs = if (MarketHoursUtil.isIndianMarketOpen()) 300_000L else 120_000L
                 delay(waitMs)
-                if (!com.example.GrowApplication.isAppInForeground() || !MarketHoursUtil.isIndianMarketOpen()) continue
+                if (!com.example.GrowApplication.isActivePollingAllowed() || !MarketHoursUtil.isIndianMarketOpen()) continue
                 val snapshot = controlsFlow.value
                 val period = snapshot.selectedPeriod ?: continue
                 val customInterval = snapshot.selectedInterval
