@@ -290,6 +290,15 @@ object FinancialAnalysisCalculator {
         return triggered
     }
 
-    private const val REALTIME_THRESHOLD_MS = 60_000L
+    fun isQuoteStale(
+        lastUpdatedMillis: Long,
+        isFromCache: Boolean = false,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Boolean {
+        if (lastUpdatedMillis <= 0L || isFromCache) return true
+        return (nowMillis - lastUpdatedMillis).coerceAtLeast(0L) > REALTIME_THRESHOLD_MS
+    }
+
+    const val REALTIME_THRESHOLD_MS = 60_000L
     private const val STALE_THRESHOLD_MS = 15L * 60L * 1000L
 }

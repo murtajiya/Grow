@@ -10,9 +10,13 @@ import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.Dispatcher
 import okhttp3.HttpUrl
+import okhttp3.Interceptor
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
 import retrofit2.Retrofit
 import retrofit2.converter.moshi.MoshiConverterFactory
+import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
@@ -23,13 +27,46 @@ object NetworkModule {
     internal const val BROWSER_USER_AGENT =
         "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
-    private val sharedConnectionPool = ConnectionPool(8, 2, TimeUnit.MINUTES)
+    private val sharedConnectionPool = ConnectionPool(5, 2, TimeUnit.MINUTES)
 
     private val sharedDispatcher: Dispatcher by lazy {
         Dispatcher().apply {
             maxRequests = 32
             maxRequestsPerHost = 6
         }
+    }
+
+    /**
+     * Bounded retry interceptor: performs at most 1 retry after a 500ms backoff on transient
+     * network IOExceptions (never retries cancelled calls or HTTP 4xx/429 responses). Prevents
+     * OkHttp retry storms while keeping brief mobile-network hiccups resilient.
+     */
+    private val singleRetryInterceptor = Interceptor { chain ->
+        val request = chain.request()
+        var lastException: IOException? = null
+        for (attempt in 0..1) {
+            try {
+                val response: Response = chain.proceed(request)
+                if (attempt == 0 && response.code in 502..504 && request.method.equals("GET", ignoreCase = true)) {
+                    response.close()
+                    Thread.sleep(500L)
+                    continue
+                }
+                return@Interceptor response
+            } catch (e: IOException) {
+                if (chain.call().isCanceled()) throw e
+                lastException = e
+                if (attempt == 0) {
+                    try {
+                        Thread.sleep(500L)
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        throw e
+                    }
+                }
+            }
+        }
+        throw lastException ?: IOException("Request failed after single retry")
     }
 
     /**
@@ -108,18 +145,20 @@ object NetworkModule {
         sessionCookieJar.hasCookiesForHost(hostSuffix)
 
     /**
-     * Single shared base [OkHttpClient] singleton owning the process-wide [ConnectionPool],
-     * [Dispatcher] (`maxRequestsPerHost = 6`), and persistent [CookieJar]. All specialized clients
-     * derive from [newSharedClientBuilder] so sockets, HTTP/2 streams, and worker threads are reused.
+     * Single shared base [OkHttpClient] singleton owning the process-wide [ConnectionPool] (5),
+     * HTTP/2 + HTTP/1.1 negotiation, transparent gzip, [Dispatcher] (`maxRequestsPerHost = 6`),
+     * and persistent [CookieJar]. All specialized clients derive from [newSharedClientBuilder]
+     * so sockets, HTTP/2 streams, and worker threads are reused.
      */
     val baseHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .cache(null)
+            .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
             .connectionPool(sharedConnectionPool)
             .dispatcher(sharedDispatcher)
-            .retryOnConnectionFailure(true)
-            .connectTimeout(6, TimeUnit.SECONDS)
-            .readTimeout(10, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(false)
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(6, TimeUnit.SECONDS)
             .writeTimeout(6, TimeUnit.SECONDS)
             .build()
     }
@@ -134,18 +173,19 @@ object NetworkModule {
         baseHttpClient.newBuilder()
             .readTimeout(0, TimeUnit.MILLISECONDS)
             .pingInterval(20, TimeUnit.SECONDS)
-            .connectTimeout(8, TimeUnit.SECONDS)
-            .writeTimeout(8, TimeUnit.SECONDS)
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .writeTimeout(6, TimeUnit.SECONDS)
             .build()
     }
 
     private val okHttpClient: OkHttpClient by lazy {
         baseHttpClient.newBuilder()
             .cookieJar(sessionCookieJar)
-            .connectTimeout(6, TimeUnit.SECONDS)
-            .readTimeout(12, TimeUnit.SECONDS)
-            .writeTimeout(8, TimeUnit.SECONDS)
-            .callTimeout(16, TimeUnit.SECONDS)
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(6, TimeUnit.SECONDS)
+            .writeTimeout(6, TimeUnit.SECONDS)
+            .callTimeout(14, TimeUnit.SECONDS)
+            .addInterceptor(singleRetryInterceptor)
             .addInterceptor { chain ->
                 val orig = chain.request()
                 val builder = orig.newBuilder()
@@ -174,10 +214,11 @@ object NetworkModule {
 
     private val scannerOkHttpClient: OkHttpClient by lazy {
         baseHttpClient.newBuilder()
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(20, TimeUnit.SECONDS)
-            .writeTimeout(10, TimeUnit.SECONDS)
-            .callTimeout(28, TimeUnit.SECONDS)
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(12, TimeUnit.SECONDS)
+            .writeTimeout(6, TimeUnit.SECONDS)
+            .callTimeout(20, TimeUnit.SECONDS)
+            .addInterceptor(singleRetryInterceptor)
             .addInterceptor { chain ->
                 val request = chain.request().newBuilder()
                     .header(

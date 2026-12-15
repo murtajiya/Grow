@@ -609,6 +609,12 @@ fun PortfolioHoldingCard(
                                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 0.5.dp)
                             )
                         }
+                        if (stock.lastUpdatedMillis > 0L) {
+                            QuoteTimestampBadge(
+                                lastUpdatedMillis = stock.lastUpdatedMillis,
+                                isFromCache = stock.isFromCache
+                            )
+                        }
                     }
                     Spacer(modifier = Modifier.width(4.dp))
                 }

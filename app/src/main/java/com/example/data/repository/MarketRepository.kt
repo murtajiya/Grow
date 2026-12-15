@@ -182,6 +182,14 @@ class MarketRepository(
     private var yahooCrumbFetchedMillis: Long = 0L
     @Volatile
     private var hasRecoveredCandleBlobs: Boolean = false
+    @Volatile
+    private var screenerTabVisible: Boolean = true
+
+    fun setScreenerTabVisible(visible: Boolean) {
+        screenerTabVisible = visible
+    }
+
+    fun isScreenerTabVisible(): Boolean = screenerTabVisible
 
     private val sharedLiveStocks: Flow<List<IntradayStock>> = dao.observeAllStocks()
         .map { entities ->
@@ -615,7 +623,14 @@ class MarketRepository(
                 }
             } else null
 
-            val fullScanFresh = lastFullScanMillis > 0L && (now - lastFullScanMillis) < FULL_SCAN_INTERVAL_MS
+            val effectiveFullScanIntervalMs = if (
+                screenerTabVisible && com.example.util.MarketHoursUtil.isIndianMarketOpen(now)
+            ) {
+                FULL_SCAN_VISIBLE_OPEN_INTERVAL_MS
+            } else {
+                FULL_SCAN_INTERVAL_MS
+            }
+            val fullScanFresh = lastFullScanMillis > 0L && (now - lastFullScanMillis) < effectiveFullScanIntervalMs
             val fullScanCoolingDown = lastFullScanAttemptMillis > 0L &&
                 (now - lastFullScanAttemptMillis) < FULL_SCAN_RETRY_COOLDOWN_MS
             val scannerRateLimited = now < scannerRateLimitUntilMillis
@@ -700,17 +715,26 @@ class MarketRepository(
             val scannedStocks = scanAllNseBseStocks(
                 timeframe = timeframe,
                 nowMillis = now,
-                onFirstPageReady = if (existingBySymbol.isEmpty()) {
-                    { firstPage ->
-                        if (firstPage.isNotEmpty()) {
-                            firstPage.chunked(250).forEach { batch ->
+                onFirstPageReady = { firstPage ->
+                    if (firstPage.isNotEmpty()) {
+                        val protectedFirst = firstPage.map { applyRealTimeProtection(it, now) }
+                        if (existingBySymbol.isEmpty()) {
+                            protectedFirst.chunked(250).forEach { batch ->
                                 runCatching { dao.upsertStocks(batch) }
                             }
-                            firstPage.forEach { entitiesBySymbolCache[it.symbol] = it }
+                            protectedFirst.forEach { entitiesBySymbolCache[it.symbol] = it }
                             entitiesCacheHydrated = true
+                        } else {
+                            upsertDifferential(existingBySymbol, protectedFirst)
                         }
                     }
-                } else null
+                },
+                onChunkReady = { chunk ->
+                    if (chunk.isNotEmpty()) {
+                        val protectedChunk = chunk.map { applyRealTimeProtection(it, now) }
+                        upsertDifferential(existingBySymbol, protectedChunk)
+                    }
+                }
             )
             indicesDeferred?.let { withTimeoutOrNull(5_000L) { it.await() } }
 
@@ -2163,7 +2187,8 @@ class MarketRepository(
         ) {
             return true
         }
-        return (fresh.lastUpdatedMillis - old.lastUpdatedMillis) >= 60_000L
+        // Skip Room writes when price, volume, and structural metrics are unchanged to cut disk IO.
+        return false
     }
 
     private fun defaultUniverseFilters(): List<TradingViewFilter> = listOf(
@@ -2229,9 +2254,10 @@ class MarketRepository(
     internal suspend fun scanAllNseBseStocks(
         timeframe: ChartTimeframe,
         nowMillis: Long,
-        onFirstPageReady: (suspend (List<StockSnapshotEntity>) -> Unit)? = null
+        onFirstPageReady: (suspend (List<StockSnapshotEntity>) -> Unit)? = null,
+        onChunkReady: (suspend (List<StockSnapshotEntity>) -> Unit)? = null
     ): List<StockSnapshotEntity> {
-        val firstPageSize = if (onFirstPageReady != null) COLD_FIRST_PAGE_SIZE else WARM_FIRST_PAGE_SIZE
+        val firstPageSize = if (entitiesBySymbolCache.isEmpty()) COLD_FIRST_PAGE_SIZE else WARM_FIRST_PAGE_SIZE
         val pageSize = FULL_SCAN_CHUNK_SIZE
         val maxRowsToScan = 3200
 
@@ -2335,9 +2361,13 @@ class MarketRepository(
                                 maxAttempts = 1
                             )
                         } else null
-                        resp?.data.orEmpty()
+                        val chunkEntities = resp?.data.orEmpty()
                             .mapNotNull { it.toStockSnapshotEntity(timeframe, nowMillis) }
                             .filter { isInDefaultMarketCapUniverse(it.marketCapCr) }
+                        if (onChunkReady != null && chunkEntities.isNotEmpty()) {
+                            runCatching { onChunkReady(ExchangeDeduplicator.deduplicateEntities(chunkEntities)) }
+                        }
+                        chunkEntities
                     }
                 }
             }.awaitAll().flatten()
@@ -5312,10 +5342,11 @@ class MarketRepository(
         }
 
         private const val FULL_SCAN_INTERVAL_MS = 5L * 60L * 1000L
+        private const val FULL_SCAN_VISIBLE_OPEN_INTERVAL_MS = 60_000L
         private const val FULL_SCAN_RETRY_COOLDOWN_MS = 25_000L
         private const val YAHOO_FALLBACK_COOLDOWN_MS = 60_000L
         private const val REALTIME_QUOTE_PROTECT_MS = 120_000L
-        private const val REALTIME_NSE_BULK_MIN_INTERVAL_MS = 15_000L
+        private const val REALTIME_NSE_BULK_MIN_INTERVAL_MS = 3_000L
         private const val REALTIME_PRIORITY_CACHE_TTL_MS = 3_000L
         private const val YAHOO_CRUMB_TTL_MS = 25L * 60L * 1000L
         private const val PROMOTED_FAST_LANE_TTL_MS = 5L * 60L * 1000L

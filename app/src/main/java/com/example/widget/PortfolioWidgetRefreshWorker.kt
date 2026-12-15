@@ -2,7 +2,6 @@ package com.example.widget
 
 import android.content.Context
 import android.util.Log
-import androidx.glance.appwidget.updateAll
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.Data
@@ -14,20 +13,13 @@ import androidx.work.OutOfQuotaPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
-import com.example.data.local.MarketDatabase
-import com.example.data.local.UserPreferencesRepository
-import com.example.data.remote.NetworkModule
-import com.example.data.repository.MarketRepository
-import com.example.service.LiveMarketForegroundService
 import com.example.util.MarketHoursUtil
-import kotlinx.coroutines.flow.first
-import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 /**
  * WorkManager worker that refreshes the Homescreen Portfolio Holdings Widget with 100% genuine
- * live NSE/BSE quotes. Periodic runs execute during active market hours (09:00–15:30 IST);
- * manual taps on the widget Refresh icon bypass the market-hours gate via [KEY_FORCE_REFRESH].
+ * live NSE/BSE quotes. Skips only when outside market hours or when another path (QuoteHub,
+ * WidgetTickReceiver, or manual tap) synced the widget within the last 90 seconds.
  */
 class PortfolioWidgetRefreshWorker(
     appContext: Context,
@@ -37,10 +29,15 @@ class PortfolioWidgetRefreshWorker(
     override suspend fun doWork(): Result {
         val forceRefresh = inputData.getBoolean(KEY_FORCE_REFRESH, false)
         val nowMillis = System.currentTimeMillis()
-        if (!forceRefresh &&
-            (!MarketHoursUtil.isIndianMarketOpen(nowMillis) || LiveMarketForegroundService.isRunning())
-        ) {
-            return Result.success()
+        if (!forceRefresh) {
+            if (!MarketHoursUtil.isIndianMarketOpen(nowMillis)) {
+                PortfolioHoldingsWidgetProvider.updateAllWidgets(applicationContext, isSyncing = false)
+                return Result.success()
+            }
+            val lastSync = PortfolioWidgetDataStore.getLastWidgetSyncMillis(applicationContext)
+            if (lastSync > 0L && (nowMillis - lastSync) < FRESH_HEARTBEAT_SKIP_MS) {
+                return Result.success()
+            }
         }
 
         return try {
@@ -56,6 +53,7 @@ class PortfolioWidgetRefreshWorker(
     companion object {
         private const val TAG = "PortfolioWidgetWorker"
         const val KEY_FORCE_REFRESH = "force_refresh"
+        private const val FRESH_HEARTBEAT_SKIP_MS = 90_000L
     }
 }
 

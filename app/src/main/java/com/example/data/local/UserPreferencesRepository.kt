@@ -99,6 +99,7 @@ class UserPreferencesRepository(private val context: Context) {
         val SCREENER_ALERT_SEEN_BASELINES_JSON = stringPreferencesKey("screener_alert_seen_baselines_json")
         val NEW_STOCKS_WATCHLIST_JSON = stringPreferencesKey("new_stocks_watchlist_json")
         val NEW_STOCK_ALERT_HISTORY_JSON = stringPreferencesKey("new_stock_alert_history_json")
+        val LIVE_BACKGROUND_SYNC_ENABLED = booleanPreferencesKey("live_background_sync_enabled")
     }
 
     val watchlistSymbols: Flow<Set<String>> = safePrefsData.map { prefs ->
@@ -123,6 +124,21 @@ class UserPreferencesRepository(private val context: Context) {
         fastStore.saveDarkTheme(value)
         value
     }
+
+    /**
+     * Opt-in foreground service toggle for continuous background market sync (default OFF).
+     * When OFF, background alerts rely strictly on low-power WorkManager (15 min periodic) and
+     * home-screen widgets refresh on screen-on / 60s interactive AlarmManager ticks.
+     */
+    val liveBackgroundSyncEnabled: Flow<Boolean> = safePrefsData.map { prefs ->
+        val value = prefs[Keys.LIVE_BACKGROUND_SYNC_ENABLED]
+            ?: fastStore.getLiveBackgroundSyncEnabled(defaultValue = false)
+        fastStore.saveLiveBackgroundSyncEnabled(value)
+        value
+    }
+
+    fun getCachedLiveBackgroundSyncEnabledSync(): Boolean =
+        fastStore.getLiveBackgroundSyncEnabled(defaultValue = false)
 
     val chartStyle: Flow<ChartStyle> = safePrefsData.map { prefs ->
         when (prefs[Keys.CHART_STYLE]) {
@@ -260,6 +276,13 @@ class UserPreferencesRepository(private val context: Context) {
         fastStore.saveDarkTheme(enabled)
         context.dataStore.edit { prefs ->
             prefs[Keys.DARK_THEME] = enabled
+        }
+    }
+
+    suspend fun setLiveBackgroundSyncEnabled(enabled: Boolean) {
+        fastStore.saveLiveBackgroundSyncEnabled(enabled)
+        context.dataStore.edit { prefs ->
+            prefs[Keys.LIVE_BACKGROUND_SYNC_ENABLED] = enabled
         }
     }
 

@@ -15,6 +15,7 @@ import com.example.data.remote.unwrapFirestoreError
 import com.example.data.repository.CloudSyncRepository
 import com.example.data.repository.MarketRepository
 import com.example.data.repository.PortfolioPdfRepository
+import com.example.data.repository.QuoteHub
 import com.example.data.repository.StockEnrichmentRepository
 import com.example.data.repository.SwotAnalysisRepository
 import com.example.domain.indicator.ExchangeDeduplicator
@@ -176,7 +177,8 @@ class PortfolioViewModel(
     private val aiService: PortfolioAiService = PortfolioAiRepository(),
     private val pdfRepository: PortfolioPdfRepository? = null,
     private val swotRepository: SwotAnalysisRepository = SwotAnalysisRepository(),
-    private val enrichmentRepository: StockEnrichmentRepository = StockEnrichmentRepository()
+    private val enrichmentRepository: StockEnrichmentRepository = StockEnrichmentRepository(),
+    private val quoteHub: QuoteHub? = null
 ) : ViewModel() {
 
     private val searchQueryFlow = MutableStateFlow("")
@@ -455,10 +457,10 @@ class PortfolioViewModel(
     }
 
     /**
-     * Stale-while-revalidate real-time quote sync specifically for Portfolio holdings.
-     * Hydrates immediately from in-memory cache at 0ms, then fires a single batched TradingView
-     * request (~150-250ms) to revalidate live prices, RSI/MACD/VWAP, and multi-timeframe TS/FS
-     * without waiting for a full 5,000+ stock scan. Polls lightly during active Indian market hours.
+     * Stale-while-revalidate real-time quote sync for Portfolio holdings backed by the single
+     * app-wide [QuoteHub]. Hydrates immediately from in-memory cache at 0ms, triggers a single
+     * Shareholding PDF (F%) hydration + QuoteHub poll, and observes [QuoteHub.quotes] with zero
+     * separate per-screen polling loop.
      */
     private fun startPortfolioLiveQuoteSync() {
         viewModelScope.launch {
@@ -484,7 +486,7 @@ class PortfolioViewModel(
                         mergeLiveQuoteOverrides(cached)
                     }
 
-                    // 2. Parallel batched background revalidation + Shareholding PDF (F%) hydration + lightweight market-hours polling
+                    // 2. One-shot Shareholding PDF (F%) hydration + observe QuoteHub (no separate 20s poll loop)
                     liveQuotePollingJob = viewModelScope.launch(Dispatchers.IO) {
                         launch {
                             runCatching {
@@ -496,20 +498,17 @@ class PortfolioViewModel(
                                 if (e is CancellationException) throw e
                             }
                         }
-                        revalidatePortfolioSymbols(symbols, forceRefresh = false)
-                        while (isActive) {
-                            if (!com.example.GrowApplication.isActivePollingAllowed()) {
-                                com.example.GrowApplication.isActivePollingAllowedFlow.first { it }
-                                if (MarketHoursUtil.isIndianMarketOpen()) {
-                                    revalidatePortfolioSymbols(symbols, forceRefresh = false)
+                        if (quoteHub != null) {
+                            quoteHub.triggerImmediatePoll(extraSymbols = symbols, forceRefresh = false)
+                            quoteHub.quotes.collect { quoteMap ->
+                                val matched = symbols.mapNotNull { quoteMap[it] }
+                                if (matched.isNotEmpty()) {
+                                    mergeLiveQuoteOverrides(matched)
                                 }
-                                continue
                             }
-                            val marketOpen = MarketHoursUtil.isIndianMarketOpen()
-                            delay(if (marketOpen) LIVE_PORTFOLIO_POLL_MS else CLOSED_MARKET_CHECK_MS)
-                            if (com.example.GrowApplication.isActivePollingAllowed() && MarketHoursUtil.isIndianMarketOpen()) {
-                                revalidatePortfolioSymbols(symbols, forceRefresh = false)
-                            }
+                        } else {
+                            // Standalone unit-test fallback when QuoteHub is not injected
+                            revalidatePortfolioSymbols(symbols, forceRefresh = false)
                         }
                     }
                 }
@@ -1844,8 +1843,6 @@ class PortfolioViewModel(
 
     companion object {
         private const val TAG = "PortfolioVM"
-        private const val LIVE_PORTFOLIO_POLL_MS = 20_000L
-        private const val CLOSED_MARKET_CHECK_MS = 90_000L
 
         internal fun meaningfulStockSignalSignature(stock: IntradayStock): String {
             val fs = stock.fundamentalSummary
@@ -1904,7 +1901,8 @@ class PortfolioViewModel(
         private val aiService: PortfolioAiService = PortfolioAiRepository(),
         private val pdfRepository: PortfolioPdfRepository? = null,
         private val swotRepository: SwotAnalysisRepository = SwotAnalysisRepository(),
-        private val enrichmentRepository: StockEnrichmentRepository = StockEnrichmentRepository()
+        private val enrichmentRepository: StockEnrichmentRepository = StockEnrichmentRepository(),
+        private val quoteHub: QuoteHub? = null
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -1916,7 +1914,8 @@ class PortfolioViewModel(
                 aiService = aiService,
                 pdfRepository = pdfRepository,
                 swotRepository = swotRepository,
-                enrichmentRepository = enrichmentRepository
+                enrichmentRepository = enrichmentRepository,
+                quoteHub = quoteHub
             ) as T
         }
     }

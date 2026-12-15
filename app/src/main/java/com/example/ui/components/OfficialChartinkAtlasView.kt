@@ -164,7 +164,7 @@ fun OfficialChartinkAtlasView(
             pendingFileCallback?.onReceiveValue(null)
             pendingFileCallback = null
             if (appInstance != null) {
-                host.detachFromParent()
+                appInstance.destroyChartinkHost()
             } else {
                 host.destroy()
             }

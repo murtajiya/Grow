@@ -22,6 +22,10 @@ android {
     versionName = "1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+    androidResources {
+      localeFilters += listOf("en", "hi")
+    }
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,
@@ -70,6 +74,22 @@ android {
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true
+  }
+  packaging {
+    resources {
+      excludes += listOf(
+        "/META-INF/{AL2.0,LGPL2.1}",
+        "/META-INF/*.version",
+        "/META-INF/*.kotlin_module",
+        "/META-INF/LICENSE*",
+        "/META-INF/NOTICE*",
+        "/META-INF/DEPENDENCIES",
+        "/DebugProbesKt.bin",
+        "/kotlin/**.kotlin_builtins",
+        "org/bouncycastle/pqc/**",
+        "google/protobuf/*.proto"
+      )
+    }
   }
 }
 
@@ -120,22 +140,24 @@ dependencies {
   implementation(libs.androidx.credentials.play.services)
   implementation(libs.googleid)
   implementation(libs.firebase.appcheck.recaptcha)
-  implementation(libs.firebase.appcheck.debug)
+  debugImplementation(libs.firebase.appcheck.debug)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
   implementation(libs.kotlinx.serialization.json)
   // implementation(libs.logging.interceptor)
   implementation(libs.moshi.kotlin)
   implementation(libs.okhttp)
-  implementation(libs.pdfbox.android)
+  // Replaced pdfbox-android (~6.5 MB with BouncyCastle PQC + CJK CMaps) with lightweight PdfTextExtractor + native PdfRenderer
+  // implementation(libs.pdfbox.android)
   // implementation(libs.play.services.location)
   implementation(libs.retrofit)
   implementation(libs.vico.compose.m3)
   // implementation(libs.androidx.browser)
   implementation(libs.androidx.webkit)
   implementation(libs.androidx.work.runtime.ktx)
-  implementation(libs.androidx.glance.appwidget)
-  implementation(libs.androidx.glance.material3)
+  // Removed unused Glance widget dependencies (AppWidget uses native RemoteViews)
+  // implementation(libs.androidx.glance.appwidget)
+  // implementation(libs.androidx.glance.material3)
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)
   testImplementation(libs.androidx.junit)

@@ -69,6 +69,10 @@
         </receiver>
 
         <receiver
+            android:name=".widget.WidgetTickReceiver"
+            android:exported="false" />
+
+        <receiver
             android:name=".service.MarketBootAndUpdateReceiver"
             android:exported="true">
             <intent-filter>

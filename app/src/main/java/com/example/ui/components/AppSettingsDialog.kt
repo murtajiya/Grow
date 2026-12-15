@@ -70,7 +70,9 @@ fun AppSettingsDialog(
     brokerConfig: BrokerFeedConfig = BrokerFeedConfig(),
     brokerStatus: BrokerFeedStatus = BrokerFeedStatus(),
     onSaveBrokerConfig: ((BrokerFeedConfig) -> Unit)? = null,
-    onClearBrokerConfig: (() -> Unit)? = null
+    onClearBrokerConfig: (() -> Unit)? = null,
+    liveBackgroundSyncEnabled: Boolean = false,
+    onToggleLiveBackgroundSync: ((Boolean) -> Unit)? = null
 ) {
     val marketColors = LocalMarketColors.current
     var selectedProvider by remember(brokerConfig.provider) {
@@ -186,6 +188,61 @@ fun AppSettingsDialog(
                                 onCheckedChange = { onToggleTheme() },
                                 modifier = Modifier.testTag("settings_dark_theme_switch")
                             )
+                        }
+                    }
+
+                    // Opt-in Live Background Sync (Foreground Service) — Default OFF to save battery
+                    if (onToggleLiveBackgroundSync != null) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                            border = BorderStroke(1.dp, marketColors.cardBorder),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("settings_live_background_sync_card")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CloudSync,
+                                        contentDescription = "Live background sync",
+                                        tint = if (liveBackgroundSyncEnabled) MaterialTheme.colorScheme.primary else marketColors.subtleText,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Column {
+                                        Text(
+                                            text = "Live background sync (uses more battery)",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            text = if (liveBackgroundSyncEnabled) {
+                                                "Adaptive foreground service active during market hours"
+                                            } else {
+                                                "Off by default • Alerts run via 15m battery-safe checks"
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = marketColors.subtleText
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Switch(
+                                    checked = liveBackgroundSyncEnabled,
+                                    onCheckedChange = { onToggleLiveBackgroundSync(it) },
+                                    modifier = Modifier.testTag("settings_live_background_sync_switch")
+                                )
+                            }
                         }
                     }
 

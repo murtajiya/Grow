@@ -161,6 +161,13 @@ class FastLocalStateStore(context: Context) {
         themePrefs.edit().putString("${KEY_TAB_VIEW_TYPE_PREFIX}$tabKey", modeName).apply()
     }
 
+    fun getLiveBackgroundSyncEnabled(defaultValue: Boolean = false): Boolean =
+        themePrefs.getBoolean(KEY_LIVE_BACKGROUND_SYNC_ENABLED, defaultValue)
+
+    fun saveLiveBackgroundSyncEnabled(enabled: Boolean) {
+        themePrefs.edit().putBoolean(KEY_LIVE_BACKGROUND_SYNC_ENABLED, enabled).apply()
+    }
+
     companion object {
         private const val THEME_PREFS_NAME = "grow_theme_pref_v1"
         private const val SNAPSHOT_PREFS_NAME = "grow_last_market_snapshot_v1"
@@ -179,6 +186,7 @@ class FastLocalStateStore(context: Context) {
         private const val KEY_LAST_MARKET_SNAPSHOT_JSON = "last_market_snapshot_json"
         private const val KEY_PORTFOLIO_PNL_RANGE = "portfolio_pnl_growth_range"
         private const val KEY_TAB_VIEW_TYPE_PREFIX = "tab_view_type_"
+        private const val KEY_LIVE_BACKGROUND_SYNC_ENABLED = "live_background_sync_enabled"
 
         /**
          * Cleans up any legacy GitHub Gist SharedPreferences file left over from earlier versions.

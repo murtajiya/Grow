@@ -165,8 +165,15 @@ fun ScreenerTableView(
                             text = "${stock.metadata.exchange} • ${stock.metadata.sector}",
                             style = MaterialTheme.typography.labelSmall,
                             color = marketColors.subtleText,
-                            maxLines = 1
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
+                        if (stock.lastUpdatedMillis > 0L) {
+                            QuoteTimestampBadge(
+                                lastUpdatedMillis = stock.lastUpdatedMillis,
+                                isFromCache = stock.isFromCache
+                            )
+                        }
                     }
 
                     Row(

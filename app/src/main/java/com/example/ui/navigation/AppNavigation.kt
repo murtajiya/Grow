@@ -365,12 +365,15 @@ fun IntradayPulseApp(
     }
     val brokerCredentialStore = remember(appInstance) { appInstance?.brokerCredentialStore }
     val brokerLiveWebSocketManager = remember(appInstance) { appInstance?.brokerLiveWebSocketManager }
+    val quoteHub = remember(appInstance) { appInstance?.quoteHub }
     val brokerConfig by (brokerCredentialStore?.configFlow
         ?: kotlinx.coroutines.flow.flowOf(BrokerFeedConfig()))
         .collectAsStateWithLifecycle(initialValue = BrokerFeedConfig())
     val brokerStatus by (brokerLiveWebSocketManager?.status
         ?: kotlinx.coroutines.flow.flowOf(BrokerFeedStatus()))
         .collectAsStateWithLifecycle(initialValue = BrokerFeedStatus())
+    val liveBackgroundSyncEnabled by prefsRepository.liveBackgroundSyncEnabled
+        .collectAsStateWithLifecycle(initialValue = prefsRepository.getCachedLiveBackgroundSyncEnabledSync())
 
     val screenerViewModel: ScreenerViewModel = viewModel(
         viewModelStoreOwner = appViewModelStoreOwner,
@@ -383,7 +386,8 @@ fun IntradayPulseApp(
             marketDataCacheStore = marketDataCacheStore,
             searchHistoryRepository = searchHistoryRepository,
             enrichmentRepository = sharedEnrichmentRepo,
-            brokerLiveWebSocketManager = brokerLiveWebSocketManager
+            brokerLiveWebSocketManager = brokerLiveWebSocketManager,
+            quoteHub = quoteHub
         )
     )
     val screenerState by screenerViewModel.uiState.collectAsStateWithLifecycle()
@@ -439,7 +443,8 @@ fun IntradayPulseApp(
             currentUserId = currentUserId,
             pdfRepository = portfolioPdfRepository,
             swotRepository = sharedSwotRepo,
-            enrichmentRepository = sharedEnrichmentRepo
+            enrichmentRepository = sharedEnrichmentRepo,
+            quoteHub = quoteHub
         )
     )
     val swotViewModel: SwotAnalysisViewModel = viewModel(
@@ -511,12 +516,10 @@ fun IntradayPulseApp(
     )
 
     val isSecondaryRoute = currentDestination?.hasRoute<StockDetailRoute>() == true
+    val isScreenerTabActive = currentDestination?.hasRoute<ScreenerRoute>() == true
     val isChartinkAtlasActive = currentDestination?.hasRoute<ChartinkAtlasRoute>() == true
-    var hasVisitedChartinkAtlas by remember { mutableStateOf(false) }
-    LaunchedEffect(isChartinkAtlasActive) {
-        if (isChartinkAtlasActive) {
-            hasVisitedChartinkAtlas = true
-        }
+    LaunchedEffect(isScreenerTabActive) {
+        marketRepository.setScreenerTabVisible(isScreenerTabActive)
     }
 
     fun navigateTopLevel(route: Any) {
@@ -978,9 +981,9 @@ fun IntradayPulseApp(
                     }
                 }
 
-                if (hasVisitedChartinkAtlas) {
+                if (isChartinkAtlasActive) {
                     OfficialChartinkAtlasView(
-                        isVisible = isChartinkAtlasActive,
+                        isVisible = true,
                         onOpenStockChart = { rawTicker ->
                             val cleanTicker = rawTicker.trim().uppercase()
                             val nseCandidate = "$cleanTicker.NS"
@@ -998,7 +1001,7 @@ fun IntradayPulseApp(
                         },
                         modifier = Modifier
                             .fillMaxSize()
-                            .zIndex(if (isChartinkAtlasActive) 1f else 0f)
+                            .zIndex(1f)
                     )
                 }
                 }
@@ -1025,6 +1028,20 @@ fun IntradayPulseApp(
             },
             onClearBrokerConfig = {
                 brokerCredentialStore?.clearCredentials()
+            },
+            liveBackgroundSyncEnabled = liveBackgroundSyncEnabled,
+            onToggleLiveBackgroundSync = { enabled ->
+                appScope.launch(Dispatchers.IO) {
+                    prefsRepository.setLiveBackgroundSyncEnabled(enabled)
+                    if (enabled) {
+                        com.example.service.LiveMarketServiceController.syncServiceState(
+                            context = context.applicationContext,
+                            fromBackgroundReceiver = false
+                        )
+                    } else {
+                        com.example.service.LiveMarketServiceController.stop(context.applicationContext)
+                    }
+                }
             }
         )
     }

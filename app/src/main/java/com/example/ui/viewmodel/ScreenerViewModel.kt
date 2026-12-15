@@ -20,6 +20,7 @@ import com.example.data.remote.unwrapFirestoreError
 import com.example.data.repository.CloudSyncRepository
 import com.example.data.repository.MarketRepository
 import com.example.data.repository.MarketSyncResult
+import com.example.data.repository.QuoteHub
 import com.example.data.repository.SearchHistoryRepository
 import com.example.data.repository.StockEnrichmentRepository
 import com.example.domain.indicator.ExchangeDeduplicator
@@ -202,7 +203,8 @@ class ScreenerViewModel(
     private val marketDataCacheStore: MarketDataCacheStore? = null,
     private val searchHistoryRepository: SearchHistoryRepository? = null,
     private val enrichmentRepository: StockEnrichmentRepository? = null,
-    private val brokerLiveWebSocketManager: BrokerLiveWebSocketManager? = null
+    private val brokerLiveWebSocketManager: BrokerLiveWebSocketManager? = null,
+    private val quoteHub: QuoteHub? = null
 ) : ViewModel() {
 
     private val defaultInitialCriteria: ScreenerCriteria = defaultCriteriaForTab(GrowwScreenerTab.INTRADAY)
@@ -993,79 +995,41 @@ class ScreenerViewModel(
                 }
         }
 
-        // TIER 1 — FAST LANE (Every 3.5s during 09:00–15:30 IST while app is in foreground):
-        // Polls ONLY active visible symbols (open Chart, Portfolio, Watchlist, Notification Watchlist,
-        // Notification History, top 25 visible Screener results, active Price Alerts, and promoted matches)
-        // via a single batched Yahoo v7 quote request (~150ms, ~12 KB gzipped). Pauses cleanly in
-        // background so LiveMarketForegroundService handles low-power background sync without duplication.
-        viewModelScope.launch {
-            combine(
-                syncMetaFlow.map { Pair(it.isAutoLiveEnabled, it.isAfterHoursAutoEnabled) }
-                    .distinctUntilChanged(),
-                com.example.GrowApplication.isActivePollingAllowedFlow
-            ) { pair, inForeground ->
-                pair to inForeground
-            }.distinctUntilChanged()
-                .collectLatest { (pair, inForeground) ->
-                    if (!inForeground) return@collectLatest
-                    val (enabled, afterHours) = pair
-                    // Instant refresh on foreground resume when market is open
-                    if (enabled && (MarketHoursUtil.isIndianMarketOpen() || afterHours) && !syncMetaFlow.value.isOffline) {
-                        val resumeSymbols = buildFastLaneVisibleSymbols()
-                        if (resumeSymbols.isNotEmpty()) {
-                            brokerLiveWebSocketManager?.updateTrackedSymbols(resumeSymbols)
-                            runCatching {
-                                marketRepository.pollFastLaneQuotes(
-                                    visibleSymbols = resumeSymbols,
-                                    timeframe = filterFlow.value.timeframe,
-                                    forceRefresh = false
-                                )
-                            }
-                        }
+        // Sync active timeframe & auto-live flags into the single app-wide QuoteHub
+        // (all Fast-Lane 3s quote polling is owned exclusively by QuoteHub; no duplicate VM loop).
+        if (quoteHub != null) {
+            viewModelScope.launch {
+                combine(
+                    syncMetaFlow.map { Triple(it.isAutoLiveEnabled, it.isAfterHoursAutoEnabled, it.isOffline) }
+                        .distinctUntilChanged(),
+                    filterFlow.map { it.timeframe }.distinctUntilChanged()
+                ) { meta, tf -> meta to tf }
+                    .collect { (meta, tf) ->
+                        quoteHub.updateSyncPreferences(
+                            isAutoLiveEnabled = meta.first,
+                            isAfterHoursAutoEnabled = meta.second,
+                            isOffline = meta.third
+                        )
+                        quoteHub.updateActiveTimeframe(tf)
                     }
-                    while (isActive) {
-                        val marketOpen = MarketHoursUtil.isIndianMarketOpen()
-                        if (syncMetaFlow.value.isMarketOpen != marketOpen) {
-                            syncMetaFlow.update { it.copy(isMarketOpen = marketOpen) }
-                        }
-                        val sessionEligible = marketOpen || afterHours
-                        val brokerStreaming = brokerLiveWebSocketManager?.isConnectedAndStreaming == true
-                        val fastSymbols = buildFastLaneVisibleSymbols()
-                        if (fastSymbols.isNotEmpty()) {
-                            brokerLiveWebSocketManager?.updateTrackedSymbols(fastSymbols)
-                        }
-                        val waitMs = when {
-                            !enabled || !sessionEligible -> 30_000L
-                            brokerStreaming -> 10_000L
-                            else -> FAST_LANE_POLL_INTERVAL_MS
-                        }
-                        delay(waitMs)
-                        val stillOpen = MarketHoursUtil.isIndianMarketOpen()
-                        val stillEligible = stillOpen || afterHours
-                        if (enabled && stillEligible && !syncMetaFlow.value.isOffline) {
-                            val currentFastSymbols = buildFastLaneVisibleSymbols()
-                            if (currentFastSymbols.isNotEmpty()) {
-                                brokerLiveWebSocketManager?.updateTrackedSymbols(currentFastSymbols)
-                                runCatching {
-                                    marketRepository.pollFastLaneQuotes(
-                                        visibleSymbols = currentFastSymbols,
-                                        timeframe = filterFlow.value.timeframe,
-                                        forceRefresh = false
-                                    )
-                                }.onFailure { err ->
-                                    if (err is CancellationException) throw err
-                                    Log.w("ScreenerViewModel", "Fast Lane poll error: ${err.message}")
-                                }
-                            }
+            }
+
+            // Keep market-open UI badge in sync when QuoteHub completes live polls
+            viewModelScope.launch {
+                quoteHub.lastPollMillis.collect { polledAt ->
+                    if (polledAt > 0L) {
+                        val open = MarketHoursUtil.isIndianMarketOpen(polledAt)
+                        if (syncMetaFlow.value.isMarketOpen != open) {
+                            syncMetaFlow.update { it.copy(isMarketOpen = open) }
                         }
                     }
                 }
+            }
         }
 
-        // TIER 2 — SLOW LANE (Every 45–60s during 09:00–15:30 IST while app is in foreground):
-        // Runs background universe scans (₹1,000 Cr – ₹2.5 Lakh Cr Market Cap) to discover new
-        // screener matches and evaluate armed screener alerts. Pauses when app is backgrounded
-        // so LiveMarketForegroundService owns background sync without double-fetching.
+        // TIER 2 — SLOW LANE (Every 60s during 09:00–15:30 IST while Screener is visible & foregrounded):
+        // Runs chunked background universe scans (₹1,000 Cr – ₹2.5 Lakh Cr Market Cap) to discover new
+        // screener matches and evaluate armed screener alerts. Fast-Lane real-time prices are owned by QuoteHub.
         viewModelScope.launch {
             combine(
                 syncMetaFlow.map { Triple(it.isAutoLiveEnabled, it.autoRefreshIntervalSec, it.isAfterHoursAutoEnabled) }
@@ -1104,9 +1068,8 @@ class ScreenerViewModel(
                 }
         }
 
-        // Immediate Fast-Lane promotion & real-time overlay whenever visible screener results
-        // change (tab switch, filter edit, search, or a Slow-Lane scan discovering a new match).
-        // Newly matched symbols are promoted directly into the Fast Lane and polled immediately.
+        // Immediate Fast-Lane promotion into QuoteHub whenever visible screener results change
+        // (tab switch, filter edit, search, or a Slow-Lane scan discovering a new match).
         viewModelScope.launch {
             var previousVisibleSet = emptySet<String>()
             uiState
@@ -1120,6 +1083,7 @@ class ScreenerViewModel(
                 .collectLatest { visibleSymbols ->
                     if (visibleSymbols.isEmpty()) {
                         previousVisibleSet = emptySet()
+                        quoteHub?.updateScreenerVisibleSymbols(emptySet())
                         return@collectLatest
                     }
                     val newlyMatched = if (previousVisibleSet.isNotEmpty()) {
@@ -1132,20 +1096,28 @@ class ScreenerViewModel(
                     if (newlyMatched.isNotEmpty()) {
                         marketRepository.promoteToFastLane(newlyMatched)
                     }
-                    val combinedFastSet = buildFastLaneVisibleSymbols(extraVisible = visibleSymbols)
-                    brokerLiveWebSocketManager?.updateTrackedSymbols(combinedFastSet)
+                    quoteHub?.updateScreenerVisibleSymbols(visibleSymbols)
 
                     if (syncMetaFlow.value.isOffline) return@collectLatest
                     delay(120L)
-                    runCatching {
-                        marketRepository.pollFastLaneQuotes(
-                            visibleSymbols = combinedFastSet,
-                            timeframe = filterFlow.value.timeframe,
+                    if (quoteHub != null) {
+                        quoteHub.triggerImmediatePoll(
+                            extraSymbols = visibleSymbols,
                             forceRefresh = newlyMatched.isNotEmpty()
                         )
-                    }.onFailure { err ->
-                        if (err is CancellationException) throw err
-                        Log.w("ScreenerViewModel", "Visible screener Fast Lane overlay error: ${err.message}")
+                    } else {
+                        val combinedFastSet = buildFastLaneVisibleSymbols(extraVisible = visibleSymbols)
+                        brokerLiveWebSocketManager?.updateTrackedSymbols(combinedFastSet)
+                        runCatching {
+                            marketRepository.pollFastLaneQuotes(
+                                visibleSymbols = combinedFastSet,
+                                timeframe = filterFlow.value.timeframe,
+                                forceRefresh = newlyMatched.isNotEmpty()
+                            )
+                        }.onFailure { err ->
+                            if (err is CancellationException) throw err
+                            Log.w("ScreenerViewModel", "Visible screener Fast Lane overlay error: ${err.message}")
+                        }
                     }
                 }
         }
@@ -2988,9 +2960,13 @@ class ScreenerViewModel(
             .take(40)
             .toSet()
         if (clean.isEmpty() || syncMetaFlow.value.isOffline) return
+        marketRepository.promoteToFastLane(clean)
+        if (quoteHub != null) {
+            quoteHub.triggerImmediatePoll(extraSymbols = clean, forceRefresh = forceRefresh)
+            return
+        }
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
-                marketRepository.promoteToFastLane(clean)
                 marketRepository.pollFastLaneQuotes(
                     visibleSymbols = clean,
                     timeframe = filterFlow.value.timeframe,
@@ -3035,7 +3011,8 @@ class ScreenerViewModel(
         private val marketDataCacheStore: MarketDataCacheStore? = null,
         private val searchHistoryRepository: SearchHistoryRepository? = null,
         private val enrichmentRepository: StockEnrichmentRepository? = null,
-        private val brokerLiveWebSocketManager: BrokerLiveWebSocketManager? = null
+        private val brokerLiveWebSocketManager: BrokerLiveWebSocketManager? = null,
+        private val quoteHub: QuoteHub? = null
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -3047,15 +3024,15 @@ class ScreenerViewModel(
                 marketDataCacheStore = marketDataCacheStore,
                 searchHistoryRepository = searchHistoryRepository,
                 enrichmentRepository = enrichmentRepository,
-                brokerLiveWebSocketManager = brokerLiveWebSocketManager
+                brokerLiveWebSocketManager = brokerLiveWebSocketManager,
+                quoteHub = quoteHub
             ) as T
         }
     }
 
     companion object {
-        private const val FAST_LANE_POLL_INTERVAL_MS = 3_500L
         private const val SLOW_LANE_POLL_INTERVAL_MS = 60_000L
-        private const val SLOW_LANE_ARMED_INTERVAL_MS = 45_000L
+        private const val SLOW_LANE_ARMED_INTERVAL_MS = 60_000L
         private const val FAST_LANE_VISIBLE_SCREENER_LIMIT = 25
     }
 }

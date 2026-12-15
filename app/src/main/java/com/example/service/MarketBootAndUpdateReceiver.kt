@@ -4,13 +4,15 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.util.Log
+import com.example.notifications.ScreenerAlertScheduler
 import com.example.util.MarketHoursUtil
 import com.example.widget.PortfolioHoldingsWidgetProvider
 import com.example.widget.PortfolioWidgetWorkScheduler
 
 /**
- * Resumes homescreen widget auto-refresh and live IST market-hours synchronization automatically
- * after device reboot (`BOOT_COMPLETED`) or app update (`MY_PACKAGE_REPLACED`).
+ * Restores WorkManager schedules and cached widget display after device reboot (`BOOT_COMPLETED`)
+ * or app update (`MY_PACKAGE_REPLACED`). Never starts a `dataSync` foreground service from boot
+ * (restricted on Android 14+/15 and opt-in only).
  */
 class MarketBootAndUpdateReceiver : BroadcastReceiver() {
 
@@ -25,23 +27,20 @@ class MarketBootAndUpdateReceiver : BroadcastReceiver() {
 
         val appContext = context.applicationContext
         MarketHoursUtil.ensureIstDefaultTimeZone()
-        Log.i(TAG, "Received $action — restoring homescreen widget & live market sync schedule")
+        Log.i(TAG, "Received $action — restoring WorkManager schedules and cached widget state")
 
-        // Immediately re-render pinned widgets from persisted local snapshot
+        // Re-render pinned widgets from persisted local snapshot
         PortfolioHoldingsWidgetProvider.updateAllWidgets(appContext)
 
-        // Restore WorkManager periodic schedule and trigger an immediate refresh
+        // Re-schedule WorkManager periodic jobs (never call startForegroundService from boot)
         PortfolioWidgetWorkScheduler.schedulePeriodic(appContext)
-        PortfolioWidgetWorkScheduler.enqueueImmediateRefresh(
-            context = appContext,
-            forceRefresh = MarketHoursUtil.isIndianMarketOpen()
-        )
-
-        // Start foreground live sync automatically if reboot/update happened during IST market hours
-        LiveMarketServiceController.syncServiceState(
-            context = appContext,
-            fromBackgroundReceiver = true
-        )
+        if (MarketHoursUtil.isIndianMarketOpen()) {
+            PortfolioWidgetWorkScheduler.enqueueImmediateRefresh(
+                context = appContext,
+                forceRefresh = false
+            )
+            ScreenerAlertScheduler.enqueueExpeditedCheckIfMarketOpen(appContext)
+        }
     }
 
     companion object {

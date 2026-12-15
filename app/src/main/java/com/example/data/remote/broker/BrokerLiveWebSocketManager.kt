@@ -108,6 +108,7 @@ class BrokerLiveWebSocketManager(
 
         ioScope.launch {
             val ws = activeWebSocket
+            if (pausedForBackground) return@launch
             if (ws != null && _status.value.state == BrokerConnectionState.CONNECTED) {
                 subscribeCurrentSymbols(ws, cfg)
             } else if (ws == null && desiredSymbols.isNotEmpty()) {
@@ -116,7 +117,35 @@ class BrokerLiveWebSocketManager(
         }
     }
 
+    @Volatile
+    private var pausedForBackground: Boolean = false
+
+    fun pauseForBackground() {
+        pausedForBackground = true
+        ioScope.launch {
+            if (activeWebSocket != null || reconnectJob != null) {
+                disconnectInternal(
+                    state = BrokerConnectionState.FALLBACK_ACTIVE,
+                    message = "Paused in background to save battery"
+                )
+            }
+        }
+    }
+
+    fun resumeFromBackground() {
+        pausedForBackground = false
+        val cfg = activeConfig
+        if (!cfg.isReadyToConnect) return
+        reconnectAttempt = 0
+        ioScope.launch {
+            if (activeWebSocket == null && desiredSymbols.isNotEmpty()) {
+                connectOrReconnect()
+            }
+        }
+    }
+
     fun forceReconnect() {
+        pausedForBackground = false
         val cfg = activeConfig
         if (!cfg.isReadyToConnect) {
             ioScope.launch {
@@ -141,6 +170,7 @@ class BrokerLiveWebSocketManager(
     }
 
     private suspend fun connectOrReconnect() = connectionMutex.withLock {
+        if (pausedForBackground) return@withLock
         val cfg = activeConfig
         if (!cfg.isReadyToConnect) {
             disconnectLocked(BrokerConnectionState.DISABLED, "Using Fast Lane / NSE batch feed")

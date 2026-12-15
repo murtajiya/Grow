@@ -6,18 +6,14 @@
     <string name="nav_watchlist">Watchlist</string>
     <string name="nav_market_sectors">Sectors</string>
     <string name="nav_new_stocks">New Stocks</string>
-    <string name="nav_calculator">Calculator</string>
     <string name="search_placeholder">Search NSE symbol or company…</string>
     <string name="portfolio_search_placeholder">Search stock universe to add…</string>
     <string name="empty_portfolio_title">Build Your AI Portfolio</string>
     <string name="empty_portfolio_subtitle">Search any NSE or BSE stock from the universe above to track Fundamental Score, multi-timeframe Technical Scores, and AI-powered insights.</string>
-    <string name="live_feed_label">NSE LIVE FEED</string>
-    <string name="cached_feed_label">CACHED SNAPSHOT</string>
     <string name="retry">Retry</string>
     <string name="empty_watchlist_title">No Intraday Stocks Pinned</string>
     <string name="empty_watchlist_subtitle">Tap the bookmark icon on any stock in the Screener to track live price action, VWAP, and RSI signals here.</string>
     <string name="new_stocks_watchlist_title">New Stocks Watchlist</string>
-    <string name="new_stocks_watchlist_subtitle">Auto-saved screener detections</string>
     <string name="new_stocks_watchlist_empty_title">No New Stocks Detected Yet</string>
     <string name="new_stocks_watchlist_empty_subtitle">When a new stock appears in your monitored screener results during live NSE/BSE market hours (9:00 AM – 3:30 PM IST), it is automatically saved here with its detection date and time.</string>
     <string name="notification_history_title">New Stock Alerts</string>
@@ -38,12 +34,9 @@
     <string name="screener_alerts_subtitle">Sends a phone notification with alert sound whenever a NEW stock enters matching results during live NSE/BSE hours (9:00 AM – 3:30 PM IST). Existing stocks will not repeat.</string>
     <string name="screener_alerts_empty">Save a custom screener or keep Active Screener Alerts enabled above to receive automatic new-stock phone notifications.</string>
     <string name="screener_alert_live_hours_hint">Phone notification with sound when a NEW stock matches</string>
-    <string name="screener_alert_active_title">Active Screener New-Stock Alerts</string>
-    <string name="screener_alert_active_subtitle">Automatically detect new stocks in active screener, notify with sound, and save to New Stocks Watchlist</string>
     <string name="screener_alert_bg_note">Background checks run via Android WorkManager (~15 min intervals during NSE/BSE hours, respecting Doze &amp; low-battery restrictions). Foreground checks run live.</string>
     <string name="screener_alert_permission_needed">Notification permission is off. Grant permission to receive sound alerts.</string>
     <string name="screener_alert_grant_permission">Allow Notifications</string>
-    <string name="screener_alert_open_settings">Notification Settings</string>
     <string name="portfolio_widget_description">Live Portfolio holdings with real-time 1D % Change and P&amp;L%</string>
     <string name="portfolio_widget_refresh">Refresh portfolio</string>
 </resources>

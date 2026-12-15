@@ -35,6 +35,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.domain.indicator.FinancialAnalysisCalculator
 import com.example.domain.model.IntradayStock
 import com.example.domain.model.ReturnScoreRating
 import com.example.domain.model.ReturnScoreSummary
@@ -165,16 +166,29 @@ fun IntradayStockCard(
                             }
                         }
                     }
-                    Text(
-                        text = "${stock.metadata.companyName} • ${stock.metadata.sector}",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = if (compact) 10.sp else 11.sp
-                        ),
-                        color = marketColors.subtleText,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "${stock.metadata.companyName} • ${stock.metadata.sector}",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = if (compact) 10.sp else 11.sp
+                            ),
+                            color = marketColors.subtleText,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (stock.lastUpdatedMillis > 0L) {
+                            QuoteTimestampBadge(
+                                lastUpdatedMillis = stock.lastUpdatedMillis,
+                                isFromCache = stock.isFromCache
+                            )
+                        }
+                    }
                 }
 
                 if (stock.candles.size >= 2) {
@@ -810,5 +824,44 @@ fun scoreColors(rating: ScoreRating, marketColors: MarketColors): Pair<Color, Co
         ScoreRating.NEUTRAL -> marketColors.signalAmber to marketColors.signalAmberContainer
         ScoreRating.SELL -> marketColors.loss to marketColors.lossContainer
         ScoreRating.STRONG_SELL -> marketColors.strongLoss to marketColors.strongLossContainer
+    }
+}
+
+@Composable
+fun QuoteTimestampBadge(
+    lastUpdatedMillis: Long,
+    isFromCache: Boolean,
+    modifier: Modifier = Modifier
+) {
+    if (lastUpdatedMillis <= 0L) return
+    val marketColors = LocalMarketColors.current
+    val isStale = FinancialAnalysisCalculator.isQuoteStale(
+        lastUpdatedMillis = lastUpdatedMillis,
+        isFromCache = isFromCache
+    )
+    val timeText = "${Formatters.formatUpdatedTime(lastUpdatedMillis)} IST"
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+        modifier = modifier
+    ) {
+        if (isStale) {
+            Box(
+                modifier = Modifier
+                    .size(5.dp)
+                    .clip(CircleShape)
+                    .background(marketColors.signalAmber)
+            )
+        }
+        Text(
+            text = timeText,
+            style = TabularPriceStyle.copy(
+                fontSize = 8.5.sp,
+                lineHeight = 10.sp
+            ),
+            color = if (isStale) marketColors.signalAmber else marketColors.subtleText,
+            maxLines = 1,
+            softWrap = false
+        )
     }
 }

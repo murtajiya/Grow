@@ -28,6 +28,7 @@ import com.example.data.remote.broker.BrokerLiveWebSocketManager
 import com.example.data.repository.CloudSyncRepository
 import com.example.data.repository.MarketRepository
 import com.example.data.repository.PortfolioPdfRepository
+import com.example.data.repository.QuoteHub
 import com.example.data.repository.SearchHistoryRepository
 import com.example.data.repository.StockEnrichmentRepository
 import com.example.data.repository.SwotAnalysisRepository
@@ -35,6 +36,9 @@ import com.example.notifications.PriceAlertNotifier
 import com.example.notifications.ScreenerAlertNotifier
 import com.example.service.LiveMarketForegroundService
 import com.example.util.MarketHoursUtil
+import com.example.widget.PortfolioHoldingsWidgetProvider
+import com.example.widget.PortfolioWidgetWorkScheduler
+import com.example.widget.WidgetAlarmScheduler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -58,6 +62,8 @@ class GrowApplication : Application(), ViewModelStoreOwner {
 
     @Volatile
     private var retainedChartinkHost: ChartinkAtlasWebViewHost? = null
+    @Volatile
+    private var brokerManagerInitialized: Boolean = false
 
     private val screenStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -65,11 +71,22 @@ class GrowApplication : Application(), ViewModelStoreOwner {
                 Intent.ACTION_SCREEN_OFF -> {
                     setScreenInteractive(false)
                     retainedChartinkHost?.onScreenInteractiveChanged(false)
+                    WidgetAlarmScheduler.cancelTicks(applicationContext)
                 }
                 Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
                     val interactive = queryPowerManagerInteractive()
                     setScreenInteractive(interactive)
                     retainedChartinkHost?.onScreenInteractiveChanged(interactive)
+                    if (interactive &&
+                        PortfolioHoldingsWidgetProvider.hasPinnedWidgets(applicationContext) &&
+                        MarketHoursUtil.isIndianMarketOpen()
+                    ) {
+                        PortfolioWidgetWorkScheduler.enqueueImmediateRefresh(
+                            context = applicationContext,
+                            forceRefresh = true
+                        )
+                        WidgetAlarmScheduler.scheduleNextTick(applicationContext)
+                    }
                 }
             }
         }
@@ -122,6 +139,7 @@ class GrowApplication : Application(), ViewModelStoreOwner {
     }
 
     val brokerLiveWebSocketManager: BrokerLiveWebSocketManager by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        brokerManagerInitialized = true
         BrokerLiveWebSocketManager(
             credentialStore = brokerCredentialStore,
             onTickBatch = { ticks ->
@@ -130,11 +148,25 @@ class GrowApplication : Application(), ViewModelStoreOwner {
         )
     }
 
+    /**
+     * Single app-wide quote hub owning ONE foreground-gated polling loop for Screener, Portfolio,
+     * Watchlist, and active Price Alerts.
+     */
+    val quoteHub: QuoteHub by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        QuoteHub(
+            appContext = applicationContext,
+            marketRepository = marketRepository,
+            prefsRepository = prefsRepository,
+            brokerLiveWebSocketManager = brokerLiveWebSocketManager
+        )
+    }
+
     override fun onCreate() {
         MarketHoursUtil.ensureIstDefaultTimeZone()
         super.onCreate()
         setScreenInteractive(queryPowerManagerInteractive())
         registerLifecycleAndScreenObservers()
+        quoteHub.start()
         appInitScope.launch {
             runCatching { PriceAlertNotifier.ensureChannel(applicationContext) }
             runCatching { ScreenerAlertNotifier.ensureChannel(applicationContext) }
@@ -157,11 +189,17 @@ class GrowApplication : Application(), ViewModelStoreOwner {
                 override fun onStart(owner: LifecycleOwner) {
                     setScreenInteractive(queryPowerManagerInteractive())
                     setAppInForeground(true)
+                    if (brokerManagerInitialized) {
+                        brokerLiveWebSocketManager.resumeFromBackground()
+                    }
                 }
 
                 override fun onStop(owner: LifecycleOwner) {
                     setAppInForeground(false)
                     retainedChartinkHost?.onScreenInteractiveChanged(false)
+                    if (brokerManagerInitialized) {
+                        brokerLiveWebSocketManager.pauseForBackground()
+                    }
                 }
             })
         }
@@ -201,6 +239,12 @@ class GrowApplication : Application(), ViewModelStoreOwner {
         ).also {
             retainedChartinkHost = it
         }
+    }
+
+    fun destroyChartinkHost() = synchronized(chartinkHostLock) {
+        val existing = retainedChartinkHost
+        retainedChartinkHost = null
+        existing?.destroy()
     }
 
     companion object {
