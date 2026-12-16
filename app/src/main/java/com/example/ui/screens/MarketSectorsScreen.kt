@@ -62,11 +62,16 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.data.repository.MarketRepository
 import com.example.domain.indicator.ExchangeDeduplicator
+import com.example.GrowApplication
 import com.example.domain.model.IntradayStock
 import com.example.domain.model.MarketIndex
 import com.example.ui.components.Formatters
 import com.example.ui.theme.LocalMarketColors
 import com.example.ui.theme.TabularPriceStyle
+import com.example.util.MarketHoursUtil
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
@@ -375,6 +380,10 @@ fun MarketSectorsScreen(
     growScreenerStocks: List<IntradayStock> = emptyList(),
     activeScreenerName: String = "Grow",
     atlasWidgetsBySymbol: Map<String, Set<String>> = emptyMap(),
+    isAutoLiveEnabled: Boolean = true,
+    autoRefreshIntervalSec: Int = 5,
+    isAfterHoursAutoEnabled: Boolean = false,
+    isOffline: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val marketColors = LocalMarketColors.current
@@ -385,24 +394,40 @@ fun MarketSectorsScreen(
     var selectedSectorName by rememberSaveable { mutableStateOf("NIFTY BANK") }
     var lastUpdatedMillis by remember { mutableStateOf(0L) }
 
-    fun refreshSectors() {
-        if (isRefreshing) return
-        scope.launch {
-            isRefreshing = true
-            try {
-                val fetched = marketRepository.fetchNseSectoralIndices()
-                if (fetched.isNotEmpty()) {
-                    liveSectorMap = fetched
-                    lastUpdatedMillis = System.currentTimeMillis()
-                }
-            } finally {
-                isRefreshing = false
+    suspend fun refreshSectorsSuspend() {
+        if (isRefreshing || isOffline) return
+        isRefreshing = true
+        try {
+            val fetched = marketRepository.fetchNseSectoralIndices()
+            if (fetched.isNotEmpty()) {
+                liveSectorMap = fetched
+                lastUpdatedMillis = System.currentTimeMillis()
             }
+        } finally {
+            isRefreshing = false
         }
     }
 
-    LaunchedEffect(Unit) {
-        refreshSectors()
+    fun refreshSectors() {
+        if (isRefreshing || isOffline) return
+        scope.launch {
+            refreshSectorsSuspend()
+        }
+    }
+
+    LaunchedEffect(isAutoLiveEnabled, autoRefreshIntervalSec, isAfterHoursAutoEnabled, isOffline) {
+        if (isOffline) return@LaunchedEffect
+        GrowApplication.isActivePollingAllowedFlow.collectLatest { pollingAllowed ->
+            if (!pollingAllowed) return@collectLatest
+            while (isActive) {
+                refreshSectorsSuspend()
+                val marketOpen = MarketHoursUtil.isIndianMarketOpen()
+                val shouldAuto = isAutoLiveEnabled && (marketOpen || isAfterHoursAutoEnabled)
+                if (!shouldAuto) break
+                val intervalMs = (autoRefreshIntervalSec.coerceAtLeast(5) * 1_000L).coerceAtLeast(10_000L)
+                delay(intervalMs)
+            }
+        }
     }
 
     val tiles = remember(liveSectorMap, allStocks) {

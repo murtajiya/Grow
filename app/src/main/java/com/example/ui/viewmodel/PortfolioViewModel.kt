@@ -545,10 +545,30 @@ class PortfolioViewModel(
                         }
                         if (quoteHub != null) {
                             quoteHub.triggerImmediatePoll(extraSymbols = symbols, forceRefresh = false)
+                            val targetTickers = symbols.mapTo(HashSet(symbols.size * 2)) {
+                                ExchangeDeduplicator.normalizeTicker(it, it)
+                            }
                             quoteHub.quotes.collect { quoteMap ->
-                                val matched = symbols.mapNotNull { quoteMap[it] }
-                                if (matched.isNotEmpty()) {
-                                    mergeLiveQuoteOverrides(matched)
+                                val byExactOrTicker = ArrayList<IntradayStock>(symbols.size)
+                                val seenSym = HashSet<String>(symbols.size * 2)
+                                for (sym in symbols) {
+                                    quoteMap[sym]?.let { s ->
+                                        if (seenSym.add(s.metadata.symbol)) byExactOrTicker.add(s)
+                                    }
+                                }
+                                if (byExactOrTicker.size < symbols.size) {
+                                    for (stock in quoteMap.values) {
+                                        val norm = ExchangeDeduplicator.normalizeTicker(
+                                            stock.metadata.ticker,
+                                            stock.metadata.symbol
+                                        )
+                                        if (norm in targetTickers && seenSym.add(stock.metadata.symbol)) {
+                                            byExactOrTicker.add(stock)
+                                        }
+                                    }
+                                }
+                                if (byExactOrTicker.isNotEmpty()) {
+                                    mergeLiveQuoteOverrides(byExactOrTicker)
                                 }
                             }
                         } else {
@@ -557,6 +577,21 @@ class PortfolioViewModel(
                         }
                     }
                 }
+        }
+    }
+
+    fun onTabBecameActive() {
+        val currentSymbols = latestHoldings.mapTo(LinkedHashSet(latestHoldings.size * 2)) {
+            it.symbol.trim().uppercase()
+        }
+        if (currentSymbols.isEmpty()) return
+        if (quoteHub != null) {
+            quoteHub.setActiveTab(QuoteHub.ActiveTab.PORTFOLIO, currentSymbols)
+            quoteHub.triggerImmediatePoll(extraSymbols = currentSymbols, forceRefresh = true)
+        } else {
+            viewModelScope.launch(Dispatchers.IO) {
+                revalidatePortfolioSymbols(currentSymbols, forceRefresh = true)
+            }
         }
     }
 

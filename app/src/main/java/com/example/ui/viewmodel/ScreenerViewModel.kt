@@ -43,6 +43,7 @@ import com.example.domain.model.MarketCapCategory
 import com.example.domain.model.MarketCapConditionRule
 import com.example.domain.model.MarketCapMinFilter
 import com.example.domain.model.MarketIndex
+import com.example.domain.model.PriceIndicatorTimeframe
 import com.example.domain.model.PriceRangeFilter
 import com.example.domain.model.RsiZone
 import com.example.domain.model.RuleComparisonOperator
@@ -191,6 +192,7 @@ private data class SyncMeta(
     val autoRefreshIntervalSec: Int = 5,
     val isAfterHoursAutoEnabled: Boolean = false,
     val isMarketOpen: Boolean = MarketHoursUtil.isIndianMarketOpen(),
+    val lastVerifiedPollMillis: Long = 0L,
     val actionFeedback: String? = null,
     val isCloudSynced: Boolean = false,
     val cloudSyncError: String? = null
@@ -478,7 +480,13 @@ class ScreenerViewModel(
         }
         val pinned = (livePinned + offlineFallbackPinned).distinctBy { it.metadata.symbol }
 
-        val latestUpdate = effectiveStocks.maxOfOrNull { it.lastUpdatedMillis }
+        val entityUpdateMillis = effectiveStocks.maxOfOrNull { it.lastUpdatedMillis } ?: 0L
+        val verifiedPollMillis = if (effectiveStocks.isNotEmpty() && !syncMeta.isOffline) {
+            syncMeta.lastVerifiedPollMillis
+        } else {
+            0L
+        }
+        val latestUpdate = maxOf(entityUpdateMillis, verifiedPollMillis).takeIf { it > 0L }
             ?: bundle.dataStoreCachedAtMillis.takeIf { it > 0L }
             ?: bundle.cachedScreener?.syncedAtMillis
             ?: bundle.cachedWatchlist.maxOfOrNull { it.lastUpdatedMillis }
@@ -1015,17 +1023,42 @@ class ScreenerViewModel(
                     }
             }
 
-            // Keep market-open UI badge in sync when QuoteHub completes live polls
+            // Keep market-open UI badge & verified sync clock up to date when QuoteHub completes live polls
             viewModelScope.launch {
                 quoteHub.lastPollMillis.collect { polledAt ->
                     if (polledAt > 0L) {
                         val open = MarketHoursUtil.isIndianMarketOpen(polledAt)
-                        if (syncMetaFlow.value.isMarketOpen != open) {
-                            syncMetaFlow.update { it.copy(isMarketOpen = open) }
+                        syncMetaFlow.update { current ->
+                            current.copy(
+                                isMarketOpen = open,
+                                lastVerifiedPollMillis = maxOf(current.lastVerifiedPollMillis, polledAt)
+                            )
                         }
                     }
                 }
             }
+        }
+
+        // Hydrate any Chartink Atlas live symbols whenever Atlas Live mode is active and symbols change
+        viewModelScope.launch {
+            combine(
+                AtlasLiveAlertStore.state.map { it.symbolsInOrder }.distinctUntilChanged(),
+                atlasLiveSelectedFlow
+            ) { symbols, isAtlasSelected ->
+                if (isAtlasSelected) symbols else emptyList()
+            }
+                .distinctUntilChanged()
+                .collectLatest { atlasSymbols ->
+                    if (atlasSymbols.isNotEmpty() && !syncMetaFlow.value.isOffline) {
+                        val normalized = atlasSymbols.asSequence()
+                            .map { it.trim().uppercase(Locale.US) }
+                            .filter { it.isNotEmpty() }
+                            .map { if (it.contains('.')) it else "$it.NS" }
+                            .take(40)
+                            .toList()
+                        refreshPrioritySymbols(normalized, forceRefresh = true)
+                    }
+                }
         }
 
         // TIER 2 — SLOW LANE (Every 60s during 09:00–15:30 IST while Screener is visible & foregrounded):
@@ -1165,7 +1198,10 @@ class ScreenerViewModel(
                             val sec = inst.toSectionConfig()
                             when (inst.type) {
                                 ScreenerConditionType.PRICE_INDICATORS -> sec.priceIndicatorRules.any {
-                                    it.enabled && (it.left.timeframe.isIntraday || it.right.timeframe.isIntraday)
+                                    it.enabled && (
+                                        (it.left.timeframe.isIntraday && it.left.timeframe != PriceIndicatorTimeframe.M1) ||
+                                        (it.right.timeframe.isIntraday && it.right.timeframe != PriceIndicatorTimeframe.M1)
+                                    )
                                 }
                                 ScreenerConditionType.VOLUME -> sec.volumeRules.any { it.enabled && it.timeframe.isIntraday }
                                 ScreenerConditionType.VOLUME_SMA -> sec.volumeSmaRules.any { it.enabled && it.timeframe.isIntraday }
@@ -1183,7 +1219,8 @@ class ScreenerViewModel(
                         val activePriceMaRules = cfg.priceVsMaRules.filter { it.enabled }
                         val activeMaCrossRules = cfg.maCrossRules.filter { it.enabled && it.isDynamicFormula() }
                         (cfg.priceIndicatorsEnabled && activePriceIndRules.any {
-                            it.left.timeframe.isIntraday || it.right.timeframe.isIntraday
+                            (it.left.timeframe.isIntraday && it.left.timeframe != PriceIndicatorTimeframe.M1) ||
+                                (it.right.timeframe.isIntraday && it.right.timeframe != PriceIndicatorTimeframe.M1)
                         }) ||
                         (cfg.volumeEnabled && activeVolumeRules.any { it.timeframe.isIntraday }) ||
                         (cfg.volumeSmaEnabled && activeVolumeSmaRules.any { it.timeframe.isIntraday }) ||
@@ -1222,14 +1259,30 @@ class ScreenerViewModel(
                     }
                     val needs1m = if (cfg.hasFilterGroups()) {
                         groupActiveInstances.any { inst ->
-                            inst.type == ScreenerConditionType.TECHNICAL_SCORE &&
-                                inst.toSectionConfig().technicalScoreRules.any {
+                            val sec = inst.toSectionConfig()
+                            when (inst.type) {
+                                ScreenerConditionType.TECHNICAL_SCORE -> sec.technicalScoreRules.any {
                                     it.enabled && it.timeframe == ChartTimeframe.M1
                                 }
+                                ScreenerConditionType.PRICE_INDICATORS -> sec.priceIndicatorRules.any {
+                                    it.enabled && (
+                                        it.left.timeframe == PriceIndicatorTimeframe.M1 ||
+                                        it.right.timeframe == PriceIndicatorTimeframe.M1
+                                    )
+                                }
+                                else -> false
+                            }
                         }
                     } else {
-                        cfg.technicalScoreEnabled &&
-                            cfg.technicalScoreRules.any { it.enabled && it.timeframe == ChartTimeframe.M1 }
+                        (cfg.technicalScoreEnabled &&
+                            cfg.technicalScoreRules.any { it.enabled && it.timeframe == ChartTimeframe.M1 }) ||
+                        (cfg.priceIndicatorsEnabled &&
+                            cfg.priceIndicatorRules.any {
+                                it.enabled && (
+                                    it.left.timeframe == PriceIndicatorTimeframe.M1 ||
+                                    it.right.timeframe == PriceIndicatorTimeframe.M1
+                                )
+                            })
                     }
                     val anyOhlcRuleEnabled = needsIntraday || needsDailyOrHigher || needs1m
                     PriceHydrationSpec(
@@ -1799,13 +1852,15 @@ class ScreenerViewModel(
                     )
                 ) {
                     is MarketSyncResult.LiveSuccess -> {
+                        val completedAt = System.currentTimeMillis()
                         syncMetaFlow.update {
                             it.copy(
                                 isRefreshing = false,
                                 isLiveFeed = true,
                                 isOffline = false,
                                 statusMessage = null,
-                                hasCompletedInitialSync = true
+                                hasCompletedInitialSync = true,
+                                lastVerifiedPollMillis = maxOf(it.lastVerifiedPollMillis, completedAt)
                             )
                         }
                     }
@@ -2634,8 +2689,16 @@ class ScreenerViewModel(
         },
         priceIndicatorRules = priceIndicatorRules.take(20).map { r ->
             r.copy(
-                left = r.left.copy(period = r.left.period.coerceIn(1, 200)),
-                right = r.right.copy(period = r.right.period.coerceIn(1, 200))
+                left = r.left.copy(
+                    period = r.left.period.coerceIn(1, 500),
+                    candleOffset = r.left.candleOffset?.coerceIn(0, 500),
+                    rangeLength = r.left.rangeLength.coerceIn(1, 500)
+                ),
+                right = r.right.copy(
+                    period = r.right.period.coerceIn(1, 500),
+                    candleOffset = r.right.candleOffset?.coerceIn(0, 500),
+                    rangeLength = r.right.rangeLength.coerceIn(1, 500)
+                )
             )
         },
         priceRangeMin = priceRangeMin?.takeIf { it.isFinite() && it >= 0.0 },

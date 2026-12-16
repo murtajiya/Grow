@@ -28,6 +28,7 @@ import com.example.domain.model.PriceComparisonOperator
 import com.example.domain.model.PriceIndicatorConditionRule
 import com.example.domain.model.PriceIndicatorLookback
 import com.example.domain.model.PriceIndicatorOperand
+import com.example.domain.model.PriceIndicatorRangeMode
 import com.example.domain.model.PriceIndicatorSource
 import com.example.domain.model.PriceIndicatorTimeframe
 import com.example.domain.model.PriceRangeFilter
@@ -939,22 +940,28 @@ private fun ScreenerConditionConfig.toFirestoreMap(): Map<String, Any> {
             put("id", rule.id)
             put(
                 "left",
-                mapOf(
-                    "source" to rule.left.source.name,
-                    "timeframe" to rule.left.timeframe.name,
-                    "period" to rule.left.period.coerceIn(1, 500),
-                    "lookback" to rule.left.lookback.name
-                )
+                buildMap<String, Any> {
+                    put("source", rule.left.source.name)
+                    put("timeframe", rule.left.timeframe.name)
+                    put("period", rule.left.period.coerceIn(1, 500))
+                    put("lookback", rule.left.lookback.name)
+                    rule.left.candleOffset?.let { put("candleOffset", it.coerceIn(0, 500)) }
+                    put("rangeMode", rule.left.rangeMode.name)
+                    put("rangeLength", rule.left.rangeLength.coerceIn(1, 500))
+                }
             )
             put("operator", rule.operator.name)
             put(
                 "right",
-                mapOf(
-                    "source" to rule.right.source.name,
-                    "timeframe" to rule.right.timeframe.name,
-                    "period" to rule.right.period.coerceIn(1, 500),
-                    "lookback" to rule.right.lookback.name
-                )
+                buildMap<String, Any> {
+                    put("source", rule.right.source.name)
+                    put("timeframe", rule.right.timeframe.name)
+                    put("period", rule.right.period.coerceIn(1, 500))
+                    put("lookback", rule.right.lookback.name)
+                    rule.right.candleOffset?.let { put("candleOffset", it.coerceIn(0, 500)) }
+                    put("rangeMode", rule.right.rangeMode.name)
+                    put("rangeLength", rule.right.rangeLength.coerceIn(1, 500))
+                }
             )
             rule.useIncompleteCandle?.let { put("useIncompleteCandle", it) }
             put("joinOperator", rule.joinOperator.name)
@@ -1289,14 +1296,20 @@ private fun Map<*, *>.toScreenerConditionConfig(): ScreenerConditionConfig {
                 source = enumOrDefault(leftMap["source"] as? String, PriceIndicatorSource.CLOSE),
                 timeframe = enumOrDefault(leftMap["timeframe"] as? String, PriceIndicatorTimeframe.D1),
                 period = ((leftMap["period"] as? Number)?.toInt() ?: 1).coerceIn(1, 500),
-                lookback = enumOrDefault(leftMap["lookback"] as? String, PriceIndicatorLookback.CURRENT)
+                lookback = enumOrDefault(leftMap["lookback"] as? String, PriceIndicatorLookback.CURRENT),
+                candleOffset = (leftMap["candleOffset"] as? Number)?.toInt()?.coerceIn(0, 500),
+                rangeMode = enumOrDefault(leftMap["rangeMode"] as? String, PriceIndicatorRangeMode.SINGLE),
+                rangeLength = ((leftMap["rangeLength"] as? Number)?.toInt() ?: 20).coerceIn(1, 500)
             ),
             operator = enumOrDefault(m["operator"] as? String, PriceComparisonOperator.GREATER_THAN),
             right = PriceIndicatorOperand(
                 source = enumOrDefault(rightMap["source"] as? String, PriceIndicatorSource.HL2),
                 timeframe = enumOrDefault(rightMap["timeframe"] as? String, PriceIndicatorTimeframe.D1),
                 period = ((rightMap["period"] as? Number)?.toInt() ?: 1).coerceIn(1, 500),
-                lookback = enumOrDefault(rightMap["lookback"] as? String, PriceIndicatorLookback.CURRENT)
+                lookback = enumOrDefault(rightMap["lookback"] as? String, PriceIndicatorLookback.CURRENT),
+                candleOffset = (rightMap["candleOffset"] as? Number)?.toInt()?.coerceIn(0, 500),
+                rangeMode = enumOrDefault(rightMap["rangeMode"] as? String, PriceIndicatorRangeMode.SINGLE),
+                rangeLength = ((rightMap["rangeLength"] as? Number)?.toInt() ?: 20).coerceIn(1, 500)
             ),
             useIncompleteCandle = m["useIncompleteCandle"] as? Boolean,
             joinOperator = enumOrDefault(m["joinOperator"] as? String, ConditionLogic.AND),

@@ -83,6 +83,7 @@ import com.example.data.remote.broker.BrokerFeedStatus
 import com.example.data.repository.CloudSyncRepository
 import com.example.data.repository.MarketRepository
 import com.example.data.repository.PortfolioPdfRepository
+import com.example.data.repository.QuoteHub
 import com.example.data.repository.SearchHistoryRepository
 import com.example.data.repository.StockEnrichmentRepository
 import com.example.data.repository.SwotAnalysisRepository
@@ -518,8 +519,37 @@ fun IntradayPulseApp(
     val isSecondaryRoute = currentDestination?.hasRoute<StockDetailRoute>() == true
     val isScreenerTabActive = currentDestination?.hasRoute<ScreenerRoute>() == true
     val isChartinkAtlasActive = currentDestination?.hasRoute<ChartinkAtlasRoute>() == true
+    val isPortfolioTabActive = currentDestination?.hasRoute<PortfolioRoute>() == true
+    val isWatchlistTabActive = currentDestination?.hasRoute<WatchlistRoute>() == true
+    val isMarketSectorsTabActive = currentDestination?.hasRoute<MarketSectorsRoute>() == true
+    val isNewStocksTabActive = currentDestination?.hasRoute<NewStocksWatchlistRoute>() == true
     LaunchedEffect(isScreenerTabActive) {
         marketRepository.setScreenerTabVisible(isScreenerTabActive)
+    }
+    LaunchedEffect(
+        quoteHub,
+        isScreenerTabActive,
+        isChartinkAtlasActive,
+        isPortfolioTabActive,
+        isWatchlistTabActive,
+        isMarketSectorsTabActive,
+        isNewStocksTabActive
+    ) {
+        val hub = quoteHub ?: return@LaunchedEffect
+        when {
+            isPortfolioTabActive -> {
+                hub.setActiveTab(QuoteHub.ActiveTab.PORTFOLIO)
+                portfolioViewModel.onTabBecameActive()
+            }
+            isWatchlistTabActive -> hub.setActiveTab(QuoteHub.ActiveTab.WATCHLIST, screenerState.watchlistSymbols)
+            isChartinkAtlasActive -> hub.setActiveTab(QuoteHub.ActiveTab.CHARTINK_ATLAS)
+            isMarketSectorsTabActive -> hub.setActiveTab(QuoteHub.ActiveTab.MARKET_SECTORS)
+            isNewStocksTabActive -> hub.setActiveTab(
+                QuoteHub.ActiveTab.NEW_STOCKS,
+                screenerState.newStocksWatchlist.map { it.symbol }
+            )
+            else -> hub.setActiveTab(QuoteHub.ActiveTab.SCREENER)
+        }
     }
 
     fun navigateTopLevel(route: Any) {
@@ -834,7 +864,11 @@ fun IntradayPulseApp(
                             },
                             growScreenerStocks = screenerState.growScreenerStocks,
                             activeScreenerName = screenerState.activeScreenerName,
-                            atlasWidgetsBySymbol = screenerState.atlasWidgetsBySymbol
+                            atlasWidgetsBySymbol = screenerState.atlasWidgetsBySymbol,
+                            isAutoLiveEnabled = screenerState.isAutoLiveEnabled,
+                            autoRefreshIntervalSec = screenerState.autoRefreshIntervalSec,
+                            isAfterHoursAutoEnabled = screenerState.isAfterHoursAutoEnabled,
+                            isOffline = screenerState.isOffline
                         )
                     }
 

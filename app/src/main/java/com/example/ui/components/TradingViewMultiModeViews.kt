@@ -130,16 +130,17 @@ enum class MultiChartTimeframeOption(
     val label: String,
     val period: ChartPeriodTimeframe,
     val emaPeriod: ChartPeriodTimeframe,
-    val interval: ChartCandleInterval
+    val interval: ChartCandleInterval,
+    val bucketSeconds: Long
 ) {
-    M1("1m", ChartPeriodTimeframe.D1, ChartPeriodTimeframe.D1, ChartCandleInterval.M1),
-    M5("5m", ChartPeriodTimeframe.D1, ChartPeriodTimeframe.W1, ChartCandleInterval.M5),
-    M10("10m", ChartPeriodTimeframe.D1, ChartPeriodTimeframe.W1, ChartCandleInterval.M10),
-    M15("15m", ChartPeriodTimeframe.W1, ChartPeriodTimeframe.M1, ChartCandleInterval.M15),
-    M30("30m", ChartPeriodTimeframe.W1, ChartPeriodTimeframe.M1, ChartCandleInterval.M30),
-    H1("1h", ChartPeriodTimeframe.M1, ChartPeriodTimeframe.M3, ChartCandleInterval.H1),
-    D1("1D", ChartPeriodTimeframe.M3, ChartPeriodTimeframe.Y1, ChartCandleInterval.D1),
-    W1("1W", ChartPeriodTimeframe.Y1, ChartPeriodTimeframe.Y5, ChartCandleInterval.W1)
+    M1("1m", ChartPeriodTimeframe.D1, ChartPeriodTimeframe.D1, ChartCandleInterval.M1, 60L),
+    M5("5m", ChartPeriodTimeframe.D1, ChartPeriodTimeframe.W1, ChartCandleInterval.M5, 300L),
+    M10("10m", ChartPeriodTimeframe.D1, ChartPeriodTimeframe.W1, ChartCandleInterval.M10, 600L),
+    M15("15m", ChartPeriodTimeframe.W1, ChartPeriodTimeframe.M1, ChartCandleInterval.M15, 900L),
+    M30("30m", ChartPeriodTimeframe.W1, ChartPeriodTimeframe.M1, ChartCandleInterval.M30, 1800L),
+    H1("1h", ChartPeriodTimeframe.M1, ChartPeriodTimeframe.M3, ChartCandleInterval.H1, 3600L),
+    D1("1D", ChartPeriodTimeframe.M3, ChartPeriodTimeframe.Y1, ChartCandleInterval.D1, 86400L),
+    W1("1W", ChartPeriodTimeframe.Y1, ChartPeriodTimeframe.Y5, ChartCandleInterval.W1, 604800L)
 }
 
 data class MultiModeStockItem(
@@ -1467,7 +1468,17 @@ fun TradingViewWideChartsList(
                 val chartSeries = candlesCache[cacheKey]
                     ?: initialSeriesCache["${item.symbol}|$showEma50And200"]
                     ?: CachedChartSeries(candles = item.initialCandles.takeLast(70))
-                val liveCandles = chartSeries.candles
+                val liveCandles = remember(chartSeries.candles, item.ltp, selectedTf.bucketSeconds) {
+                    if (chartSeries.candles.isNotEmpty() && item.ltp.isFinite() && item.ltp > 0.0) {
+                        MarketRepository.patchCandlesWithLiveQuote(
+                            candles = chartSeries.candles,
+                            livePrice = item.ltp,
+                            intervalSeconds = selectedTf.bucketSeconds
+                        )
+                    } else {
+                        chartSeries.candles
+                    }
+                }
                 val isPositive = item.changePct >= 0.0
                 val trendColor = if (isPositive) marketColors.gain else marketColors.loss
                 val activeCross = if (!showEma50And200) {

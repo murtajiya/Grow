@@ -169,7 +169,8 @@ private data class ResearchControls(
 private data class StockResearchBundle(
     val research: ResearchControls,
     val alerts: List<StockPriceAlert>,
-    val pdfBySymbol: Map<String, ShareholdingPdfMetric> = emptyMap()
+    val pdfBySymbol: Map<String, ShareholdingPdfMetric> = emptyMap(),
+    val verifiedTickMillis: Long = 0L
 )
 
 class StockDetailViewModel(
@@ -200,12 +201,14 @@ class StockDetailViewModel(
     private val combinedResearchFlow = combine(
         researchFlow,
         stockAlertsFlow,
-        enrichmentRepository.shareholdingPdfBySymbol
-    ) { research, alerts, pdfMap ->
+        enrichmentRepository.shareholdingPdfBySymbol,
+        marketRepository.verifiedQuoteTickFlow
+    ) { research, alerts, pdfMap, verifiedTick ->
         StockResearchBundle(
             research = research,
             alerts = alerts,
-            pdfBySymbol = pdfMap
+            pdfBySymbol = pdfMap,
+            verifiedTickMillis = verifiedTick
         )
     }
 
@@ -345,8 +348,14 @@ class StockDetailViewModel(
         } else {
             null
         }) ?: controls.periodFromCache[period] ?: stock?.isFromCache ?: false
+        val verifiedSymbolPollMillis = if (researchBundle.verifiedTickMillis >= 0L) {
+            marketRepository.getVerifiedQuoteTimestamp(symbol)
+        } else {
+            0L
+        }
         val effectiveUpdatedMillis = maxOf(
             stock?.lastUpdatedMillis ?: 0L,
+            verifiedSymbolPollMillis,
             if (controls.selectedInterval != null) {
                 controls.intervalFetchedAt[activeIntervalKey] ?: 0L
             } else {

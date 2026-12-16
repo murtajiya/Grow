@@ -18,22 +18,20 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
-import kotlin.math.abs
 
 /**
  * Single app-wide real-time quote hub owned by [GrowApplication].
@@ -64,12 +62,27 @@ class QuoteHub(
     private val brokerLiveWebSocketManager: BrokerLiveWebSocketManager? = null,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 ) {
+    enum class ActiveTab {
+        SCREENER,
+        CHARTINK_ATLAS,
+        PORTFOLIO,
+        WATCHLIST,
+        MARKET_SECTORS,
+        NEW_STOCKS
+    }
+
     private val started = AtomicBoolean(false)
     private val _quotes = MutableStateFlow<Map<String, IntradayStock>>(emptyMap())
     val quotes: StateFlow<Map<String, IntradayStock>> = _quotes.asStateFlow()
 
     private val _lastPollMillis = MutableStateFlow(0L)
     val lastPollMillis: StateFlow<Long> = _lastPollMillis.asStateFlow()
+
+    @Volatile
+    private var activeTab: ActiveTab = ActiveTab.SCREENER
+
+    @Volatile
+    private var activeTabSymbols: Set<String> = emptySet()
 
     @Volatile
     private var visibleScreenerSymbols: Set<String> = emptySet()
@@ -104,6 +117,7 @@ class QuoteHub(
     @Volatile
     private var offlineFlag: Boolean = false
 
+    private val wakeSignal = Channel<Unit>(Channel.CONFLATED)
     private val inFlightPolls = ConcurrentHashMap<String, CompletableDeferred<Int>>()
     private val lastWidgetPushMillis = AtomicLong(0L)
     @Volatile
@@ -116,6 +130,7 @@ class QuoteHub(
         // Mirror MarketRepository stock stream into QuoteHub's fast lookup StateFlow
         // and opportunistically push throttled foreground widget updates when portfolio prices change.
         scope.launch {
+            var wasEmpty = true
             marketRepository.observeStocks()
                 .catch { err ->
                     if (err is CancellationException) throw err
@@ -128,6 +143,12 @@ class QuoteHub(
                         map[stock.metadata.symbol.uppercase(Locale.US)] = stock
                     }
                     _quotes.value = map
+                    if (wasEmpty) {
+                        wasEmpty = false
+                        if (_lastPollMillis.value == 0L) {
+                            wakeSignal.trySend(Unit)
+                        }
+                    }
                     maybePushForegroundWidgetUpdate(map)
                 }
         }
@@ -235,9 +256,30 @@ class QuoteHub(
                             afterHoursEnabled = afterHoursAutoEnabled,
                             brokerStreaming = brokerLiveWebSocketManager?.isConnectedAndStreaming == true
                         )
-                        delay(nextDelayMs)
+                        withTimeoutOrNull(nextDelayMs) {
+                            wakeSignal.receive()
+                        }
                     }
                 }
+        }
+    }
+
+    fun setActiveTab(
+        tab: ActiveTab,
+        extraSymbols: Collection<String> = emptyList()
+    ) {
+        val tabChanged = activeTab != tab
+        activeTab = tab
+        if (extraSymbols.isNotEmpty()) {
+            activeTabSymbols = extraSymbols.mapNotNull { raw ->
+                raw.trim().uppercase(Locale.US).takeIf { it.isNotEmpty() }
+            }.toCollection(LinkedHashSet())
+        } else if (tabChanged) {
+            activeTabSymbols = emptySet()
+        }
+        syncBrokerTrackedSymbols()
+        if (tabChanged && !offlineFlag) {
+            wakeSignal.trySend(Unit)
         }
     }
 
@@ -261,9 +303,15 @@ class QuoteHub(
         isAfterHoursAutoEnabled: Boolean,
         isOffline: Boolean
     ) {
+        val shouldWake = (!autoLiveEnabled && isAutoLiveEnabled) ||
+            (!afterHoursAutoEnabled && isAfterHoursAutoEnabled) ||
+            (offlineFlag && !isOffline)
         autoLiveEnabled = isAutoLiveEnabled
         afterHoursAutoEnabled = isAfterHoursAutoEnabled
         offlineFlag = isOffline
+        if (shouldWake) {
+            wakeSignal.trySend(Unit)
+        }
     }
 
     fun triggerImmediatePoll(
@@ -325,7 +373,9 @@ class QuoteHub(
                 timeframe = timeframe,
                 forceRefresh = forceRefresh
             )
-            _lastPollMillis.value = System.currentTimeMillis()
+            if (updated > 0 || marketRepository.hasCachedUniverse()) {
+                _lastPollMillis.value = System.currentTimeMillis()
+            }
             deferred.complete(updated)
             updated
         } catch (e: CancellationException) {
@@ -340,26 +390,64 @@ class QuoteHub(
     }
 
     fun buildTrackedSymbolUnion(extraSymbols: Collection<String> = emptyList()): Set<String> {
-        val union = LinkedHashSet<String>(64)
+        val union = LinkedHashSet<String>(96)
         marketRepository.getActiveOpenChartSymbol()?.let { union.add(it.uppercase(Locale.US)) }
-        marketRepository.getPromotedFastLaneSymbols(limit = 16).forEach { union.add(it.uppercase(Locale.US)) }
-        latestPortfolioSymbols.forEach { union.add(it) }
-        latestWatchlistSymbols.forEach { union.add(it) }
-        latestPriceAlertSymbols.forEach { union.add(it) }
-        latestNotificationWatchlistSymbols.forEach { union.add(it) }
-        latestNotificationHistorySymbols.forEach { union.add(it) }
         extraSymbols.asSequence()
             .map { it.trim().uppercase(Locale.US) }
             .filter { it.isNotEmpty() }
             .take(VISIBLE_SCREENER_LIMIT)
             .forEach { union.add(it) }
-        visibleScreenerSymbols.asSequence().take(VISIBLE_SCREENER_LIMIT).forEach { union.add(it) }
-        AtlasLiveAlertStore.state.value.symbolsInOrder.asSequence().take(10).forEach { raw ->
-            val sym = raw.trim().uppercase(Locale.US)
-            if (sym.isNotEmpty()) {
-                union.add(if (sym.contains('.')) sym else "$sym.NS")
+        activeTabSymbols.forEach { union.add(it) }
+
+        fun addAtlasSymbols() {
+            AtlasLiveAlertStore.state.value.symbolsInOrder.asSequence().take(15).forEach { raw ->
+                val sym = raw.trim().uppercase(Locale.US)
+                if (sym.isNotEmpty()) {
+                    union.add(if (sym.contains('.')) sym else "$sym.NS")
+                }
             }
         }
+
+        // Prioritize the currently visible tab's symbols immediately after openChart & extraSymbols,
+        // while still keeping active alerts, portfolio, watchlist, and visible screener updated.
+        when (activeTab) {
+            ActiveTab.PORTFOLIO -> {
+                latestPortfolioSymbols.forEach { union.add(it) }
+                latestPriceAlertSymbols.forEach { union.add(it) }
+                latestWatchlistSymbols.forEach { union.add(it) }
+            }
+            ActiveTab.WATCHLIST -> {
+                latestWatchlistSymbols.forEach { union.add(it) }
+                latestPriceAlertSymbols.forEach { union.add(it) }
+                latestPortfolioSymbols.forEach { union.add(it) }
+            }
+            ActiveTab.CHARTINK_ATLAS -> {
+                addAtlasSymbols()
+                latestPriceAlertSymbols.forEach { union.add(it) }
+                latestPortfolioSymbols.forEach { union.add(it) }
+                latestWatchlistSymbols.forEach { union.add(it) }
+            }
+            ActiveTab.NEW_STOCKS -> {
+                latestNotificationWatchlistSymbols.forEach { union.add(it) }
+                latestNotificationHistorySymbols.forEach { union.add(it) }
+                latestPriceAlertSymbols.forEach { union.add(it) }
+                latestPortfolioSymbols.forEach { union.add(it) }
+                latestWatchlistSymbols.forEach { union.add(it) }
+            }
+            ActiveTab.MARKET_SECTORS,
+            ActiveTab.SCREENER -> {
+                visibleScreenerSymbols.asSequence().take(VISIBLE_SCREENER_LIMIT).forEach { union.add(it) }
+                latestPriceAlertSymbols.forEach { union.add(it) }
+                latestPortfolioSymbols.forEach { union.add(it) }
+                latestWatchlistSymbols.forEach { union.add(it) }
+            }
+        }
+
+        marketRepository.getPromotedFastLaneSymbols(limit = 16).forEach { union.add(it.uppercase(Locale.US)) }
+        visibleScreenerSymbols.asSequence().take(VISIBLE_SCREENER_LIMIT).forEach { union.add(it) }
+        addAtlasSymbols()
+        latestNotificationWatchlistSymbols.forEach { union.add(it) }
+        latestNotificationHistorySymbols.forEach { union.add(it) }
         return union
     }
 

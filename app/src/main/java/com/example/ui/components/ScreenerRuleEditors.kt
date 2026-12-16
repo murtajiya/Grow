@@ -3,6 +3,7 @@ package com.example.ui.components
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,9 +17,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDropDown
@@ -68,6 +71,7 @@ import com.example.domain.model.PriceComparisonOperator
 import com.example.domain.model.PriceIndicatorConditionRule
 import com.example.domain.model.PriceIndicatorLookback
 import com.example.domain.model.PriceIndicatorOperand
+import com.example.domain.model.PriceIndicatorRangeMode
 import com.example.domain.model.PriceIndicatorSource
 import com.example.domain.model.PriceIndicatorTimeframe
 import com.example.domain.model.PriceMaOperand
@@ -147,13 +151,15 @@ internal fun ChartTimeframe.compactLabel(): String = when (this) {
 }
 
 internal fun PriceIndicatorTimeframe.compactLabel(): String = when (this) {
+    PriceIndicatorTimeframe.M1 -> "1m"
     PriceIndicatorTimeframe.M5 -> "5m"
+    PriceIndicatorTimeframe.M10 -> "10m"
     PriceIndicatorTimeframe.M15 -> "15m"
     PriceIndicatorTimeframe.M30 -> "30m"
     PriceIndicatorTimeframe.H1 -> "1h"
-    PriceIndicatorTimeframe.D1 -> "Daily"
-    PriceIndicatorTimeframe.W1 -> "Weekly"
-    PriceIndicatorTimeframe.MO1 -> "Monthly"
+    PriceIndicatorTimeframe.D1 -> "1D"
+    PriceIndicatorTimeframe.W1 -> "1W"
+    PriceIndicatorTimeframe.MO1 -> "1M"
 }
 
 internal fun formatCompactNumber(value: Double): String {
@@ -2233,20 +2239,168 @@ internal fun MaCrossSectionEditor(
 }
 
 // =========================================================================================
-// 9. PRICE INDICATORS EDITOR (Compact dropdowns + Duplicate/Delete/Add + Nested AND/OR)
+// 9. PRICE INDICATORS EDITOR (Multi-TF Chartink-style OHLC/Indicator Builder + Quick Presets)
 // =========================================================================================
+private data class PriceIndicatorQuickPreset(
+    val id: String,
+    val label: String,
+    val buildRule: () -> PriceIndicatorConditionRule
+)
+
+private val priceIndicatorQuickPresets: List<PriceIndicatorQuickPreset> = listOf(
+    PriceIndicatorQuickPreset("close_gt_prev_high", "Close > Prev High") {
+        PriceIndicatorConditionRule(
+            id = nextRuleId("pi"),
+            left = PriceIndicatorOperand(
+                source = PriceIndicatorSource.CLOSE,
+                timeframe = PriceIndicatorTimeframe.D1,
+                candleOffset = 0
+            ),
+            operator = PriceComparisonOperator.GREATER_THAN,
+            right = PriceIndicatorOperand(
+                source = PriceIndicatorSource.HIGH,
+                timeframe = PriceIndicatorTimeframe.D1,
+                candleOffset = 1,
+                rangeMode = PriceIndicatorRangeMode.SINGLE
+            )
+        )
+    },
+    PriceIndicatorQuickPreset("close_gt_max_n_high", "Close > Max N High") {
+        PriceIndicatorConditionRule(
+            id = nextRuleId("pi"),
+            left = PriceIndicatorOperand(
+                source = PriceIndicatorSource.CLOSE,
+                timeframe = PriceIndicatorTimeframe.D1,
+                candleOffset = 0
+            ),
+            operator = PriceComparisonOperator.GREATER_THAN,
+            right = PriceIndicatorOperand(
+                source = PriceIndicatorSource.HIGH,
+                timeframe = PriceIndicatorTimeframe.D1,
+                candleOffset = 1,
+                rangeMode = PriceIndicatorRangeMode.MAX_N,
+                rangeLength = 20
+            )
+        )
+    },
+    PriceIndicatorQuickPreset("close_gt_max_n_ohlc4", "Close > Max N OHLC4/HLC3") {
+        PriceIndicatorConditionRule(
+            id = nextRuleId("pi"),
+            left = PriceIndicatorOperand(
+                source = PriceIndicatorSource.CLOSE,
+                timeframe = PriceIndicatorTimeframe.D1,
+                candleOffset = 0
+            ),
+            operator = PriceComparisonOperator.GREATER_THAN,
+            right = PriceIndicatorOperand(
+                source = PriceIndicatorSource.OHLC4,
+                timeframe = PriceIndicatorTimeframe.D1,
+                candleOffset = 1,
+                rangeMode = PriceIndicatorRangeMode.MAX_N,
+                rangeLength = 20
+            )
+        )
+    },
+    PriceIndicatorQuickPreset("close_gt_upper_bb", "Close > Upper BB") {
+        PriceIndicatorConditionRule(
+            id = nextRuleId("pi"),
+            left = PriceIndicatorOperand(
+                source = PriceIndicatorSource.CLOSE,
+                timeframe = PriceIndicatorTimeframe.D1,
+                candleOffset = 0
+            ),
+            operator = PriceComparisonOperator.GREATER_THAN,
+            right = PriceIndicatorOperand(
+                source = PriceIndicatorSource.UPPER_BB,
+                timeframe = PriceIndicatorTimeframe.D1,
+                candleOffset = 0,
+                rangeMode = PriceIndicatorRangeMode.SINGLE
+            )
+        )
+    },
+    PriceIndicatorQuickPreset("close_gt_supertrend", "Close > Supertrend") {
+        PriceIndicatorConditionRule(
+            id = nextRuleId("pi"),
+            left = PriceIndicatorOperand(
+                source = PriceIndicatorSource.CLOSE,
+                timeframe = PriceIndicatorTimeframe.D1,
+                candleOffset = 0
+            ),
+            operator = PriceComparisonOperator.GREATER_THAN,
+            right = PriceIndicatorOperand(
+                source = PriceIndicatorSource.SUPERTREND,
+                timeframe = PriceIndicatorTimeframe.D1,
+                candleOffset = 0,
+                rangeMode = PriceIndicatorRangeMode.SINGLE
+            )
+        )
+    },
+    PriceIndicatorQuickPreset("close_gt_ichimoku", "Close > Ichimoku Cloud") {
+        PriceIndicatorConditionRule(
+            id = nextRuleId("pi"),
+            left = PriceIndicatorOperand(
+                source = PriceIndicatorSource.CLOSE,
+                timeframe = PriceIndicatorTimeframe.D1,
+                candleOffset = 0
+            ),
+            operator = PriceComparisonOperator.GREATER_THAN,
+            right = PriceIndicatorOperand(
+                source = PriceIndicatorSource.ICHIMOKU_CLOUD_TOP,
+                timeframe = PriceIndicatorTimeframe.D1,
+                candleOffset = 0,
+                rangeMode = PriceIndicatorRangeMode.SINGLE
+            )
+        )
+    },
+    PriceIndicatorQuickPreset("close_gt_n_ago_hl2", "Close > N Ago HL2/HLC3/OHLC4") {
+        PriceIndicatorConditionRule(
+            id = nextRuleId("pi"),
+            left = PriceIndicatorOperand(
+                source = PriceIndicatorSource.CLOSE,
+                timeframe = PriceIndicatorTimeframe.D1,
+                candleOffset = 0
+            ),
+            operator = PriceComparisonOperator.GREATER_THAN,
+            right = PriceIndicatorOperand(
+                source = PriceIndicatorSource.HL2,
+                timeframe = PriceIndicatorTimeframe.D1,
+                candleOffset = 5,
+                rangeMode = PriceIndicatorRangeMode.SINGLE
+            )
+        )
+    }
+)
+
+private fun ScreenerConditionConfig.isDefaultUntouchedPriceIndicator(): Boolean {
+    if (priceIndicatorRules.isEmpty()) return true
+    if (priceIndicatorRules.size != 1) return false
+    val only = priceIndicatorRules.first()
+    return only.id == "pi_1" &&
+        only.left.source == PriceIndicatorSource.CLOSE &&
+        only.left.timeframe == PriceIndicatorTimeframe.D1 &&
+        only.left.period == 1 &&
+        (only.left.effectiveCandleOffset() ?: -1) == 0 &&
+        only.operator == PriceComparisonOperator.GREATER_THAN &&
+        only.right.source == PriceIndicatorSource.HL2 &&
+        only.right.timeframe == PriceIndicatorTimeframe.D1 &&
+        only.right.period == 1 &&
+        only.right.rangeMode == PriceIndicatorRangeMode.SINGLE &&
+        (only.right.effectiveCandleOffset() ?: -1) == 0
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun PriceIndicatorsSectionEditor(
     cfg: ScreenerConditionConfig,
     onUpdate: ((ScreenerConditionConfig) -> ScreenerConditionConfig) -> Unit
 ) {
+    val marketColors = LocalMarketColors.current
     val rules = cfg.priceIndicatorRules.ifEmpty { listOf(PriceIndicatorConditionRule(id = "pi_1")) }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        // Candle completion compact toggle + quick presets dropdown
+        // Candle completion compact toggle
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.Start,
             verticalAlignment = Alignment.CenterVertically
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -2263,57 +2417,55 @@ internal fun PriceIndicatorsSectionEditor(
                     testTag = "price_indicators_include_incomplete"
                 )
             }
-            CompactDropdownPill(
-                selectedLabel = "Quick Preset",
-                options = listOf(
-                    "d_close_gt_hl2" to "Daily Close > HL2",
-                    "d_close_gt_prev_close" to "Daily Close > Prev Close (1D)",
-                    "d_close_gt_prev_hl2" to "Daily Close > Prev HL2 (1D)",
-                    "m15_hl2_gt_ohlc4" to "15m HL2 > 15m OHLC4",
-                    "d_close_gt_20hl2" to "Daily Close > 20p HL2"
-                ),
-                onSelect = { key ->
-                    val presetRule = when (key) {
-                        "d_close_gt_prev_close" -> PriceIndicatorConditionRule(
-                            id = nextRuleId("pi"),
-                            left = PriceIndicatorOperand(PriceIndicatorSource.CLOSE, PriceIndicatorTimeframe.D1, 1),
-                            operator = PriceComparisonOperator.GREATER_THAN,
-                            right = PriceIndicatorOperand(PriceIndicatorSource.CLOSE, PriceIndicatorTimeframe.D1, 1, PriceIndicatorLookback.ONE_DAY_AGO)
-                        )
-                        "d_close_gt_prev_hl2" -> PriceIndicatorConditionRule(
-                            id = nextRuleId("pi"),
-                            left = PriceIndicatorOperand(PriceIndicatorSource.CLOSE, PriceIndicatorTimeframe.D1, 1),
-                            operator = PriceComparisonOperator.GREATER_THAN,
-                            right = PriceIndicatorOperand(PriceIndicatorSource.HL2, PriceIndicatorTimeframe.D1, 1, PriceIndicatorLookback.ONE_DAY_AGO)
-                        )
-                        "m15_hl2_gt_ohlc4" -> PriceIndicatorConditionRule(
-                            id = nextRuleId("pi"),
-                            left = PriceIndicatorOperand(PriceIndicatorSource.HL2, PriceIndicatorTimeframe.M15, 1),
-                            operator = PriceComparisonOperator.GREATER_THAN,
-                            right = PriceIndicatorOperand(PriceIndicatorSource.OHLC4, PriceIndicatorTimeframe.M15, 1)
-                        )
-                        "d_close_gt_20hl2" -> PriceIndicatorConditionRule(
-                            id = nextRuleId("pi"),
-                            left = PriceIndicatorOperand(PriceIndicatorSource.CLOSE, PriceIndicatorTimeframe.D1, 1),
-                            operator = PriceComparisonOperator.GREATER_THAN,
-                            right = PriceIndicatorOperand(PriceIndicatorSource.HL2, PriceIndicatorTimeframe.D1, 20)
-                        )
-                        else -> PriceIndicatorConditionRule(
-                            id = nextRuleId("pi"),
-                            left = PriceIndicatorOperand(PriceIndicatorSource.CLOSE, PriceIndicatorTimeframe.D1, 1),
-                            operator = PriceComparisonOperator.GREATER_THAN,
-                            right = PriceIndicatorOperand(PriceIndicatorSource.HL2, PriceIndicatorTimeframe.D1, 1)
+        }
+
+        // One-tap Quick Presets row
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .testTag("pi_quick_presets_row"),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            priceIndicatorQuickPresets.forEach { preset ->
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                    onClick = {
+                        val nextRule = preset.buildRule()
+                        onUpdate { c ->
+                            val updatedRules = if (!c.priceIndicatorsEnabled || c.isDefaultUntouchedPriceIndicator()) {
+                                listOf(nextRule)
+                            } else {
+                                c.priceIndicatorRules.appendRuleCapped(nextRule)
+                            }
+                            c.copy(
+                                priceIndicatorsEnabled = true,
+                                priceIndicatorRules = updatedRules
+                            )
+                        }
+                    },
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .height(30.dp)
+                        .testTag("pi_preset_${preset.id}")
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.padding(horizontal = 10.dp)
+                    ) {
+                        Text(
+                            text = preset.label,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            maxLines = 1
                         )
                     }
-                    onUpdate { c ->
-                        c.copy(
-                            priceIndicatorsEnabled = true,
-                            priceIndicatorRules = c.priceIndicatorRules.appendRuleCapped(presetRule)
-                        )
-                    }
-                },
-                testTag = "pi_quick_preset_dropdown"
-            )
+                }
+            }
         }
 
         GroupLogicBar(
@@ -2399,12 +2551,10 @@ internal fun PriceIndicatorsSectionEditor(
                     },
                     testTag = "pi_rule_card_${rule.id}"
                 ) {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        verticalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         CompactOperandRow(
                             operand = rule.left,
+                            isRightOperand = false,
                             onUpdateOperand = { nextOp ->
                                 onUpdate { c ->
                                     c.copy(
@@ -2417,24 +2567,39 @@ internal fun PriceIndicatorsSectionEditor(
                             },
                             testTagPrefix = "pi_l_${rule.id}"
                         )
-                        CompactDropdownPill(
-                            selectedLabel = rule.operator.symbol,
-                            options = PriceComparisonOperator.entries.map { it to "${it.symbol} ${it.label}" },
-                            onSelect = { op ->
-                                onUpdate { c ->
-                                    c.copy(
-                                        priceIndicatorsEnabled = true,
-                                        priceIndicatorRules = c.priceIndicatorRules.updateRuleById(rule.id, { it.id }) {
-                                            it.copy(operator = op)
-                                        }
-                                    )
-                                }
-                            },
-                            accent = true,
-                            testTag = "pi_op_${rule.id}"
-                        )
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            CompactDropdownPill(
+                                selectedLabel = rule.operator.symbol,
+                                options = PriceComparisonOperator.selectableOperators.map { op ->
+                                    op to if (op.symbol == op.label) op.label else "${op.symbol} (${op.label})"
+                                },
+                                onSelect = { op ->
+                                    onUpdate { c ->
+                                        c.copy(
+                                            priceIndicatorsEnabled = true,
+                                            priceIndicatorRules = c.priceIndicatorRules.updateRuleById(rule.id, { it.id }) {
+                                                it.copy(operator = op)
+                                            }
+                                        )
+                                    }
+                                },
+                                accent = true,
+                                testTag = "pi_op_${rule.id}"
+                            )
+                            Text(
+                                text = "Compare against",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                color = marketColors.subtleText
+                            )
+                        }
+
                         CompactOperandRow(
                             operand = rule.right,
+                            isRightOperand = true,
                             onUpdateOperand = { nextOp ->
                                 onUpdate { c ->
                                     c.copy(
@@ -2454,43 +2619,163 @@ internal fun PriceIndicatorsSectionEditor(
     }
 }
 
+private sealed interface OperandOffsetChoice {
+    data object Current : OperandOffsetChoice
+    data object NAgo : OperandOffsetChoice
+    data object LegacyOneDayAgo : OperandOffsetChoice
+    data object LegacyOneWeekAgo : OperandOffsetChoice
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CompactOperandRow(
     operand: PriceIndicatorOperand,
+    isRightOperand: Boolean,
     onUpdateOperand: (PriceIndicatorOperand) -> Unit,
     testTagPrefix: String
 ) {
+    val marketColors = LocalMarketColors.current
+    val effectiveOffset = operand.effectiveCandleOffset()
+    val offsetChoice: OperandOffsetChoice = when {
+        effectiveOffset == null && operand.lookback == PriceIndicatorLookback.ONE_DAY_AGO -> OperandOffsetChoice.LegacyOneDayAgo
+        effectiveOffset == null && operand.lookback == PriceIndicatorLookback.ONE_WEEK_AGO -> OperandOffsetChoice.LegacyOneWeekAgo
+        (effectiveOffset ?: 0) > 0 -> OperandOffsetChoice.NAgo
+        else -> OperandOffsetChoice.Current
+    }
+    val offsetLabel = when (offsetChoice) {
+        OperandOffsetChoice.Current -> "Current (0)"
+        OperandOffsetChoice.NAgo -> "N Ago"
+        OperandOffsetChoice.LegacyOneDayAgo -> "1D ago"
+        OperandOffsetChoice.LegacyOneWeekAgo -> "1W ago"
+    }
+    val offsetOptions = remember(offsetChoice) {
+        buildList {
+            add(OperandOffsetChoice.Current to "Current Candle (0)")
+            add(OperandOffsetChoice.NAgo to "N Candles Ago")
+            if (offsetChoice == OperandOffsetChoice.LegacyOneDayAgo) {
+                add(OperandOffsetChoice.LegacyOneDayAgo to "1 day ago (legacy)")
+            }
+            if (offsetChoice == OperandOffsetChoice.LegacyOneWeekAgo) {
+                add(OperandOffsetChoice.LegacyOneWeekAgo to "1 week ago (legacy)")
+            }
+        }
+    }
+
+    val sourceOptions = remember(isRightOperand) {
+        val list = if (isRightOperand) {
+            PriceIndicatorSource.rightOperandPriceSources + PriceIndicatorSource.rightOperandIndicatorSources
+        } else {
+            PriceIndicatorSource.leftOperandSources
+        }
+        list.map { src ->
+            val desc = if (src.formulaLabel != src.label) "${src.label} — ${src.formulaLabel}" else src.label
+            src to desc
+        }
+    }
+
     FlowRow(
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
+        // 1. Timeframe (1m, 5m, 10m, 15m, 30m, 1h, 1D, 1W)
         CompactDropdownPill(
             selectedLabel = operand.timeframe.compactLabel(),
-            options = PriceIndicatorTimeframe.entries.map { it to it.compactLabel() },
+            options = PriceIndicatorTimeframe.selectableTimeframes.map { it to it.compactLabel() },
             onSelect = { tf -> onUpdateOperand(operand.copy(timeframe = tf)) },
             accent = true,
             testTag = "${testTagPrefix}_tf"
         )
+
+        // 2. Candle Offset (Current (0) / N Candles Ago)
+        CompactDropdownPill(
+            selectedLabel = offsetLabel,
+            options = offsetOptions,
+            onSelect = { choice ->
+                when (choice) {
+                    OperandOffsetChoice.Current -> onUpdateOperand(
+                        operand.copy(candleOffset = 0, lookback = PriceIndicatorLookback.CURRENT)
+                    )
+                    OperandOffsetChoice.NAgo -> {
+                        val nextOffset = (operand.candleOffset ?: 1).coerceAtLeast(1)
+                        onUpdateOperand(
+                            operand.copy(candleOffset = nextOffset, lookback = PriceIndicatorLookback.CURRENT)
+                        )
+                    }
+                    OperandOffsetChoice.LegacyOneDayAgo -> onUpdateOperand(
+                        operand.copy(candleOffset = null, lookback = PriceIndicatorLookback.ONE_DAY_AGO)
+                    )
+                    OperandOffsetChoice.LegacyOneWeekAgo -> onUpdateOperand(
+                        operand.copy(candleOffset = null, lookback = PriceIndicatorLookback.ONE_WEEK_AGO)
+                    )
+                }
+            },
+            testTag = "${testTagPrefix}_offset_mode"
+        )
+
+        if (offsetChoice == OperandOffsetChoice.NAgo) {
+            CompactIntBox(
+                value = (operand.candleOffset ?: 1).coerceIn(1, 500),
+                minValue = 1,
+                maxValue = 500,
+                minWidth = 34.dp,
+                onValueChanged = { n ->
+                    onUpdateOperand(operand.copy(candleOffset = n, lookback = PriceIndicatorLookback.CURRENT))
+                },
+                testTag = "${testTagPrefix}_offset_n"
+            )
+            Text(
+                text = "ago",
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                color = marketColors.subtleText,
+                modifier = Modifier.align(Alignment.CenterVertically)
+            )
+        }
+
+        // 3. Range Function on Right Operand (Single / Max N / Min N)
+        if (isRightOperand) {
+            CompactDropdownPill(
+                selectedLabel = operand.rangeMode.shortLabel,
+                options = PriceIndicatorRangeMode.entries.map { it to it.label },
+                onSelect = { mode ->
+                    onUpdateOperand(
+                        operand.copy(
+                            rangeMode = mode,
+                            rangeLength = operand.rangeLength.coerceIn(1, 500)
+                        )
+                    )
+                },
+                testTag = "${testTagPrefix}_range_mode"
+            )
+            if (operand.rangeMode != PriceIndicatorRangeMode.SINGLE) {
+                CompactIntBox(
+                    value = operand.rangeLength.coerceIn(1, 500),
+                    minValue = 1,
+                    maxValue = 500,
+                    minWidth = 36.dp,
+                    onValueChanged = { n -> onUpdateOperand(operand.copy(rangeLength = n)) },
+                    testTag = "${testTagPrefix}_range_n"
+                )
+            }
+        }
+
+        // Legacy SMA period box preserved only when a legacy rule uses period > 1 in SINGLE mode
+        if (operand.rangeMode == PriceIndicatorRangeMode.SINGLE && operand.period > 1) {
+            CompactIntBox(
+                value = operand.period.coerceIn(1, 500),
+                minValue = 1,
+                maxValue = 500,
+                minWidth = 34.dp,
+                onValueChanged = { p -> onUpdateOperand(operand.copy(period = p)) },
+                testTag = "${testTagPrefix}_p"
+            )
+        }
+
+        // 4. Price / Indicator Source
         CompactDropdownPill(
             selectedLabel = operand.source.label,
-            options = PriceIndicatorSource.entries.map { it to "${it.label} ${it.formulaLabel}" },
+            options = sourceOptions,
             onSelect = { src -> onUpdateOperand(operand.copy(source = src)) },
             testTag = "${testTagPrefix}_src"
-        )
-        CompactDropdownPill(
-            selectedLabel = operand.lookback.shortLabel.ifEmpty { "Curr" },
-            options = PriceIndicatorLookback.entries.map { it to it.label },
-            onSelect = { lb -> onUpdateOperand(operand.copy(lookback = lb)) },
-            testTag = "${testTagPrefix}_lb"
-        )
-        CompactIntBox(
-            value = operand.period,
-            minValue = 1,
-            maxValue = 200,
-            minWidth = 34.dp,
-            onValueChanged = { p -> onUpdateOperand(operand.copy(period = p)) },
-            testTag = "${testTagPrefix}_p"
         )
     }
 }

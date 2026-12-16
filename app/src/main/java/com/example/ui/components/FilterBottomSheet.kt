@@ -1148,7 +1148,7 @@ private fun AddConditionPickerDialog(
             ConditionPickerOption("ms", ScreenerConditionType.MARGIN_SCORE, "12. Margin Score (MS)", "MS, OPM%, NPM%, EBITDA%, Margin Δ%"),
             ConditionPickerOption("h52", ScreenerConditionType.DOWN_52W_HIGH, "5. Down from 52-Week High", "Pullback % below 52W High"),
             ConditionPickerOption("l52", ScreenerConditionType.UP_52W_LOW, "6. Up from 52-Week Low", "Recovery % above 52W Low"),
-            ConditionPickerOption("pi", ScreenerConditionType.PRICE_INDICATORS, "9. Price Indicators", "Close, HL2, HLC3, OHLC4 formulas")
+            ConditionPickerOption("pi", ScreenerConditionType.PRICE_INDICATORS, "9. Price Indicators", "Multi-TF OHLC, BB, Supertrend, Ichimoku, Max/Min")
         )
     }
 

@@ -1401,9 +1401,9 @@ class IntradayCalculationsTest {
         assertEquals(2, firstList.size)
 
         val memo1 = firstList.first { it.metadata.symbol == "MEMO1.NS" }
-        // priceCandlesMap only retains base M5 and D1, yet all 7 timeframes resolve accurately on demand
+        // priceCandlesMap only retains base M5 and D1, yet all M5/D1-derived timeframes resolve accurately on demand
         assertEquals(setOf(PriceIndicatorTimeframe.M5, PriceIndicatorTimeframe.D1), memo1.candlesByPriceTimeframe.keys)
-        for (tf in PriceIndicatorTimeframe.entries) {
+        for (tf in PriceIndicatorTimeframe.entries.filter { it != PriceIndicatorTimeframe.M1 }) {
             val tfBars = PriceIndicatorCalculator.candlesForTimeframe(
                 stock = memo1,
                 timeframe = tf,

@@ -52,7 +52,9 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOf
@@ -156,6 +158,9 @@ class MarketRepository(
     private val searchQueryCache = ConcurrentHashMap<String, Pair<Long, List<IntradayStock>>>()
     private val searchResolvedEntitiesBySymbol = ConcurrentHashMap<String, StockSnapshotEntity>()
     private val promotedFastLaneBySymbol = ConcurrentHashMap<String, Long>()
+    private val verifiedQuotePollMillisBySymbol = ConcurrentHashMap<String, Long>()
+    private val _verifiedQuoteTickFlow = MutableStateFlow(0L)
+    val verifiedQuoteTickFlow: Flow<Long> = _verifiedQuoteTickFlow.asStateFlow()
     private val activeOpenChartSymbol = AtomicReference<String?>(null)
     private val refreshMutex = Mutex()
     private val realTimeOverlayMutex = Mutex()
@@ -193,6 +198,26 @@ class MarketRepository(
     }
 
     fun isScreenerTabVisible(): Boolean = screenerTabVisible
+
+    fun hasCachedUniverse(): Boolean = entitiesBySymbolCache.isNotEmpty()
+
+    fun getVerifiedQuoteTimestamp(symbol: String): Long {
+        val clean = symbol.trim().uppercase(Locale.US)
+        if (clean.isEmpty()) return 0L
+        val base = clean.substringBefore('.')
+        return maxOf(
+            verifiedQuotePollMillisBySymbol[clean] ?: 0L,
+            verifiedQuotePollMillisBySymbol["$base.NS"] ?: 0L,
+            verifiedQuotePollMillisBySymbol["$base.BO"] ?: 0L,
+            realTimeQuotesBySymbol[clean]?.fetchedAtMillis ?: 0L,
+            realTimeQuotesBySymbol["$base.NS"]?.fetchedAtMillis ?: 0L,
+            realTimeQuotesBySymbol["$base.BO"]?.fetchedAtMillis ?: 0L
+        )
+    }
+
+    private fun recordVerifiedQuoteTimestamp(symbol: String, timestampMillis: Long) {
+        verifiedQuotePollMillisBySymbol[symbol.uppercase(Locale.US)] = timestampMillis
+    }
 
     private val sharedLiveStocks: Flow<List<IntradayStock>> = dao.observeAllStocks()
         .map { entities ->
@@ -633,7 +658,8 @@ class MarketRepository(
             } else {
                 FULL_SCAN_INTERVAL_MS
             }
-            val fullScanFresh = lastFullScanMillis > 0L && (now - lastFullScanMillis) < effectiveFullScanIntervalMs
+            val fullScanToleranceMs = (effectiveFullScanIntervalMs - 5_000L).coerceAtLeast(15_000L)
+            val fullScanFresh = lastFullScanMillis > 0L && (now - lastFullScanMillis) < fullScanToleranceMs
             val fullScanCoolingDown = lastFullScanAttemptMillis > 0L &&
                 (now - lastFullScanAttemptMillis) < FULL_SCAN_RETRY_COOLDOWN_MS
             val scannerRateLimited = now < scannerRateLimitUntilMillis
@@ -851,6 +877,20 @@ class MarketRepository(
                             if (current.marketCapCr <= 0L && resolvedEntity.marketCapCr > 0L) {
                                 mergedMap[sym] = current.copy(marketCapCr = resolvedEntity.marketCapCr)
                             }
+                        }
+                    }
+                }
+                if (prioritySymbols.isNotEmpty() && existingBySymbol.isNotEmpty()) {
+                    for (rawSym in prioritySymbols) {
+                        val sym = rawSym.trim().uppercase(Locale.US)
+                        if (sym.isEmpty()) continue
+                        val base = sym.substringBefore('.')
+                        val candidate = existingBySymbol[sym]
+                            ?: existingBySymbol["$base.NS"]
+                            ?: existingBySymbol["$base.BO"]
+                            ?: continue
+                        if (candidate.symbol !in mergedMap) {
+                            mergedMap[candidate.symbol] = applyRealTimeProtection(candidate, now)
                         }
                     }
                 }
@@ -1092,7 +1132,13 @@ class MarketRepository(
                             }
                         }.getOrNull()?.data.orEmpty()
                         rows.mapNotNull { row ->
-                            mergeFastLiveRow(row, existingBySymbol, timeframe, now)
+                            mergeFastLiveRow(
+                                row = row,
+                                existingBySymbol = existingBySymbol,
+                                timeframe = timeframe,
+                                nowMillis = now,
+                                preserveExistingTimeframe = true
+                            )
                         }
                     }
                 }
@@ -2022,15 +2068,15 @@ class MarketRepository(
                 }
 
                 val openChart = activeOpenChartSymbol.get()
-                val prioritized = LinkedHashSet<String>(64)
+                val prioritized = LinkedHashSet<String>(128)
                 if (openChart != null) prioritized.add(openChart)
-                getPromotedFastLaneSymbols(limit = 16).forEach { prioritized.add(it) }
                 visibleSymbols.forEach { raw ->
                     val clean = raw.trim().uppercase(Locale.US)
                     if (clean.isNotEmpty()) prioritized.add(clean)
                 }
+                getPromotedFastLaneSymbols(limit = 16).forEach { prioritized.add(it) }
 
-                val resolvedTargets = LinkedHashSet<String>(64)
+                val resolvedTargets = LinkedHashSet<String>(128)
                 for (sym in prioritized) {
                     if (resolvedTargets.size >= FAST_LANE_MAX_SYMBOLS) break
                     val resolved = when {
@@ -2048,7 +2094,7 @@ class MarketRepository(
                 }
                 if (resolvedTargets.isEmpty()) return@withLock 0
 
-                // 1. Primary Fast Lane: single batched gzipped Yahoo v7/finance/quote?symbols=...
+                // 1. Primary Fast Lane: chunked batched gzipped Yahoo v7/finance/quote?symbols=...
                 val v7Quotes = fetchYahooV7BatchQuotes(
                     symbols = resolvedTargets,
                     existingBySymbol = existingBySymbol,
@@ -2058,8 +2104,24 @@ class MarketRepository(
                 val updatedBySymbol = HashMap<String, StockSnapshotEntity>(resolvedTargets.size * 2)
                 for ((sym, quote) in v7Quotes) {
                     val base = existingBySymbol[sym] ?: continue
-                    realTimeQuotesBySymbol[sym] = quote
-                    updatedBySymbol[sym] = applyFastLaneQuoteAndCandleTail(base, quote, timeframe)
+                    val existingRt = realTimeQuotesBySymbol[sym]
+                    val keepFresherBrokerWs = existingRt != null &&
+                        existingRt.source.startsWith("Broker", ignoreCase = true) &&
+                        (now - existingRt.fetchedAtMillis) in 0L..4_000L
+                    val effectiveQuote = if (keepFresherBrokerWs && existingRt != null) {
+                        recordVerifiedQuoteTimestamp(sym, max(now, existingRt.fetchedAtMillis))
+                        existingRt
+                    } else {
+                        realTimeQuotesBySymbol[sym] = quote
+                        recordVerifiedQuoteTimestamp(sym, now)
+                        quote
+                    }
+                    updatedBySymbol[sym] = applyFastLaneQuoteAndCandleTail(
+                        entity = base,
+                        quote = effectiveQuote,
+                        timeframe = timeframe,
+                        preserveExistingTimeframe = false
+                    )
                 }
 
                 // 2. Fallback for any symbol missed or delayed by v7 (e.g., BSE .BO or temporary v7 crumb miss):
@@ -2074,8 +2136,14 @@ class MarketRepository(
                     )
                     for ((sym, rtEntity) in nseBatch) {
                         val rtQuote = realTimeQuotesBySymbol[sym]
+                        recordVerifiedQuoteTimestamp(sym, now)
                         val enriched = if (rtQuote != null) {
-                            applyFastLaneQuoteAndCandleTail(existingBySymbol[sym] ?: rtEntity, rtQuote, timeframe)
+                            applyFastLaneQuoteAndCandleTail(
+                                entity = existingBySymbol[sym] ?: rtEntity,
+                                quote = rtQuote,
+                                timeframe = timeframe,
+                                preserveExistingTimeframe = false
+                            )
                         } else {
                             rtEntity
                         }
@@ -2100,8 +2168,14 @@ class MarketRepository(
                     }.orEmpty()
                     for ((sym, rtEntity) in perSymbolFallback) {
                         val rtQuote = realTimeQuotesBySymbol[sym]
+                        recordVerifiedQuoteTimestamp(sym, System.currentTimeMillis())
                         updatedBySymbol[sym] = if (rtQuote != null) {
-                            applyFastLaneQuoteAndCandleTail(existingBySymbol[sym] ?: rtEntity, rtQuote, timeframe)
+                            applyFastLaneQuoteAndCandleTail(
+                                entity = existingBySymbol[sym] ?: rtEntity,
+                                quote = rtQuote,
+                                timeframe = timeframe,
+                                preserveExistingTimeframe = false
+                            )
                         } else {
                             rtEntity
                         }
@@ -2125,6 +2199,7 @@ class MarketRepository(
                     }
                 }
                 upsertDifferential(existingBySymbol, updatedList)
+                _verifiedQuoteTickFlow.value = now
                 updatedList.size
             }
 
@@ -2170,6 +2245,7 @@ class MarketRepository(
         val existingBySymbol = loadExistingBySymbol()
         if (existingBySymbol.isEmpty()) return@withContext 0
 
+        val openChart = activeOpenChartSymbol.get()
         val updatedList = ArrayList<StockSnapshotEntity>(ticks.size)
         val promoted = ArrayList<String>(ticks.size)
 
@@ -2191,6 +2267,7 @@ class MarketRepository(
                 else -> existing.previousClose
             }
             val effVol = tick.volume?.takeIf { it > 0L }?.let { max(it, existing.volume) } ?: existing.volume
+            val tickTs = max(now, tick.timestampMillis)
             val rtQuote = RealTimeEquityQuote(
                 lastPrice = ltp,
                 previousClose = prevClose,
@@ -2201,17 +2278,31 @@ class MarketRepository(
                 week52High = max(existing.week52High, ltp),
                 week52Low = min(existing.week52Low, ltp).coerceAtLeast(0.01),
                 vwap = null,
-                fetchedAtMillis = max(now, tick.timestampMillis),
+                fetchedAtMillis = tickTs,
                 source = tick.source
             )
             realTimeQuotesBySymbol[resolvedSym] = rtQuote
+            recordVerifiedQuoteTimestamp(resolvedSym, tickTs)
             promoted.add(resolvedSym)
-            val updatedEntity = applyFastLaneQuoteAndCandleTail(existing, rtQuote, timeframe)
+            val updatedEntity = applyFastLaneQuoteAndCandleTail(
+                entity = existing,
+                quote = rtQuote,
+                timeframe = timeframe,
+                preserveExistingTimeframe = true
+            )
             updatedList.add(updatedEntity)
 
             val meta = resolveMetadata(updatedEntity)
             val domain = updatedEntity.toDomain(meta, isFromCache = false)
             fastSymbolCache[resolvedSym] = now to domain
+            if (openChart != null && resolvedSym.equals(openChart, ignoreCase = true)) {
+                patchCachedChartsWithLiveQuote(
+                    symbol = resolvedSym,
+                    livePrice = ltp,
+                    liveVolume = effVol,
+                    nowMillis = tickTs
+                )
+            }
         }
 
         if (promoted.isNotEmpty()) {
@@ -2219,6 +2310,7 @@ class MarketRepository(
         }
         if (updatedList.isNotEmpty()) {
             upsertDifferential(existingBySymbol, updatedList)
+            _verifiedQuoteTickFlow.value = now
         }
         updatedList.size
     }
@@ -2230,32 +2322,21 @@ class MarketRepository(
     private fun applyFastLaneQuoteAndCandleTail(
         entity: StockSnapshotEntity,
         quote: RealTimeEquityQuote,
-        timeframe: ChartTimeframe
+        timeframe: ChartTimeframe,
+        preserveExistingTimeframe: Boolean = false
     ): StockSnapshotEntity {
-        val updated = applyRealTimeQuote(entity, quote, timeframe)
-        // Update live tail of cached PeriodChartData (1D / 5m) if this symbol's chart is cached in memory
-        synchronized(chartCacheLock) {
-            for ((key, chartData) in chartPeriodCache) {
-                if (!key.startsWith("${entity.symbol}|")) continue
-                val candles = chartData.candles
-                if (candles.isEmpty()) continue
-                val last = candles.last()
-                val newLast = last.copy(
-                    close = quote.lastPrice,
-                    high = max(last.high, quote.lastPrice),
-                    low = min(last.low, quote.lastPrice)
-                )
-                if (newLast != last) {
-                    val nextList = ArrayList<OhlcCandle>(candles.size)
-                    for (i in 0 until candles.lastIndex) nextList.add(candles[i])
-                    nextList.add(newLast)
-                    chartPeriodCache[key] = chartData.copy(
-                        candles = nextList,
-                        fetchedAtMillis = quote.fetchedAtMillis
-                    )
-                }
-            }
-        }
+        val updated = applyRealTimeQuote(
+            entity = entity,
+            quote = quote,
+            timeframe = timeframe,
+            preserveExistingTimeframe = preserveExistingTimeframe
+        )
+        patchCachedChartsWithLiveQuote(
+            symbol = entity.symbol,
+            livePrice = quote.lastPrice,
+            liveVolume = quote.volume,
+            nowMillis = quote.fetchedAtMillis
+        )
         return updated
     }
 
@@ -3210,7 +3291,8 @@ class MarketRepository(
     private fun applyRealTimeQuote(
         entity: StockSnapshotEntity,
         quote: RealTimeEquityQuote,
-        timeframe: ChartTimeframe
+        timeframe: ChartTimeframe,
+        preserveExistingTimeframe: Boolean = false
     ): StockSnapshotEntity {
         val effHigh = max(quote.dayHigh, quote.lastPrice)
         val effLow = min(quote.dayLow, quote.lastPrice).coerceAtLeast(0.01)
@@ -3230,7 +3312,11 @@ class MarketRepository(
             volume = quote.volume,
             vwap = effVwap,
             lastUpdatedMillis = max(entity.lastUpdatedMillis, quote.fetchedAtMillis),
-            activeTimeframeName = timeframe.name
+            activeTimeframeName = if (preserveExistingTimeframe && entity.activeTimeframeName.isNotBlank()) {
+                entity.activeTimeframeName
+            } else {
+                timeframe.name
+            }
         )
     }
 
@@ -3447,83 +3533,91 @@ class MarketRepository(
         if (nseAndBse.isEmpty()) return emptyMap()
 
         val client = NetworkModule.sharedHttpClient
-        val encodedSymbols = java.net.URLEncoder.encode(nseAndBse.joinToString(","), "UTF-8")
-        // Request ONLY minimal live quote fields; OkHttp automatically injects `Accept-Encoding: gzip`
-        // and transparently decompresses responses when the header is not manually overridden.
         val fields = "symbol,regularMarketPrice,regularMarketChange,regularMarketChangePercent,regularMarketPreviousClose,regularMarketDayHigh,regularMarketDayLow,regularMarketVolume,exchangeDataDelayedBy"
         val crumb = ensureYahooCrumb(nowMillis)
         val crumbParam = if (crumb.isNotBlank()) "&crumb=${java.net.URLEncoder.encode(crumb, "UTF-8")}" else ""
-
         val hosts = listOf("query1.finance.yahoo.com", "query2.finance.yahoo.com")
-        for (host in hosts) {
-            val url = "https://$host/v7/finance/quote?symbols=$encodedSymbols&fields=$fields$crumbParam"
-            val parsed = runCatching {
-                val req = Request.Builder()
-                    .url(url)
-                    .header("Accept", "application/json, text/plain, */*")
-                    .build()
-                client.newCall(req).execute().use { resp ->
-                    if (resp.code == 401 || resp.code == 403) {
-                        yahooCrumbValue = ""
-                        yahooCrumbFetchedMillis = 0L
-                        NetworkModule.clearSessionCookiesForHost("yahoo.com")
-                        return@runCatching emptyMap<String, RealTimeEquityQuote>()
-                    }
-                    if (!resp.isSuccessful) return@runCatching emptyMap<String, RealTimeEquityQuote>()
-                    val body = resp.body?.string()?.takeIf { it.isNotBlank() } ?: return@runCatching emptyMap<String, RealTimeEquityQuote>()
-                    val results = JSONObject(body)
-                        .optJSONObject("quoteResponse")
-                        ?.optJSONArray("result")
-                        ?: return@runCatching emptyMap<String, RealTimeEquityQuote>()
-                    val out = HashMap<String, RealTimeEquityQuote>(results.length() * 2)
-                    for (i in 0 until results.length()) {
-                        val item = results.optJSONObject(i) ?: continue
-                        val sym = item.optString("symbol").trim().uppercase(Locale.US)
-                        if (sym.isEmpty()) continue
-                        val delayMins = item.optInt("exchangeDataDelayedBy", 0).coerceAtLeast(0)
-                        if (delayMins > 0) continue
-                        val existing = existingBySymbol[sym] ?: continue
-                        val ltp = item.optDouble("regularMarketPrice", Double.NaN)
-                            .takeIf { it.isFinite() && it > 0.0 } ?: continue
-                        val metaChange = item.optDouble("regularMarketChange", Double.NaN).takeIf { it.isFinite() }
-                        val rawPrev = item.optDouble("regularMarketPreviousClose", Double.NaN)
-                            .takeIf { it.isFinite() && it > 0.0 }
-                        val prevClose = when {
-                            rawPrev != null -> rawPrev
-                            metaChange != null && (ltp - metaChange) > 0.0 -> ltp - metaChange
-                            else -> existing.previousClose
+        val combinedOut = HashMap<String, RealTimeEquityQuote>(nseAndBse.size * 2)
+
+        for (chunk in nseAndBse.chunked(YAHOO_V7_BATCH_CHUNK_SIZE)) {
+            val encodedSymbols = java.net.URLEncoder.encode(chunk.joinToString(","), "UTF-8")
+            var chunkParsed: Map<String, RealTimeEquityQuote> = emptyMap()
+            for (host in hosts) {
+                val url = "https://$host/v7/finance/quote?symbols=$encodedSymbols&fields=$fields$crumbParam"
+                val parsed = runCatching {
+                    val req = Request.Builder()
+                        .url(url)
+                        .header("Accept", "application/json, text/plain, */*")
+                        .build()
+                    client.newCall(req).execute().use { resp ->
+                        if (resp.code == 401 || resp.code == 403) {
+                            yahooCrumbValue = ""
+                            yahooCrumbFetchedMillis = 0L
+                            NetworkModule.clearSessionCookiesForHost("yahoo.com")
+                            return@runCatching emptyMap<String, RealTimeEquityQuote>()
                         }
-                        val open = existing.openPrice.takeIf { it > 0.0 } ?: ltp
-                        val high = item.optDouble("regularMarketDayHigh", Double.NaN)
-                            .takeIf { it.isFinite() && it > 0.0 } ?: max(ltp, existing.dayHigh)
-                        val low = item.optDouble("regularMarketDayLow", Double.NaN)
-                            .takeIf { it.isFinite() && it > 0.0 } ?: min(ltp, existing.dayLow)
-                        val vol = item.optLong("regularMarketVolume", -1L)
-                            .takeIf { it >= 0L } ?: existing.volume
-                        val w52High = existing.week52High.takeIf { it > 0.0 }
-                            ?.let { max(it, max(high, ltp)) }
-                        val w52Low = existing.week52Low.takeIf { it > 0.0 }
-                            ?.let { min(it, min(low, ltp)).coerceAtLeast(0.01) }
-                        out[sym] = RealTimeEquityQuote(
-                            lastPrice = ltp,
-                            previousClose = prevClose,
-                            openPrice = open,
-                            dayHigh = max(high, ltp),
-                            dayLow = min(low, ltp).coerceAtLeast(0.01),
-                            volume = vol,
-                            week52High = w52High,
-                            week52Low = w52Low,
-                            vwap = null,
-                            fetchedAtMillis = nowMillis,
-                            source = "Yahoo v7 Batch"
-                        )
+                        if (!resp.isSuccessful) return@runCatching emptyMap<String, RealTimeEquityQuote>()
+                        val body = resp.body?.string()?.takeIf { it.isNotBlank() } ?: return@runCatching emptyMap<String, RealTimeEquityQuote>()
+                        val results = JSONObject(body)
+                            .optJSONObject("quoteResponse")
+                            ?.optJSONArray("result")
+                            ?: return@runCatching emptyMap<String, RealTimeEquityQuote>()
+                        val out = HashMap<String, RealTimeEquityQuote>(results.length() * 2)
+                        for (i in 0 until results.length()) {
+                            val item = results.optJSONObject(i) ?: continue
+                            val sym = item.optString("symbol").trim().uppercase(Locale.US)
+                            if (sym.isEmpty()) continue
+                            val delayMins = item.optInt("exchangeDataDelayedBy", 0).coerceAtLeast(0)
+                            if (delayMins > 0) continue
+                            val existing = existingBySymbol[sym] ?: continue
+                            val ltp = item.optDouble("regularMarketPrice", Double.NaN)
+                                .takeIf { it.isFinite() && it > 0.0 } ?: continue
+                            val metaChange = item.optDouble("regularMarketChange", Double.NaN).takeIf { it.isFinite() }
+                            val rawPrev = item.optDouble("regularMarketPreviousClose", Double.NaN)
+                                .takeIf { it.isFinite() && it > 0.0 }
+                            val prevClose = when {
+                                rawPrev != null -> rawPrev
+                                metaChange != null && (ltp - metaChange) > 0.0 -> ltp - metaChange
+                                else -> existing.previousClose
+                            }
+                            val open = existing.openPrice.takeIf { it > 0.0 } ?: ltp
+                            val high = item.optDouble("regularMarketDayHigh", Double.NaN)
+                                .takeIf { it.isFinite() && it > 0.0 } ?: max(ltp, existing.dayHigh)
+                            val low = item.optDouble("regularMarketDayLow", Double.NaN)
+                                .takeIf { it.isFinite() && it > 0.0 } ?: min(ltp, existing.dayLow)
+                            val vol = item.optLong("regularMarketVolume", -1L)
+                                .takeIf { it >= 0L } ?: existing.volume
+                            val w52High = existing.week52High.takeIf { it > 0.0 }
+                                ?.let { max(it, max(high, ltp)) }
+                            val w52Low = existing.week52Low.takeIf { it > 0.0 }
+                                ?.let { min(it, min(low, ltp)).coerceAtLeast(0.01) }
+                            out[sym] = RealTimeEquityQuote(
+                                lastPrice = ltp,
+                                previousClose = prevClose,
+                                openPrice = open,
+                                dayHigh = max(high, ltp),
+                                dayLow = min(low, ltp).coerceAtLeast(0.01),
+                                volume = vol,
+                                week52High = w52High,
+                                week52Low = w52Low,
+                                vwap = null,
+                                fetchedAtMillis = nowMillis,
+                                source = "Yahoo v7 Batch"
+                            )
+                        }
+                        out
                     }
-                    out
+                }.getOrDefault(emptyMap())
+                if (parsed.isNotEmpty()) {
+                    chunkParsed = parsed
+                    break
                 }
-            }.getOrDefault(emptyMap())
-            if (parsed.isNotEmpty()) return parsed
+            }
+            if (chunkParsed.isNotEmpty()) {
+                combinedOut.putAll(chunkParsed)
+            }
         }
-        return emptyMap()
+        return combinedOut
     }
 
     /**
@@ -3815,7 +3909,8 @@ class MarketRepository(
         row: TradingViewScanRow,
         existingBySymbol: Map<String, StockSnapshotEntity>,
         timeframe: ChartTimeframe,
-        nowMillis: Long
+        nowMillis: Long,
+        preserveExistingTimeframe: Boolean = false
     ): StockSnapshotEntity? {
         val cols = row.d ?: return null
         val rawExchange = (cols.str(ScannerColumns.LiveFast.EXCHANGE)
@@ -3876,7 +3971,11 @@ class MarketRepository(
             recAll30m = cols.num(ScannerColumns.LiveFast.REC_ALL_30M) ?: existing.recAll30m,
             recAll1h = cols.num(ScannerColumns.LiveFast.REC_ALL_1H) ?: existing.recAll1h,
             recAll1w = cols.num(ScannerColumns.LiveFast.REC_ALL_1W) ?: existing.recAll1w,
-            activeTimeframeName = timeframe.name,
+            activeTimeframeName = if (preserveExistingTimeframe && existing.activeTimeframeName.isNotBlank()) {
+                existing.activeTimeframeName
+            } else {
+                timeframe.name
+            },
             perf1wPct = cols.num(ScannerColumns.LiveFast.PERF_1W) ?: existing.perf1wPct,
             perf1mPct = cols.num(ScannerColumns.LiveFast.PERF_1M) ?: existing.perf1mPct,
             perf3mPct = cols.num(ScannerColumns.LiveFast.PERF_3M) ?: existing.perf3mPct,
@@ -5634,7 +5733,7 @@ class MarketRepository(
             val cMap = EnumMap<ChartTimeframe, List<OhlcCandle>>(ChartTimeframe::class.java)
             val cached1mBars = candles1mCache[symbol]?.second
             if (!cached1mBars.isNullOrEmpty()) {
-                cMap[ChartTimeframe.M1] = cached1mBars.takeLast(120)
+                cMap[ChartTimeframe.M1] = cached1mBars.takeLast(240)
             }
             if (rawIntraday5m.isNotEmpty()) {
                 cMap[ChartTimeframe.M5] = rawIntraday5m.takeLast(80)
@@ -5746,7 +5845,7 @@ class MarketRepository(
             val cached1mBars = candles1mCache[symbol]?.second
             candles = emptyList()
             candlesMap = if (!cached1mBars.isNullOrEmpty()) {
-                mapOf(ChartTimeframe.M1 to cached1mBars.takeLast(120))
+                mapOf(ChartTimeframe.M1 to cached1mBars.takeLast(240))
             } else {
                 emptyMap()
             }
@@ -6035,7 +6134,8 @@ class MarketRepository(
         private const val REALTIME_PRIORITY_CACHE_TTL_MS = 3_000L
         private const val YAHOO_CRUMB_TTL_MS = 25L * 60L * 1000L
         private const val PROMOTED_FAST_LANE_TTL_MS = 5L * 60L * 1000L
-        private const val FAST_LANE_MAX_SYMBOLS = 60
+        private const val FAST_LANE_MAX_SYMBOLS = 120
+        private const val YAHOO_V7_BATCH_CHUNK_SIZE = 50
         private const val CANDLE_RETENTION_MAX_AGE_MS = 24L * 60L * 60L * 1000L
         private const val MAX_RETAINED_CANDLE_STOCKS = 60
         private const val MAX_RETAINED_CANDLE_BYTES = 40_000

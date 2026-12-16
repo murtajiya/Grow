@@ -703,36 +703,83 @@ fun defaultTechnicalScoreConditionRules(): List<TechnicalScoreConditionRule> = l
     )
 )
 
-enum class PriceIndicatorSource(val label: String, val formulaLabel: String) {
-    HL2("HL2", "(H+L)/2"),
-    HLC3("HLC3", "(H+L+C)/3"),
-    OHLC4("OHLC4", "(O+H+L+C)/4"),
-    CLOSE("Close", "Close")
+@Serializable
+enum class PriceIndicatorSource(
+    val label: String,
+    val formulaLabel: String,
+    val isPriceOhlc: Boolean = true
+) {
+    CLOSE("Close", "Close", isPriceOhlc = true),
+    OPEN("Open", "Open", isPriceOhlc = true),
+    HIGH("High", "High", isPriceOhlc = true),
+    LOW("Low", "Low", isPriceOhlc = true),
+    HL2("HL2", "(H+L)/2", isPriceOhlc = true),
+    HLC3("HLC3", "(H+L+C)/3", isPriceOhlc = true),
+    OHLC4("OHLC4", "(O+H+L+C)/4", isPriceOhlc = true),
+    UPPER_BB("Upper BB", "Upper Bollinger Band (20,2)", isPriceOhlc = false),
+    LOWER_BB("Lower BB", "Lower Bollinger Band (20,2)", isPriceOhlc = false),
+    SUPERTREND("Supertrend", "Supertrend (10,3)", isPriceOhlc = false),
+    ICHIMOKU_CLOUD_TOP("Ichimoku Cloud Top", "Max(Senkou A, Senkou B)", isPriceOhlc = false),
+    ICHIMOKU_CLOUD_BOTTOM("Ichimoku Cloud Bottom", "Min(Senkou A, Senkou B)", isPriceOhlc = false),
+    ICHIMOKU_BASE_LINE("Ichimoku Base", "Kijun-sen (26)", isPriceOhlc = false),
+    VWAP("VWAP", "Session VWAP", isPriceOhlc = false),
+    PIVOT_R1("Pivot R1", "Classic Pivot R1", isPriceOhlc = false),
+    PIVOT_S1("Pivot S1", "Classic Pivot S1", isPriceOhlc = false);
+
+    companion object {
+        val leftOperandSources: List<PriceIndicatorSource> = entries.filter { it.isPriceOhlc }
+        val rightOperandPriceSources: List<PriceIndicatorSource> = entries.filter { it.isPriceOhlc }
+        val rightOperandIndicatorSources: List<PriceIndicatorSource> = entries.filter { !it.isPriceOhlc }
+    }
 }
 
+@Serializable
 enum class PriceIndicatorTimeframe(
     val label: String,
     val shortLabel: String,
     val bucketSeconds: Long,
     val isIntraday: Boolean
 ) {
+    M1("1-min", "1m", 60L, true),
     M5("5-min", "5m", 300L, true),
+    M10("10-min", "10m", 600L, true),
     M15("15-min", "15m", 900L, true),
     M30("30-min", "30m", 1800L, true),
-    H1("1-hour", "1H", 3600L, true),
-    D1("Daily", "D", 86400L, false),
-    W1("Weekly", "W", 604800L, false),
-    MO1("Monthly", "M", 2592000L, false)
+    H1("1-hour", "1h", 3600L, true),
+    D1("Daily", "1D", 86400L, false),
+    W1("Weekly", "1W", 604800L, false),
+    MO1("Monthly", "1M", 2592000L, false);
+
+    companion object {
+        val selectableTimeframes: List<PriceIndicatorTimeframe> = listOf(
+            M1, M5, M10, M15, M30, H1, D1, W1
+        )
+    }
 }
 
+@Serializable
 enum class PriceComparisonOperator(val label: String, val symbol: String) {
     GREATER_THAN("Greater Than", ">"),
     LESS_THAN("Less Than", "<"),
-    CROSSES_ABOVE("Crosses Above", "↗"),
-    CROSSES_BELOW("Crosses Below", "↘"),
-    EQUAL_TO("Equal To", "=")
+    GREATER_THAN_OR_EQUAL("Greater or Equal", ">="),
+    LESS_THAN_OR_EQUAL("Less or Equal", "<="),
+    CROSSES_ABOVE("Crosses Above", "Crosses Above"),
+    CROSSES_BELOW("Crosses Below", "Crosses Below"),
+    EQUAL_TO("Equal To", "=");
+
+    companion object {
+        val selectableOperators: List<PriceComparisonOperator> = listOf(
+            GREATER_THAN,
+            LESS_THAN,
+            GREATER_THAN_OR_EQUAL,
+            LESS_THAN_OR_EQUAL,
+            CROSSES_ABOVE,
+            CROSSES_BELOW
+        )
+    }
 }
 
+@Serializable
 enum class PriceIndicatorLookback(val label: String, val shortLabel: String) {
     CURRENT("Current", ""),
     ONE_DAY_AGO("1 day ago", "1D ago"),
@@ -740,22 +787,41 @@ enum class PriceIndicatorLookback(val label: String, val shortLabel: String) {
 }
 
 @Serializable
+enum class PriceIndicatorRangeMode(val label: String, val shortLabel: String) {
+    SINGLE("Single Candle", "Single"),
+    MAX_N("Max N", "Max"),
+    MIN_N("Min N", "Min")
+}
+
+@Serializable
 data class PriceIndicatorOperand(
     val source: PriceIndicatorSource = PriceIndicatorSource.CLOSE,
     val timeframe: PriceIndicatorTimeframe = PriceIndicatorTimeframe.D1,
     val period: Int = 1,
-    val lookback: PriceIndicatorLookback = PriceIndicatorLookback.CURRENT
+    val lookback: PriceIndicatorLookback = PriceIndicatorLookback.CURRENT,
+    val candleOffset: Int? = null,
+    val rangeMode: PriceIndicatorRangeMode = PriceIndicatorRangeMode.SINGLE,
+    val rangeLength: Int = 20
 ) {
+    fun effectiveCandleOffset(): Int? = when {
+        candleOffset != null -> candleOffset.coerceIn(0, 500)
+        lookback == PriceIndicatorLookback.CURRENT -> 0
+        else -> null
+    }
+
     fun displayLabel(): String {
-        val periodPrefix = if (period > 1) "${period}p " else ""
-        return when (lookback) {
-            PriceIndicatorLookback.CURRENT -> "${timeframe.shortLabel} $periodPrefix${source.label}"
-            PriceIndicatorLookback.ONE_DAY_AGO,
-            PriceIndicatorLookback.ONE_WEEK_AGO -> {
-                val tfPrefix = if (timeframe == PriceIndicatorTimeframe.D1) "" else "${timeframe.shortLabel} "
-                "${tfPrefix}Prev $periodPrefix${source.label} (${lookback.shortLabel})"
-            }
+        val offset = candleOffset
+        val offsetPrefix = when {
+            offset != null && offset > 0 -> "${offset} ago "
+            offset == null && lookback != PriceIndicatorLookback.CURRENT -> "${lookback.shortLabel} "
+            else -> ""
         }
+        val rangeOrPeriodPrefix = when (rangeMode) {
+            PriceIndicatorRangeMode.MAX_N -> "Max(${rangeLength.coerceIn(1, 500)}) "
+            PriceIndicatorRangeMode.MIN_N -> "Min(${rangeLength.coerceIn(1, 500)}) "
+            PriceIndicatorRangeMode.SINGLE -> if (period > 1) "${period}p " else ""
+        }
+        return "${timeframe.shortLabel} $offsetPrefix$rangeOrPeriodPrefix${source.label}"
     }
 }
 
@@ -765,13 +831,15 @@ data class PriceIndicatorConditionRule(
     val left: PriceIndicatorOperand = PriceIndicatorOperand(
         source = PriceIndicatorSource.CLOSE,
         timeframe = PriceIndicatorTimeframe.D1,
-        period = 1
+        period = 1,
+        candleOffset = 0
     ),
     val operator: PriceComparisonOperator = PriceComparisonOperator.GREATER_THAN,
     val right: PriceIndicatorOperand = PriceIndicatorOperand(
         source = PriceIndicatorSource.HL2,
         timeframe = PriceIndicatorTimeframe.D1,
-        period = 1
+        period = 1,
+        candleOffset = 0
     ),
     val useIncompleteCandle: Boolean? = null,
     val joinOperator: ConditionLogic = ConditionLogic.AND,
@@ -784,13 +852,15 @@ fun defaultPriceIndicatorRules(): List<PriceIndicatorConditionRule> = listOf(
         left = PriceIndicatorOperand(
             source = PriceIndicatorSource.CLOSE,
             timeframe = PriceIndicatorTimeframe.D1,
-            period = 1
+            period = 1,
+            candleOffset = 0
         ),
         operator = PriceComparisonOperator.GREATER_THAN,
         right = PriceIndicatorOperand(
             source = PriceIndicatorSource.HL2,
             timeframe = PriceIndicatorTimeframe.D1,
-            period = 1
+            period = 1,
+            candleOffset = 0
         ),
         useIncompleteCandle = null,
         joinOperator = ConditionLogic.AND,

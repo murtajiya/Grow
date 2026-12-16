@@ -7,11 +7,18 @@ import com.example.domain.model.PriceComparisonOperator
 import com.example.domain.model.PriceIndicatorConditionRule
 import com.example.domain.model.PriceIndicatorLookback
 import com.example.domain.model.PriceIndicatorOperand
+import com.example.domain.model.PriceIndicatorRangeMode
 import com.example.domain.model.PriceIndicatorSource
 import com.example.domain.model.PriceIndicatorTimeframe
 import com.example.util.MarketHoursUtil
 import java.util.Calendar
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicReferenceArray
 import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToLong
+import kotlin.math.sqrt
 
 data class IndicatorPairReading(
     val previous: Double?,
@@ -23,18 +30,77 @@ object PriceIndicatorCalculator {
     private const val MARKET_OPEN_OFFSET_SEC = MarketHoursUtil.REGULAR_OPEN_SECOND // 09:15 IST
     private const val MARKET_CLOSE_OFFSET_SEC = MarketHoursUtil.REGULAR_CLOSE_SECOND // 15:30 IST
     private const val EQUALITY_EPSILON = 1e-3
+    private const val RELATIVE_EPSILON = 1e-9
+    private const val MAX_SERIES_CACHE_ENTRIES = 3_000
+
+    private val seriesCache = ConcurrentHashMap<String, CachedTimeframeSeries>(512)
+
+    fun clearCache() {
+        seriesCache.clear()
+    }
+
+    private class CachedTimeframeSeries(
+        val n: Int,
+        val timeframe: PriceIndicatorTimeframe,
+        val opens: DoubleArray,
+        val highs: DoubleArray,
+        val lows: DoubleArray,
+        val closes: DoubleArray,
+        val volumes: LongArray,
+        val timestamps: LongArray,
+        val seedPrevDayHigh: Double,
+        val seedPrevDayLow: Double,
+        val seedPrevDayClose: Double
+    ) {
+        private val computed = AtomicReferenceArray<DoubleArray?>(PriceIndicatorSource.entries.size)
+
+        fun seriesFor(source: PriceIndicatorSource): DoubleArray {
+            val idx = source.ordinal
+            computed.get(idx)?.let { return it }
+            val result = when (source) {
+                PriceIndicatorSource.OPEN -> opens
+                PriceIndicatorSource.HIGH -> highs
+                PriceIndicatorSource.LOW -> lows
+                PriceIndicatorSource.CLOSE -> closes
+                PriceIndicatorSource.HL2 -> DoubleArray(n) { i -> (highs[i] + lows[i]) * 0.5 }
+                PriceIndicatorSource.HLC3 -> DoubleArray(n) { i -> (highs[i] + lows[i] + closes[i]) / 3.0 }
+                PriceIndicatorSource.OHLC4 -> DoubleArray(n) { i -> (opens[i] + highs[i] + lows[i] + closes[i]) * 0.25 }
+                PriceIndicatorSource.UPPER_BB -> computeBollingerBandSeries(closes, period = 20, multiplier = 2.0, upper = true)
+                PriceIndicatorSource.LOWER_BB -> computeBollingerBandSeries(closes, period = 20, multiplier = 2.0, upper = false)
+                PriceIndicatorSource.SUPERTREND -> computeSupertrendSeries(highs, lows, closes, period = 10, multiplier = 3.0)
+                PriceIndicatorSource.ICHIMOKU_CLOUD_TOP -> computeIchimokuCloudSeries(highs, lows, top = true)
+                PriceIndicatorSource.ICHIMOKU_CLOUD_BOTTOM -> computeIchimokuCloudSeries(highs, lows, top = false)
+                PriceIndicatorSource.ICHIMOKU_BASE_LINE -> computeKijunSeries(highs, lows, period = 26)
+                PriceIndicatorSource.VWAP -> computeVwapSeriesPrimitive(highs, lows, closes, volumes, timestamps)
+                PriceIndicatorSource.PIVOT_R1 -> computePivotSeriesPrimitive(
+                    highs, lows, closes, timestamps, timeframe, isR1 = true,
+                    seedPrevDayHigh, seedPrevDayLow, seedPrevDayClose
+                )
+                PriceIndicatorSource.PIVOT_S1 -> computePivotSeriesPrimitive(
+                    highs, lows, closes, timestamps, timeframe, isR1 = false,
+                    seedPrevDayHigh, seedPrevDayLow, seedPrevDayClose
+                )
+            }
+            computed.compareAndSet(idx, null, result)
+            return computed.get(idx) ?: result
+        }
+    }
 
     fun computeBarValue(candle: OhlcCandle, source: PriceIndicatorSource): Double = when (source) {
+        PriceIndicatorSource.CLOSE -> candle.close
+        PriceIndicatorSource.OPEN -> candle.open
+        PriceIndicatorSource.HIGH -> candle.high
+        PriceIndicatorSource.LOW -> candle.low
         PriceIndicatorSource.HL2 -> (candle.high + candle.low) / 2.0
         PriceIndicatorSource.HLC3 -> (candle.high + candle.low + candle.close) / 3.0
         PriceIndicatorSource.OHLC4 -> (candle.open + candle.high + candle.low + candle.close) / 4.0
-        PriceIndicatorSource.CLOSE -> candle.close
+        else -> Double.NaN
     }
 
     /**
      * Resolves chronological OHLC candles for the requested timeframe from real stored/hydrated OHLC data.
-     * Resamples derived timeframes (15m/30m/1h from 5m, Weekly/Monthly from Daily) on demand so stocks
-     * don't retain 7 redundant resampled lists in heap simultaneously.
+     * Resamples derived timeframes (10m/15m/30m/1h from 5m, Weekly/Monthly from Daily) on demand so stocks
+     * don't retain redundant resampled lists in heap simultaneously.
      */
     fun candlesForTimeframe(
         stock: IntradayStock,
@@ -46,8 +112,22 @@ object PriceIndicatorCalculator {
             stock.candlesByPriceTimeframe[timeframe]?.isNotEmpty() == true ->
                 stock.candlesByPriceTimeframe.getValue(timeframe)
             else -> when (timeframe) {
+                PriceIndicatorTimeframe.M1 ->
+                    stock.candlesByTimeframe[ChartTimeframe.M1].orEmpty()
                 PriceIndicatorTimeframe.M5 ->
                     stock.candlesByTimeframe[ChartTimeframe.M5].orEmpty()
+                PriceIndicatorTimeframe.M10 ->
+                    stock.candlesByPriceTimeframe[PriceIndicatorTimeframe.M5]
+                        ?.takeIf { it.isNotEmpty() }
+                        ?.let { TechnicalIndicators.resampleIntradayCandles(it, 600L) }
+                        ?: stock.candlesByTimeframe[ChartTimeframe.M10]
+                        ?: stock.candlesByPriceTimeframe[PriceIndicatorTimeframe.M1]
+                            ?.takeIf { it.isNotEmpty() }
+                            ?.let { TechnicalIndicators.resampleIntradayCandles(it, 600L) }
+                        ?: stock.candlesByTimeframe[ChartTimeframe.M1]
+                            ?.takeIf { it.isNotEmpty() }
+                            ?.let { TechnicalIndicators.resampleIntradayCandles(it, 600L) }
+                        ?: emptyList()
                 PriceIndicatorTimeframe.M15 ->
                     stock.candlesByPriceTimeframe[PriceIndicatorTimeframe.M5]
                         ?.takeIf { it.isNotEmpty() }
@@ -102,7 +182,6 @@ object PriceIndicatorCalculator {
         }
 
         val lastIdx = sorted.lastIndex
-        // Since sorted is chronological, check from tail: almost always only the last 0-2 bars can be incomplete.
         var dropCount = 0
         for (i in lastIdx downTo 0) {
             val completed = if (timeframe == PriceIndicatorTimeframe.MO1) {
@@ -123,9 +202,10 @@ object PriceIndicatorCalculator {
 
     /**
      * Computes (previous, current) values for an operand at completed (or live) candles,
-     * applying optional previous-period lookback (Current, 1 day ago, or 1 week ago).
-     * When period > 1, calculates an N-period rolling simple average ending at the target bar
-     * and strictly requires sufficient real OHLC history.
+     * supporting:
+     * - Arbitrary `N Candles Ago` offsets (`candleOffset` = 0 for Current, 1..500 for N ago),
+     *   plus legacy `1 day ago` / `1 week ago` lookbacks.
+     * - Single candle/indicator values or Rolling Range `Max(N)` / `Min(N)` over any OHLC/indicator series.
      */
     fun computeReading(
         stock: IntradayStock,
@@ -141,11 +221,20 @@ object PriceIndicatorCalculator {
             referenceTimeSec = referenceTimeSec
         )
         val period = operand.period.coerceAtLeast(1)
-        if (candles.size < period) {
+        val minRequired = when (operand.rangeMode) {
+            PriceIndicatorRangeMode.SINGLE -> period
+            PriceIndicatorRangeMode.MAX_N, PriceIndicatorRangeMode.MIN_N -> operand.rangeLength.coerceIn(1, 500)
+        }
+        if (candles.size < minRequired) {
             // Live daily snapshot fallback: when deep Yahoo OHLC history hasn't been hydrated
-            // for all 5,400+ NSE/BSE stocks yet, evaluate 1-period Daily readings directly from
-            // genuine live TradingView OHLCV quotes so users never get false 0/5463 counts.
-            if (period == 1 && operand.timeframe == PriceIndicatorTimeframe.D1 && stock.lastPrice > 0.0) {
+            // for all 5,400+ NSE/BSE stocks yet, evaluate 1-period Daily price readings directly from
+            // genuine live TradingView OHLCV quotes.
+            if (operand.rangeMode == PriceIndicatorRangeMode.SINGLE &&
+                period == 1 &&
+                operand.source.isPriceOhlc &&
+                operand.timeframe == PriceIndicatorTimeframe.D1 &&
+                stock.lastPrice > 0.0
+            ) {
                 val high = stock.dayHigh.takeIf { it > 0.0 } ?: stock.lastPrice
                 val low = stock.dayLow.takeIf { it > 0.0 } ?: stock.lastPrice
                 val open = stock.openPrice.takeIf { it > 0.0 } ?: stock.lastPrice
@@ -157,61 +246,106 @@ object PriceIndicatorCalculator {
                     close = stock.lastPrice,
                     volume = stock.volume
                 )
-                return when (operand.lookback) {
-                    PriceIndicatorLookback.CURRENT -> IndicatorPairReading(
-                        previous = stock.previousClose.takeIf { it > 0.0 },
+                val explicitOffset = operand.effectiveCandleOffset()
+                return when {
+                    explicitOffset == 0 -> IndicatorPairReading(
+                        previous = if (operand.source == PriceIndicatorSource.CLOSE) {
+                            stock.previousClose.takeIf { it > 0.0 }
+                        } else null,
                         current = computeBarValue(liveBar, operand.source)
                     )
-                    PriceIndicatorLookback.ONE_DAY_AGO -> {
+                    explicitOffset == 1 || (explicitOffset == null && operand.lookback == PriceIndicatorLookback.ONE_DAY_AGO) -> {
                         if (operand.source == PriceIndicatorSource.CLOSE && stock.previousClose > 0.0) {
                             IndicatorPairReading(previous = null, current = stock.previousClose)
                         } else null
                     }
-                    PriceIndicatorLookback.ONE_WEEK_AGO -> null
+                    else -> null
                 }
             }
             return null
         }
 
-        val targetIdx = resolveLookbackIndex(
+        val bundle = getOrComputeBundle(stock, operand.timeframe, candles)
+        val series = bundle.seriesFor(operand.source)
+
+        val currentVal = evaluateSeriesAtAnchor(
             candles = candles,
-            timeframe = operand.timeframe,
-            lookback = operand.lookback,
+            series = series,
+            operand = operand,
             anchorIdx = candles.lastIndex
         ) ?: return null
-        if (targetIdx < period - 1) return null
 
-        val prevAnchor = candles.lastIndex - 1
-        val prevTargetIdx = if (prevAnchor >= 0) {
+        val previousVal = if (candles.lastIndex - 1 >= 0) {
+            evaluateSeriesAtAnchor(
+                candles = candles,
+                series = series,
+                operand = operand,
+                anchorIdx = candles.lastIndex - 1
+            )
+        } else null
+
+        return IndicatorPairReading(previous = previousVal, current = currentVal)
+    }
+
+    private fun evaluateSeriesAtAnchor(
+        candles: List<OhlcCandle>,
+        series: DoubleArray,
+        operand: PriceIndicatorOperand,
+        anchorIdx: Int
+    ): Double? {
+        if (anchorIdx !in candles.indices) return null
+        val offset = operand.effectiveCandleOffset()
+        val targetIdx = if (offset != null) {
+            anchorIdx - offset
+        } else {
             resolveLookbackIndex(
                 candles = candles,
                 timeframe = operand.timeframe,
                 lookback = operand.lookback,
-                anchorIdx = prevAnchor
-            )?.takeIf { it >= period - 1 }
-        } else {
-            null
+                anchorIdx = anchorIdx
+            ) ?: return null
         }
+        if (targetIdx !in series.indices) return null
 
-        if (period == 1) {
-            val currentVal = computeBarValue(candles[targetIdx], operand.source)
-            val prevVal = prevTargetIdx?.let { computeBarValue(candles[it], operand.source) }
-            return IndicatorPairReading(previous = prevVal, current = currentVal)
-        }
-
-        var sumCurr = 0.0
-        for (i in (targetIdx - period + 1)..targetIdx) {
-            sumCurr += computeBarValue(candles[i], operand.source)
-        }
-        val currentVal = sumCurr / period
-        val previousVal = prevTargetIdx?.let { pIdx ->
-            var sumPrev = 0.0
-            for (i in (pIdx - period + 1)..pIdx) {
-                sumPrev += computeBarValue(candles[i], operand.source)
+        return when (operand.rangeMode) {
+            PriceIndicatorRangeMode.SINGLE -> {
+                val period = operand.period.coerceAtLeast(1)
+                if (period == 1) {
+                    series[targetIdx].takeIf { it.isFinite() }
+                } else {
+                    if (targetIdx < period - 1) return null
+                    var sum = 0.0
+                    for (i in (targetIdx - period + 1)..targetIdx) {
+                        val v = series[i]
+                        if (!v.isFinite()) return null
+                        sum += v
+                    }
+                    sum / period
+                }
             }
-            sumPrev / period
+            PriceIndicatorRangeMode.MAX_N -> {
+                val len = operand.rangeLength.coerceIn(1, 500)
+                if (targetIdx < len - 1) return null
+                var maxVal = Double.NEGATIVE_INFINITY
+                for (i in (targetIdx - len + 1)..targetIdx) {
+                    val v = series[i]
+                    if (!v.isFinite()) return null
+                    if (v > maxVal) maxVal = v
+                }
+                if (maxVal.isFinite()) maxVal else null
+            }
+            PriceIndicatorRangeMode.MIN_N -> {
+                val len = operand.rangeLength.coerceIn(1, 500)
+                if (targetIdx < len - 1) return null
+                var minVal = Double.POSITIVE_INFINITY
+                for (i in (targetIdx - len + 1)..targetIdx) {
+                    val v = series[i]
+                    if (!v.isFinite()) return null
+                    if (v < minVal) minVal = v
+                }
+                if (minVal.isFinite()) minVal else null
+            }
         }
-        return IndicatorPairReading(previous = previousVal, current = currentVal)
     }
 
     fun resolveLookbackIndex(
@@ -227,14 +361,18 @@ object PriceIndicatorCalculator {
                 PriceIndicatorTimeframe.D1,
                 PriceIndicatorTimeframe.W1,
                 PriceIndicatorTimeframe.MO1 -> (anchorIdx - 1).takeIf { it >= 0 }
+                PriceIndicatorTimeframe.M1,
                 PriceIndicatorTimeframe.M5,
+                PriceIndicatorTimeframe.M10,
                 PriceIndicatorTimeframe.M15,
                 PriceIndicatorTimeframe.M30,
                 PriceIndicatorTimeframe.H1 -> findIntradayLookbackIndex(candles, anchorIdx, daysBack = 1L)
             }
             PriceIndicatorLookback.ONE_WEEK_AGO -> when (timeframe) {
                 PriceIndicatorTimeframe.D1 -> findDailyLookbackIndexByDays(candles, anchorIdx, daysBack = 7L)
+                PriceIndicatorTimeframe.M1,
                 PriceIndicatorTimeframe.M5,
+                PriceIndicatorTimeframe.M10,
                 PriceIndicatorTimeframe.M15,
                 PriceIndicatorTimeframe.M30,
                 PriceIndicatorTimeframe.H1 -> findIntradayLookbackIndex(candles, anchorIdx, daysBack = 7L)
@@ -322,6 +460,8 @@ object PriceIndicatorCalculator {
         return when (rule.operator) {
             PriceComparisonOperator.GREATER_THAN -> left.current > right.current
             PriceComparisonOperator.LESS_THAN -> left.current < right.current
+            PriceComparisonOperator.GREATER_THAN_OR_EQUAL -> left.current >= right.current - RELATIVE_EPSILON
+            PriceComparisonOperator.LESS_THAN_OR_EQUAL -> left.current <= right.current + RELATIVE_EPSILON
             PriceComparisonOperator.EQUAL_TO -> abs(left.current - right.current) <= EQUALITY_EPSILON
             PriceComparisonOperator.CROSSES_ABOVE -> {
                 val lp = left.previous ?: return false
@@ -347,7 +487,9 @@ object PriceIndicatorCalculator {
         val refSecIntoDay = MarketHoursUtil.istSecondsIntoDay(referenceTimeSec)
 
         return when (timeframe) {
+            PriceIndicatorTimeframe.M1,
             PriceIndicatorTimeframe.M5,
+            PriceIndicatorTimeframe.M10,
             PriceIndicatorTimeframe.M15,
             PriceIndicatorTimeframe.M30,
             PriceIndicatorTimeframe.H1 -> {
@@ -390,6 +532,325 @@ object PriceIndicatorCalculator {
                 }
             }
         }
+    }
+
+    private fun getOrComputeBundle(
+        stock: IntradayStock,
+        timeframe: PriceIndicatorTimeframe,
+        candles: List<OhlcCandle>
+    ): CachedTimeframeSeries {
+        val n = candles.size
+        val first = candles[0]
+        val last = candles[n - 1]
+        var seedH = Double.NaN
+        var seedL = Double.NaN
+        var seedC = Double.NaN
+        if (timeframe.isIntraday) {
+            val firstDay = MarketHoursUtil.istEpochDay(first.timestampSec)
+            val dailyList = stock.candlesByPriceTimeframe[PriceIndicatorTimeframe.D1]
+                ?: stock.candlesByTimeframe[ChartTimeframe.D1]
+            if (!dailyList.isNullOrEmpty()) {
+                for (i in dailyList.lastIndex downTo 0) {
+                    val dBar = dailyList[i]
+                    if (MarketHoursUtil.istEpochDay(dBar.timestampSec) < firstDay &&
+                        dBar.high > 0.0 && dBar.low > 0.0 && dBar.close > 0.0
+                    ) {
+                        seedH = dBar.high
+                        seedL = dBar.low
+                        seedC = dBar.close
+                        break
+                    }
+                }
+            }
+        }
+        val seedKey = if (seedC.isFinite()) (seedC * 100.0).roundToLong() else 0L
+        val sym = stock.metadata.symbol
+        val cacheKey = if (sym.isNotBlank()) {
+            "$sym|${timeframe.name}|$n|${first.timestampSec}|${last.timestampSec}|${(last.close * 100.0).roundToLong()}|${(last.high * 100.0).roundToLong()}|${(last.low * 100.0).roundToLong()}|${last.volume}|$seedKey"
+        } else null
+
+        if (cacheKey != null) {
+            seriesCache[cacheKey]?.let { return it }
+        }
+
+        val opens = DoubleArray(n)
+        val highs = DoubleArray(n)
+        val lows = DoubleArray(n)
+        val closes = DoubleArray(n)
+        val volumes = LongArray(n)
+        val timestamps = LongArray(n)
+        for (i in 0 until n) {
+            val c = candles[i]
+            opens[i] = c.open
+            highs[i] = c.high
+            lows[i] = c.low
+            closes[i] = c.close
+            volumes[i] = c.volume
+            timestamps[i] = c.timestampSec
+        }
+
+        val bundle = CachedTimeframeSeries(
+            n = n,
+            timeframe = timeframe,
+            opens = opens,
+            highs = highs,
+            lows = lows,
+            closes = closes,
+            volumes = volumes,
+            timestamps = timestamps,
+            seedPrevDayHigh = seedH,
+            seedPrevDayLow = seedL,
+            seedPrevDayClose = seedC
+        )
+        if (cacheKey != null) {
+            if (seriesCache.size >= MAX_SERIES_CACHE_ENTRIES) {
+                seriesCache.clear()
+            }
+            seriesCache[cacheKey] = bundle
+        }
+        return bundle
+    }
+
+    // ==================== PRIMITIVE INDICATOR SERIES MATH ====================
+
+    private fun computeBollingerBandSeries(
+        closes: DoubleArray,
+        period: Int = 20,
+        multiplier: Double = 2.0,
+        upper: Boolean
+    ): DoubleArray {
+        val n = closes.size
+        val out = DoubleArray(n) { Double.NaN }
+        if (n < period || period <= 0) return out
+        val pDouble = period.toDouble()
+        for (i in (period - 1) until n) {
+            var sum = 0.0
+            val start = i - period + 1
+            for (j in start..i) sum += closes[j]
+            val mean = sum / pDouble
+            var sqDiff = 0.0
+            for (j in start..i) {
+                val d = closes[j] - mean
+                sqDiff += d * d
+            }
+            val stdDev = sqrt(sqDiff / pDouble)
+            out[i] = if (upper) mean + multiplier * stdDev else mean - multiplier * stdDev
+        }
+        return out
+    }
+
+    private fun computeSupertrendSeries(
+        highs: DoubleArray,
+        lows: DoubleArray,
+        closes: DoubleArray,
+        period: Int = 10,
+        multiplier: Double = 3.0
+    ): DoubleArray {
+        val n = closes.size
+        val out = DoubleArray(n) { Double.NaN }
+        if (n < period + 1 || period <= 0) return out
+
+        var atrSum = 0.0
+        for (i in 1..period) {
+            val tr = max(
+                highs[i] - lows[i],
+                max(abs(highs[i] - closes[i - 1]), abs(lows[i] - closes[i - 1]))
+            )
+            atrSum += tr
+        }
+        var atr = atrSum / period.toDouble()
+        val hl2Init = (highs[period] + lows[period]) * 0.5
+        var finalUpper = hl2Init + multiplier * atr
+        var finalLower = hl2Init - multiplier * atr
+        var trendDir = if (closes[period] >= hl2Init) 1 else -1
+        out[period] = if (trendDir > 0) finalLower else finalUpper
+
+        for (i in (period + 1) until n) {
+            val tr = max(
+                highs[i] - lows[i],
+                max(abs(highs[i] - closes[i - 1]), abs(lows[i] - closes[i - 1]))
+            )
+            atr = ((atr * (period - 1)) + tr) / period.toDouble()
+            val hl2 = (highs[i] + lows[i]) * 0.5
+            val basicUpper = hl2 + multiplier * atr
+            val basicLower = hl2 - multiplier * atr
+            val prevClose = closes[i - 1]
+
+            finalUpper = if (basicUpper < finalUpper || prevClose > finalUpper) basicUpper else finalUpper
+            finalLower = if (basicLower > finalLower || prevClose < finalLower) basicLower else finalLower
+
+            val close = closes[i]
+            trendDir = when {
+                trendDir < 0 && close > finalUpper -> 1
+                trendDir > 0 && close < finalLower -> -1
+                else -> trendDir
+            }
+            out[i] = if (trendDir > 0) finalLower else finalUpper
+        }
+        return out
+    }
+
+    private fun computeKijunSeries(
+        highs: DoubleArray,
+        lows: DoubleArray,
+        period: Int = 26
+    ): DoubleArray {
+        val n = highs.size
+        val out = DoubleArray(n) { Double.NaN }
+        if (n < period || period <= 0) return out
+        for (i in (period - 1) until n) {
+            var hi = Double.NEGATIVE_INFINITY
+            var lo = Double.POSITIVE_INFINITY
+            for (j in (i - period + 1)..i) {
+                if (highs[j] > hi) hi = highs[j]
+                if (lows[j] < lo) lo = lows[j]
+            }
+            out[i] = (hi + lo) * 0.5
+        }
+        return out
+    }
+
+    /**
+     * Standard Ichimoku Cloud (Tenkan=9, Kijun=26, Senkou Span B=52, Displacement=26):
+     * Cloud Top[i] = max(Senkou Span A[i - 26], Senkou Span B[i - 26])
+     * Cloud Bottom[i] = min(Senkou Span A[i - 26], Senkou Span B[i - 26])
+     */
+    private fun computeIchimokuCloudSeries(
+        highs: DoubleArray,
+        lows: DoubleArray,
+        top: Boolean
+    ): DoubleArray {
+        val n = highs.size
+        val out = DoubleArray(n) { Double.NaN }
+        val displacement = 26
+        val spanBPeriod = 52
+        if (n <= displacement + spanBPeriod - 1) return out
+
+        val rawSpanA = DoubleArray(n) { Double.NaN }
+        val rawSpanB = DoubleArray(n) { Double.NaN }
+
+        for (i in 25 until n - displacement) {
+            var hi9 = Double.NEGATIVE_INFINITY
+            var lo9 = Double.POSITIVE_INFINITY
+            for (j in (i - 8)..i) {
+                if (highs[j] > hi9) hi9 = highs[j]
+                if (lows[j] < lo9) lo9 = lows[j]
+            }
+            val tenkan = (hi9 + lo9) * 0.5
+
+            var hi26 = Double.NEGATIVE_INFINITY
+            var lo26 = Double.POSITIVE_INFINITY
+            for (j in (i - 25)..i) {
+                if (highs[j] > hi26) hi26 = highs[j]
+                if (lows[j] < lo26) lo26 = lows[j]
+            }
+            val kijun = (hi26 + lo26) * 0.5
+            rawSpanA[i] = (tenkan + kijun) * 0.5
+
+            if (i >= spanBPeriod - 1) {
+                var hi52 = Double.NEGATIVE_INFINITY
+                var lo52 = Double.POSITIVE_INFINITY
+                for (j in (i - 51)..i) {
+                    if (highs[j] > hi52) hi52 = highs[j]
+                    if (lows[j] < lo52) lo52 = lows[j]
+                }
+                rawSpanB[i] = (hi52 + lo52) * 0.5
+            }
+        }
+
+        for (i in (displacement + spanBPeriod - 1) until n) {
+            val srcIdx = i - displacement
+            val a = rawSpanA[srcIdx]
+            val b = rawSpanB[srcIdx]
+            if (a.isFinite() && b.isFinite()) {
+                out[i] = if (top) max(a, b) else min(a, b)
+            }
+        }
+        return out
+    }
+
+    private fun computeVwapSeriesPrimitive(
+        highs: DoubleArray,
+        lows: DoubleArray,
+        closes: DoubleArray,
+        volumes: LongArray,
+        timestamps: LongArray
+    ): DoubleArray {
+        val n = closes.size
+        val out = DoubleArray(n) { Double.NaN }
+        if (n == 0) return out
+        var cumulativePV = 0.0
+        var cumulativeVol = 0.0
+        var lastIstDay = Long.MIN_VALUE
+        for (i in 0 until n) {
+            val istDay = MarketHoursUtil.istEpochDay(timestamps[i])
+            if (lastIstDay != Long.MIN_VALUE && istDay != lastIstDay) {
+                cumulativePV = 0.0
+                cumulativeVol = 0.0
+            }
+            lastIstDay = istDay
+            val tp = (highs[i] + lows[i] + closes[i]) / 3.0
+            val v = if (volumes[i] > 0L) volumes[i].toDouble() else 1.0
+            cumulativePV += tp * v
+            cumulativeVol += v
+            out[i] = if (cumulativeVol > 0.0) cumulativePV / cumulativeVol else tp
+        }
+        return out
+    }
+
+    private fun computePivotSeriesPrimitive(
+        highs: DoubleArray,
+        lows: DoubleArray,
+        closes: DoubleArray,
+        timestamps: LongArray,
+        timeframe: PriceIndicatorTimeframe,
+        isR1: Boolean,
+        seedPrevDayHigh: Double,
+        seedPrevDayLow: Double,
+        seedPrevDayClose: Double
+    ): DoubleArray {
+        val n = closes.size
+        val out = DoubleArray(n) { Double.NaN }
+        if (n == 0) return out
+
+        if (!timeframe.isIntraday) {
+            for (i in 1 until n) {
+                val p = (highs[i - 1] + lows[i - 1] + closes[i - 1]) / 3.0
+                out[i] = if (isR1) (2.0 * p - lows[i - 1]) else (2.0 * p - highs[i - 1])
+            }
+            return out
+        }
+
+        // Intraday Classic Pivot R1/S1 uses the previous completed IST session High, Low, Close.
+        var prevDayH = seedPrevDayHigh
+        var prevDayL = seedPrevDayLow
+        var prevDayC = seedPrevDayClose
+        var currentDay = MarketHoursUtil.istEpochDay(timestamps[0])
+        var curDayH = highs[0]
+        var curDayL = lows[0]
+        var curDayC = closes[0]
+
+        for (i in 0 until n) {
+            val cDay = MarketHoursUtil.istEpochDay(timestamps[i])
+            if (cDay != currentDay) {
+                prevDayH = curDayH
+                prevDayL = curDayL
+                prevDayC = curDayC
+                currentDay = cDay
+                curDayH = highs[i]
+                curDayL = lows[i]
+                curDayC = closes[i]
+            } else {
+                if (highs[i] > curDayH) curDayH = highs[i]
+                if (lows[i] < curDayL) curDayL = lows[i]
+                curDayC = closes[i]
+            }
+            if (prevDayH.isFinite() && prevDayL.isFinite() && prevDayC.isFinite()) {
+                val p = (prevDayH + prevDayL + prevDayC) / 3.0
+                out[i] = if (isR1) (2.0 * p - prevDayL) else (2.0 * p - prevDayH)
+            }
+        }
+        return out
     }
 
     private fun defaultReferenceTimeSec(stock: IntradayStock): Long {
