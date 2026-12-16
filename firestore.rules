@@ -29,7 +29,7 @@ service cloud.firestore {
     }
 
     function isValidTimeframe(tf) {
-      return tf in ['M1', 'M5', 'M15', 'M30', 'H1', 'D1', 'W1'];
+      return tf in ['M1', 'M5', 'M10', 'M15', 'M30', 'H1', 'D1', 'W1'];
     }
 
     function isValidLogic(op) {
@@ -40,11 +40,28 @@ service cloud.firestore {
       return mode in ['ALL', 'ANY', 'AT_LEAST_N'];
     }
 
+    function isValidUserProfile(data, userId) {
+      return data.userId == userId &&
+             data.email is string &&
+             data.email.size() <= 160 &&
+             data.displayName is string &&
+             data.displayName.size() <= 120 &&
+             (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 500)) &&
+             data.selectedDashboardId is string &&
+             data.selectedDashboardId.size() >= 1 &&
+             data.selectedDashboardId.size() <= 64 &&
+             data.refreshIntervalSec is int &&
+             data.refreshIntervalSec >= 5 &&
+             data.refreshIntervalSec <= 3600 &&
+             (!('defaultScreenerId' in data) || (data.defaultScreenerId is string && data.defaultScreenerId.size() <= 128)) &&
+             data.createdAt is timestamp &&
+             (!('updatedAt' in data) || (data.updatedAt is timestamp && data.updatedAt <= request.time));
+    }
+
     function isValidSyncProfile(data, userId) {
       return data.userId == userId &&
              data.seededFromLocal is bool &&
              data.createdAt is timestamp &&
-             data.createdAt <= request.time &&
              (!('updatedAt' in data) || (data.updatedAt is timestamp && data.updatedAt <= request.time));
     }
 
@@ -54,15 +71,52 @@ service cloud.firestore {
              data.symbol.size() >= 1 &&
              data.symbol.size() <= 32 &&
              data.createdAt is timestamp &&
-             data.createdAt <= request.time &&
              (!('updatedAt' in data) || (data.updatedAt is timestamp && data.updatedAt <= request.time));
     }
 
-    function isValidWatchlistItemUpdate(data, userId) {
+    function isValidChartinkWatchlistItem(data, userId) {
       return data.userId == userId &&
              data.symbol is string &&
              data.symbol.size() >= 1 &&
              data.symbol.size() <= 32 &&
+             data.companyName is string &&
+             data.companyName.size() <= 120 &&
+             data.exchange is string &&
+             data.exchange.size() >= 1 &&
+             data.exchange.size() <= 16 &&
+             data.notes is string &&
+             data.notes.size() <= 500 &&
+             (!('alertTargetPrice' in data) || (data.alertTargetPrice is number && data.alertTargetPrice >= 0)) &&
+             data.createdAt is timestamp &&
+             (!('updatedAt' in data) || (data.updatedAt is timestamp && data.updatedAt <= request.time));
+    }
+
+    function isValidCustomScanner(data, userId) {
+      return data.userId == userId &&
+             data.scannerId is string &&
+             data.scannerId.size() >= 1 &&
+             data.scannerId.size() <= 128 &&
+             data.title is string &&
+             data.title.size() >= 1 &&
+             data.title.size() <= 120 &&
+             data.description is string &&
+             data.description.size() <= 500 &&
+             data.chartinkQuery is string &&
+             data.chartinkQuery.size() <= 8000 &&
+             data.timeframe is string &&
+             data.timeframe.size() >= 1 &&
+             data.timeframe.size() <= 32 &&
+             data.category is string &&
+             data.category.size() >= 1 &&
+             data.category.size() <= 64 &&
+             data.isPinned is bool &&
+             data.isCustomized is bool &&
+             data.isDefault is bool &&
+             data.matchAll is bool &&
+             data.optionalColumns is list &&
+             data.optionalColumns.size() <= 20 &&
+             data.versionHistoryJson is string &&
+             data.versionHistoryJson.size() <= 50000 &&
              data.createdAt is timestamp &&
              (!('updatedAt' in data) || (data.updatedAt is timestamp && data.updatedAt <= request.time));
     }
@@ -79,8 +133,15 @@ service cloud.firestore {
              data.addedAtMillis is int &&
              data.addedAtMillis >= 0 &&
              data.createdAt is timestamp &&
-             data.createdAt <= request.time &&
              (!('updatedAt' in data) || (data.updatedAt is timestamp && data.updatedAt <= request.time));
+    }
+
+    function isCount1To20(n) {
+      return n is int && n >= 1 && n <= 20;
+    }
+
+    function listWithin(val, maxLen) {
+      return val is list && val.size() <= maxLen;
     }
 
     function isValidConditionConfigMap(cfg) {
@@ -146,7 +207,7 @@ service cloud.firestore {
                cfg.upFrom52WLowTimeframe,
                cfg.get('rsiTimeframe', 'M15'),
                cfg.get('macdTimeframe', 'M15')
-             ].toSet().hasOnly(['M1', 'M5', 'M15', 'M30', 'H1', 'D1', 'W1']) &&
+             ].toSet().hasOnly(['M1', 'M5', 'M10', 'M15', 'M30', 'H1', 'D1', 'W1']) &&
              [
                cfg.get('overallMatchMode', 'ALL'),
                cfg.get('priceVsMaMatchMode', 'ANY'),
@@ -187,29 +248,14 @@ service cloud.firestore {
              ].toSet().hasOnly([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]) &&
              cfg.get('shareholdingPdfOperator', 'GREATER_THAN_OR_EQUAL') in ['GREATER_THAN_OR_EQUAL', 'GREATER_THAN', 'LESS_THAN_OR_EQUAL', 'LESS_THAN'] &&
              cfg.get('shareholdingPdfThresholdPct', 0) is number &&
-             cfg.volumeRules is list &&
-             cfg.technicalScoreRules is list &&
-             cfg.fundamentalTiers is list &&
-             cfg.get('priceVsMaRules', []) is list &&
-             cfg.get('maCrossRules', []) is list &&
-             cfg.get('volumeSurgeFilters', []) is list &&
-             cfg.get('priceRanges', []) is list &&
+             listWithin(cfg.volumeRules, 20) &&
+             listWithin(cfg.technicalScoreRules, 20) &&
+             listWithin(cfg.fundamentalTiers, 10) &&
              cfg.get('priceRangeMin', 0) >= 0 &&
              cfg.get('priceRangeMax', 0) >= 0 &&
-             cfg.get('sectors', []) is list &&
-             cfg.get('rsiZones', []) is list &&
-             cfg.get('macdFilters', []) is list &&
-             cfg.get('changeFilters', []) is list &&
-             cfg.get('priceIndicatorRules', []) is list &&
-             cfg.get('fundamentalGrowthRules', []) is list &&
-             cfg.get('marketCapRules', []) is list &&
-             cfg.get('downFrom52WHighRules', []) is list &&
-             cfg.get('upFrom52WLowRules', []) is list &&
-             cfg.get('shareholdingQoqRules', []) is list &&
-             cfg.get('returnPeriodRules', []) is list &&
-             cfg.get('marginScoreRules', []) is list &&
-             cfg.get('volumeSmaRules', []) is list &&
-             cfg.get('filterGroups', []) is list;
+             listWithin(cfg.get('sectors', []), 50) &&
+             listWithin(cfg.get('priceIndicatorRules', []), 20) &&
+             listWithin(cfg.get('filterGroups', []), 25);
     }
 
     function isValidScreener(data, userId) {
@@ -222,11 +268,12 @@ service cloud.firestore {
              isValidTimeframe(data.timeframe) &&
              isValidLogic(data.conditionLogic) &&
              isValidMatchMode(data.get('conditionMatchMode', 'ALL')) &&
-             data.get('minMatchCount', 1) >= 1 &&
+             isCount1To20(data.get('minMatchCount', 1)) &&
              data.marketCapMin is string &&
-             data.selectedPresets is list &&
-             data.selectedCaps is list &&
-             data.selectedSectors is list &&
+             data.marketCapMin.size() <= 64 &&
+             data.selectedPresets is list && data.selectedPresets.size() <= 30 &&
+             data.selectedCaps is list && data.selectedCaps.size() <= 10 &&
+             data.selectedSectors is list && data.selectedSectors.size() <= 50 &&
              data.get('selectedPriceRanges', []) is list &&
              data.selectedRsiZones is list &&
              data.selectedMacdFilters is list &&
@@ -237,12 +284,48 @@ service cloud.firestore {
              data.selectedTsRatings is list &&
              data.selectedFsRatings is list &&
              data.sortOption is string &&
+             data.sortOption.size() <= 64 &&
              isValidConditionConfigMap(data.conditionConfig) &&
              data.createdAtMillis is int &&
              data.createdAtMillis >= 0 &&
              data.createdAt is timestamp &&
-             data.createdAt <= request.time &&
              (!('updatedAt' in data) || (data.updatedAt is timestamp && data.updatedAt <= request.time));
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'email', 'displayName', 'selectedDashboardId',
+                         'refreshIntervalSec', 'createdAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'email', 'displayName', 'photoUrl',
+                         'selectedDashboardId', 'refreshIntervalSec', 'defaultScreenerId',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().createdAt <= request.time &&
+                       isValidUserProfile(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'email', 'displayName', 'photoUrl',
+                         'selectedDashboardId', 'refreshIntervalSec', 'defaultScreenerId',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidUserProfile(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       !incoming().diff(existing()).affectedKeys().hasAny(['userId', 'createdAt']) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'email', 'displayName', 'photoUrl',
+                         'selectedDashboardId', 'refreshIntervalSec', 'defaultScreenerId',
+                         'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId);
     }
 
     match /users/{userId}/sync_state/{docId} {
@@ -253,10 +336,12 @@ service cloud.firestore {
                        isValidId(docId) &&
                        incoming().keys().hasAll(['userId', 'seededFromLocal', 'createdAt']) &&
                        incoming().keys().hasOnly(['userId', 'seededFromLocal', 'createdAt', 'updatedAt']) &&
+                       incoming().createdAt <= request.time &&
                        isValidSyncProfile(incoming(), userId);
 
       allow update: if isOwner(userId) &&
                        isValidId(docId) &&
+                       incoming().keys().hasOnly(['userId', 'seededFromLocal', 'createdAt', 'updatedAt']) &&
                        isValidSyncProfile(incoming(), userId) &&
                        incoming().userId == existing().userId &&
                        incoming().createdAt == existing().createdAt &&
@@ -273,16 +358,90 @@ service cloud.firestore {
                        isValidId(itemId) &&
                        incoming().keys().hasAll(['userId', 'symbol', 'createdAt']) &&
                        incoming().keys().hasOnly(['userId', 'symbol', 'createdAt', 'updatedAt']) &&
+                       incoming().createdAt <= request.time &&
                        isValidWatchlistItem(incoming(), userId);
 
       allow update: if isOwner(userId) &&
                        isValidId(itemId) &&
-                       isValidWatchlistItemUpdate(incoming(), userId) &&
+                       incoming().keys().hasOnly(['userId', 'symbol', 'createdAt', 'updatedAt']) &&
+                       isValidWatchlistItem(incoming(), userId) &&
                        incoming().userId == existing().userId &&
                        incoming().createdAt == existing().createdAt &&
                        incoming().diff(existing()).affectedKeys().hasOnly(['symbol', 'updatedAt']);
 
       allow delete: if isOwner(userId) && isValidId(itemId);
+    }
+
+    match /users/{userId}/chartink_watchlist/{itemId} {
+      allow get: if isOwner(userId) && isValidId(itemId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(itemId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'symbol', 'companyName', 'exchange', 'notes', 'createdAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'symbol', 'companyName', 'exchange', 'notes',
+                         'alertTargetPrice', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().createdAt <= request.time &&
+                       isValidChartinkWatchlistItem(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(itemId) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'symbol', 'companyName', 'exchange', 'notes',
+                         'alertTargetPrice', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidChartinkWatchlistItem(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       !incoming().diff(existing()).affectedKeys().hasAny(['userId', 'createdAt']) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'symbol', 'companyName', 'exchange', 'notes', 'alertTargetPrice', 'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(itemId);
+    }
+
+    match /users/{userId}/custom_scanners/{scannerId} {
+      allow get: if isOwner(userId) && isValidId(scannerId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(scannerId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'scannerId', 'title', 'description', 'chartinkQuery',
+                         'timeframe', 'category', 'isPinned', 'isCustomized', 'isDefault',
+                         'matchAll', 'optionalColumns', 'versionHistoryJson', 'createdAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'scannerId', 'title', 'description', 'chartinkQuery',
+                         'timeframe', 'category', 'isPinned', 'isCustomized', 'isDefault',
+                         'matchAll', 'optionalColumns', 'versionHistoryJson', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().createdAt <= request.time &&
+                       isValidCustomScanner(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(scannerId) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'scannerId', 'title', 'description', 'chartinkQuery',
+                         'timeframe', 'category', 'isPinned', 'isCustomized', 'isDefault',
+                         'matchAll', 'optionalColumns', 'versionHistoryJson', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidCustomScanner(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       !incoming().diff(existing()).affectedKeys().hasAny(['userId', 'createdAt']) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'scannerId', 'title', 'description', 'chartinkQuery',
+                         'timeframe', 'category', 'isPinned', 'isCustomized', 'isDefault',
+                         'matchAll', 'optionalColumns', 'versionHistoryJson', 'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(scannerId);
     }
 
     match /users/{userId}/portfolio/{itemId} {
@@ -291,14 +450,23 @@ service cloud.firestore {
 
       allow create: if isOwner(userId) &&
                        isValidId(itemId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'symbol', 'quantity', 'avgBuyPrice',
+                         'addedAtMillis', 'createdAt'
+                       ]) &&
                        incoming().keys().hasOnly([
                          'userId', 'symbol', 'quantity', 'avgBuyPrice',
                          'addedAtMillis', 'createdAt', 'updatedAt'
                        ]) &&
+                       incoming().createdAt <= request.time &&
                        isValidPortfolioItem(incoming(), userId);
 
       allow update: if isOwner(userId) &&
                        isValidId(itemId) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'symbol', 'quantity', 'avgBuyPrice',
+                         'addedAtMillis', 'createdAt', 'updatedAt'
+                       ]) &&
                        isValidPortfolioItem(incoming(), userId) &&
                        incoming().userId == existing().userId &&
                        incoming().createdAt == existing().createdAt &&
@@ -327,16 +495,16 @@ service cloud.firestore {
 
       allow create: if isOwner(userId) &&
                        isValidId(screenerId) &&
-                       hasOnlyScreenerKeys(request.resource.data) &&
-                       isValidScreener(request.resource.data, userId);
+                       hasOnlyScreenerKeys(incoming()) &&
+                       incoming().createdAt <= request.time &&
+                       isValidScreener(incoming(), userId);
 
       allow update: if isOwner(userId) &&
                        isValidId(screenerId) &&
-                       request.resource.data.userId == resource.data.userId &&
-                       request.resource.data.createdAt == resource.data.createdAt &&
-                       !request.resource.data.diff(resource.data).affectedKeys().hasAny(['userId', 'createdAt']) &&
-                       hasOnlyScreenerKeys(request.resource.data) &&
-                       isValidScreener(request.resource.data, userId);
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       hasOnlyScreenerKeys(incoming()) &&
+                       isValidScreener(incoming(), userId);
 
       allow delete: if isOwner(userId) && isValidId(screenerId);
     }

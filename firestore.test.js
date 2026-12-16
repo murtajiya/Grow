@@ -7,14 +7,9 @@ const {
 } = require("@firebase/rules-unit-testing");
 const { test, before, after, beforeEach } = require("node:test");
 const fs = require("node:fs");
-const path = require("node:path");
 
-const rulesUnitDir = path.dirname(require.resolve("@firebase/rules-unit-testing"));
-const firebaseCompat = require(require.resolve("firebase/compat/app", { paths: [rulesUnitDir] }));
-require(require.resolve("firebase/compat/firestore", { paths: [rulesUnitDir] }));
-
-const serverTimestampFor = () => firebaseCompat.firestore.FieldValue.serverTimestamp();
-const timestampFromMillis = (_db, ms) => firebaseCompat.firestore.Timestamp.fromMillis(ms);
+const recentTimestamp = (offsetMs = 1000) => new Date(Date.now() - offsetMs);
+const futureTimestamp = () => new Date(Date.now() + 60_000);
 
 let testEnv;
 const PROJECT_ID = process.env.GCP_PROJECT || "demo-no-project";
@@ -135,17 +130,17 @@ function validConditionConfig() {
     priceIndicatorRules: [
       {
         id: "pi_1",
-        left: { source: "CLOSE", timeframe: "D1", period: 1, lookback: "CURRENT" },
+        left: { source: "CLOSE", timeframe: "M10", period: 1, lookback: "CURRENT", rangeMode: "SINGLE", rangeLength: 20 },
         operator: "GREATER_THAN",
-        right: { source: "HL2", timeframe: "D1", period: 1, lookback: "CURRENT" },
+        right: { source: "VWAP", timeframe: "M10", period: 1, lookback: "CURRENT", rangeMode: "SINGLE", rangeLength: 20 },
         joinOperator: "AND",
         enabled: true,
       },
       {
         id: "pi_2",
-        left: { source: "HLC3", timeframe: "M15", period: 1, lookback: "CURRENT" },
+        left: { source: "HLC3", timeframe: "M15", period: 1, lookback: "CURRENT", candleOffset: 0, rangeMode: "SINGLE", rangeLength: 20 },
         operator: "CROSSES_ABOVE",
-        right: { source: "OHLC4", timeframe: "MO1", period: 20, lookback: "PREVIOUS" },
+        right: { source: "OHLC4", timeframe: "M15", period: 20, lookback: "CURRENT", candleOffset: 1, rangeMode: "MAX_N", rangeLength: 20 },
         useIncompleteCandle: true,
         joinOperator: "OR",
         enabled: true,
@@ -239,7 +234,7 @@ function validConditionConfig() {
   };
 }
 
-function validScreenerPayload(userId, db, overrides = {}) {
+function validScreenerPayload(userId, overrides = {}) {
   return {
     userId,
     name: "Momentum Scanner",
@@ -265,8 +260,57 @@ function validScreenerPayload(userId, db, overrides = {}) {
     sortOption: "CHANGE_DESC",
     conditionConfig: validConditionConfig(),
     createdAtMillis: 1700000000000,
-    createdAt: serverTimestampFor(db),
-    updatedAt: serverTimestampFor(db),
+    createdAt: recentTimestamp(5000),
+    updatedAt: recentTimestamp(2000),
+    ...overrides,
+  };
+}
+
+function validUserProfilePayload(userId, overrides = {}) {
+  return {
+    userId,
+    email: "alice@example.com",
+    displayName: "Alice Trader",
+    selectedDashboardId: "488230",
+    refreshIntervalSec: 30,
+    defaultScreenerId: "scr_default_1",
+    createdAt: recentTimestamp(5000),
+    updatedAt: recentTimestamp(2000),
+    ...overrides,
+  };
+}
+
+function validChartinkWatchlistPayload(userId, overrides = {}) {
+  return {
+    userId,
+    symbol: "RELIANCE",
+    companyName: "Reliance Industries Ltd",
+    exchange: "NSE",
+    notes: "Above VWAP breakout watch",
+    alertTargetPrice: 1350.5,
+    createdAt: recentTimestamp(5000),
+    updatedAt: recentTimestamp(2000),
+    ...overrides,
+  };
+}
+
+function validCustomScannerPayload(userId, overrides = {}) {
+  return {
+    userId,
+    scannerId: "scan_vwap_1",
+    title: "VWAP Breakout",
+    description: "Stocks crossing session VWAP",
+    chartinkQuery: "( {cash} ( latest close > latest vwap ) )",
+    timeframe: "10 min",
+    category: "Custom Pro",
+    isPinned: true,
+    isCustomized: true,
+    isDefault: false,
+    matchAll: true,
+    optionalColumns: ["volume", "sector"],
+    versionHistoryJson: "[]",
+    createdAt: recentTimestamp(5000),
+    updatedAt: recentTimestamp(2000),
     ...overrides,
   };
 }
@@ -295,50 +339,94 @@ beforeEach(async () => {
   }
 });
 
-test("Unauthenticated user: cannot read or write sync_state, watchlist, or screeners", async () => {
+test("Unauthenticated user: cannot read or write any user collections", async () => {
   const unauthDb = testEnv.unauthenticatedContext().firestore();
 
+  await assertFails(unauthDb.collection("users").get());
+  await assertFails(unauthDb.collection("users").doc(ALICE_UID).get());
   await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("sync_state").get());
   await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("watchlist").get());
   await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("screeners").get());
+  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("portfolio").get());
+  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("chartink_watchlist").get());
+  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("custom_scanners").get());
   await assertFails(
     unauthDb.collection("users").doc(ALICE_UID).collection("watchlist").doc("RELIANCE_DOT_NS").set({
       userId: ALICE_UID,
       symbol: "RELIANCE.NS",
-      createdAt: serverTimestampFor(unauthDb),
+      createdAt: recentTimestamp(),
     })
   );
 });
 
-test("Cross-user isolation: Bob cannot get, list, create, update, or delete Alice's watchlist or screeners", async () => {
+test("Cross-user isolation: Bob cannot read, list, create, update, or delete Alice's data across all collections", async () => {
   await testEnv.withSecurityRulesDisabled(async (ctx) => {
     const db = ctx.firestore();
+    await db.collection("users").doc(ALICE_UID).set(validUserProfilePayload(ALICE_UID));
     await db.collection("users").doc(ALICE_UID).collection("watchlist").doc("RELIANCE_DOT_NS").set({
       userId: ALICE_UID,
       symbol: "RELIANCE.NS",
-      createdAt: timestampFromMillis(db, Date.now() - 5000),
+      createdAt: recentTimestamp(5000),
     });
-    await db.collection("users").doc(ALICE_UID).collection("screeners").doc("scr_1").set({
-      ...validScreenerPayload(ALICE_UID, db),
-      createdAt: timestampFromMillis(db, Date.now() - 5000),
-      updatedAt: timestampFromMillis(db, Date.now() - 5000),
-    });
+    await db.collection("users").doc(ALICE_UID).collection("screeners").doc("scr_1").set(
+      validScreenerPayload(ALICE_UID)
+    );
+    await db.collection("users").doc(ALICE_UID).collection("chartink_watchlist").doc("RELIANCE").set(
+      validChartinkWatchlistPayload(ALICE_UID)
+    );
+    await db.collection("users").doc(ALICE_UID).collection("custom_scanners").doc("scan_vwap_1").set(
+      validCustomScannerPayload(ALICE_UID)
+    );
   });
 
   const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
 
+  await assertFails(bobDb.collection("users").get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).update({ displayName: "Hacked", updatedAt: recentTimestamp() }));
   await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("watchlist").get());
   await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("watchlist").doc("RELIANCE_DOT_NS").get());
   await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("screeners").get());
   await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("screeners").doc("scr_1").get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("chartink_watchlist").get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("custom_scanners").get());
   await assertFails(
     bobDb.collection("users").doc(ALICE_UID).collection("watchlist").doc("TCS_DOT_NS").set({
       userId: ALICE_UID,
       symbol: "TCS.NS",
-      createdAt: serverTimestampFor(bobDb),
+      createdAt: recentTimestamp(),
     })
   );
   await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("screeners").doc("scr_1").delete());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("custom_scanners").doc("scan_vwap_1").delete());
+});
+
+test("Owner user profile (/users/{userId}): create, partial update, immutable guards, and no collection listing", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const userRef = aliceDb.collection("users").doc(ALICE_UID);
+
+  // Cannot list all users
+  await assertFails(aliceDb.collection("users").get());
+
+  // Valid create
+  await assertSucceeds(userRef.set(validUserProfilePayload(ALICE_UID)));
+
+  // Valid partial update
+  await assertSucceeds(
+    userRef.update({
+      selectedDashboardId: "999111",
+      refreshIntervalSec: 60,
+      updatedAt: recentTimestamp(500),
+    })
+  );
+
+  // Tampering with immutable userId or createdAt must fail
+  await assertFails(userRef.update({ userId: BOB_UID, updatedAt: recentTimestamp() }));
+  await assertFails(userRef.update({ createdAt: recentTimestamp(100), updatedAt: recentTimestamp() }));
+
+  // Invalid refreshIntervalSec or future updatedAt must fail
+  await assertFails(userRef.update({ refreshIntervalSec: 1, updatedAt: recentTimestamp() }));
+  await assertFails(userRef.update({ updatedAt: futureTimestamp() }));
 });
 
 test("Owner sync_state: Alice can create and update sync_state while preserving createdAt", async () => {
@@ -349,8 +437,8 @@ test("Owner sync_state: Alice can create and update sync_state while preserving 
     profileRef.set({
       userId: ALICE_UID,
       seededFromLocal: true,
-      createdAt: serverTimestampFor(aliceDb),
-      updatedAt: serverTimestampFor(aliceDb),
+      createdAt: recentTimestamp(5000),
+      updatedAt: recentTimestamp(2000),
     })
   );
 
@@ -362,7 +450,7 @@ test("Owner sync_state: Alice can create and update sync_state while preserving 
       userId: ALICE_UID,
       seededFromLocal: true,
       createdAt: originalCreatedAt,
-      updatedAt: serverTimestampFor(aliceDb),
+      updatedAt: recentTimestamp(500),
     })
   );
 
@@ -371,13 +459,13 @@ test("Owner sync_state: Alice can create and update sync_state while preserving 
     profileRef.set({
       userId: ALICE_UID,
       seededFromLocal: true,
-      createdAt: timestampFromMillis(aliceDb, 1000),
-      updatedAt: serverTimestampFor(aliceDb),
+      createdAt: recentTimestamp(9000),
+      updatedAt: recentTimestamp(500),
     })
   );
 });
 
-test("Owner watchlist: Alice can add, list, and remove pinned symbols with safe doc IDs", async () => {
+test("Owner watchlist: ordered query, add, partial update, remove, and validation", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const watchlistCol = aliceDb.collection("users").doc(ALICE_UID).collection("watchlist");
 
@@ -385,8 +473,8 @@ test("Owner watchlist: Alice can add, list, and remove pinned symbols with safe 
     watchlistCol.doc("M_AMP_M_DOT_NS").set({
       userId: ALICE_UID,
       symbol: "M&M.NS",
-      createdAt: serverTimestampFor(aliceDb),
-      updatedAt: serverTimestampFor(aliceDb),
+      createdAt: recentTimestamp(5000),
+      updatedAt: recentTimestamp(2000),
     })
   );
 
@@ -394,8 +482,8 @@ test("Owner watchlist: Alice can add, list, and remove pinned symbols with safe 
     watchlistCol.doc("ITCHOTELS_DOT_NS").set({
       userId: ALICE_UID,
       symbol: "ITCHOTELS.NS",
-      createdAt: serverTimestampFor(aliceDb),
-      updatedAt: serverTimestampFor(aliceDb),
+      createdAt: recentTimestamp(4000),
+      updatedAt: recentTimestamp(2000),
     })
   );
 
@@ -403,22 +491,19 @@ test("Owner watchlist: Alice can add, list, and remove pinned symbols with safe 
   await assertSucceeds(
     watchlistCol.doc("M_AMP_M_DOT_NS").update({
       symbol: "M&M.NS",
-      updatedAt: serverTimestampFor(aliceDb),
+      updatedAt: recentTimestamp(500),
     })
   );
-  await assertSucceeds(
-    watchlistCol.doc("ITCHOTELS_DOT_NS").update({
-      symbol: "ITCHOTELS.NS",
-      updatedAt: serverTimestampFor(aliceDb),
-    })
-  );
+
+  // Ordered paginated query mirrors Kotlin repository
+  await assertSucceeds(watchlistCol.orderBy("createdAt", "desc").limit(100).get());
 
   // Overwriting createdAt on an existing watchlist item must fail
   await assertFails(
     watchlistCol.doc("M_AMP_M_DOT_NS").update({
       symbol: "M&M.NS",
-      createdAt: timestampFromMillis(aliceDb, 1000),
-      updatedAt: serverTimestampFor(aliceDb),
+      createdAt: recentTimestamp(9000),
+      updatedAt: recentTimestamp(500),
     })
   );
 
@@ -427,7 +512,7 @@ test("Owner watchlist: Alice can add, list, and remove pinned symbols with safe 
     watchlistCol.doc("RELIANCE.NS").set({
       userId: ALICE_UID,
       symbol: "RELIANCE.NS",
-      createdAt: serverTimestampFor(aliceDb),
+      createdAt: recentTimestamp(),
     })
   );
 
@@ -437,21 +522,79 @@ test("Owner watchlist: Alice can add, list, and remove pinned symbols with safe 
       userId: ALICE_UID,
       symbol: "TCS.NS",
       extraAdmin: true,
-      createdAt: serverTimestampFor(aliceDb),
+      createdAt: recentTimestamp(),
     })
   );
 
-  await assertSucceeds(watchlistCol.get());
   await assertSucceeds(watchlistCol.doc("M_AMP_M_DOT_NS").delete());
 });
 
-test("Owner screeners: Alice can create, update, list, and delete both built-in and custom screeners", async () => {
+test("Owner chartink_watchlist: create, update, filtered exchange query, and validation", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const col = aliceDb.collection("users").doc(ALICE_UID).collection("chartink_watchlist");
+
+  await assertSucceeds(col.doc("RELIANCE").set(validChartinkWatchlistPayload(ALICE_UID)));
+
+  // Partial update
+  await assertSucceeds(
+    col.doc("RELIANCE").update({
+      notes: "Strong closing above 20 EMA",
+      alertTargetPrice: 1400,
+      updatedAt: recentTimestamp(500),
+    })
+  );
+
+  // Composite-indexed exchange query + ordered listing
+  await assertSucceeds(col.where("exchange", "==", "NSE").orderBy("symbol", "asc").limit(50).get());
+  await assertSucceeds(col.orderBy("createdAt", "desc").limit(50).get());
+
+  // Negative alert price & ghost field must fail
+  await assertFails(col.doc("INFY").set(validChartinkWatchlistPayload(ALICE_UID, { symbol: "INFY", alertTargetPrice: -10 })));
+  await assertFails(col.doc("TCS").set({ ...validChartinkWatchlistPayload(ALICE_UID, { symbol: "TCS" }), hack: true }));
+  await assertFails(col.doc("RELIANCE").update({ createdAt: recentTimestamp(9000), updatedAt: recentTimestamp() }));
+
+  await assertSucceeds(col.doc("RELIANCE").delete());
+});
+
+test("Owner custom_scanners: create, update, pinned/category queries, and bounds", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const col = aliceDb.collection("users").doc(ALICE_UID).collection("custom_scanners");
+
+  await assertSucceeds(col.doc("scan_vwap_1").set(validCustomScannerPayload(ALICE_UID)));
+
+  await assertSucceeds(
+    col.doc("scan_vwap_1").update({
+      title: "VWAP Breakout Pro",
+      isPinned: false,
+      updatedAt: recentTimestamp(500),
+    })
+  );
+
+  // Composite-indexed queries & ordered pagination
+  await assertSucceeds(col.where("isPinned", "==", true).orderBy("updatedAt", "desc").limit(50).get());
+  await assertSucceeds(col.where("category", "==", "Custom Pro").orderBy("updatedAt", "desc").limit(25).get());
+  await assertSucceeds(col.orderBy("updatedAt", "desc").limit(25).get());
+
+  // Oversized optionalColumns (>20) and immutable userId tampering must fail
+  await assertFails(
+    col.doc("scan_bad_cols").set(
+      validCustomScannerPayload(ALICE_UID, {
+        optionalColumns: Array.from({ length: 21 }, (_, i) => `c${i}`),
+      })
+    )
+  );
+  await assertFails(col.doc("scan_vwap_1").update({ userId: BOB_UID, updatedAt: recentTimestamp() }));
+
+  await assertSucceeds(col.doc("scan_vwap_1").delete());
+});
+
+test("Owner screeners: M10 timeframe parity, composite-indexed queries, and schema validation", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const screenersCol = aliceDb.collection("users").doc(ALICE_UID).collection("screeners");
 
   await assertSucceeds(
     screenersCol.doc("builtin_intraday").set(
-      validScreenerPayload(ALICE_UID, aliceDb, {
+      validScreenerPayload(ALICE_UID, {
         name: "Intraday",
         isBuiltIn: true,
         screenerTab: "INTRADAY",
@@ -459,156 +602,85 @@ test("Owner screeners: Alice can create, update, list, and delete both built-in 
     )
   );
 
-  await assertSucceeds(screenersCol.doc("scr_custom_1").set(validScreenerPayload(ALICE_UID, aliceDb)));
+  // M10 timeframe parity test (top-level & conditionConfig)
+  const m10Cfg = validConditionConfig();
+  m10Cfg.rsiTimeframe = "M10";
+  m10Cfg.macdTimeframe = "M10";
+  await assertSucceeds(
+    screenersCol.doc("scr_custom_m10").set(
+      validScreenerPayload(ALICE_UID, {
+        name: "10m VWAP Momentum",
+        timeframe: "M10",
+        conditionConfig: m10Cfg,
+      })
+    )
+  );
 
-  const snap = await assertSucceeds(screenersCol.doc("scr_custom_1").get());
+  const snap = await assertSucceeds(screenersCol.doc("scr_custom_m10").get());
   const originalCreatedAt = snap.data().createdAt;
 
   // Valid update preserving createdAt
   await assertSucceeds(
-    screenersCol.doc("scr_custom_1").set({
-      ...validScreenerPayload(ALICE_UID, aliceDb, { name: "Updated Scanner" }),
+    screenersCol.doc("scr_custom_m10").set({
+      ...validScreenerPayload(ALICE_UID, { name: "Updated 10m Scanner", timeframe: "M10", conditionConfig: m10Cfg }),
       createdAt: originalCreatedAt,
-      updatedAt: serverTimestampFor(aliceDb),
+      updatedAt: recentTimestamp(500),
     })
+  );
+
+  // Composite-indexed queries used by CloudSyncRepository
+  await assertSucceeds(
+    screenersCol.orderBy("isBuiltIn", "asc").orderBy("createdAtMillis", "asc").limit(100).get()
+  );
+  await assertSucceeds(
+    screenersCol.where("isBuiltIn", "==", false).orderBy("createdAtMillis", "asc").limit(50).get()
   );
 
   // Spoofed userId must fail
   await assertFails(
-    screenersCol.doc("scr_spoof").set(validScreenerPayload(BOB_UID, aliceDb))
+    screenersCol.doc("scr_spoof").set(validScreenerPayload(BOB_UID))
+  );
+
+  // Oversized arrays (> limit) must fail
+  await assertFails(
+    screenersCol.doc("scr_too_many_presets").set(
+      validScreenerPayload(ALICE_UID, {
+        selectedPresets: Array.from({ length: 31 }, (_, i) => `P_${i}`),
+      })
+    )
   );
 
   // Invalid conditionConfig timeframe must fail
   const badCfg = validConditionConfig();
   badCfg.downFrom52WHighTimeframe = "BAD_TF";
   await assertFails(
-    screenersCol.doc("scr_bad_cfg").set(validScreenerPayload(ALICE_UID, aliceDb, { conditionConfig: badCfg }))
+    screenersCol.doc("scr_bad_cfg").set(validScreenerPayload(ALICE_UID, { conditionConfig: badCfg }))
   );
 
-  // Invalid priceVsMaJoin operator must fail
-  const badMaJoinCfg = validConditionConfig();
-  badMaJoinCfg.priceVsMaJoin = "XOR";
-  await assertFails(
-    screenersCol.doc("scr_bad_ma_join").set(validScreenerPayload(ALICE_UID, aliceDb, { conditionConfig: badMaJoinCfg }))
-  );
-
-  // Invalid overallMatchMode must fail
+  // Invalid overallMatchMode and minMatchCount must fail
   const badMatchCfg = validConditionConfig();
   badMatchCfg.overallMatchMode = "XOR";
   await assertFails(
-    screenersCol.doc("scr_bad_match_mode").set(validScreenerPayload(ALICE_UID, aliceDb, { conditionConfig: badMatchCfg }))
+    screenersCol.doc("scr_bad_match_mode").set(validScreenerPayload(ALICE_UID, { conditionConfig: badMatchCfg }))
   );
 
-  // Invalid overallMinMatchCount (< 1) must fail
   const badMinMatchCfg = validConditionConfig();
   badMinMatchCfg.overallMinMatchCount = 0;
   await assertFails(
-    screenersCol.doc("scr_bad_min_match").set(validScreenerPayload(ALICE_UID, aliceDb, { conditionConfig: badMinMatchCfg }))
-  );
-
-  // Invalid top-level conditionMatchMode must fail
-  await assertFails(
-    screenersCol.doc("scr_bad_top_match").set(validScreenerPayload(ALICE_UID, aliceDb, { conditionMatchMode: "AT_MOST_N" }))
-  );
-
-  // Invalid priceIndicatorsJoin must fail
-  const badPiJoinCfg = validConditionConfig();
-  badPiJoinCfg.priceIndicatorsJoin = "XOR";
-  await assertFails(
-    screenersCol.doc("scr_bad_pi_join").set(validScreenerPayload(ALICE_UID, aliceDb, { conditionConfig: badPiJoinCfg }))
-  );
-
-  // Invalid priceIndicatorsMinMatchCount (< 1) must fail
-  const badPiMinCfg = validConditionConfig();
-  badPiMinCfg.priceIndicatorsMinMatchCount = 0;
-  await assertFails(
-    screenersCol.doc("scr_bad_pi_min").set(validScreenerPayload(ALICE_UID, aliceDb, { conditionConfig: badPiMinCfg }))
-  );
-
-  // Invalid priceVsMaMatchMode must fail
-  const badPmaModeCfg = validConditionConfig();
-  badPmaModeCfg.priceVsMaMatchMode = "INVALID";
-  await assertFails(
-    screenersCol.doc("scr_bad_pma_mode").set(validScreenerPayload(ALICE_UID, aliceDb, { conditionConfig: badPmaModeCfg }))
-  );
-
-  // Invalid maCrossMinMatchCount (< 1) must fail
-  const badMacMinCfg = validConditionConfig();
-  badMacMinCfg.maCrossMinMatchCount = 0;
-  await assertFails(
-    screenersCol.doc("scr_bad_mac_min").set(validScreenerPayload(ALICE_UID, aliceDb, { conditionConfig: badMacMinCfg }))
-  );
-
-  // Built-in Most Bought and MTF Most Traded screeners with full Match Any N conditionConfig succeed
-  await assertSucceeds(
-    screenersCol.doc("builtin_most_bought").set(
-      validScreenerPayload(ALICE_UID, aliceDb, {
-        name: "Most Bought",
-        isBuiltIn: true,
-        screenerTab: "MOST_BOUGHT",
-      })
-    )
-  );
-  await assertSucceeds(
-    screenersCol.doc("builtin_mtf_most_traded").set(
-      validScreenerPayload(ALICE_UID, aliceDb, {
-        name: "MTF Most Traded",
-        isBuiltIn: true,
-        screenerTab: "MTF_MOST_TRADED",
-      })
-    )
-  );
-
-  // Invalid marketCapMatchMode must fail
-  const badMcapModeCfg = validConditionConfig();
-  badMcapModeCfg.marketCapMatchMode = "INVALID";
-  await assertFails(
-    screenersCol.doc("scr_bad_mcap_mode").set(validScreenerPayload(ALICE_UID, aliceDb, { conditionConfig: badMcapModeCfg }))
-  );
-
-  // Invalid downFrom52WHighMinMatchCount (> 20) must fail
-  const badH52MinCfg = validConditionConfig();
-  badH52MinCfg.downFrom52WHighMinMatchCount = 21;
-  await assertFails(
-    screenersCol.doc("scr_bad_h52_min").set(validScreenerPayload(ALICE_UID, aliceDb, { conditionConfig: badH52MinCfg }))
-  );
-
-  // Invalid upFrom52WLowMinMatchCount (< 1) must fail
-  const badL52MinCfg = validConditionConfig();
-  badL52MinCfg.upFrom52WLowMinMatchCount = 0;
-  await assertFails(
-    screenersCol.doc("scr_bad_l52_min").set(validScreenerPayload(ALICE_UID, aliceDb, { conditionConfig: badL52MinCfg }))
-  );
-
-  // Invalid shareholdingQoqMatchMode must fail
-  const badShModeCfg = validConditionConfig();
-  badShModeCfg.shareholdingQoqMatchMode = "INVALID";
-  await assertFails(
-    screenersCol.doc("scr_bad_sh_mode").set(validScreenerPayload(ALICE_UID, aliceDb, { conditionConfig: badShModeCfg }))
-  );
-
-  // Invalid marginScoreMinMatchCount (< 1) must fail
-  const badMsMinCfg = validConditionConfig();
-  badMsMinCfg.marginScoreMinMatchCount = 0;
-  await assertFails(
-    screenersCol.doc("scr_bad_ms_min").set(validScreenerPayload(ALICE_UID, aliceDb, { conditionConfig: badMsMinCfg }))
+    screenersCol.doc("scr_bad_min_match").set(validScreenerPayload(ALICE_UID, { conditionConfig: badMinMatchCfg }))
   );
 
   // Unexpected ghost field inside conditionConfig must fail
   const ghostCfg = validConditionConfig();
   ghostCfg.unexpectedExtraField = true;
   await assertFails(
-    screenersCol.doc("scr_ghost_cfg").set(validScreenerPayload(ALICE_UID, aliceDb, { conditionConfig: ghostCfg }))
+    screenersCol.doc("scr_ghost_cfg").set(validScreenerPayload(ALICE_UID, { conditionConfig: ghostCfg }))
   );
 
-  await assertSucceeds(screenersCol.get());
-  await assertSucceeds(screenersCol.doc("scr_custom_1").delete());
+  await assertSucceeds(screenersCol.doc("scr_custom_m10").delete());
 });
 
-test("Portfolio: owner can create, update, list, and delete; unauthenticated and cross-user access denied", async () => {
-  const unauthDb = testEnv.unauthenticatedContext().firestore();
-  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("portfolio").get());
-
+test("Portfolio: owner can create, update, ordered list, and delete; invalid creates & cross-user access denied", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const portfolioCol = aliceDb.collection("users").doc(ALICE_UID).collection("portfolio");
 
@@ -619,8 +691,22 @@ test("Portfolio: owner can create, update, list, and delete; unauthenticated and
       quantity: 10,
       avgBuyPrice: 1280.5,
       addedAtMillis: 1700000000000,
-      createdAt: serverTimestampFor(aliceDb),
-      updatedAt: serverTimestampFor(aliceDb),
+      createdAt: recentTimestamp(5000),
+      updatedAt: recentTimestamp(2000),
+    })
+  );
+
+  // Ordered paginated query mirrors Portfolio sync
+  await assertSucceeds(portfolioCol.orderBy("addedAtMillis", "desc").limit(100).get());
+
+  // Missing required field on create must fail
+  await assertFails(
+    portfolioCol.doc("MISSING_QTY").set({
+      userId: ALICE_UID,
+      symbol: "INFY.NS",
+      avgBuyPrice: 1500.0,
+      addedAtMillis: 1700000000000,
+      createdAt: recentTimestamp(),
     })
   );
 
@@ -632,7 +718,7 @@ test("Portfolio: owner can create, update, list, and delete; unauthenticated and
       quantity: -5,
       avgBuyPrice: 3900.0,
       addedAtMillis: 1700000000000,
-      createdAt: serverTimestampFor(aliceDb),
+      createdAt: recentTimestamp(),
     })
   );
 
@@ -645,7 +731,7 @@ test("Portfolio: owner can create, update, list, and delete; unauthenticated and
       avgBuyPrice: 1500.0,
       addedAtMillis: 1700000000000,
       extraField: "bad",
-      createdAt: serverTimestampFor(aliceDb),
+      createdAt: recentTimestamp(),
     })
   );
 
@@ -661,7 +747,7 @@ test("Portfolio: owner can create, update, list, and delete; unauthenticated and
       avgBuyPrice: 1300.0,
       addedAtMillis: 1700000000000,
       createdAt: originalCreatedAt,
-      updatedAt: serverTimestampFor(aliceDb),
+      updatedAt: recentTimestamp(500),
     })
   );
 

@@ -2244,11 +2244,11 @@ internal fun MaCrossSectionEditor(
 private data class PriceIndicatorQuickPreset(
     val id: String,
     val label: String,
-    val buildRule: () -> PriceIndicatorConditionRule
+    val buildRule: (selectedIntradayTf: PriceIndicatorTimeframe) -> PriceIndicatorConditionRule
 )
 
 private val priceIndicatorQuickPresets: List<PriceIndicatorQuickPreset> = listOf(
-    PriceIndicatorQuickPreset("close_gt_prev_high", "Close > Prev High") {
+    PriceIndicatorQuickPreset("close_gt_prev_high", "Close > Prev High") { _ ->
         PriceIndicatorConditionRule(
             id = nextRuleId("pi"),
             left = PriceIndicatorOperand(
@@ -2265,7 +2265,7 @@ private val priceIndicatorQuickPresets: List<PriceIndicatorQuickPreset> = listOf
             )
         )
     },
-    PriceIndicatorQuickPreset("close_gt_max_n_high", "Close > Max N High") {
+    PriceIndicatorQuickPreset("close_gt_max_n_high", "Close > Max N High") { _ ->
         PriceIndicatorConditionRule(
             id = nextRuleId("pi"),
             left = PriceIndicatorOperand(
@@ -2283,7 +2283,7 @@ private val priceIndicatorQuickPresets: List<PriceIndicatorQuickPreset> = listOf
             )
         )
     },
-    PriceIndicatorQuickPreset("close_gt_max_n_ohlc4", "Close > Max N OHLC4/HLC3") {
+    PriceIndicatorQuickPreset("close_gt_max_n_ohlc4", "Close > Max N OHLC4/HLC3") { _ ->
         PriceIndicatorConditionRule(
             id = nextRuleId("pi"),
             left = PriceIndicatorOperand(
@@ -2301,7 +2301,7 @@ private val priceIndicatorQuickPresets: List<PriceIndicatorQuickPreset> = listOf
             )
         )
     },
-    PriceIndicatorQuickPreset("close_gt_upper_bb", "Close > Upper BB") {
+    PriceIndicatorQuickPreset("close_gt_upper_bb", "Close > Upper BB") { _ ->
         PriceIndicatorConditionRule(
             id = nextRuleId("pi"),
             left = PriceIndicatorOperand(
@@ -2318,7 +2318,7 @@ private val priceIndicatorQuickPresets: List<PriceIndicatorQuickPreset> = listOf
             )
         )
     },
-    PriceIndicatorQuickPreset("close_gt_supertrend", "Close > Supertrend") {
+    PriceIndicatorQuickPreset("close_gt_supertrend", "Close > Supertrend") { _ ->
         PriceIndicatorConditionRule(
             id = nextRuleId("pi"),
             left = PriceIndicatorOperand(
@@ -2335,7 +2335,7 @@ private val priceIndicatorQuickPresets: List<PriceIndicatorQuickPreset> = listOf
             )
         )
     },
-    PriceIndicatorQuickPreset("close_gt_ichimoku", "Close > Ichimoku Cloud") {
+    PriceIndicatorQuickPreset("close_gt_ichimoku", "Close > Ichimoku Cloud") { _ ->
         PriceIndicatorConditionRule(
             id = nextRuleId("pi"),
             left = PriceIndicatorOperand(
@@ -2352,7 +2352,7 @@ private val priceIndicatorQuickPresets: List<PriceIndicatorQuickPreset> = listOf
             )
         )
     },
-    PriceIndicatorQuickPreset("close_gt_n_ago_hl2", "Close > N Ago HL2/HLC3/OHLC4") {
+    PriceIndicatorQuickPreset("close_gt_n_ago_hl2", "Close > N Ago HL2/HLC3/OHLC4") { _ ->
         PriceIndicatorConditionRule(
             id = nextRuleId("pi"),
             left = PriceIndicatorOperand(
@@ -2365,6 +2365,23 @@ private val priceIndicatorQuickPresets: List<PriceIndicatorQuickPreset> = listOf
                 source = PriceIndicatorSource.HL2,
                 timeframe = PriceIndicatorTimeframe.D1,
                 candleOffset = 5,
+                rangeMode = PriceIndicatorRangeMode.SINGLE
+            )
+        )
+    },
+    PriceIndicatorQuickPreset("close_gt_vwap", "Close > VWAP") { intradayTf ->
+        PriceIndicatorConditionRule(
+            id = nextRuleId("pi"),
+            left = PriceIndicatorOperand(
+                source = PriceIndicatorSource.CLOSE,
+                timeframe = intradayTf,
+                candleOffset = 0
+            ),
+            operator = PriceComparisonOperator.GREATER_THAN,
+            right = PriceIndicatorOperand(
+                source = PriceIndicatorSource.VWAP,
+                timeframe = intradayTf,
+                candleOffset = 0,
                 rangeMode = PriceIndicatorRangeMode.SINGLE
             )
         )
@@ -2434,8 +2451,15 @@ internal fun PriceIndicatorsSectionEditor(
                     color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
                     onClick = {
-                        val nextRule = preset.buildRule()
                         onUpdate { c ->
+                            val selectedIntradayTf = c.priceIndicatorRules
+                                .asReversed()
+                                .firstNotNullOfOrNull { rule ->
+                                    rule.left.timeframe.takeIf { it.isIntraday }
+                                        ?: rule.right.timeframe.takeIf { it.isIntraday }
+                                }
+                                ?: PriceIndicatorTimeframe.M5
+                            val nextRule = preset.buildRule(selectedIntradayTf)
                             val updatedRules = if (!c.priceIndicatorsEnabled || c.isDefaultUntouchedPriceIndicator()) {
                                 listOf(nextRule)
                             } else {

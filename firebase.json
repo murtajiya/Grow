@@ -2,7 +2,8 @@
   "firestore": [
     {
       "database": "ai-studio-android-chartink-c8948c40-1a02-4226-b41b-59980dca6055",
-      "rules": "firestore.rules"
+      "rules": "firestore.rules",
+      "indexes": "firestore.indexes.json"
     }
   ],
   "emulators": {

@@ -781,19 +781,39 @@ object PriceIndicatorCalculator {
         if (n == 0) return out
         var cumulativePV = 0.0
         var cumulativeVol = 0.0
+        var cumulativeTp = 0.0
+        var barCountInSession = 0
         var lastIstDay = Long.MIN_VALUE
+        var lastSecIntoDay = Long.MIN_VALUE
         for (i in 0 until n) {
-            val istDay = MarketHoursUtil.istEpochDay(timestamps[i])
-            if (lastIstDay != Long.MIN_VALUE && istDay != lastIstDay) {
+            val ts = timestamps[i]
+            val istDay = MarketHoursUtil.istEpochDay(ts)
+            val secIntoDay = MarketHoursUtil.istSecondsIntoDay(ts)
+            val crossedMarketOpen = istDay == lastIstDay &&
+                lastSecIntoDay in 0 until MARKET_OPEN_OFFSET_SEC &&
+                secIntoDay >= MARKET_OPEN_OFFSET_SEC
+            if ((lastIstDay != Long.MIN_VALUE && istDay != lastIstDay) || crossedMarketOpen) {
                 cumulativePV = 0.0
                 cumulativeVol = 0.0
+                cumulativeTp = 0.0
+                barCountInSession = 0
             }
             lastIstDay = istDay
+            lastSecIntoDay = secIntoDay
             val tp = (highs[i] + lows[i] + closes[i]) / 3.0
-            val v = if (volumes[i] > 0L) volumes[i].toDouble() else 1.0
-            cumulativePV += tp * v
-            cumulativeVol += v
-            out[i] = if (cumulativeVol > 0.0) cumulativePV / cumulativeVol else tp
+            cumulativeTp += tp
+            barCountInSession++
+            val vol = volumes[i]
+            if (vol > 0L) {
+                val v = vol.toDouble()
+                cumulativePV += tp * v
+                cumulativeVol += v
+            }
+            out[i] = if (cumulativeVol > 0.0) {
+                cumulativePV / cumulativeVol
+            } else {
+                cumulativeTp / barCountInSession.toDouble()
+            }
         }
         return out
     }

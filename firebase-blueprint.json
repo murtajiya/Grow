@@ -1,5 +1,51 @@
 {
   "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Signed-in user profile and Chartink sync preferences stored at /users/{userId}.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the user."
+        },
+        "email": {
+          "type": "string",
+          "description": "Google account email address."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Google account display name."
+        },
+        "photoUrl": {
+          "type": "string",
+          "description": "Optional profile avatar URL."
+        },
+        "selectedDashboardId": {
+          "type": "string",
+          "description": "Active Chartink dashboard ID."
+        },
+        "refreshIntervalSec": {
+          "type": "integer",
+          "description": "Auto-refresh interval in seconds (5..3600)."
+        },
+        "defaultScreenerId": {
+          "type": "string",
+          "description": "Optional default Chartink scanner ID."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (FieldValue.serverTimestamp()) when the profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (FieldValue.serverTimestamp()) when the profile was updated."
+        }
+      },
+      "required": ["userId", "email", "displayName", "selectedDashboardId", "refreshIntervalSec", "createdAt"]
+    },
     "SyncProfile": {
       "title": "SyncProfile",
       "description": "Tracks whether a user's local screener/watchlist data has been initially seeded into Cloud Firestore.",
@@ -52,6 +98,134 @@
       },
       "required": ["userId", "symbol", "createdAt"]
     },
+    "UserWatchlistItem": {
+      "title": "UserWatchlistItem",
+      "description": "An enriched Chartink watchlist entry with exchange metadata, notes, and optional price alert target.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner."
+        },
+        "symbol": {
+          "type": "string",
+          "description": "Stock symbol (e.g., RELIANCE)."
+        },
+        "companyName": {
+          "type": "string",
+          "description": "Display name of the company."
+        },
+        "exchange": {
+          "type": "string",
+          "description": "Exchange code (NSE/BSE)."
+        },
+        "notes": {
+          "type": "string",
+          "description": "User notes for this watchlist symbol."
+        },
+        "alertTargetPrice": {
+          "type": "number",
+          "description": "Optional target alert price."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (FieldValue.serverTimestamp()) when added."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (FieldValue.serverTimestamp()) when updated."
+        }
+      },
+      "required": ["userId", "symbol", "companyName", "exchange", "notes", "createdAt"]
+    },
+    "UserCustomScanner": {
+      "title": "UserCustomScanner",
+      "description": "A user-created or customized Chartink scanner synced across devices.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner."
+        },
+        "scannerId": {
+          "type": "string",
+          "description": "Unique identifier of the scanner."
+        },
+        "title": {
+          "type": "string",
+          "description": "Display title of the scanner."
+        },
+        "description": {
+          "type": "string",
+          "description": "Scanner description."
+        },
+        "chartinkQuery": {
+          "type": "string",
+          "description": "Serialized Chartink scan expression."
+        },
+        "timeframe": {
+          "type": "string",
+          "description": "Scanner timeframe label."
+        },
+        "category": {
+          "type": "string",
+          "description": "Scanner category name."
+        },
+        "isPinned": {
+          "type": "boolean",
+          "description": "Whether the scanner is pinned."
+        },
+        "isCustomized": {
+          "type": "boolean",
+          "description": "Whether the scanner has user customizations."
+        },
+        "isDefault": {
+          "type": "boolean",
+          "description": "Whether this scanner is the user's default."
+        },
+        "matchAll": {
+          "type": "boolean",
+          "description": "Whether all clauses must match."
+        },
+        "optionalColumns": {
+          "type": "array",
+          "description": "Optional display columns configured on the scanner."
+        },
+        "versionHistoryJson": {
+          "type": "string",
+          "description": "JSON-encoded scanner revision history."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (FieldValue.serverTimestamp()) when created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (FieldValue.serverTimestamp()) when updated."
+        }
+      },
+      "required": [
+        "userId",
+        "scannerId",
+        "title",
+        "description",
+        "chartinkQuery",
+        "timeframe",
+        "category",
+        "isPinned",
+        "isCustomized",
+        "isDefault",
+        "matchAll",
+        "optionalColumns",
+        "versionHistoryJson",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
     "SyncedScreener": {
       "title": "SyncedScreener",
       "description": "A built-in screener configuration or custom saved screener synced across all user devices.",
@@ -76,7 +250,7 @@
         },
         "timeframe": {
           "type": "string",
-          "enum": ["M1", "M5", "M15", "M30", "H1", "D1", "W1"],
+          "enum": ["M1", "M5", "M10", "M15", "M30", "H1", "D1", "W1"],
           "description": "Default chart/quote timeframe."
         },
         "conditionLogic": {
@@ -151,7 +325,7 @@
         },
         "conditionConfig": {
           "type": "object",
-          "description": "Native map holding the screener per-condition timeframe, AND/OR configuration, moving average rules, multi-timeframe price indicators (HL2, HLC3, OHLC4, Close) rules, Shareholding PDF QoQ rules, and Multi-Period Return rules."
+          "description": "Native map holding the screener per-condition timeframe, AND/OR configuration, moving average rules, multi-timeframe price indicators (HL2, HLC3, OHLC4, Close, VWAP, BB, Supertrend, Ichimoku) rules, Shareholding PDF QoQ rules, and Multi-Period Return rules."
         },
         "createdAtMillis": {
           "type": "integer",
@@ -233,6 +407,10 @@
     }
   },
   "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Signed-in user profile and Chartink dashboard/refresh preferences."
+    },
     "/users/{userId}/sync_state/{docId}": {
       "schema": { "$ref": "#/entities/SyncProfile" },
       "description": "Tracks one-time local-to-cloud migration state for an authenticated user."
@@ -248,6 +426,14 @@
     "/users/{userId}/screeners/{screenerId}": {
       "schema": { "$ref": "#/entities/SyncedScreener" },
       "description": "All built-in tab overrides and custom saved screeners synced in real time across devices."
+    },
+    "/users/{userId}/chartink_watchlist/{itemId}": {
+      "schema": { "$ref": "#/entities/UserWatchlistItem" },
+      "description": "Enriched Chartink watchlist entries synced per authenticated user."
+    },
+    "/users/{userId}/custom_scanners/{scannerId}": {
+      "schema": { "$ref": "#/entities/UserCustomScanner" },
+      "description": "User-customized and custom Chartink scanners synced per authenticated user."
     }
   }
 }

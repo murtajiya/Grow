@@ -1,0 +1,37 @@
+{
+  "indexes": [
+    {
+      "collectionGroup": "screeners",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "isBuiltIn", "order": "ASCENDING" },
+        { "fieldPath": "createdAtMillis", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "custom_scanners",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "isPinned", "order": "ASCENDING" },
+        { "fieldPath": "updatedAt", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "custom_scanners",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "category", "order": "ASCENDING" },
+        { "fieldPath": "updatedAt", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "chartink_watchlist",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "exchange", "order": "ASCENDING" },
+        { "fieldPath": "symbol", "order": "ASCENDING" }
+      ]
+    }
+  ],
+  "fieldOverrides": []
+}

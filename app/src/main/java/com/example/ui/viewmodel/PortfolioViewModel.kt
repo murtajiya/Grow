@@ -986,11 +986,14 @@ class PortfolioViewModel(
             val uid = currentUserId
             if (syncRepo != null && uid != null) {
                 try {
+                    syncRepo.upsertPortfolioHoldings(
+                        userId = uid,
+                        holdings = mergedImports,
+                        deleteSymbols = obsoleteSymbolsToRemove
+                    )
                     obsoleteSymbolsToRemove.forEach { oldSym ->
-                        runCatching { syncRepo.removePortfolioHolding(uid, oldSym) }
                         pendingDeletes.remove(oldSym.uppercase())
                     }
-                    syncRepo.upsertPortfolioHoldings(uid, mergedImports)
                     for (holding in mergedImports) {
                         val key = holding.symbol.uppercase()
                         if (pendingUpserts[key] == holding) {

@@ -337,4 +337,39 @@ class PriceIndicatorCondition9V2Test {
         val decoded = json.decodeFromString<SavedScreener>(encoded)
         assertEquals(saved.conditionConfig.priceIndicatorRules, decoded.conditionConfig.priceIndicatorRules)
     }
+
+    @Test
+    fun `vwap resets at 09_15 IST session open and falls back to cumulative slice when session start missing`() {
+        val day1Start = istEpochSec(2026, 11, 19, 9, 15)
+        val preOpenDay2 = istEpochSec(2026, 11, 20, 9, 5)
+        val openDay2 = istEpochSec(2026, 11, 20, 9, 15)
+        val nextBarDay2 = istEpochSec(2026, 11, 20, 9, 20)
+
+        // Prior session + pre-open traded high (~200), then regular 09:15 IST session resets lower (~100)
+        // so Close = 105 > 09:15-anchored VWAP (~102.3), whereas un-reset VWAP (~150) would have failed!
+        val bars = listOf(
+            OhlcCandle(day1Start, 200.0, 202.0, 198.0, 200.0, 50_000L),
+            OhlcCandle(preOpenDay2, 195.0, 196.0, 194.0, 195.0, 40_000L),
+            OhlcCandle(openDay2, 100.0, 102.0, 98.0, 100.0, 10_000L),
+            OhlcCandle(nextBarDay2, 101.0, 106.0, 100.0, 105.0, 10_000L)
+        )
+        val refSec = istEpochSec(2026, 11, 20, 16, 0)
+        val stock = testStock(ticker = "VWAP9", fiveMin = bars, refSec = refSec)
+
+        val closeGtVwap = PriceIndicatorConditionRule(
+            id = "vwap_reset_check",
+            left = PriceIndicatorOperand(PriceIndicatorSource.CLOSE, PriceIndicatorTimeframe.M5, candleOffset = 0),
+            operator = PriceComparisonOperator.GREATER_THAN,
+            right = PriceIndicatorOperand(PriceIndicatorSource.VWAP, PriceIndicatorTimeframe.M5, candleOffset = 0)
+        )
+        assertTrue(PriceIndicatorCalculator.evaluateRule(stock, closeGtVwap, defaultUseIncomplete = true, referenceTimeSec = refSec))
+
+        // Mid-session truncated slice (without 09:15 IST open bar): still computes rolling typical-price VWAP
+        val midSessionSlice = listOf(
+            OhlcCandle(istEpochSec(2026, 11, 20, 11, 0), 100.0, 101.0, 99.0, 100.0, 10_000L),
+            OhlcCandle(istEpochSec(2026, 11, 20, 11, 5), 101.0, 105.0, 101.0, 104.0, 10_000L)
+        )
+        val sliceStock = testStock(ticker = "VWAPSLICE", fiveMin = midSessionSlice, refSec = refSec)
+        assertTrue(PriceIndicatorCalculator.evaluateRule(sliceStock, closeGtVwap, defaultUseIncomplete = true, referenceTimeSec = refSec))
+    }
 }

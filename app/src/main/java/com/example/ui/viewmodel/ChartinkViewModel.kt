@@ -1591,13 +1591,24 @@ class ChartinkViewModel(
           }
         }
 
-        repo.saveUserProfile(
-          displayName = user.displayName.orEmpty(),
-          email = user.email.orEmpty(),
-          selectedDashboardId = effectiveDashboardId,
-          refreshIntervalSec = effectiveRefreshSec,
-          defaultScreenerId = effectiveDefaultId
-        )
+        val desiredDisplayName = user.displayName.orEmpty().trim().take(120)
+        val desiredEmail = user.email.orEmpty().trim().take(160)
+        val shouldPersistProfile = existingProfile == null ||
+          existingProfile.displayName != desiredDisplayName ||
+          existingProfile.email != desiredEmail ||
+          existingProfile.selectedDashboardId != effectiveDashboardId ||
+          existingProfile.refreshIntervalSec != effectiveRefreshSec ||
+          existingProfile.defaultScreenerId != effectiveDefaultId
+
+        if (shouldPersistProfile) {
+          repo.saveUserProfile(
+            displayName = desiredDisplayName,
+            email = desiredEmail,
+            selectedDashboardId = effectiveDashboardId,
+            refreshIntervalSec = effectiveRefreshSec,
+            defaultScreenerId = effectiveDefaultId
+          )
+        }
       } catch (e: CancellationException) {
         throw e
       } catch (e: Exception) {

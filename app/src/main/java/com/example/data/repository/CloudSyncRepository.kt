@@ -60,12 +60,16 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.Source
+import com.google.firebase.firestore.WriteBatch
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
@@ -77,6 +81,12 @@ import kotlinx.coroutines.withContext
 import java.net.UnknownHostException
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+
+data class FirestorePagedResult<T>(
+    val items: List<T>,
+    val lastSnapshot: DocumentSnapshot? = null,
+    val hasMore: Boolean = false
+)
 
 data class SyncedScreenersBundle(
     val savedScreeners: List<SavedScreener> = emptyList(),
@@ -172,11 +182,16 @@ class CloudSyncRepository private constructor(
     private fun portfolioCollection(userId: String) =
         userDoc(userId).collection("portfolio")
 
-    fun observeWatchlistSymbols(userId: String): Flow<Set<String>> = flow {
+    fun observeWatchlistSymbols(
+        userId: String,
+        limit: Long = MAX_LIVE_WATCHLIST_DOCS
+    ): Flow<Set<String>> = flow {
         if (shouldSkipFirestoreNetwork()) return@flow
         runCatching { db.enableNetwork() }
         emitAll(
             watchlistCollection(userId)
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .limit(limit.coerceIn(1L, 500L))
                 .snapshots()
                 .map { snapshot ->
                     markFirestoreHealthy()
@@ -198,19 +213,88 @@ class CloudSyncRepository private constructor(
         )
     }.flowOn(Dispatchers.IO)
 
+    suspend fun fetchWatchlistPage(
+        userId: String,
+        pageSize: Int = DEFAULT_WATCHLIST_PAGE_SIZE,
+        lastSnapshot: DocumentSnapshot? = null
+    ): FirestorePagedResult<String> = withContext(Dispatchers.IO) {
+        val boundedSize = pageSize.coerceIn(1, 200)
+        var query = watchlistCollection(userId)
+            .orderBy("createdAt", Query.Direction.DESCENDING)
+            .limit((boundedSize + 1).toLong())
+        if (lastSnapshot != null) {
+            query = query.startAfter(lastSnapshot)
+        }
+        val snapshot = query.get().await()
+        markFirestoreHealthy()
+        val docs = snapshot.documents
+        val hasMore = docs.size > boundedSize
+        val pageDocs = if (hasMore) docs.take(boundedSize) else docs
+        val items = pageDocs.mapNotNull { doc ->
+            doc.getTimestamp("createdAt")?.let { ts ->
+                watchlistCreatedAtCache[watchlistCacheKey(userId, doc.id)] = ts
+            }
+            doc.getString("symbol")?.takeIf { it.isNotBlank() }
+        }
+        FirestorePagedResult(
+            items = items,
+            lastSnapshot = pageDocs.lastOrNull(),
+            hasMore = hasMore
+        )
+    }
+
     private val watchlistCreatedAtCache = ConcurrentHashMap<String, Timestamp>()
     private val portfolioCreatedAtCache = ConcurrentHashMap<String, Timestamp>()
     private val screenerCreatedAtCache = ConcurrentHashMap<String, Timestamp>()
+    private val seededUserIdsCache = ConcurrentHashMap.newKeySet<String>()
 
     private fun watchlistCacheKey(userId: String, docId: String): String = "$userId/$docId"
     private fun portfolioCacheKey(userId: String, docId: String): String = "$userId/$docId"
     private fun screenerCacheKey(userId: String, docId: String): String = "$userId/$docId"
 
-    fun observeScreeners(userId: String): Flow<SyncedScreenersBundle> = flow {
+    private suspend fun commitBatchOpsInChunks(ops: List<(WriteBatch) -> Unit>) {
+        if (ops.isEmpty()) return
+        for (chunk in ops.chunked(BATCH_CHUNK_SIZE)) {
+            val batch = db.batch()
+            for (op in chunk) {
+                op(batch)
+            }
+            batch.commit().await()
+        }
+    }
+
+    private suspend fun fetchAllDocsPaginated(
+        baseQuery: Query,
+        pageSize: Int = 200
+    ): List<DocumentSnapshot> {
+        val allDocs = mutableListOf<DocumentSnapshot>()
+        var cursor: DocumentSnapshot? = null
+        val boundedSize = pageSize.coerceIn(1, 500).toLong()
+        do {
+            val pagedQuery = if (cursor != null) {
+                baseQuery.limit(boundedSize).startAfter(cursor)
+            } else {
+                baseQuery.limit(boundedSize)
+            }
+            val snap = pagedQuery.get().await()
+            val docs = snap.documents
+            allDocs.addAll(docs)
+            cursor = docs.lastOrNull()
+        } while (docs.size >= boundedSize)
+        return allDocs
+    }
+
+    fun observeScreeners(
+        userId: String,
+        limit: Long = MAX_LIVE_SCREENER_DOCS
+    ): Flow<SyncedScreenersBundle> = flow {
         if (shouldSkipFirestoreNetwork()) return@flow
         runCatching { db.enableNetwork() }
         emitAll(
             screenersCollection(userId)
+                .orderBy("isBuiltIn", Query.Direction.ASCENDING)
+                .orderBy("createdAtMillis", Query.Direction.ASCENDING)
+                .limit(limit.coerceIn(1L, 300L))
                 .snapshots()
                 .map { snapshot ->
                     markFirestoreHealthy()
@@ -229,7 +313,7 @@ class CloudSyncRepository private constructor(
                         }
                     }
                     SyncedScreenersBundle(
-                        savedScreeners = saved.sortedBy { it.createdAtMillis },
+                        savedScreeners = saved,
                         builtInConfigs = builtIns
                     )
                 }
@@ -244,29 +328,53 @@ class CloudSyncRepository private constructor(
         )
     }.flowOn(Dispatchers.IO)
 
-    fun observePortfolioHoldings(userId: String): Flow<List<PortfolioHolding>> = flow {
+    suspend fun fetchCustomScreenersPage(
+        userId: String,
+        pageSize: Int = DEFAULT_SCREENER_PAGE_SIZE,
+        lastSnapshot: DocumentSnapshot? = null
+    ): FirestorePagedResult<SavedScreener> = withContext(Dispatchers.IO) {
+        val boundedSize = pageSize.coerceIn(1, 200)
+        var query = screenersCollection(userId)
+            .whereEqualTo("isBuiltIn", false)
+            .orderBy("createdAtMillis", Query.Direction.ASCENDING)
+            .limit((boundedSize + 1).toLong())
+        if (lastSnapshot != null) {
+            query = query.startAfter(lastSnapshot)
+        }
+        val snapshot = query.get().await()
+        markFirestoreHealthy()
+        val docs = snapshot.documents
+        val hasMore = docs.size > boundedSize
+        val pageDocs = if (hasMore) docs.take(boundedSize) else docs
+        val items = pageDocs.mapNotNull { doc ->
+            doc.getTimestamp("createdAt")?.let { ts ->
+                screenerCreatedAtCache[screenerCacheKey(userId, doc.id)] = ts
+            }
+            doc.toSavedScreenerOrNull()
+        }
+        FirestorePagedResult(
+            items = items,
+            lastSnapshot = pageDocs.lastOrNull(),
+            hasMore = hasMore
+        )
+    }
+
+    fun observePortfolioHoldings(
+        userId: String,
+        limit: Long = MAX_LIVE_PORTFOLIO_DOCS
+    ): Flow<List<PortfolioHolding>> = flow {
         if (shouldSkipFirestoreNetwork()) return@flow
         runCatching { db.enableNetwork() }
         emitAll(
             portfolioCollection(userId)
+                .orderBy("addedAtMillis", Query.Direction.DESCENDING)
+                .limit(limit.coerceIn(1L, 500L))
                 .snapshots()
                 .map { snapshot ->
                     markFirestoreHealthy()
                     snapshot.documents.mapNotNull { doc ->
-                        val symbol = doc.getString("symbol")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-                        doc.getTimestamp("createdAt")?.let { ts ->
-                            portfolioCreatedAtCache[portfolioCacheKey(userId, doc.id)] = ts
-                        }
-                        val qty = doc.getDouble("quantity") ?: (doc.getLong("quantity")?.toDouble() ?: 1.0)
-                        val avgBuy = doc.getDouble("avgBuyPrice") ?: (doc.getLong("avgBuyPrice")?.toDouble() ?: 0.0)
-                        val addedAt = doc.getLong("addedAtMillis") ?: 0L
-                        PortfolioHolding(
-                            symbol = symbol,
-                            quantity = qty.coerceAtLeast(0.0),
-                            avgBuyPrice = avgBuy.coerceAtLeast(0.0),
-                            addedAtMillis = addedAt.coerceAtLeast(0L)
-                        )
-                    }.sortedByDescending { it.addedAtMillis }
+                        doc.toPortfolioHoldingOrNull(userId)
+                    }
                 }
                 .catch { err ->
                     if (err is CancellationException) throw err
@@ -279,6 +387,47 @@ class CloudSyncRepository private constructor(
         )
     }.flowOn(Dispatchers.IO)
 
+    suspend fun fetchPortfolioPage(
+        userId: String,
+        pageSize: Int = DEFAULT_PORTFOLIO_PAGE_SIZE,
+        lastSnapshot: DocumentSnapshot? = null
+    ): FirestorePagedResult<PortfolioHolding> = withContext(Dispatchers.IO) {
+        val boundedSize = pageSize.coerceIn(1, 200)
+        var query = portfolioCollection(userId)
+            .orderBy("addedAtMillis", Query.Direction.DESCENDING)
+            .limit((boundedSize + 1).toLong())
+        if (lastSnapshot != null) {
+            query = query.startAfter(lastSnapshot)
+        }
+        val snapshot = query.get().await()
+        markFirestoreHealthy()
+        val docs = snapshot.documents
+        val hasMore = docs.size > boundedSize
+        val pageDocs = if (hasMore) docs.take(boundedSize) else docs
+        val items = pageDocs.mapNotNull { doc -> doc.toPortfolioHoldingOrNull(userId) }
+        FirestorePagedResult(
+            items = items,
+            lastSnapshot = pageDocs.lastOrNull(),
+            hasMore = hasMore
+        )
+    }
+
+    private fun DocumentSnapshot.toPortfolioHoldingOrNull(userId: String): PortfolioHolding? {
+        val symbol = getString("symbol")?.takeIf { it.isNotBlank() } ?: return null
+        getTimestamp("createdAt")?.let { ts ->
+            portfolioCreatedAtCache[portfolioCacheKey(userId, id)] = ts
+        }
+        val qty = getDouble("quantity") ?: (getLong("quantity")?.toDouble() ?: 1.0)
+        val avgBuy = getDouble("avgBuyPrice") ?: (getLong("avgBuyPrice")?.toDouble() ?: 0.0)
+        val addedAt = getLong("addedAtMillis") ?: 0L
+        return PortfolioHolding(
+            symbol = symbol,
+            quantity = qty.coerceAtLeast(0.0),
+            avgBuyPrice = avgBuy.coerceAtLeast(0.0),
+            addedAtMillis = addedAt.coerceAtLeast(0L)
+        )
+    }
+
     suspend fun seedPortfolioFromLocalIfNeeded(
         userId: String,
         localHoldings: List<PortfolioHolding>
@@ -289,25 +438,23 @@ class CloudSyncRepository private constructor(
             val existing = col.limit(1).get().await()
             markFirestoreHealthy()
             if (!existing.isEmpty) return@withContext
-            val batch = db.batch()
-            for (holding in localHoldings) {
+            val ops = localHoldings.mapNotNull { holding ->
                 val cleanSymbol = holding.symbol.trim().take(32)
-                if (cleanSymbol.isEmpty()) continue
+                if (cleanSymbol.isEmpty()) return@mapNotNull null
                 val ref = col.document(symbolDocId(cleanSymbol))
-                batch.set(
-                    ref,
-                    mapOf(
-                        "userId" to userId,
-                        "symbol" to cleanSymbol,
-                        "quantity" to holding.quantity.coerceAtLeast(0.0),
-                        "avgBuyPrice" to holding.avgBuyPrice.coerceAtLeast(0.0),
-                        "addedAtMillis" to holding.addedAtMillis.coerceAtLeast(0L),
-                        "createdAt" to FieldValue.serverTimestamp(),
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
+                val payload = mapOf(
+                    "userId" to userId,
+                    "symbol" to cleanSymbol,
+                    "quantity" to holding.quantity.coerceAtLeast(0.0),
+                    "avgBuyPrice" to holding.avgBuyPrice.coerceAtLeast(0.0),
+                    "addedAtMillis" to holding.addedAtMillis.coerceAtLeast(0L),
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
                 )
+                val op: (WriteBatch) -> Unit = { batch -> batch.set(ref, payload) }
+                op
             }
-            batch.commit().await()
+            commitBatchOpsInChunks(ops)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -334,13 +481,17 @@ class CloudSyncRepository private constructor(
             "updatedAt" to FieldValue.serverTimestamp()
         )
         try {
-            val existingSnap = runCatching { docRef.get().await() }.getOrNull()
-            val exists = existingSnap?.exists() == true || portfolioCreatedAtCache.containsKey(cacheKey)
-            existingSnap?.takeIf { it.exists() }?.getTimestamp("createdAt")?.let {
+            val cachedSnap = if (portfolioCreatedAtCache.containsKey(cacheKey)) {
+                null
+            } else {
+                runCatching { docRef.get(Source.CACHE).await() }.getOrNull()
+            }
+            cachedSnap?.takeIf { it.exists() }?.getTimestamp("createdAt")?.let {
                 portfolioCreatedAtCache[cacheKey] = it
             }
+            val knownExists = portfolioCreatedAtCache.containsKey(cacheKey) || cachedSnap?.exists() == true
 
-            if (exists) {
+            if (knownExists) {
                 try {
                     docRef.update(mutableFields).await()
                 } catch (updateErr: Exception) {
@@ -388,46 +539,70 @@ class CloudSyncRepository private constructor(
         }
     }
 
-    suspend fun upsertPortfolioHoldings(userId: String, holdings: List<PortfolioHolding>) = withContext(Dispatchers.IO) {
-        if (holdings.isEmpty()) return@withContext
-        val col = portfolioCollection(userId)
+    suspend fun upsertPortfolioHoldings(
+        userId: String,
+        holdings: List<PortfolioHolding>,
+        deleteSymbols: Collection<String> = emptyList()
+    ) = withContext(Dispatchers.IO) {
         val sanitized = holdings.mapNotNull { h ->
             val sym = h.symbol.trim().take(32)
             if (sym.isEmpty()) null else h.copy(symbol = sym)
         }
-        if (sanitized.isEmpty()) return@withContext
+        val sanitizedDeletes = deleteSymbols.mapNotNull { it.trim().take(32).ifEmpty { null } }.distinct()
+        if (sanitized.isEmpty() && sanitizedDeletes.isEmpty()) return@withContext
+        val col = portfolioCollection(userId)
 
-        // Preload existing doc timestamps via single collection read when online so updates preserve createdAt
-        val existingByDocId = runCatching { col.get().await() }
-            .getOrNull()
-            ?.documents
-            ?.associateBy({ it.id }, { it.getTimestamp("createdAt") })
-            .orEmpty()
+        val missingCache = sanitized.any { h ->
+            !portfolioCreatedAtCache.containsKey(portfolioCacheKey(userId, symbolDocId(h.symbol)))
+        }
+        val existingByDocId = if (missingCache && sanitized.isNotEmpty()) {
+            val cachedDocs = runCatching { col.get(Source.CACHE).await() }.getOrNull()?.documents.orEmpty()
+            cachedDocs.forEach { doc ->
+                doc.getTimestamp("createdAt")?.let { ts ->
+                    portfolioCreatedAtCache[portfolioCacheKey(userId, doc.id)] = ts
+                }
+            }
+            val stillMissing = sanitized.any { h ->
+                !portfolioCreatedAtCache.containsKey(portfolioCacheKey(userId, symbolDocId(h.symbol)))
+            }
+            if (stillMissing) {
+                runCatching { fetchAllDocsPaginated(col) }
+                    .getOrNull()
+                    ?.associateBy({ it.id }, { it.getTimestamp("createdAt") })
+                    .orEmpty()
+            } else {
+                emptyMap()
+            }
+        } else {
+            emptyMap()
+        }
 
         try {
-            for (chunk in sanitized.chunked(400)) {
-                val batch = db.batch()
-                for (holding in chunk) {
-                    val docId = symbolDocId(holding.symbol)
-                    val cacheKey = portfolioCacheKey(userId, docId)
-                    val existingCreatedAt = portfolioCreatedAtCache[cacheKey]
-                        ?: existingByDocId[docId]?.also { portfolioCreatedAtCache[cacheKey] = it }
-                    val docRef = col.document(docId)
-                    batch.set(
-                        docRef,
-                        mapOf(
-                            "userId" to userId,
-                            "symbol" to holding.symbol,
-                            "quantity" to holding.quantity.coerceAtLeast(0.0),
-                            "avgBuyPrice" to holding.avgBuyPrice.coerceAtLeast(0.0),
-                            "addedAtMillis" to holding.addedAtMillis.coerceAtLeast(0L),
-                            "createdAt" to (existingCreatedAt ?: FieldValue.serverTimestamp()),
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    )
-                }
-                batch.commit().await()
+            val ops = mutableListOf<(WriteBatch) -> Unit>()
+            for (delSym in sanitizedDeletes) {
+                val docId = symbolDocId(delSym)
+                portfolioCreatedAtCache.remove(portfolioCacheKey(userId, docId))
+                val docRef = col.document(docId)
+                ops.add { batch -> batch.delete(docRef) }
             }
+            for (holding in sanitized) {
+                val docId = symbolDocId(holding.symbol)
+                val cacheKey = portfolioCacheKey(userId, docId)
+                val existingCreatedAt = portfolioCreatedAtCache[cacheKey]
+                    ?: existingByDocId[docId]?.also { portfolioCreatedAtCache[cacheKey] = it }
+                val docRef = col.document(docId)
+                val payload = mapOf(
+                    "userId" to userId,
+                    "symbol" to holding.symbol,
+                    "quantity" to holding.quantity.coerceAtLeast(0.0),
+                    "avgBuyPrice" to holding.avgBuyPrice.coerceAtLeast(0.0),
+                    "addedAtMillis" to holding.addedAtMillis.coerceAtLeast(0L),
+                    "createdAt" to (existingCreatedAt ?: FieldValue.serverTimestamp()),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                ops.add { batch -> batch.set(docRef, payload) }
+            }
+            commitBatchOpsInChunks(ops)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -458,45 +633,55 @@ class CloudSyncRepository private constructor(
         localSaved: List<SavedScreener>,
         localBuiltIns: Map<GrowwScreenerTab, SavedScreener>
     ) = withContext(Dispatchers.IO) {
-        if (shouldSkipFirestoreNetwork()) return@withContext
+        if (userId in seededUserIdsCache || shouldSkipFirestoreNetwork()) return@withContext
         val profileRef = syncProfileDoc(userId)
         try {
-            val profileSnap = profileRef.get().await()
-            markFirestoreHealthy()
-            if (profileSnap.exists() && profileSnap.getBoolean("seededFromLocal") == true) {
+            val cachedProfile = runCatching { profileRef.get(Source.CACHE).await() }.getOrNull()
+            if (cachedProfile?.exists() == true && cachedProfile.getBoolean("seededFromLocal") == true) {
+                seededUserIdsCache.add(userId)
                 return@withContext
             }
 
-            val existingWatchlist = watchlistCollection(userId).limit(1).get().await()
-            val existingScreeners = screenersCollection(userId).limit(1).get().await()
+            val profileSnap = profileRef.get().await()
+            markFirestoreHealthy()
+            if (profileSnap.exists() && profileSnap.getBoolean("seededFromLocal") == true) {
+                seededUserIdsCache.add(userId)
+                return@withContext
+            }
 
-            val batch = db.batch()
-            if (existingWatchlist.isEmpty) {
-                for (symbol in localWatchlist) {
-                    val cleanSymbol = symbol.trim().take(32)
-                    if (cleanSymbol.isEmpty()) continue
-                    val ref = watchlistCollection(userId).document(symbolDocId(cleanSymbol))
-                    batch.set(
-                        ref,
-                        mapOf(
+            val ops = mutableListOf<(WriteBatch) -> Unit>()
+            if (localWatchlist.isNotEmpty()) {
+                val existingWatchlist = watchlistCollection(userId).limit(1).get().await()
+                if (existingWatchlist.isEmpty) {
+                    for (symbol in localWatchlist) {
+                        val cleanSymbol = symbol.trim().take(32)
+                        if (cleanSymbol.isEmpty()) continue
+                        val ref = watchlistCollection(userId).document(symbolDocId(cleanSymbol))
+                        val payload = mapOf(
                             "userId" to userId,
                             "symbol" to cleanSymbol,
                             "createdAt" to FieldValue.serverTimestamp(),
                             "updatedAt" to FieldValue.serverTimestamp()
                         )
-                    )
+                        ops.add { batch -> batch.set(ref, payload) }
+                    }
                 }
             }
 
-            if (existingScreeners.isEmpty) {
-                for (screener in localSaved) {
-                    val ref = screenersCollection(userId).document(sanitizeDocId(screener.id))
-                    batch.set(ref, screener.toFirestoreMap(userId = userId, isBuiltIn = false, existingCreatedAt = null))
-                }
-                for ((tab, config) in localBuiltIns) {
-                    val docId = builtInDocId(tab)
-                    val ref = screenersCollection(userId).document(docId)
-                    batch.set(ref, config.toFirestoreMap(userId = userId, isBuiltIn = true, existingCreatedAt = null))
+            if (localSaved.isNotEmpty() || localBuiltIns.isNotEmpty()) {
+                val existingScreeners = screenersCollection(userId).limit(1).get().await()
+                if (existingScreeners.isEmpty) {
+                    for (screener in localSaved) {
+                        val ref = screenersCollection(userId).document(sanitizeDocId(screener.id))
+                        val payload = screener.toFirestoreMap(userId = userId, isBuiltIn = false, existingCreatedAt = null)
+                        ops.add { batch -> batch.set(ref, payload) }
+                    }
+                    for ((tab, config) in localBuiltIns) {
+                        val docId = builtInDocId(tab)
+                        val ref = screenersCollection(userId).document(docId)
+                        val payload = config.toFirestoreMap(userId = userId, isBuiltIn = true, existingCreatedAt = null)
+                        ops.add { batch -> batch.set(ref, payload) }
+                    }
                 }
             }
 
@@ -505,16 +690,15 @@ class CloudSyncRepository private constructor(
             } else {
                 null
             }
-            batch.set(
-                profileRef,
-                mapOf(
-                    "userId" to userId,
-                    "seededFromLocal" to true,
-                    "createdAt" to (existingProfileCreatedAt ?: FieldValue.serverTimestamp()),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
+            val profilePayload = mapOf(
+                "userId" to userId,
+                "seededFromLocal" to true,
+                "createdAt" to (existingProfileCreatedAt ?: FieldValue.serverTimestamp()),
+                "updatedAt" to FieldValue.serverTimestamp()
             )
-            batch.commit().await()
+            ops.add { batch -> batch.set(profileRef, profilePayload) }
+            commitBatchOpsInChunks(ops)
+            seededUserIdsCache.add(userId)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -546,19 +730,21 @@ class CloudSyncRepository private constructor(
                     "symbol" to cleanSymbol,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
-                val existingSnap = runCatching { docRef.get().await() }.getOrNull()
-                val existingCreatedAt = existingSnap?.takeIf { it.exists() }?.getTimestamp("createdAt")
-                val existingOwner = existingSnap?.takeIf { it.exists() }?.getString("userId")
-                if (existingCreatedAt != null) {
-                    watchlistCreatedAtCache[cacheKey] = existingCreatedAt
+                val cachedSnap = if (watchlistCreatedAtCache.containsKey(cacheKey)) {
+                    null
+                } else {
+                    runCatching { docRef.get(Source.CACHE).await() }.getOrNull()
                 }
-                val exists = existingSnap?.exists() == true || watchlistCreatedAtCache.containsKey(cacheKey)
+                val existingCreatedAt = watchlistCreatedAtCache[cacheKey]
+                    ?: cachedSnap?.takeIf { it.exists() }?.getTimestamp("createdAt")?.also {
+                        watchlistCreatedAtCache[cacheKey] = it
+                    }
+                val existingOwner = cachedSnap?.takeIf { it.exists() }?.getString("userId") ?: userId
+                val knownExists = existingCreatedAt != null && existingOwner == userId
 
                 suspend fun repairOrCreateFromServer(originalErr: Exception) {
                     val serverSnap = runCatching { docRef.get(Source.SERVER).await() }.getOrNull()
-                    if (serverSnap == null) {
-                        throw originalErr
-                    }
+                        ?: throw originalErr
                     if (!serverSnap.exists()) {
                         watchlistCreatedAtCache.remove(cacheKey)
                         docRef.set(createPayload).await()
@@ -570,14 +756,13 @@ class CloudSyncRepository private constructor(
                         watchlistCreatedAtCache[cacheKey] = serverCreatedAt
                         docRef.update(mutableFields).await()
                     } else {
-                        // Legacy/incomplete document missing required createdAt or userId: recreate cleanly
                         watchlistCreatedAtCache.remove(cacheKey)
                         docRef.delete().await()
                         docRef.set(createPayload).await()
                     }
                 }
 
-                if (exists && (existingSnap == null || !existingSnap.exists() || (existingCreatedAt != null && existingOwner == userId))) {
+                if (knownExists) {
                     try {
                         docRef.update(mutableFields).await()
                     } catch (updateErr: Exception) {
@@ -591,11 +776,6 @@ class CloudSyncRepository private constructor(
                             throw updateErr
                         }
                     }
-                } else if (exists) {
-                    // Existing doc is missing createdAt or userId; replace cleanly
-                    watchlistCreatedAtCache.remove(cacheKey)
-                    runCatching { docRef.delete().await() }
-                    docRef.set(createPayload).await()
                 } else {
                     try {
                         docRef.set(createPayload).await()
@@ -637,18 +817,45 @@ class CloudSyncRepository private constructor(
         val docRef = screenersCollection(userId).document(docId)
         val cacheKey = screenerCacheKey(userId, docId)
         try {
-            val existingCreatedAt = screenerCreatedAtCache[cacheKey]
-                ?: runCatching { docRef.get().await() }
+            val cachedCreatedAt = screenerCreatedAtCache[cacheKey]
+                ?: runCatching { docRef.get(Source.CACHE).await() }
                     .getOrNull()
                     ?.takeIf { it.exists() }
                     ?.getTimestamp("createdAt")
                     ?.also { screenerCreatedAtCache[cacheKey] = it }
+
             val payload = screener.toFirestoreMap(
                 userId = userId,
                 isBuiltIn = isBuiltIn,
-                existingCreatedAt = existingCreatedAt
+                existingCreatedAt = cachedCreatedAt
             )
-            docRef.set(payload).await()
+            try {
+                docRef.set(payload).await()
+            } catch (setErr: Exception) {
+                if (setErr is CancellationException) throw setErr
+                if (cachedCreatedAt == null &&
+                    unwrapFirestoreError(setErr)?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED
+                ) {
+                    val serverCreatedAt = runCatching { docRef.get(Source.SERVER).await() }
+                        .getOrNull()
+                        ?.takeIf { it.exists() }
+                        ?.getTimestamp("createdAt")
+                        ?.also { screenerCreatedAtCache[cacheKey] = it }
+                    if (serverCreatedAt != null) {
+                        docRef.set(
+                            screener.toFirestoreMap(
+                                userId = userId,
+                                isBuiltIn = isBuiltIn,
+                                existingCreatedAt = serverCreatedAt
+                            )
+                        ).await()
+                    } else {
+                        throw setErr
+                    }
+                } else {
+                    throw setErr
+                }
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -686,63 +893,57 @@ class CloudSyncRepository private constructor(
     }
 
     /**
-     * Reads a one-shot snapshot of the signed-in user's Firestore portfolio, watchlist,
+     * Reads a bounded, paginated snapshot of the signed-in user's Firestore portfolio, watchlist,
      * custom screeners, and customized built-in screeners for export (e.g. GitHub Gist sync).
      */
     suspend fun fetchUserCloudSnapshot(userId: String): CloudUserSnapshot = withContext(Dispatchers.IO) {
-        val portfolioSnap = portfolioCollection(userId).get().await()
-        val watchlistSnap = watchlistCollection(userId).get().await()
-        val screenersSnap = screenersCollection(userId).get().await()
+        coroutineScope {
+            val portfolioDeferred = async { fetchAllDocsPaginated(portfolioCollection(userId), DEFAULT_PORTFOLIO_PAGE_SIZE) }
+            val watchlistDeferred = async { fetchAllDocsPaginated(watchlistCollection(userId), DEFAULT_WATCHLIST_PAGE_SIZE) }
+            val screenersDeferred = async { fetchAllDocsPaginated(screenersCollection(userId), DEFAULT_SCREENER_PAGE_SIZE) }
 
-        val holdings = portfolioSnap.documents.mapNotNull { doc ->
-            val symbol = doc.getString("symbol")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-            doc.getTimestamp("createdAt")?.let { ts ->
-                portfolioCreatedAtCache[portfolioCacheKey(userId, doc.id)] = ts
+            val portfolioDocs = portfolioDeferred.await()
+            val watchlistDocs = watchlistDeferred.await()
+            val screenerDocs = screenersDeferred.await()
+
+            val holdings = portfolioDocs.mapNotNull { doc ->
+                doc.toPortfolioHoldingOrNull(userId)
+            }.sortedByDescending { it.addedAtMillis }
+
+            val watchlist = watchlistDocs.mapNotNull { doc ->
+                doc.getTimestamp("createdAt")?.let { ts ->
+                    watchlistCreatedAtCache[watchlistCacheKey(userId, doc.id)] = ts
+                }
+                doc.getString("symbol")?.takeIf { it.isNotBlank() }
+            }.toSet()
+
+            val saved = mutableListOf<SavedScreener>()
+            val builtIns = mutableMapOf<GrowwScreenerTab, SavedScreener>()
+            for (doc in screenerDocs) {
+                doc.getTimestamp("createdAt")?.let { ts ->
+                    screenerCreatedAtCache[screenerCacheKey(userId, doc.id)] = ts
+                }
+                val screener = doc.toSavedScreenerOrNull() ?: continue
+                val isBuiltIn = doc.getBoolean("isBuiltIn") ?: false
+                if (isBuiltIn) {
+                    builtIns[screener.screenerTab] = screener
+                } else {
+                    saved.add(screener)
+                }
             }
-            val qty = doc.getDouble("quantity") ?: (doc.getLong("quantity")?.toDouble() ?: 1.0)
-            val avgBuy = doc.getDouble("avgBuyPrice") ?: (doc.getLong("avgBuyPrice")?.toDouble() ?: 0.0)
-            val addedAt = doc.getLong("addedAtMillis") ?: 0L
-            PortfolioHolding(
-                symbol = symbol,
-                quantity = qty.coerceAtLeast(0.0),
-                avgBuyPrice = avgBuy.coerceAtLeast(0.0),
-                addedAtMillis = addedAt.coerceAtLeast(0L)
+
+            CloudUserSnapshot(
+                portfolioHoldings = holdings,
+                watchlistSymbols = watchlist,
+                savedScreeners = saved.sortedBy { it.createdAtMillis },
+                builtInConfigs = builtIns
             )
-        }.sortedByDescending { it.addedAtMillis }
-
-        val watchlist = watchlistSnap.documents.mapNotNull { doc ->
-            doc.getTimestamp("createdAt")?.let { ts ->
-                watchlistCreatedAtCache[watchlistCacheKey(userId, doc.id)] = ts
-            }
-            doc.getString("symbol")?.takeIf { it.isNotBlank() }
-        }.toSet()
-
-        val saved = mutableListOf<SavedScreener>()
-        val builtIns = mutableMapOf<GrowwScreenerTab, SavedScreener>()
-        for (doc in screenersSnap.documents) {
-            doc.getTimestamp("createdAt")?.let { ts ->
-                screenerCreatedAtCache[screenerCacheKey(userId, doc.id)] = ts
-            }
-            val screener = doc.toSavedScreenerOrNull() ?: continue
-            val isBuiltIn = doc.getBoolean("isBuiltIn") ?: false
-            if (isBuiltIn) {
-                builtIns[screener.screenerTab] = screener
-            } else {
-                saved.add(screener)
-            }
         }
-
-        CloudUserSnapshot(
-            portfolioHoldings = holdings,
-            watchlistSymbols = watchlist,
-            savedScreeners = saved.sortedBy { it.createdAtMillis },
-            builtInConfigs = builtIns
-        )
     }
 
     /**
      * Writes a restored backup snapshot into the active signed-in user's Firestore collections
-     * while preserving Firestore security rule invariants (ownership, createdAt, field allowlists).
+     * using chunked WriteBatch commits (max 400 ops/batch) while preserving ownership and createdAt.
      */
     suspend fun restoreUserCloudSnapshot(
         userId: String,
@@ -751,57 +952,137 @@ class CloudSyncRepository private constructor(
         savedScreeners: List<SavedScreener>,
         builtInConfigs: Map<GrowwScreenerTab, SavedScreener>
     ) = withContext(Dispatchers.IO) {
-        // 1. Portfolio holdings
-        val targetPortfolioDocIds = portfolio.mapNotNull { h ->
-            val clean = h.symbol.trim().take(32)
-            if (clean.isEmpty()) null else symbolDocId(clean)
-        }.toSet()
-        if (portfolio.isNotEmpty()) {
-            upsertPortfolioHoldings(userId, portfolio)
-        }
-        val existingPortfolioDocs = runCatching { portfolioCollection(userId).get().await() }.getOrNull()
-        existingPortfolioDocs?.documents?.forEach { doc ->
-            if (doc.id !in targetPortfolioDocIds) {
-                runCatching { doc.reference.delete().await() }
-                portfolioCreatedAtCache.remove(portfolioCacheKey(userId, doc.id))
+        coroutineScope {
+            val existingPortfolioDeferred = async {
+                runCatching { fetchAllDocsPaginated(portfolioCollection(userId), DEFAULT_PORTFOLIO_PAGE_SIZE) }.getOrNull().orEmpty()
             }
-        }
+            val existingWatchlistDeferred = async {
+                runCatching { fetchAllDocsPaginated(watchlistCollection(userId), DEFAULT_WATCHLIST_PAGE_SIZE) }.getOrNull().orEmpty()
+            }
+            val existingScreenersDeferred = async {
+                runCatching { fetchAllDocsPaginated(screenersCollection(userId), DEFAULT_SCREENER_PAGE_SIZE) }.getOrNull().orEmpty()
+            }
 
-        // 2. Watchlist symbols
-        val cleanWatchlist = watchlist.mapNotNull { sym -> sym.trim().take(32).ifEmpty { null } }.toSet()
-        val targetWatchlistDocIds = cleanWatchlist.map { symbolDocId(it) }.toSet()
-        for (symbol in cleanWatchlist) {
-            setWatchlistSymbol(userId, symbol, pinned = true)
-        }
-        val existingWatchlistDocs = runCatching { watchlistCollection(userId).get().await() }.getOrNull()
-        existingWatchlistDocs?.documents?.forEach { doc ->
-            if (doc.id !in targetWatchlistDocIds) {
-                runCatching { doc.reference.delete().await() }
-            }
-        }
+            val existingPortfolioDocs = existingPortfolioDeferred.await()
+            val existingWatchlistDocs = existingWatchlistDeferred.await()
+            val existingScreenerDocs = existingScreenersDeferred.await()
 
-        // 3. Saved & built-in screeners
-        val targetScreenerDocIds = buildSet {
-            savedScreeners.forEach { add(sanitizeDocId(it.id)) }
-            builtInConfigs.keys.forEach { add(builtInDocId(it)) }
-        }
-        for (screener in savedScreeners) {
-            saveScreener(userId, screener, isBuiltIn = false)
-        }
-        for ((_, config) in builtInConfigs) {
-            saveScreener(userId, config, isBuiltIn = true)
-        }
-        val existingScreenerDocs = runCatching { screenersCollection(userId).get().await() }.getOrNull()
-        existingScreenerDocs?.documents?.forEach { doc ->
-            if (doc.id !in targetScreenerDocIds) {
-                runCatching { doc.reference.delete().await() }
-                screenerCreatedAtCache.remove(screenerCacheKey(userId, doc.id))
+            val existingPortfolioCreatedAt = existingPortfolioDocs.associateBy(
+                { it.id },
+                { it.getTimestamp("createdAt")?.also { ts -> portfolioCreatedAtCache[portfolioCacheKey(userId, it.id)] = ts } }
+            )
+            val existingWatchlistCreatedAt = existingWatchlistDocs.associateBy(
+                { it.id },
+                { it.getTimestamp("createdAt")?.also { ts -> watchlistCreatedAtCache[watchlistCacheKey(userId, it.id)] = ts } }
+            )
+            val existingScreenerCreatedAt = existingScreenerDocs.associateBy(
+                { it.id },
+                { it.getTimestamp("createdAt")?.also { ts -> screenerCreatedAtCache[screenerCacheKey(userId, it.id)] = ts } }
+            )
+
+            val ops = mutableListOf<(WriteBatch) -> Unit>()
+
+            // 1. Portfolio upserts & stale deletes
+            val cleanPortfolio = portfolio.mapNotNull { h ->
+                val sym = h.symbol.trim().take(32)
+                if (sym.isEmpty()) null else h.copy(symbol = sym)
             }
+            val targetPortfolioDocIds = cleanPortfolio.mapTo(HashSet()) { symbolDocId(it.symbol) }
+            for (holding in cleanPortfolio) {
+                val docId = symbolDocId(holding.symbol)
+                val docRef = portfolioCollection(userId).document(docId)
+                val existingCreated = portfolioCreatedAtCache[portfolioCacheKey(userId, docId)]
+                    ?: existingPortfolioCreatedAt[docId]
+                val payload = mapOf(
+                    "userId" to userId,
+                    "symbol" to holding.symbol,
+                    "quantity" to holding.quantity.coerceAtLeast(0.0),
+                    "avgBuyPrice" to holding.avgBuyPrice.coerceAtLeast(0.0),
+                    "addedAtMillis" to holding.addedAtMillis.coerceAtLeast(0L),
+                    "createdAt" to (existingCreated ?: FieldValue.serverTimestamp()),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                ops.add { batch -> batch.set(docRef, payload) }
+            }
+            for (doc in existingPortfolioDocs) {
+                if (doc.id !in targetPortfolioDocIds) {
+                    portfolioCreatedAtCache.remove(portfolioCacheKey(userId, doc.id))
+                    ops.add { batch -> batch.delete(doc.reference) }
+                }
+            }
+
+            // 2. Watchlist upserts & stale deletes
+            val cleanWatchlist = watchlist.mapNotNull { sym -> sym.trim().take(32).ifEmpty { null } }.toSet()
+            val targetWatchlistDocIds = cleanWatchlist.mapTo(HashSet()) { symbolDocId(it) }
+            for (symbol in cleanWatchlist) {
+                val docId = symbolDocId(symbol)
+                val docRef = watchlistCollection(userId).document(docId)
+                val existingCreated = watchlistCreatedAtCache[watchlistCacheKey(userId, docId)]
+                    ?: existingWatchlistCreatedAt[docId]
+                val payload = mapOf(
+                    "userId" to userId,
+                    "symbol" to symbol,
+                    "createdAt" to (existingCreated ?: FieldValue.serverTimestamp()),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                ops.add { batch -> batch.set(docRef, payload) }
+            }
+            for (doc in existingWatchlistDocs) {
+                if (doc.id !in targetWatchlistDocIds) {
+                    watchlistCreatedAtCache.remove(watchlistCacheKey(userId, doc.id))
+                    ops.add { batch -> batch.delete(doc.reference) }
+                }
+            }
+
+            // 3. Saved & built-in screener upserts & stale deletes
+            val targetScreenerDocIds = buildSet {
+                savedScreeners.forEach { add(sanitizeDocId(it.id)) }
+                builtInConfigs.keys.forEach { add(builtInDocId(it)) }
+            }
+            for (screener in savedScreeners) {
+                val docId = sanitizeDocId(screener.id)
+                val docRef = screenersCollection(userId).document(docId)
+                val existingCreated = screenerCreatedAtCache[screenerCacheKey(userId, docId)]
+                    ?: existingScreenerCreatedAt[docId]
+                val payload = screener.toFirestoreMap(
+                    userId = userId,
+                    isBuiltIn = false,
+                    existingCreatedAt = existingCreated
+                )
+                ops.add { batch -> batch.set(docRef, payload) }
+            }
+            for ((tab, config) in builtInConfigs) {
+                val docId = builtInDocId(tab)
+                val docRef = screenersCollection(userId).document(docId)
+                val existingCreated = screenerCreatedAtCache[screenerCacheKey(userId, docId)]
+                    ?: existingScreenerCreatedAt[docId]
+                val payload = config.toFirestoreMap(
+                    userId = userId,
+                    isBuiltIn = true,
+                    existingCreatedAt = existingCreated
+                )
+                ops.add { batch -> batch.set(docRef, payload) }
+            }
+            for (doc in existingScreenerDocs) {
+                if (doc.id !in targetScreenerDocIds) {
+                    screenerCreatedAtCache.remove(screenerCacheKey(userId, doc.id))
+                    ops.add { batch -> batch.delete(doc.reference) }
+                }
+            }
+
+            commitBatchOpsInChunks(ops)
         }
     }
 
     companion object {
         private const val TAG = "CloudSyncRepo"
+        const val DEFAULT_WATCHLIST_PAGE_SIZE = 100
+        const val DEFAULT_PORTFOLIO_PAGE_SIZE = 100
+        const val DEFAULT_SCREENER_PAGE_SIZE = 50
+        private const val MAX_LIVE_WATCHLIST_DOCS = 250L
+        private const val MAX_LIVE_PORTFOLIO_DOCS = 250L
+        private const val MAX_LIVE_SCREENER_DOCS = 100L
+        private const val BATCH_CHUNK_SIZE = 400
         private val FIRESTORE_BACKOFF_SCHEDULE_MS = longArrayOf(
             60_000L,
             5L * 60_000L,
@@ -849,18 +1130,18 @@ private fun SavedScreener.toFirestoreMap(
         "conditionMatchMode" to conditionMatchMode.name,
         "minMatchCount" to minMatchCount.coerceIn(1, 20),
         "marketCapMin" to marketCapMin.name,
-        "selectedPresets" to selectedPresets.map { it.name },
-        "selectedCaps" to selectedCaps.map { it.name },
-        "selectedSectors" to selectedSectors,
-        "selectedPriceRanges" to selectedPriceRanges.map { it.name },
-        "selectedRsiZones" to selectedRsiZones.map { it.name },
-        "selectedMacdFilters" to selectedMacdFilters.map { it.name },
-        "selectedChanges" to selectedChanges.map { it.name },
-        "selectedVolWeekAvgs" to selectedVolWeekAvgs.map { it.name },
-        "selected52WHighs" to selected52WHighs.map { it.name },
-        "selected52WLows" to selected52WLows.map { it.name },
-        "selectedTsRatings" to selectedTsRatings.map { it.name },
-        "selectedFsRatings" to selectedFsRatings.map { it.name },
+        "selectedPresets" to selectedPresets.take(30).map { it.name },
+        "selectedCaps" to selectedCaps.take(10).map { it.name },
+        "selectedSectors" to selectedSectors.take(50),
+        "selectedPriceRanges" to selectedPriceRanges.take(15).map { it.name },
+        "selectedRsiZones" to selectedRsiZones.take(15).map { it.name },
+        "selectedMacdFilters" to selectedMacdFilters.take(15).map { it.name },
+        "selectedChanges" to selectedChanges.take(20).map { it.name },
+        "selectedVolWeekAvgs" to selectedVolWeekAvgs.take(20).map { it.name },
+        "selected52WHighs" to selected52WHighs.take(20).map { it.name },
+        "selected52WLows" to selected52WLows.take(20).map { it.name },
+        "selectedTsRatings" to selectedTsRatings.take(10).map { it.name },
+        "selectedFsRatings" to selectedFsRatings.take(10).map { it.name },
         "sortOption" to sortOption.name,
         "conditionConfig" to conditionConfig.toFirestoreMap(),
         "createdAtMillis" to createdAtMillis.coerceAtLeast(0L),
