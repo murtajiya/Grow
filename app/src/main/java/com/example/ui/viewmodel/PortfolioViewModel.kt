@@ -51,6 +51,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
@@ -166,7 +167,8 @@ data class PortfolioUiState(
     val cloudSyncError: String? = null,
     val actionFeedback: String? = null,
     val pnlHistoryCandlesBySymbol: Map<String, List<OhlcCandle>> = emptyMap(),
-    val isLoadingPnlHistory: Boolean = false
+    val isLoadingPnlHistory: Boolean = false,
+    val isSearchingRemote: Boolean = false
 )
 
 class PortfolioViewModel(
@@ -190,6 +192,8 @@ class PortfolioViewModel(
     private val pdfExtractionPreviewFlow = MutableStateFlow<PdfExtractionPreviewState?>(null)
     private val liveQuoteOverridesFlow = MutableStateFlow<Map<String, IntradayStock>>(emptyMap())
     private val pnlHistoryStateFlow = MutableStateFlow(PortfolioPnlHistoryState())
+    private val remoteSearchResultsFlow = MutableStateFlow<List<IntradayStock>>(emptyList())
+    private val isSearchingRemoteFlow = MutableStateFlow(false)
     private var pdfExtractionJob: Job? = null
     private var liveQuotePollingJob: Job? = null
     private var pnlHistorySyncJob: Job? = null
@@ -298,12 +302,20 @@ class PortfolioViewModel(
         )
     }.flowOn(Dispatchers.Default)
 
-    // Dedicated lightweight search pipeline so keystrokes filter immediately
+    // Dedicated lightweight search pipeline so keystrokes filter local universe immediately
+    // while remoteSearchResultsFlow merges newly resolved IPO/newly-listed matches seamlessly.
     private val searchStateFlow = combine(
         marketRepository.observeStocks(),
-        searchQueryFlow
-    ) { stocks, query ->
-        query to filterUniverseForSearch(stocks, query)
+        remoteSearchResultsFlow,
+        searchQueryFlow,
+        isSearchingRemoteFlow
+    ) { stocks, remoteResults, query, isSearchingRemote ->
+        val merged = if (remoteResults.isEmpty()) {
+            stocks
+        } else {
+            ExchangeDeduplicator.deduplicateDomainStocks(stocks + remoteResults)
+        }
+        Triple(query, filterUniverseForSearch(merged, query), isSearchingRemote)
     }.flowOn(Dispatchers.Default)
 
     val uiState: StateFlow<PortfolioUiState> = combine(
@@ -312,8 +324,8 @@ class PortfolioViewModel(
         portfolioAiStateFlow,
         syncMetaFlow,
         pdfAndPnlHistoryFlow
-    ) { holdingsSnapshot, searchPair, portfolioAi, syncMeta, pdfAndHistory ->
-        val (query, searchResults) = searchPair
+    ) { holdingsSnapshot, searchTriple, portfolioAi, syncMeta, pdfAndHistory ->
+        val (query, searchResults, isSearchingRemote) = searchTriple
         val (pdfMeta, pnlHistory) = pdfAndHistory
         val (attachedPdfs, extractionPreview) = pdfMeta
         PortfolioUiState(
@@ -336,7 +348,8 @@ class PortfolioViewModel(
             cloudSyncError = syncMeta.cloudSyncError,
             actionFeedback = syncMeta.actionFeedback,
             pnlHistoryCandlesBySymbol = pnlHistory.candlesBySymbol,
-            isLoadingPnlHistory = pnlHistory.isLoading
+            isLoadingPnlHistory = pnlHistory.isLoading,
+            isSearchingRemote = isSearchingRemote
         )
     }.flowOn(Dispatchers.Default)
         .catch { e ->
@@ -369,8 +382,40 @@ class PortfolioViewModel(
         }
         startPortfolioLiveQuoteSync()
         startPortfolioPnlHistorySync()
+        startPortfolioRemoteSearch()
         if (cloudSyncRepository != null && currentUserId != null) {
             startRealtimeCloudSync(cloudSyncRepository, currentUserId)
+        }
+    }
+
+    private fun startPortfolioRemoteSearch() {
+        viewModelScope.launch {
+            searchQueryFlow
+                .map { it.trim() }
+                .distinctUntilChanged()
+                .collectLatest { query ->
+                    if (query.length < 2) {
+                        remoteSearchResultsFlow.value = emptyList()
+                        isSearchingRemoteFlow.value = false
+                        return@collectLatest
+                    }
+                    isSearchingRemoteFlow.value = true
+                    try {
+                        delay(280L)
+                        val resolved = runCatching {
+                            withTimeoutOrNull(5_500L) {
+                                marketRepository.searchAndResolveStocks(query)
+                            }
+                        }.getOrNull().orEmpty()
+                        remoteSearchResultsFlow.value = resolved
+                    } catch (e: CancellationException) {
+                        throw e
+                    } finally {
+                        if (searchQueryFlow.value.trim() == query) {
+                            isSearchingRemoteFlow.value = false
+                        }
+                    }
+                }
         }
     }
 

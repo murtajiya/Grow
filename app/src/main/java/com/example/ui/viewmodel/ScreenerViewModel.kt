@@ -95,6 +95,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Calendar
 import java.util.Collections
 import java.util.Locale
@@ -1118,6 +1119,29 @@ class ScreenerViewModel(
                             if (err is CancellationException) throw err
                             Log.w("ScreenerViewModel", "Visible screener Fast Lane overlay error: ${err.message}")
                         }
+                    }
+                }
+        }
+
+        // On-demand remote search resolution for newly listed, IPO, or unindexed stocks
+        // (e.g., > ₹1,000 Cr listings truncated from batch scans or missing in local cache).
+        viewModelScope.launch {
+            filterFlow
+                .map { it.query.trim() }
+                .distinctUntilChanged()
+                .collectLatest { q ->
+                    if (q.length < 2 || syncMetaFlow.value.isOffline) return@collectLatest
+                    delay(280L)
+                    runCatching {
+                        withTimeoutOrNull(5_500L) {
+                            marketRepository.searchAndResolveStocks(
+                                rawQuery = q,
+                                timeframe = filterFlow.value.timeframe
+                            )
+                        }
+                    }.onFailure { err ->
+                        if (err is CancellationException) throw err
+                        Log.w("ScreenerViewModel", "Remote stock search resolution failed: ${err.message}")
                     }
                 }
         }
@@ -2859,6 +2883,18 @@ class ScreenerViewModel(
         if (clean.length < 2) return
         viewModelScope.launch {
             searchHistoryRepository?.recordQuery(clean)
+            if (!syncMetaFlow.value.isOffline) {
+                runCatching {
+                    withTimeoutOrNull(5_500L) {
+                        marketRepository.searchAndResolveStocks(
+                            rawQuery = clean,
+                            timeframe = filterFlow.value.timeframe
+                        )
+                    }
+                }.onFailure { err ->
+                    if (err is CancellationException) throw err
+                }
+            }
         }
     }
 

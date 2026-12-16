@@ -2243,6 +2243,7 @@ fun ScreenerScreen(
                     items = multiModeItems,
                     isPortfolio = false,
                     onStockClick = onStockClick,
+                    tabKey = "screener",
                     modifier = Modifier.weight(1f)
                 )
             }

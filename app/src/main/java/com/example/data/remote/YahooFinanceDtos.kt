@@ -68,7 +68,9 @@ data class YahooSearchResponse(
 data class YahooSearchQuote(
     @Json(name = "symbol") val symbol: String? = null,
     @Json(name = "exchange") val exchange: String? = null,
-    @Json(name = "quoteType") val quoteType: String? = null
+    @Json(name = "quoteType") val quoteType: String? = null,
+    @Json(name = "shortname") val shortName: String? = null,
+    @Json(name = "longname") val longName: String? = null
 )
 
 @JsonClass(generateAdapter = true)

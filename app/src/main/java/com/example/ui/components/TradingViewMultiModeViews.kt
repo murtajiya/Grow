@@ -33,12 +33,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.ArrowDropUp
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.ShowChart
 import androidx.compose.material.icons.rounded.TableChart
 import androidx.compose.material.icons.rounded.ViewAgenda
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -78,8 +81,11 @@ import com.example.data.local.FastLocalStateStore
 import com.example.data.repository.MarketRepository
 import com.example.domain.model.ChartCandleInterval
 import com.example.domain.model.ChartPeriodTimeframe
+import com.example.domain.model.ChartTimeframe
 import com.example.domain.model.IntradayStock
 import com.example.domain.model.OhlcCandle
+import com.example.domain.model.ScoreRating
+import com.example.domain.model.TechnicalSummary
 import com.example.ui.theme.LocalMarketColors
 import com.example.ui.theme.TabularPriceStyle
 import com.example.ui.viewmodel.PortfolioHoldingUi
@@ -94,6 +100,7 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.roundToLong
 
 enum class TradingViewDisplayMode(val label: String) {
     CARDS("Cards"),
@@ -143,8 +150,10 @@ data class MultiModeStockItem(
     val ltp: Double,
     val changePct: Double,
     val pnlPct: Double? = null,
+    val volumeChangePct: Double? = null,
     val holdingValue: Double = 0.0,
     val ts: Int = 0,
+    val technicalsByTimeframe: Map<ChartTimeframe, TechnicalSummary> = emptyMap(),
     val fs: Int = 0,
     val rs: Int? = null,
     val fPct: Double? = null,
@@ -152,6 +161,19 @@ data class MultiModeStockItem(
     val ms: Int? = null,
     val initialCandles: List<OhlcCandle> = emptyList()
 )
+
+private fun resolveVolumeChangePercent(stock: IntradayStock): Double? {
+    if (stock.weekAvgVolume > 0L && stock.volume > 0L) {
+        return ((stock.volume - stock.weekAvgVolume).toDouble() / stock.weekAvgVolume.toDouble()) * 100.0
+    }
+    if (stock.oneDayAgoVolume > 0L && stock.volume > 0L) {
+        return ((stock.volume - stock.oneDayAgoVolume).toDouble() / stock.oneDayAgoVolume.toDouble()) * 100.0
+    }
+    if (stock.volumeVsWeekAvgPercent.isFinite() && stock.volumeVsWeekAvgPercent != 0.0) {
+        return stock.volumeVsWeekAvgPercent
+    }
+    return null
+}
 
 fun IntradayStock.toMultiModeStockItem(): MultiModeStockItem {
     val ssSummary = com.example.domain.indicator.ShareholdingScoreCalculator.evaluate(shareholdingPdf)
@@ -163,8 +185,10 @@ fun IntradayStock.toMultiModeStockItem(): MultiModeStockItem {
         ltp = lastPrice.takeIf { it.isFinite() } ?: 0.0,
         changePct = changePercent.takeIf { it.isFinite() } ?: 0.0,
         pnlPct = null,
+        volumeChangePct = resolveVolumeChangePercent(this),
         holdingValue = 0.0,
         ts = technicals.technicalScore,
+        technicalsByTimeframe = technicalsByTimeframe,
         fs = fundamentalSummary.fundamentalScore,
         rs = returnSummary.takeIf { it.hasAnyMultiPeriodData }?.returnScore,
         fPct = shareholdingPdf?.qoqChangePct?.takeIf { it.isFinite() },
@@ -190,8 +214,10 @@ fun PortfolioHoldingUi.toMultiModeStockItem(): MultiModeStockItem {
         ltp = price,
         changePct = st?.changePercent?.takeIf { it.isFinite() } ?: 0.0,
         pnlPct = pnlPercent.takeIf { it.isFinite() } ?: 0.0,
+        volumeChangePct = st?.let(::resolveVolumeChangePercent),
         holdingValue = currentValue.takeIf { it.isFinite() && it > 0.0 } ?: 0.0,
         ts = st?.technicals?.technicalScore ?: 0,
+        technicalsByTimeframe = st?.technicalsByTimeframe.orEmpty(),
         fs = st?.fundamentalSummary?.fundamentalScore ?: 0,
         rs = st?.returnSummary?.takeIf { it.hasAnyMultiPeriodData }?.returnScore,
         fPct = st?.shareholdingPdf?.qoqChangePct?.takeIf { it.isFinite() },
@@ -222,6 +248,29 @@ fun rememberPersistedTradingViewMode(
         }
     }
     return mode to onSelect
+}
+
+@Composable
+private fun rememberPersistedTableTsTimeframe(
+    tabKey: String,
+    defaultTimeframe: ChartTimeframe = ChartTimeframe.M15
+): Pair<ChartTimeframe, (ChartTimeframe) -> Unit> {
+    val context = LocalContext.current
+    val store = remember(context) { FastLocalStateStore(context.applicationContext) }
+    var timeframe by remember(tabKey) {
+        val savedName = store.getTableTsTimeframe(tabKey)
+        val resolved = savedName?.let {
+            runCatching { ChartTimeframe.valueOf(it) }.getOrNull()
+        } ?: defaultTimeframe
+        mutableStateOf(resolved)
+    }
+    val onSelect: (ChartTimeframe) -> Unit = remember(tabKey, store) {
+        { next ->
+            timeframe = next
+            store.saveTableTsTimeframe(tabKey, next.name)
+        }
+    }
+    return timeframe to onSelect
 }
 
 @Composable
@@ -327,6 +376,7 @@ fun TradingViewMultiModeContainer(
                     items = items,
                     isPortfolio = isPortfolio,
                     onStockClick = onStockClick,
+                    tabKey = tabKey,
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -361,6 +411,7 @@ private enum class CompactTableSortCol(val label: String) {
     SYMBOL("Symbol"),
     CHG("1D%"),
     PNL("P&L%"),
+    VOL_PCT("Vol %"),
     TS("TS"),
     FS("FS"),
     RS("RS"),
@@ -369,22 +420,130 @@ private enum class CompactTableSortCol(val label: String) {
     MS("MS")
 }
 
+private fun ChartTimeframe.compactTableLabel(): String = when (this) {
+    ChartTimeframe.M1 -> "1m"
+    ChartTimeframe.M5 -> "5m"
+    ChartTimeframe.M10 -> "10m"
+    ChartTimeframe.M15 -> "15m"
+    ChartTimeframe.M30 -> "30m"
+    ChartTimeframe.H1 -> "1h"
+    ChartTimeframe.D1 -> "1D"
+    ChartTimeframe.W1 -> "1W"
+}
+
+private fun MultiModeStockItem.tsScoreFor(timeframe: ChartTimeframe): Int =
+    technicalsByTimeframe[timeframe]?.technicalScore ?: ts
+
+private fun MultiModeStockItem.tsRatingFor(timeframe: ChartTimeframe): ScoreRating =
+    technicalsByTimeframe[timeframe]?.technicalRating ?: TechnicalIndicators.ratingForScore(ts)
+
+private fun formatCompactVolPercent(volPct: Double?): String {
+    if (volPct == null || !volPct.isFinite()) return "—"
+    val rounded = volPct.roundToLong()
+    return when {
+        abs(rounded) >= 10_000L -> {
+            val k = rounded / 1_000L
+            if (k > 0L) "+${k}k%" else "${k}k%"
+        }
+        rounded > 0L -> "+${rounded}%"
+        rounded < 0L -> "${rounded}%"
+        else -> "0%"
+    }
+}
+
+private fun sortCompactTableItems(
+    items: List<MultiModeStockItem>,
+    sortCol: CompactTableSortCol,
+    sortAsc: Boolean,
+    tsTimeframe: ChartTimeframe
+): List<MultiModeStockItem> {
+    if (items.isEmpty()) return emptyList()
+    val unique = items.distinctBy { it.symbol }
+    return when (sortCol) {
+        CompactTableSortCol.SYMBOL -> unique.sortedWith(
+            if (sortAsc) compareBy { it.ticker.uppercase(Locale.US) }
+            else compareByDescending { it.ticker.uppercase(Locale.US) }
+        )
+        CompactTableSortCol.CHG -> unique.sortedWith(
+            if (sortAsc) compareBy { it.changePct }
+            else compareByDescending { it.changePct }
+        )
+        CompactTableSortCol.PNL -> unique.sortedWith(
+            compareBy<MultiModeStockItem> { it.pnlPct == null }
+                .thenComparing(
+                    if (sortAsc) compareBy { it.pnlPct ?: 0.0 }
+                    else compareByDescending { it.pnlPct ?: 0.0 }
+                )
+        )
+        CompactTableSortCol.VOL_PCT -> unique.sortedWith(
+            compareBy<MultiModeStockItem> { it.volumeChangePct == null || !it.volumeChangePct.isFinite() }
+                .thenComparing(
+                    if (sortAsc) compareBy { it.volumeChangePct ?: 0.0 }
+                    else compareByDescending { it.volumeChangePct ?: 0.0 }
+                )
+        )
+        CompactTableSortCol.TS -> unique.sortedWith(
+            if (sortAsc) compareBy { it.tsScoreFor(tsTimeframe) }
+            else compareByDescending { it.tsScoreFor(tsTimeframe) }
+        )
+        CompactTableSortCol.FS -> unique.sortedWith(
+            if (sortAsc) compareBy { it.fs }
+            else compareByDescending { it.fs }
+        )
+        CompactTableSortCol.RS -> unique.sortedWith(
+            compareBy<MultiModeStockItem> { it.rs == null }
+                .thenComparing(
+                    if (sortAsc) compareBy { it.rs ?: 0 }
+                    else compareByDescending { it.rs ?: 0 }
+                )
+        )
+        CompactTableSortCol.F_PCT -> unique.sortedWith(
+            compareBy<MultiModeStockItem> { it.fPct == null }
+                .thenComparing(
+                    if (sortAsc) compareBy { it.fPct ?: 0.0 }
+                    else compareByDescending { it.fPct ?: 0.0 }
+                )
+        )
+        CompactTableSortCol.SS -> unique.sortedWith(
+            compareBy<MultiModeStockItem> { it.ss == null }
+                .thenComparing(
+                    if (sortAsc) compareBy { it.ss ?: 0 }
+                    else compareByDescending { it.ss ?: 0 }
+                )
+        )
+        CompactTableSortCol.MS -> unique.sortedWith(
+            compareBy<MultiModeStockItem> { it.ms == null }
+                .thenComparing(
+                    if (sortAsc) compareBy { it.ms ?: 0 }
+                    else compareByDescending { it.ms ?: 0 }
+                )
+        )
+    }
+}
+
 /**
- * Mode 1: Compact full-fit Table (`Symbol`, `1D%`, `P&L%` for Portfolio, `TS`, `FS`, `RS`, `F%`,
- * `SS`, `MS`) with `LTP` and `EMA` hidden so every metric fits cleanly on screen without horizontal
- * clipping, plus tap-to-sort headers.
+ * Mode 1: Compact full-fit Table (`Symbol`, `1D%`, `P&L%` for Portfolio, `Vol %`, interactive
+ * multi-timeframe `TS`, `FS`, `RS`, `F%`, `SS`, `MS`) with `LTP` and `EMA` hidden so every metric
+ * fits cleanly on screen without horizontal clipping, plus tap-to-sort headers.
  */
 @Composable
 fun TradingViewCompactTable(
     items: List<MultiModeStockItem>,
     isPortfolio: Boolean,
     onStockClick: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    tabKey: String = if (isPortfolio) "portfolio" else "screener"
 ) {
     val marketColors = LocalMarketColors.current
     val listState = rememberLazyListState()
     var sortCol by rememberSaveable { mutableStateOf(CompactTableSortCol.CHG) }
     var sortAsc by rememberSaveable { mutableStateOf(false) }
+    val (selectedTsTimeframe, onSelectTsTimeframe) = rememberPersistedTableTsTimeframe(
+        tabKey = tabKey,
+        defaultTimeframe = ChartTimeframe.M15
+    )
+    var showTsTimeframeMenu by remember { mutableStateOf(false) }
+    var popoverStockSymbol by remember { mutableStateOf<String?>(null) }
 
     val effectiveSortCol = if (!isPortfolio && sortCol == CompactTableSortCol.PNL) {
         CompactTableSortCol.CHG
@@ -392,21 +551,26 @@ fun TradingViewCompactTable(
         sortCol
     }
 
-    val sortedItems = remember(items, effectiveSortCol, sortAsc) {
-        val unique = items.distinctBy { it.symbol }
-        val base: Comparator<MultiModeStockItem> = when (effectiveSortCol) {
-            CompactTableSortCol.SYMBOL -> compareBy { it.ticker.uppercase(Locale.US) }
-            CompactTableSortCol.CHG -> compareBy { it.changePct }
-            CompactTableSortCol.PNL -> compareBy { it.pnlPct ?: Double.NEGATIVE_INFINITY }
-            CompactTableSortCol.TS -> compareBy { it.ts }
-            CompactTableSortCol.FS -> compareBy { it.fs }
-            CompactTableSortCol.RS -> compareBy { it.rs ?: Int.MIN_VALUE }
-            CompactTableSortCol.F_PCT -> compareBy { it.fPct ?: Double.NEGATIVE_INFINITY }
-            CompactTableSortCol.SS -> compareBy { it.ss ?: Int.MIN_VALUE }
-            CompactTableSortCol.MS -> compareBy { it.ms ?: Int.MIN_VALUE }
+    var sortedItems by remember {
+        mutableStateOf(
+            if (items.size <= 150) {
+                sortCompactTableItems(items, effectiveSortCol, sortAsc, selectedTsTimeframe)
+            } else {
+                emptyList()
+            }
+        )
+    }
+
+    LaunchedEffect(items, effectiveSortCol, sortAsc, selectedTsTimeframe) {
+        val computed = withContext(Dispatchers.Default) {
+            sortCompactTableItems(
+                items = items,
+                sortCol = effectiveSortCol,
+                sortAsc = sortAsc,
+                tsTimeframe = selectedTsTimeframe
+            )
         }
-        val finalComp = if (sortAsc) base else base.reversed()
-        unique.sortedWith(finalComp)
+        sortedItems = computed
     }
 
     fun onTapHeader(col: CompactTableSortCol) {
@@ -418,11 +582,13 @@ fun TradingViewCompactTable(
         }
     }
 
-    val symbolWeight = if (isPortfolio) 1.75f else 1.95f
-    val chgWeight = if (isPortfolio) 1.24f else 1.32f
-    val pnlWeight = 1.26f
-    val scoreWeight = if (isPortfolio) 0.72f else 0.78f
-    val fPctWeight = if (isPortfolio) 1.12f else 1.18f
+    val symbolWeight = if (isPortfolio) 1.55f else 1.80f
+    val chgWeight = if (isPortfolio) 1.15f else 1.22f
+    val pnlWeight = 1.15f
+    val volPctWeight = if (isPortfolio) 1.10f else 1.16f
+    val tsWeight = if (isPortfolio) 1.32f else 1.38f
+    val scoreWeight = if (isPortfolio) 0.64f else 0.68f
+    val fPctWeight = if (isPortfolio) 1.00f else 1.06f
 
     Column(
         modifier = modifier
@@ -447,7 +613,7 @@ fun TradingViewCompactTable(
                 ) {
                     Text(
                         text = "Symbol",
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, fontWeight = FontWeight.Bold),
                         color = if (effectiveSortCol == CompactTableSortCol.SYMBOL) MaterialTheme.colorScheme.primary else marketColors.subtleText,
                         maxLines = 1,
                         softWrap = false
@@ -457,7 +623,7 @@ fun TradingViewCompactTable(
                             imageVector = if (sortAsc) Icons.Rounded.ArrowDropUp else Icons.Rounded.ArrowDropDown,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(12.dp)
+                            modifier = Modifier.size(11.dp)
                         )
                     }
                 }
@@ -465,7 +631,108 @@ fun TradingViewCompactTable(
                 if (isPortfolio) {
                     CompactSortHeader("P&L%", Modifier.weight(pnlWeight), effectiveSortCol == CompactTableSortCol.PNL, sortAsc) { onTapHeader(CompactTableSortCol.PNL) }
                 }
-                CompactSortHeader("TS", Modifier.weight(scoreWeight), effectiveSortCol == CompactTableSortCol.TS, sortAsc) { onTapHeader(CompactTableSortCol.TS) }
+                CompactSortHeader("Vol %", Modifier.weight(volPctWeight), effectiveSortCol == CompactTableSortCol.VOL_PCT, sortAsc) { onTapHeader(CompactTableSortCol.VOL_PCT) }
+
+                Box(
+                    modifier = Modifier.weight(tsWeight),
+                    contentAlignment = Alignment.CenterEnd
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(4.dp))
+                            .clickable { showTsTimeframeMenu = true }
+                            .padding(end = 2.dp)
+                            .testTag("tv_table_ts_header")
+                    ) {
+                        Text(
+                            text = "TS (${selectedTsTimeframe.compactTableLabel()})",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.8.sp, fontWeight = FontWeight.Bold),
+                            color = if (effectiveSortCol == CompactTableSortCol.TS) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                            textAlign = TextAlign.End,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.ArrowDropDown,
+                            contentDescription = "Select TS timeframe",
+                            tint = if (effectiveSortCol == CompactTableSortCol.TS) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                marketColors.subtleText
+                            },
+                            modifier = Modifier.size(12.dp)
+                        )
+                    }
+
+                    DropdownMenu(
+                        expanded = showTsTimeframeMenu,
+                        onDismissRequest = { showTsTimeframeMenu = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = "Sort by TS (${selectedTsTimeframe.compactTableLabel()}) ${if (effectiveSortCol == CompactTableSortCol.TS && sortAsc) "↑" else "↓"}",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = if (effectiveSortCol == CompactTableSortCol.TS) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                )
+                            },
+                            trailingIcon = {
+                                Icon(
+                                    imageVector = if (effectiveSortCol == CompactTableSortCol.TS && sortAsc) {
+                                        Icons.Rounded.ArrowDropUp
+                                    } else {
+                                        Icons.Rounded.ArrowDropDown
+                                    },
+                                    contentDescription = null,
+                                    tint = if (effectiveSortCol == CompactTableSortCol.TS) MaterialTheme.colorScheme.primary else marketColors.subtleText
+                                )
+                            },
+                            onClick = {
+                                onTapHeader(CompactTableSortCol.TS)
+                                showTsTimeframeMenu = false
+                            },
+                            modifier = Modifier.testTag("tv_table_ts_sort_action")
+                        )
+                        HorizontalDivider()
+                        ChartTimeframe.entries.forEach { tf ->
+                            val isSelected = tf == selectedTsTimeframe
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = "TS (${tf.compactTableLabel()})",
+                                        style = MaterialTheme.typography.bodySmall.copy(
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                                        ),
+                                        color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                    )
+                                },
+                                trailingIcon = if (isSelected) {
+                                    {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = "Selected",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                    }
+                                } else null,
+                                onClick = {
+                                    onSelectTsTimeframe(tf)
+                                    showTsTimeframeMenu = false
+                                },
+                                modifier = Modifier.testTag("tv_table_ts_tf_${tf.compactTableLabel().lowercase(Locale.US)}")
+                            )
+                        }
+                    }
+                }
+
                 CompactSortHeader("FS", Modifier.weight(scoreWeight), effectiveSortCol == CompactTableSortCol.FS, sortAsc) { onTapHeader(CompactTableSortCol.FS) }
                 CompactSortHeader("RS", Modifier.weight(scoreWeight), effectiveSortCol == CompactTableSortCol.RS, sortAsc) { onTapHeader(CompactTableSortCol.RS) }
                 CompactSortHeader("F%", Modifier.weight(fPctWeight), effectiveSortCol == CompactTableSortCol.F_PCT, sortAsc) { onTapHeader(CompactTableSortCol.F_PCT) }
@@ -486,6 +753,19 @@ fun TradingViewCompactTable(
             ) { item ->
                 val dayPos = item.changePct >= 0.0
                 val dayColor = if (dayPos) marketColors.gain else marketColors.loss
+                val volPct = item.volumeChangePct?.takeIf { it.isFinite() }
+                val volColor = when {
+                    volPct == null -> marketColors.subtleText
+                    volPct >= 50.0 -> marketColors.strongGain
+                    volPct > 0.0 -> marketColors.gain
+                    volPct <= -20.0 -> marketColors.loss
+                    else -> marketColors.subtleText
+                }
+                val tsScore = item.tsScoreFor(selectedTsTimeframe)
+                val tsRating = item.tsRatingFor(selectedTsTimeframe)
+                val (tsFg, tsBg) = scoreColors(tsRating, marketColors)
+                val isPopoverOpen = popoverStockSymbol == item.symbol
+
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -498,18 +778,18 @@ fun TradingViewCompactTable(
                     Column(
                         modifier = Modifier
                             .weight(symbolWeight)
-                            .padding(end = 3.dp)
+                            .padding(end = 2.dp)
                     ) {
                         Text(
                             text = item.ticker,
-                            style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold),
+                            style = MaterialTheme.typography.labelMedium.copy(fontSize = 10.5.sp, fontWeight = FontWeight.Bold),
                             color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             text = item.exchange,
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp),
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp),
                             color = marketColors.subtleText,
                             maxLines = 1
                         )
@@ -527,10 +807,18 @@ fun TradingViewCompactTable(
                             modifier = Modifier.weight(pnlWeight)
                         )
                     }
-                    val tsRating = TechnicalIndicators.ratingForScore(item.ts)
-                    val (tsFg, tsBg) = scoreColors(tsRating, marketColors)
+                    CompactValueCell(
+                        text = formatCompactVolPercent(volPct),
+                        color = volColor,
+                        modifier = Modifier.weight(volPctWeight)
+                    )
                     Box(
-                        modifier = Modifier.weight(scoreWeight),
+                        modifier = Modifier
+                            .weight(tsWeight)
+                            .clip(RoundedCornerShape(4.dp))
+                            .clickable { popoverStockSymbol = item.symbol }
+                            .padding(vertical = 2.dp)
+                            .testTag("tv_table_ts_cell_${item.ticker}"),
                         contentAlignment = Alignment.CenterEnd
                     ) {
                         Surface(
@@ -538,13 +826,30 @@ fun TradingViewCompactTable(
                             color = tsBg
                         ) {
                             Text(
-                                text = "${item.ts}·${tsRating.shortCode}",
-                                style = TabularPriceStyle.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
+                                text = "$tsScore ${tsRating.shortCode}",
+                                style = TabularPriceStyle.copy(fontSize = 8.8.sp, fontWeight = FontWeight.Bold),
                                 color = tsFg,
                                 maxLines = 1,
                                 softWrap = false,
                                 overflow = TextOverflow.Clip,
-                                modifier = Modifier.padding(horizontal = 3.dp, vertical = 1.dp)
+                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.5.dp)
+                            )
+                        }
+
+                        if (isPopoverOpen) {
+                            TableMultiTimeframeTsPopover(
+                                expanded = true,
+                                item = item,
+                                selectedTimeframe = selectedTsTimeframe,
+                                onSelectTimeframe = { tf ->
+                                    onSelectTsTimeframe(tf)
+                                    popoverStockSymbol = null
+                                },
+                                onOpenChart = {
+                                    popoverStockSymbol = null
+                                    onStockClick(item.symbol)
+                                },
+                                onDismiss = { popoverStockSymbol = null }
                             )
                         }
                     }
@@ -581,6 +886,120 @@ fun TradingViewCompactTable(
 }
 
 @Composable
+private fun TableMultiTimeframeTsPopover(
+    expanded: Boolean,
+    item: MultiModeStockItem,
+    selectedTimeframe: ChartTimeframe,
+    onSelectTimeframe: (ChartTimeframe) -> Unit,
+    onOpenChart: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val marketColors = LocalMarketColors.current
+    val activeRating = item.tsRatingFor(selectedTimeframe)
+    val (activeFg, _) = scoreColors(activeRating, marketColors)
+
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismiss,
+        modifier = Modifier
+            .width(252.dp)
+            .testTag("tv_table_ts_popover_${item.ticker}")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(
+                        text = item.ticker,
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = activeRating.label,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
+                        color = activeFg,
+                        maxLines = 1
+                    )
+                }
+                Text(
+                    text = "Chart ›",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp, fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .clickable(onClick = onOpenChart)
+                        .padding(horizontal = 5.dp, vertical = 2.dp)
+                )
+            }
+
+            val rows = remember { ChartTimeframe.entries.chunked(4) }
+            rows.forEach { tfRow ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    tfRow.forEach { tf ->
+                        val tfScore = item.tsScoreFor(tf)
+                        val tfRating = item.tsRatingFor(tf)
+                        val (fg, bg) = scoreColors(tfRating, marketColors)
+                        val isActiveTf = tf == selectedTimeframe
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = bg,
+                            border = if (isActiveTf) {
+                                BorderStroke(1.25.dp, MaterialTheme.colorScheme.primary)
+                            } else {
+                                BorderStroke(0.5.dp, marketColors.cardBorder.copy(alpha = 0.45f))
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable { onSelectTimeframe(tf) }
+                                .testTag("tv_table_ts_popover_tf_${tf.compactTableLabel().lowercase(Locale.US)}")
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier.padding(horizontal = 3.dp, vertical = 4.dp)
+                            ) {
+                                Text(
+                                    text = tf.compactTableLabel(),
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 9.sp,
+                                        fontWeight = if (isActiveTf) FontWeight.Bold else FontWeight.Medium
+                                    ),
+                                    color = if (isActiveTf) MaterialTheme.colorScheme.primary else marketColors.subtleText,
+                                    maxLines = 1
+                                )
+                                Text(
+                                    text = "$tfScore ${tfRating.shortCode}",
+                                    style = TabularPriceStyle.copy(fontSize = 9.5.sp, fontWeight = FontWeight.Bold),
+                                    color = fg,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun CompactSortHeader(
     label: String,
     modifier: Modifier,
@@ -597,7 +1016,7 @@ private fun CompactSortHeader(
     ) {
         Text(
             text = label,
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.2.sp, fontWeight = FontWeight.Bold),
             color = if (active) MaterialTheme.colorScheme.primary else LocalMarketColors.current.subtleText,
             textAlign = TextAlign.End,
             maxLines = 1,
@@ -622,7 +1041,7 @@ private fun CompactValueCell(
 ) {
     Text(
         text = text,
-        style = TabularPriceStyle.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
+        style = TabularPriceStyle.copy(fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold),
         color = color,
         textAlign = TextAlign.End,
         maxLines = 1,

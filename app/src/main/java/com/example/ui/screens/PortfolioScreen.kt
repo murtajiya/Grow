@@ -632,7 +632,7 @@ fun PortfolioScreen(
                 query = activeSearchText,
                 results = uiState.searchResults,
                 isMarketLoading = uiState.isMarketLoading,
-                isSearching = uiState.searchQuery.trim() != activeSearchText.trim(),
+                isSearching = uiState.searchQuery.trim() != activeSearchText.trim() || uiState.isSearchingRemote,
                 portfolioSymbols = uiState.portfolioSymbols,
                 onAddStock = { stock ->
                     onAddStock(stock)
@@ -739,6 +739,7 @@ fun PortfolioScreen(
                         items = multiModeItems,
                         isPortfolio = true,
                         onStockClick = onOpenStockChart,
+                        tabKey = "portfolio",
                         modifier = Modifier.weight(1f)
                     )
                 }
