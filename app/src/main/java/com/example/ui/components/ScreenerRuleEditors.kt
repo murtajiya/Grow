@@ -81,6 +81,8 @@ import com.example.domain.model.ScoreRating
 import com.example.domain.model.ScreenerConditionConfig
 import com.example.domain.model.TechnicalScoreConditionRule
 import com.example.domain.model.VolumeConditionRule
+import com.example.domain.model.VolumeGainerOperator
+import com.example.domain.model.VolumeGainerPresetMetric
 import com.example.domain.model.VolumeSmaConditionRule
 import com.example.domain.model.Week52ConditionRule
 import com.example.domain.model.defaultDown52WHighRules
@@ -201,13 +203,18 @@ internal fun GroupLogicBar(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Row(
+            modifier = Modifier
+                .weight(1f, fill = false)
+                .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
                 text = "Group:",
                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                color = marketColors.subtleText
+                color = marketColors.subtleText,
+                maxLines = 1,
+                softWrap = false
             )
             CompactTogglePill(
                 label = "Match ALL (AND)",
@@ -242,7 +249,8 @@ internal fun GroupLogicBar(
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                             fontWeight = if (isMatchAnyActive) FontWeight.Bold else FontWeight.Medium,
                             color = if (isMatchAnyActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1
+                            maxLines = 1,
+                            softWrap = false
                         )
                         Icon(
                             imageVector = Icons.Rounded.ArrowDropDown,
@@ -279,6 +287,7 @@ internal fun GroupLogicBar(
                 }
             }
         }
+        Spacer(modifier = Modifier.width(6.dp))
         Surface(
             shape = RoundedCornerShape(7.dp),
             color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
@@ -303,7 +312,9 @@ internal fun GroupLogicBar(
                     text = addButtonLabel,
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
                     fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.primary
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    softWrap = false
                 )
             }
         }
@@ -340,7 +351,8 @@ internal fun CompactTogglePill(
                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                 color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                maxLines = 1
+                maxLines = 1,
+                softWrap = false
             )
         }
     }
@@ -968,8 +980,211 @@ internal fun VolumeSectionEditor(
             testTagPrefix = "vol_group"
         )
 
+        val marketColors = LocalMarketColors.current
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Quick Presets:",
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                fontWeight = FontWeight.SemiBold,
+                color = marketColors.subtleText,
+                maxLines = 1,
+                softWrap = false
+            )
+            VolumeGainerPresetMetric.entries.forEach { preset ->
+                Surface(
+                    shape = RoundedCornerShape(7.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                    onClick = {
+                        val newRule = VolumeConditionRule(
+                            id = nextRuleId("vg"),
+                            candlesAgo = 1,
+                            smaPeriod = preset.smaPeriod,
+                            multiplier = 1.0,
+                            timeframe = ChartTimeframe.D1,
+                            operator = RuleComparisonOperator.GREATER_THAN,
+                            vgMetric = preset,
+                            vgOperator = VolumeGainerOperator.GT,
+                            vgThreshold = preset.defaultThreshold
+                        )
+                        onUpdate { c ->
+                            val live = c.volumeRules.ifEmpty { com.example.domain.model.defaultVolumeConditionRules() }
+                            c.copy(volumeEnabled = true, volumeRules = live.appendRuleCapped(newRule))
+                        }
+                    },
+                    modifier = Modifier
+                        .height(26.dp)
+                        .testTag("vol_vg_preset_${preset.name.lowercase(Locale.US)}")
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.padding(horizontal = 8.dp)
+                    ) {
+                        Text(
+                            text = preset.label,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+            }
+        }
+
         rules.forEach { rule ->
             key(rule.id) {
+                val vgMetric = rule.vgMetric
+                if (vgMetric != null) {
+                    val vgOp = rule.vgOperator ?: VolumeGainerOperator.GT
+                    val vgThreshold = rule.vgThreshold ?: vgMetric.defaultThreshold
+                    val unitSuffix = if (vgMetric.isPercent) "%" else ""
+                    val summary = "${vgMetric.shortLabel} ${vgOp.symbol} ${formatCompactNumber(vgThreshold)}$unitSuffix"
+                    CompactRuleCard(
+                        enabled = rule.enabled,
+                        onToggleEnabled = {
+                            onUpdate { c ->
+                                val live = c.volumeRules.ifEmpty { com.example.domain.model.defaultVolumeConditionRules() }
+                                c.copy(
+                                    volumeEnabled = true,
+                                    volumeRules = live.updateRuleById(rule.id, { it.id }) { it.copy(enabled = !it.enabled) }
+                                )
+                            }
+                        },
+                        summaryLabel = summary,
+                        actions = {
+                            RuleRowActions(
+                                onDuplicate = {
+                                    val clone = rule.copy(id = nextRuleId("vg"))
+                                    onUpdate { c ->
+                                        val live = c.volumeRules.ifEmpty { com.example.domain.model.defaultVolumeConditionRules() }
+                                        c.copy(
+                                            volumeEnabled = true,
+                                            volumeRules = live.insertRuleAfterId(rule.id, clone) { it.id }
+                                        )
+                                    }
+                                },
+                                onAddBelow = {
+                                    val fresh = VolumeConditionRule(
+                                        id = nextRuleId("vg"),
+                                        candlesAgo = 1,
+                                        smaPeriod = vgMetric.smaPeriod,
+                                        multiplier = 1.0,
+                                        timeframe = ChartTimeframe.D1,
+                                        operator = RuleComparisonOperator.GREATER_THAN,
+                                        vgMetric = vgMetric,
+                                        vgOperator = VolumeGainerOperator.GT,
+                                        vgThreshold = vgMetric.defaultThreshold
+                                    )
+                                    onUpdate { c ->
+                                        val live = c.volumeRules.ifEmpty { com.example.domain.model.defaultVolumeConditionRules() }
+                                        c.copy(
+                                            volumeEnabled = true,
+                                            volumeRules = live.insertRuleAfterId(rule.id, fresh) { it.id }
+                                        )
+                                    }
+                                },
+                                onDelete = {
+                                    onUpdate { c ->
+                                        val live = c.volumeRules.ifEmpty { com.example.domain.model.defaultVolumeConditionRules() }
+                                        val remaining = live.filterNot { it.id == rule.id }
+                                        val nextRules = remaining.ifEmpty {
+                                            com.example.domain.model.defaultVolumeConditionRules()
+                                        }
+                                        c.copy(
+                                            volumeEnabled = remaining.isNotEmpty(),
+                                            volumeRules = nextRules,
+                                            volumeRulesMinMatchCount = c.volumeRulesMinMatchCount.coerceIn(1, nextRules.size.coerceAtLeast(1))
+                                        )
+                                    }
+                                },
+                                canDelete = rules.size > 1,
+                                testTagPrefix = "vol_rule_${rule.id}"
+                            )
+                        },
+                        testTag = "vol_rule_card_${rule.id}"
+                    ) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            verticalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            CompactDropdownPill(
+                                selectedLabel = vgMetric.label,
+                                options = VolumeGainerPresetMetric.entries.map { it to it.label },
+                                onSelect = { selected ->
+                                    onUpdate { c ->
+                                        val live = c.volumeRules.ifEmpty { com.example.domain.model.defaultVolumeConditionRules() }
+                                        c.copy(
+                                            volumeEnabled = true,
+                                            volumeRules = live.updateRuleById(rule.id, { it.id }) {
+                                                val nextThreshold = if (selected == VolumeGainerPresetMetric.VG_SCORE &&
+                                                    (it.vgThreshold == null || it.vgThreshold !in 0.0..100.0)
+                                                ) {
+                                                    selected.defaultThreshold
+                                                } else {
+                                                    it.vgThreshold ?: selected.defaultThreshold
+                                                }
+                                                it.copy(
+                                                    vgMetric = selected,
+                                                    smaPeriod = selected.smaPeriod,
+                                                    vgThreshold = nextThreshold
+                                                )
+                                            }
+                                        )
+                                    }
+                                },
+                                accent = true,
+                                testTag = "vol_vg_metric_${rule.id}"
+                            )
+                            CompactDropdownPill(
+                                selectedLabel = vgOp.label,
+                                options = VolumeGainerOperator.entries.map { it to it.label },
+                                onSelect = { op ->
+                                    onUpdate { c ->
+                                        val live = c.volumeRules.ifEmpty { com.example.domain.model.defaultVolumeConditionRules() }
+                                        c.copy(
+                                            volumeEnabled = true,
+                                            volumeRules = live.updateRuleById(rule.id, { it.id }) {
+                                                it.copy(vgOperator = op)
+                                            }
+                                        )
+                                    }
+                                },
+                                accent = true,
+                                testTag = "vol_vg_op_${rule.id}"
+                            )
+                            CompactNumberBox(
+                                value = vgThreshold,
+                                allowDecimal = true,
+                                allowNegative = vgMetric.isPercent,
+                                minWidth = 50.dp,
+                                maxWidth = 82.dp,
+                                suffix = if (vgMetric.isPercent) "%" else null,
+                                onValueChanged = { next ->
+                                    onUpdate { c ->
+                                        val live = c.volumeRules.ifEmpty { com.example.domain.model.defaultVolumeConditionRules() }
+                                        c.copy(
+                                            volumeEnabled = true,
+                                            volumeRules = live.updateRuleById(rule.id, { it.id }) {
+                                                it.copy(
+                                                    vgThreshold = if (vgMetric.isPercent) next else next.coerceIn(0.0, 100.0)
+                                                )
+                                            }
+                                        )
+                                    }
+                                },
+                                testTag = "vol_vg_val_${rule.id}"
+                            )
+                        }
+                    }
+                } else {
                 val opSym = if (rule.operator == RuleComparisonOperator.LESS_THAN) "<" else ">"
                 val summary = "${rule.timeframe.compactLabel()} Vol $opSym (SMA ${rule.smaPeriod}) * ${formatCompactNumber(rule.multiplier)}"
                 CompactRuleCard(
@@ -1121,6 +1336,7 @@ internal fun VolumeSectionEditor(
                             testTag = "vol_offset_${rule.id}"
                         )
                     }
+                }
                 }
             }
         }

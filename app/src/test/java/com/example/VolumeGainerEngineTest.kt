@@ -259,4 +259,97 @@ class VolumeGainerEngineTest {
                 VolumeGainerEngine.resetForTest()
             }
         }
+
+    @Test
+    fun `screener evaluates vg percent and score rules directly from VolumeGainerEngine getResult`() =
+        kotlinx.coroutines.runBlocking {
+            VolumeGainerEngine.resetForTest()
+            try {
+                val nowSec = System.currentTimeMillis() / 1000L
+                val bars60 = (60 downTo 1).map { daysAgo ->
+                    com.example.data.repository.DailyVolumeBar(
+                        timestampSec = nowSec - daysAgo * daySec,
+                        volume = 1000L
+                    )
+                }
+                VolumeGainerEngine.dailyVolumeFetcher = { bars60 }
+                VolumeGainerEngine.ensureDailyHistory(
+                    symbols = listOf("SBIN.NS"),
+                    liveVolumesBySymbol = mapOf("SBIN" to 1500L)
+                )
+                kotlinx.coroutines.withTimeout(3000L) {
+                    while (VolumeGainerEngine.getResult("SBIN")?.sma5ChangePct == null) {
+                        kotlinx.coroutines.delay(25L)
+                    }
+                }
+                val stock = com.example.domain.model.IntradayStock(
+                    metadata = com.example.domain.model.StockMetadata(
+                        symbol = "SBIN",
+                        name = "State Bank of India"
+                    )
+                )
+                // Exact +50.0% across Pre V %, SMA 5 %, SMA 20 %, SMA 50 %
+                assertTrue(
+                    com.example.domain.indicator.ScreenerEvaluator.evaluateVolumeRule(
+                        stock,
+                        com.example.domain.model.VolumeConditionRule(
+                            id = "vg1",
+                            vgMetric = com.example.domain.model.VolumeGainerPresetMetric.PREV_PCT,
+                            vgOperator = com.example.domain.model.VolumeGainerOperator.GTE,
+                            vgThreshold = 50.0
+                        )
+                    )
+                )
+                assertFalse(
+                    com.example.domain.indicator.ScreenerEvaluator.evaluateVolumeRule(
+                        stock,
+                        com.example.domain.model.VolumeConditionRule(
+                            id = "vg2",
+                            vgMetric = com.example.domain.model.VolumeGainerPresetMetric.PREV_PCT,
+                            vgOperator = com.example.domain.model.VolumeGainerOperator.GT,
+                            vgThreshold = 50.0
+                        )
+                    )
+                )
+                // Negative decimal threshold check
+                assertFalse(
+                    com.example.domain.indicator.ScreenerEvaluator.evaluateVolumeRule(
+                        stock,
+                        com.example.domain.model.VolumeConditionRule(
+                            id = "vg3",
+                            vgMetric = com.example.domain.model.VolumeGainerPresetMetric.SMA_5_PCT,
+                            vgOperator = com.example.domain.model.VolumeGainerOperator.LTE,
+                            vgThreshold = -10.5
+                        )
+                    )
+                )
+                // Missing SMA 200 % must cleanly evaluate to false
+                assertFalse(
+                    com.example.domain.indicator.ScreenerEvaluator.evaluateVolumeRule(
+                        stock,
+                        com.example.domain.model.VolumeConditionRule(
+                            id = "vg4",
+                            vgMetric = com.example.domain.model.VolumeGainerPresetMetric.SMA_200_PCT,
+                            vgOperator = com.example.domain.model.VolumeGainerOperator.GT,
+                            vgThreshold = -999.0
+                        )
+                    )
+                )
+                // VG Score check uses exact VolumeGainerResult.vgScore
+                val expectedScore = VolumeGainerEngine.getResult("SBIN")!!.vgScore.toDouble()
+                assertTrue(
+                    com.example.domain.indicator.ScreenerEvaluator.evaluateVolumeRule(
+                        stock,
+                        com.example.domain.model.VolumeConditionRule(
+                            id = "vg5",
+                            vgMetric = com.example.domain.model.VolumeGainerPresetMetric.VG_SCORE,
+                            vgOperator = com.example.domain.model.VolumeGainerOperator.GTE,
+                            vgThreshold = expectedScore
+                        )
+                    )
+                )
+            } finally {
+                VolumeGainerEngine.resetForTest()
+            }
+        }
 }

@@ -40,7 +40,10 @@ import com.example.domain.model.ScreenerPreset
 import com.example.domain.model.ShareholdingQoqConditionRule
 import com.example.domain.model.ShareholdingQoqMetric
 import com.example.domain.model.SortOption
+import com.example.data.repository.VolumeGainerEngine
 import com.example.domain.model.VolumeConditionRule
+import com.example.domain.model.VolumeGainerOperator
+import com.example.domain.model.VolumeGainerPresetMetric
 import com.example.domain.model.VolumeSmaConditionRule
 import com.example.domain.model.VolumeWeekAvgFilter
 import com.example.domain.model.Week52ConditionRule
@@ -1528,6 +1531,31 @@ object ScreenerEvaluator {
      * all 5,400+ stocks (preventing false 0/5463 counts).
      */
     fun evaluateVolumeRule(stock: IntradayStock, rule: VolumeConditionRule): Boolean {
+        val vgMetric = rule.vgMetric
+        if (vgMetric != null) {
+            val threshold = rule.vgThreshold ?: return false
+            if (!threshold.isFinite()) return false
+            val vgResult = VolumeGainerEngine.getResult(stock.metadata.symbol) ?: return false
+            val actual: Double = when (vgMetric) {
+                VolumeGainerPresetMetric.PREV_PCT -> vgResult.prevChangePct
+                VolumeGainerPresetMetric.SMA_5_PCT -> vgResult.sma5ChangePct
+                VolumeGainerPresetMetric.SMA_10_PCT -> vgResult.sma10ChangePct
+                VolumeGainerPresetMetric.SMA_20_PCT -> vgResult.sma20ChangePct
+                VolumeGainerPresetMetric.SMA_30_PCT -> vgResult.sma30ChangePct
+                VolumeGainerPresetMetric.SMA_50_PCT -> vgResult.sma50ChangePct
+                VolumeGainerPresetMetric.SMA_100_PCT -> vgResult.sma100ChangePct
+                VolumeGainerPresetMetric.SMA_200_PCT -> vgResult.sma200ChangePct
+                VolumeGainerPresetMetric.VG_SCORE -> if (vgResult.hasData) vgResult.vgScore.toDouble() else null
+            } ?: return false
+            if (!actual.isFinite()) return false
+            val op = rule.vgOperator ?: VolumeGainerOperator.GT
+            return when (op) {
+                VolumeGainerOperator.GT -> actual > threshold
+                VolumeGainerOperator.GTE -> actual >= threshold
+                VolumeGainerOperator.LT -> actual < threshold
+                VolumeGainerOperator.LTE -> actual <= threshold
+            }
+        }
         val multiplier = rule.multiplier
         if (!multiplier.isFinite() || multiplier <= 0.0) return false
         val candles = resolveOhlcCandles(stock, rule.timeframe)

@@ -2768,7 +2768,8 @@ class ScreenerViewModel(
             r.copy(
                 candlesAgo = r.candlesAgo.coerceIn(0, 50),
                 smaPeriod = r.smaPeriod.coerceIn(1, 200),
-                multiplier = r.multiplier.safeFinite(2.0).coerceAtLeast(0.01)
+                multiplier = r.multiplier.safeFinite(2.0).coerceAtLeast(0.01),
+                vgThreshold = r.vgThreshold?.safeFinite(r.vgMetric?.defaultThreshold ?: 50.0)
             )
         },
         technicalScoreRules = technicalScoreRules.take(20).map { r ->

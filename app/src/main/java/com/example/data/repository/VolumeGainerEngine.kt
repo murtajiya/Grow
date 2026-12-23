@@ -202,6 +202,8 @@ object VolumeGainerEngine {
 
     fun get(symbol: String): VolumeGainerResult? = resolve(_results.value, symbol)
 
+    fun getResult(symbol: String): VolumeGainerResult? = get(symbol)
+
     fun bandForScore(score: Int): VolumeGainerBand = when {
         score >= 80 -> VolumeGainerBand.SPIKE
         score >= 60 -> VolumeGainerBand.HIGH

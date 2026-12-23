@@ -862,8 +862,16 @@ private fun buildConditionInstanceSubtitle(instance: ScreenerConditionInstance):
             val active = sec.volumeRules.filter { it.enabled }
             val first = active.firstOrNull()
             if (first != null && active.size == 1) {
-                val op = if (first.operator == RuleComparisonOperator.LESS_THAN) "<" else ">"
-                "${first.timeframe.compactLabel()} Vol $op SMA(${first.smaPeriod}) × ${formatCompactNumber(first.multiplier)}"
+                val vgMetric = first.vgMetric
+                if (vgMetric != null) {
+                    val op = (first.vgOperator ?: com.example.domain.model.VolumeGainerOperator.GT).symbol
+                    val threshold = first.vgThreshold ?: vgMetric.defaultThreshold
+                    val unit = if (vgMetric.isPercent) "%" else ""
+                    "${vgMetric.shortLabel} $op ${formatCompactNumber(threshold)}$unit"
+                } else {
+                    val op = if (first.operator == RuleComparisonOperator.LESS_THAN) "<" else ">"
+                    "${first.timeframe.compactLabel()} Vol $op SMA(${first.smaPeriod}) × ${formatCompactNumber(first.multiplier)}"
+                }
             } else {
                 "${active.size} rule(s) • Relative Volume surge"
             }

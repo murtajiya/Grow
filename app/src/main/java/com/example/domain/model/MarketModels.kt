@@ -543,6 +543,33 @@ fun defaultFundamentalGrowthRules(): List<FundamentalGrowthConditionRule> = list
 )
 
 @Serializable
+enum class VolumeGainerPresetMetric(
+    val label: String,
+    val shortLabel: String,
+    val defaultThreshold: Double,
+    val smaPeriod: Int,
+    val isPercent: Boolean = true
+) {
+    PREV_PCT("Pre V %", "Pre V %", 50.0, 1, true),
+    SMA_5_PCT("SMA 5 %", "SMA 5 %", 80.0, 5, true),
+    SMA_10_PCT("SMA 10 %", "SMA 10 %", 80.0, 10, true),
+    SMA_20_PCT("SMA 20 %", "SMA 20 %", 100.0, 20, true),
+    SMA_30_PCT("SMA 30 %", "SMA 30 %", 100.0, 30, true),
+    SMA_50_PCT("SMA 50 %", "SMA 50 %", 100.0, 50, true),
+    SMA_100_PCT("SMA 100 %", "SMA 100 %", 100.0, 100, true),
+    SMA_200_PCT("SMA 200 %", "SMA 200 %", 100.0, 200, true),
+    VG_SCORE("VG Score", "VG Score", 70.0, 20, false)
+}
+
+@Serializable
+enum class VolumeGainerOperator(val symbol: String, val label: String) {
+    GT(">", ">"),
+    GTE(">=", ">="),
+    LT("<", "<"),
+    LTE("<=", "<=")
+}
+
+@Serializable
 data class VolumeConditionRule(
     val id: String,
     val candlesAgo: Int = 1,
@@ -552,7 +579,10 @@ data class VolumeConditionRule(
     val joinOperator: ConditionLogic = ConditionLogic.AND,
     val enabled: Boolean = true,
     val metric: VolumeComparisonMetric? = null,
-    val operator: RuleComparisonOperator = RuleComparisonOperator.GREATER_THAN
+    val operator: RuleComparisonOperator = RuleComparisonOperator.GREATER_THAN,
+    val vgMetric: VolumeGainerPresetMetric? = null,
+    val vgOperator: VolumeGainerOperator? = null,
+    val vgThreshold: Double? = null
 )
 
 @Serializable
