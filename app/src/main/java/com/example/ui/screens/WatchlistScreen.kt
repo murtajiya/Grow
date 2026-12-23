@@ -2,6 +2,8 @@ package com.example.ui.screens
 
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.repository.TechnicalScoreHub
+import com.example.data.repository.VolumeGainerEngine
+import com.example.data.repository.VolumeGainerMetric
 import android.Manifest
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -41,6 +43,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddAlert
+import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDone
@@ -48,6 +51,8 @@ import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -130,6 +135,8 @@ fun WatchlistScreen(
     feedStatus: FeedStatusSnapshot? = null
 ) {
     var sortState by remember { mutableStateOf(initialSortState) }
+    var selectedVgMetric by rememberSaveable { mutableStateOf<VolumeGainerMetric?>(null) }
+    var showVgMenu by remember { mutableStateOf(false) }
     var showAddSymbolDialog by remember { mutableStateOf(false) }
     var createAlertTargetStock by remember { mutableStateOf<IntradayStock?>(null) }
     var manageAlertsTargetStock by remember { mutableStateOf<IntradayStock?>(null) }
@@ -463,8 +470,24 @@ fun WatchlistScreen(
             Spacer(modifier = Modifier.height(6.dp))
 
             val hubScores by TechnicalScoreHub.scores.collectAsStateWithLifecycle()
-            val sortedWatchlist = remember(watchlistStocks, sortState, hubScores) {
+            val vgMap by VolumeGainerEngine.results.collectAsStateWithLifecycle()
+            val sortedWatchlist = remember(watchlistStocks, sortState, hubScores, selectedVgMetric, vgMap) {
                 val unique = watchlistStocks.distinctBy { it.metadata.symbol }
+                val activeVg = selectedVgMetric
+                if (activeVg != null) {
+                    return@remember unique.sortedWith(
+                        compareBy<IntradayStock> { stock ->
+                            val v = VolumeGainerEngine.resolve(vgMap, stock.metadata.symbol)
+                                ?.changePercentFor(activeVg)
+                            v == null || !v.isFinite()
+                        }.thenByDescending { stock ->
+                            VolumeGainerEngine.resolve(vgMap, stock.metadata.symbol)
+                                ?.changePercentFor(activeVg)
+                                ?.takeIf { it.isFinite() }
+                                ?: Double.NEGATIVE_INFINITY
+                        }.thenBy { it.metadata.ticker.uppercase(Locale.US) }
+                    )
+                }
                 when (sortState.field) {
                     HoldingSortField.DEFAULT -> unique
                     HoldingSortField.PERCENT_GAIN,
@@ -539,18 +562,127 @@ fun WatchlistScreen(
                 modifier = Modifier.weight(1f)
             ) {
                 Column(modifier = Modifier.fillMaxSize()) {
-                    StockSortBar(
-                        sortState = sortState,
-                        onSelectField = { field -> sortState = sortState.nextFor(field) },
-                        tagPrefix = "watchlist",
-                        fields = listOf(
-                            HoldingSortField.DEFAULT,
-                            HoldingSortField.PERCENT_GAIN,
-                            HoldingSortField.PRICE,
-                            HoldingSortField.SYMBOL
-                        ),
-                        modifier = Modifier.padding(horizontal = 12.dp)
-                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        StockSortBar(
+                            sortState = if (selectedVgMetric == null) sortState else HoldingSortState(),
+                            onSelectField = { field ->
+                                selectedVgMetric = null
+                                sortState = sortState.nextFor(field)
+                            },
+                            tagPrefix = "watchlist",
+                            fields = listOf(
+                                HoldingSortField.DEFAULT,
+                                HoldingSortField.PERCENT_GAIN,
+                                HoldingSortField.PRICE,
+                                HoldingSortField.SYMBOL
+                            ),
+                            compact = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Box {
+                            val vgActive = selectedVgMetric != null
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = if (vgActive) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surface
+                                },
+                                border = BorderStroke(
+                                    width = 1.dp,
+                                    color = if (vgActive) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        marketColors.cardBorder
+                                    }
+                                ),
+                                onClick = { showVgMenu = true },
+                                modifier = Modifier.testTag("watchlist_vg_dropdown_button")
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                ) {
+                                    Text(
+                                        text = selectedVgMetric?.let { "VG: ${it.shortLabel}" } ?: "Volume Gainer",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                        fontWeight = if (vgActive) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (vgActive) {
+                                            MaterialTheme.colorScheme.onPrimaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        },
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Rounded.ArrowDropDown,
+                                        contentDescription = "Select Volume Gainer sort metric",
+                                        tint = if (vgActive) MaterialTheme.colorScheme.primary else marketColors.subtleText,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
+                            }
+                            DropdownMenu(
+                                expanded = showVgMenu,
+                                onDismissRequest = { showVgMenu = false }
+                            ) {
+                                if (vgActive) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = "Clear Volume Gainer sort",
+                                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                                color = marketColors.subtleText
+                                            )
+                                        },
+                                        onClick = {
+                                            selectedVgMetric = null
+                                            showVgMenu = false
+                                        },
+                                        modifier = Modifier.testTag("watchlist_vg_clear")
+                                    )
+                                    HorizontalDivider()
+                                }
+                                VolumeGainerMetric.entries.forEach { metric ->
+                                    val isSelected = metric == selectedVgMetric
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = metric.label,
+                                                style = MaterialTheme.typography.bodySmall.copy(
+                                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                                                ),
+                                                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                            )
+                                        },
+                                        trailingIcon = if (isSelected) {
+                                            {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Check,
+                                                    contentDescription = "Selected",
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(15.dp)
+                                                )
+                                            }
+                                        } else null,
+                                        onClick = {
+                                            selectedVgMetric = metric
+                                            showVgMenu = false
+                                        },
+                                        modifier = Modifier.testTag("watchlist_vg_${metric.name.lowercase(Locale.US)}")
+                                    )
+                                }
+                            }
+                        }
+                    }
 
                     Spacer(modifier = Modifier.height(6.dp))
 
@@ -580,6 +712,10 @@ fun WatchlistScreen(
                                 WatchlistPriceAlertStrip(
                                     stock = stock,
                                     alerts = stockAlerts,
+                                    activeVgMetric = selectedVgMetric,
+                                    activeVgValuePct = selectedVgMetric?.let { metric ->
+                                        VolumeGainerEngine.resolve(vgMap, stock.metadata.symbol)?.changePercentFor(metric)
+                                    },
                                     onAddAlert = {
                                         ensureNotificationPermission()
                                         createAlertTargetStock = stock
@@ -599,6 +735,8 @@ fun WatchlistScreen(
 private fun WatchlistPriceAlertStrip(
     stock: IntradayStock,
     alerts: List<StockPriceAlert>,
+    activeVgMetric: VolumeGainerMetric? = null,
+    activeVgValuePct: Double? = null,
     onAddAlert: () -> Unit,
     onManageAlerts: () -> Unit
 ) {
@@ -621,12 +759,36 @@ private fun WatchlistPriceAlertStrip(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
+            if (activeVgMetric != null) {
+                val validPct = activeVgValuePct?.takeIf { it.isFinite() }
+                val (vgFg, vgBg) = when {
+                    validPct == null -> marketColors.subtleText to MaterialTheme.colorScheme.surfaceVariant
+                    validPct > 0.0 -> marketColors.gain to marketColors.gainContainer
+                    validPct < 0.0 -> marketColors.loss to marketColors.lossContainer
+                    else -> marketColors.subtleText to MaterialTheme.colorScheme.surfaceVariant
+                }
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = vgBg,
+                    modifier = Modifier.testTag("watchlist_vg_pill_${stock.metadata.ticker}")
+                ) {
+                    Text(
+                        text = "${activeVgMetric.shortLabel} ${VolumeGainerEngine.formatCompactPercent(validPct)}",
+                        style = TabularPriceStyle.copy(fontSize = 9.5.sp, fontWeight = FontWeight.Bold),
+                        color = vgFg,
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                    )
+                }
+            }
             if (alerts.isEmpty()) {
-                Text(
-                    text = "No target alert set",
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                    color = marketColors.subtleText
-                )
+                if (activeVgMetric == null) {
+                    Text(
+                        text = "No target alert set",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                        color = marketColors.subtleText
+                    )
+                }
             } else {
                 val preview = (activeAlerts + triggeredAlerts).ifEmpty { alerts }.take(3)
                 preview.forEach { alert ->

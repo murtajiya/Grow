@@ -175,6 +175,13 @@ class FastLocalStateStore(context: Context) {
         themePrefs.edit().putString("${KEY_TABLE_TS_TIMEFRAME_PREFIX}$tabKey", timeframeName).apply()
     }
 
+    fun getTableVgMetric(tabKey: String): String? =
+        themePrefs.getString("${KEY_TABLE_VG_METRIC_PREFIX}$tabKey", null)
+
+    fun saveTableVgMetric(tabKey: String, metricName: String) {
+        themePrefs.edit().putString("${KEY_TABLE_VG_METRIC_PREFIX}$tabKey", metricName).apply()
+    }
+
     fun getLiveBackgroundSyncEnabled(defaultValue: Boolean = false): Boolean =
         themePrefs.getBoolean(KEY_LIVE_BACKGROUND_SYNC_ENABLED, defaultValue)
 
@@ -202,6 +209,7 @@ class FastLocalStateStore(context: Context) {
         private const val KEY_PORTFOLIO_PNL_RANGE = "portfolio_pnl_growth_range"
         private const val KEY_TAB_VIEW_TYPE_PREFIX = "tab_view_type_"
         private const val KEY_TABLE_TS_TIMEFRAME_PREFIX = "table_ts_timeframe_"
+        private const val KEY_TABLE_VG_METRIC_PREFIX = "table_vg_metric_"
         private const val KEY_LIVE_BACKGROUND_SYNC_ENABLED = "live_background_sync_enabled"
 
         /**

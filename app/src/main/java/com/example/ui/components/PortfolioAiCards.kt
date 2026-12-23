@@ -2,6 +2,9 @@ package com.example.ui.components
 
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.repository.TechnicalScoreHub
+import com.example.data.repository.VolumeGainerBand
+import com.example.data.repository.VolumeGainerEngine
+import com.example.data.repository.VolumeGainerResult
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -715,6 +718,20 @@ fun PortfolioHoldingCard(
                         }
                     }
                 }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                // Box 2b — Volume Gainer (VG): Header + Prev & SMA 5/10/20/30/50/100/200 grid
+                val vgMap by VolumeGainerEngine.results.collectAsStateWithLifecycle()
+                val vg = remember(vgMap, holding.symbol, stock) {
+                    VolumeGainerEngine.resolve(vgMap, holding.symbol)
+                        ?: VolumeGainerEngine.computeImmediate(stock)
+                }
+                VolumeGainerHoldingBox(
+                    ticker = ticker,
+                    vg = vg,
+                    fallbackVolume = stock.volume
+                )
 
                 Spacer(modifier = Modifier.height(8.dp))
 
@@ -1815,4 +1832,125 @@ private fun PortfolioShareholdingMetricCell(
     }
 }
 
+private fun volumeGainerBandColors(
+    band: VolumeGainerBand,
+    hasData: Boolean,
+    marketColors: MarketColors,
+    neutralBg: Color
+): Pair<Color, Color> {
+    if (!hasData) return marketColors.subtleText to neutralBg
+    return when (band) {
+        VolumeGainerBand.SPIKE -> marketColors.strongGain to marketColors.gainContainer
+        VolumeGainerBand.HIGH -> marketColors.gain to marketColors.gainContainer
+        VolumeGainerBand.NORMAL -> marketColors.signalAmber to marketColors.signalAmberContainer
+        VolumeGainerBand.LOW -> marketColors.loss to marketColors.lossContainer
+    }
+}
 
+@Composable
+private fun VolumeGainerHoldingBox(
+    ticker: String,
+    vg: VolumeGainerResult,
+    fallbackVolume: Long
+) {
+    val marketColors = LocalMarketColors.current
+    val (vgColor, vgBg) = volumeGainerBandColors(
+        band = vg.band,
+        hasData = vg.hasData,
+        marketColors = marketColors,
+        neutralBg = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+    )
+    val displayVolume = vg.currentVolume.takeIf { it > 0L } ?: fallbackVolume.coerceAtLeast(0L)
+    HoldingParameterBox(borderColor = marketColors.cardBorder) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.weight(1f, fill = false)
+            ) {
+                Text(
+                    text = "Volume Gainer (VG)",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                Surface(
+                    shape = RoundedCornerShape(5.dp),
+                    color = vgBg,
+                    modifier = Modifier.testTag("portfolio_vg_badge_$ticker")
+                ) {
+                    Text(
+                        text = if (vg.hasData) {
+                            "VG ${vg.vgScore}/100 • ${vg.band.label}"
+                        } else {
+                            "— • N/A"
+                        },
+                        style = TabularPriceStyle.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
+                        color = vgColor,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(horizontal = 4.5.dp, vertical = 1.5.dp)
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.width(4.dp))
+            Text(
+                text = if (displayVolume > 0L) Formatters.formatVolume(displayVolume) else "—",
+                style = TabularPriceStyle.copy(fontSize = 9.sp, fontWeight = FontWeight.SemiBold),
+                color = marketColors.subtleText,
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier.testTag("portfolio_vg_vol_$ticker")
+            )
+        }
+        Spacer(modifier = Modifier.height(5.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            PortfolioVolumeMetricCell("Prev", vg.prevChangePct, Modifier.weight(1f))
+            PortfolioVolumeMetricCell("SMA 5", vg.sma5ChangePct, Modifier.weight(1f))
+            PortfolioVolumeMetricCell("SMA 10", vg.sma10ChangePct, Modifier.weight(1f))
+            PortfolioVolumeMetricCell("SMA 20", vg.sma20ChangePct, Modifier.weight(1f))
+        }
+        Spacer(modifier = Modifier.height(4.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            PortfolioVolumeMetricCell("SMA 30", vg.sma30ChangePct, Modifier.weight(1f))
+            PortfolioVolumeMetricCell("SMA 50", vg.sma50ChangePct, Modifier.weight(1f))
+            PortfolioVolumeMetricCell("SMA 100", vg.sma100ChangePct, Modifier.weight(1f))
+            PortfolioVolumeMetricCell("SMA 200", vg.sma200ChangePct, Modifier.weight(1f))
+        }
+    }
+}
+
+@Composable
+private fun PortfolioVolumeMetricCell(
+    label: String,
+    value: Double?,
+    modifier: Modifier = Modifier
+) {
+    val marketColors = LocalMarketColors.current
+    val validValue = value?.takeIf { it.isFinite() }
+    val valueColor = when {
+        validValue == null -> marketColors.subtleText
+        validValue > 0.0 -> marketColors.gain
+        validValue < 0.0 -> marketColors.loss
+        else -> marketColors.subtleText
+    }
+    PortfolioMetricItem(
+        label = label,
+        value = VolumeGainerEngine.formatCompactPercent(validValue),
+        valueColor = valueColor,
+        modifier = modifier
+    )
+}

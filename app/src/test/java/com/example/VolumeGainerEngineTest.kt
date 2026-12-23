@@ -1,0 +1,168 @@
+package com.example
+
+import com.example.data.repository.VolumeGainerBand
+import com.example.data.repository.VolumeGainerEngine
+import com.example.data.repository.VolumeGainerMetric
+import com.example.domain.model.OhlcCandle
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class VolumeGainerEngineTest {
+
+    // Wednesday 2026-12-23 12:00:00 IST (06:30:00 UTC)
+    private val wednesdayMiddayMillis = 1798007400_000L
+    private val wednesdaySec = wednesdayMiddayMillis / 1000L
+    private val daySec = 86_400L
+
+    private fun buildDailyBars(volumes: List<Long>, endDaysAgo: Int = 1): List<OhlcCandle> {
+        val total = volumes.size
+        return volumes.mapIndexed { index, vol ->
+            val daysAgo = endDaysAgo + (total - 1 - index)
+            OhlcCandle(
+                timestampSec = wednesdaySec - daysAgo * daySec,
+                open = 100.0,
+                high = 105.0,
+                low = 98.0,
+                close = 102.0,
+                volume = vol
+            )
+        }
+    }
+
+    @Test
+    fun `exact dropdown labels match specification`() {
+        assertEquals(
+            listOf(
+                "Prev Vol Change %",
+                "Volume (SMA 5)",
+                "Volume (SMA 10)",
+                "Volume (SMA 20)",
+                "Volume (SMA 30)",
+                "Volume (SMA 50)",
+                "Volume (SMA 100)",
+                "Volume (SMA 200)"
+            ),
+            VolumeGainerMetric.entries.map { it.label }
+        )
+    }
+
+    @Test
+    fun `computes prev and all sma metrics accurately with 205 completed days`() {
+        // 205 completed days all at 1000L volume, except the latest completed day at 1250L
+        val vols = MutableList(205) { 1000L }
+        vols[204] = 1250L
+        val bars = buildDailyBars(vols, endDaysAgo = 1) + OhlcCandle(
+            timestampSec = wednesdaySec,
+            open = 102.0,
+            high = 106.0,
+            low = 101.0,
+            close = 105.0,
+            volume = 2500L
+        )
+
+        val result = VolumeGainerEngine.computeFromDailyBars(
+            symbol = "RELIANCE.NS",
+            rawDailyCandles = bars,
+            currentVolume = 2500L,
+            referenceTimeMillis = wednesdayMiddayMillis
+        )
+
+        assertEquals("RELIANCE", result.symbol)
+        assertEquals(205, result.completedDaysCount)
+        assertEquals(8, result.availableMetricsCount)
+        assertTrue(result.hasData)
+        // Prev: (2500 - 1250) / 1250 * 100 = +100%
+        assertEquals(100.0, result.prevChangePct!!, 0.01)
+        // SMA 5: (1000*4 + 1250) / 5 = 1050 -> (2500 - 1050) / 1050 * 100 = 138.095%
+        assertEquals(138.095, result.sma5ChangePct!!, 0.05)
+        // SMA 10: (1000*9 + 1250) / 10 = 1025 -> +143.902%
+        assertEquals(143.902, result.sma10ChangePct!!, 0.05)
+        // SMA 200: (1000*199 + 1250) / 200 = 1001.25 -> +149.687%
+        assertEquals(149.687, result.sma200ChangePct!!, 0.05)
+        assertTrue(result.vgScore in 80..100)
+        assertEquals(VolumeGainerBand.SPIKE, result.band)
+    }
+
+    @Test
+    fun `missing sma 100 and sma 200 leave fields null without skewing score`() {
+        val vols60 = List(60) { 1000L }
+        val bars60 = buildDailyBars(vols60, endDaysAgo = 1)
+        val result60 = VolumeGainerEngine.computeFromDailyBars(
+            symbol = "NEWIPO.NS",
+            rawDailyCandles = bars60,
+            currentVolume = 1000L,
+            referenceTimeMillis = wednesdayMiddayMillis
+        )
+
+        assertNotNull(result60.prevChangePct)
+        assertNotNull(result60.sma5ChangePct)
+        assertNotNull(result60.sma50ChangePct)
+        assertNull(result60.sma100ChangePct)
+        assertNull(result60.sma200ChangePct)
+        assertEquals(6, result60.availableMetricsCount)
+        assertEquals(0.0, result60.prevChangePct!!, 0.001)
+        assertEquals(VolumeGainerBand.NORMAL, result60.band)
+
+        // Compare score against 200-day identical flat volume -> must be identical (zero skew!)
+        val bars200 = buildDailyBars(List(200) { 1000L }, endDaysAgo = 1)
+        val result200 = VolumeGainerEngine.computeFromDailyBars(
+            symbol = "OLDCO.NS",
+            rawDailyCandles = bars200,
+            currentVolume = 1000L,
+            referenceTimeMillis = wednesdayMiddayMillis
+        )
+        assertEquals(result200.vgScore, result60.vgScore)
+    }
+
+    @Test
+    fun `zero baseline volume returns null safely without division by zero`() {
+        val bars = buildDailyBars(List(25) { 0L }, endDaysAgo = 1)
+        val result = VolumeGainerEngine.computeFromDailyBars(
+            symbol = "DEAD.NS",
+            rawDailyCandles = bars,
+            currentVolume = 5000L,
+            referenceTimeMillis = wednesdayMiddayMillis
+        )
+        assertFalse(result.hasData)
+        assertNull(result.prevChangePct)
+        assertNull(result.sma5ChangePct)
+        assertNull(result.sma20ChangePct)
+        assertEquals(0, result.vgScore)
+    }
+
+    @Test
+    fun `weekend snapshot compares latest completed trading day against previous day`() {
+        // Sunday 2026-12-27 12:00:00 IST
+        val sundayMillis = wednesdayMiddayMillis + 4L * daySec * 1000L
+        val fridaySec = wednesdaySec + 2L * daySec
+        val thursdaySec = wednesdaySec + 1L * daySec
+        val bars = listOf(
+            OhlcCandle(thursdaySec, 100.0, 102.0, 99.0, 101.0, 1000L),
+            OhlcCandle(fridaySec, 101.0, 104.0, 100.0, 103.0, 1600L)
+        )
+        val result = VolumeGainerEngine.computeFromDailyBars(
+            symbol = "TCS.NS",
+            rawDailyCandles = bars,
+            currentVolume = 1600L,
+            referenceTimeMillis = sundayMillis
+        )
+        // Friday 1600 vs Thursday 1000 = +60%
+        assertEquals(60.0, result.prevChangePct!!, 0.01)
+        assertEquals(VolumeGainerBand.HIGH, result.band)
+    }
+
+    @Test
+    fun `compact percent formatting handles null zero small large and extreme values`() {
+        assertEquals("—", VolumeGainerEngine.formatCompactPercent(null))
+        assertEquals("0.0%", VolumeGainerEngine.formatCompactPercent(0.01))
+        assertEquals("+45.2%", VolumeGainerEngine.formatCompactPercent(45.23))
+        assertEquals("-18.4%", VolumeGainerEngine.formatCompactPercent(-18.44))
+        assertEquals("+142%", VolumeGainerEngine.formatCompactPercent(142.4))
+        assertEquals("+1.3k%", VolumeGainerEngine.formatCompactPercent(1250.0))
+        assertEquals("+12k%", VolumeGainerEngine.formatCompactPercent(12400.0))
+    }
+}

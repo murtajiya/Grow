@@ -3,6 +3,9 @@ package com.example.ui.components
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.repository.TechnicalScoreHub
 import com.example.data.repository.TechnicalScoreResult
+import com.example.data.repository.VolumeGainerEngine
+import com.example.data.repository.VolumeGainerMetric
+import com.example.data.repository.VolumeGainerResult
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -174,7 +177,8 @@ data class MultiModeStockItem(
     val ms: Int? = null,
     val downFrom52WHighPct: Double? = null,
     val upFrom52WLowPct: Double? = null,
-    val initialCandles: List<OhlcCandle> = emptyList()
+    val initialCandles: List<OhlcCandle> = emptyList(),
+    val currentVolume: Long = 0L
 )
 
 private fun resolveVolumeChangePercent(stock: IntradayStock): Double? {
@@ -243,7 +247,8 @@ fun IntradayStock.toMultiModeStockItem(): MultiModeStockItem {
         ms = marginSummary.takeIf { it.hasData }?.score,
         downFrom52WHighPct = resolveDownFrom52WHighPct(this),
         upFrom52WLowPct = resolveUpFrom52WLowPct(this),
-        initialCandles = candles
+        initialCandles = candles,
+        currentVolume = volume
     )
 }
 
@@ -274,7 +279,8 @@ fun PortfolioHoldingUi.toMultiModeStockItem(): MultiModeStockItem {
         ms = st?.marginSummary?.takeIf { it.hasData }?.score,
         downFrom52WHighPct = st?.let { resolveDownFrom52WHighPct(it, overridePrice = price) },
         upFrom52WLowPct = st?.let { resolveUpFrom52WLowPct(it, overridePrice = price) },
-        initialCandles = st?.candles.orEmpty()
+        initialCandles = st?.candles.orEmpty(),
+        currentVolume = st?.volume ?: 0L
     )
 }
 
@@ -322,6 +328,29 @@ private fun rememberPersistedTableTsTimeframe(
         }
     }
     return timeframe to onSelect
+}
+
+@Composable
+private fun rememberPersistedTableVgMetric(
+    tabKey: String,
+    defaultMetric: VolumeGainerMetric = VolumeGainerMetric.PREV
+): Pair<VolumeGainerMetric, (VolumeGainerMetric) -> Unit> {
+    val context = LocalContext.current
+    val store = remember(context) { FastLocalStateStore(context.applicationContext) }
+    var metric by remember(tabKey) {
+        val savedName = store.getTableVgMetric(tabKey)
+        val resolved = savedName?.let {
+            runCatching { VolumeGainerMetric.valueOf(it) }.getOrNull()
+        } ?: defaultMetric
+        mutableStateOf(resolved)
+    }
+    val onSelect: (VolumeGainerMetric) -> Unit = remember(tabKey, store) {
+        { next ->
+            metric = next
+            store.saveTableVgMetric(tabKey, next.name)
+        }
+    }
+    return metric to onSelect
 }
 
 @Composable
@@ -553,12 +582,22 @@ private fun formatCompact52WUpPercent(upPct: Double?): String {
     }
 }
 
+private fun MultiModeStockItem.vgChangePctFor(
+    metric: VolumeGainerMetric,
+    vgMap: Map<String, VolumeGainerResult>
+): Double? {
+    val resolved = VolumeGainerEngine.resolve(vgMap, symbol)
+    return resolved?.changePercentFor(metric)?.takeIf { it.isFinite() }
+}
+
 private fun sortCompactTableItems(
     items: List<MultiModeStockItem>,
     sortCol: CompactTableSortCol,
     sortAsc: Boolean,
     tsTimeframe: ChartTimeframe,
-    hubScores: Map<String, TechnicalScoreResult> = emptyMap()
+    hubScores: Map<String, TechnicalScoreResult> = emptyMap(),
+    vgMetric: VolumeGainerMetric = VolumeGainerMetric.PREV,
+    vgMap: Map<String, VolumeGainerResult> = emptyMap()
 ): List<MultiModeStockItem> {
     if (items.isEmpty()) return emptyList()
     val unique = items.distinctBy { it.symbol }
@@ -579,10 +618,10 @@ private fun sortCompactTableItems(
                 )
         )
         CompactTableSortCol.VOL_PCT -> unique.sortedWith(
-            compareBy<MultiModeStockItem> { it.volumeChangePct == null || !it.volumeChangePct.isFinite() }
+            compareBy<MultiModeStockItem> { it.vgChangePctFor(vgMetric, vgMap) == null }
                 .thenComparing(
-                    if (sortAsc) compareBy { it.volumeChangePct ?: 0.0 }
-                    else compareByDescending { it.volumeChangePct ?: 0.0 }
+                    if (sortAsc) compareBy { it.vgChangePctFor(vgMetric, vgMap) ?: 0.0 }
+                    else compareByDescending { it.vgChangePctFor(vgMetric, vgMap) ?: 0.0 }
                 )
         )
         CompactTableSortCol.HIGH_52W_DOWN -> unique.sortedWith(
@@ -660,7 +699,12 @@ fun TradingViewCompactTable(
         tabKey = tabKey,
         defaultTimeframe = ChartTimeframe.M15
     )
+    val (selectedVgMetric, onSelectVgMetric) = rememberPersistedTableVgMetric(
+        tabKey = tabKey,
+        defaultMetric = VolumeGainerMetric.PREV
+    )
     var showTsTimeframeMenu by remember { mutableStateOf(false) }
+    var showVgMetricMenu by remember { mutableStateOf(false) }
     var popoverStockSymbol by remember { mutableStateOf<String?>(null) }
 
     val effectiveSortCol = if (!isPortfolio && sortCol == CompactTableSortCol.PNL) {
@@ -670,25 +714,36 @@ fun TradingViewCompactTable(
     }
 
     val hubScores by TechnicalScoreHub.scores.collectAsStateWithLifecycle()
+    val vgMap by VolumeGainerEngine.results.collectAsStateWithLifecycle()
 
     var sortedItems by remember {
         mutableStateOf(
             if (items.size <= 150) {
-                sortCompactTableItems(items, effectiveSortCol, sortAsc, selectedTsTimeframe, hubScores)
+                sortCompactTableItems(
+                    items = items,
+                    sortCol = effectiveSortCol,
+                    sortAsc = sortAsc,
+                    tsTimeframe = selectedTsTimeframe,
+                    hubScores = hubScores,
+                    vgMetric = selectedVgMetric,
+                    vgMap = vgMap
+                )
             } else {
                 emptyList()
             }
         )
     }
 
-    LaunchedEffect(items, effectiveSortCol, sortAsc, selectedTsTimeframe, hubScores) {
+    LaunchedEffect(items, effectiveSortCol, sortAsc, selectedTsTimeframe, hubScores, selectedVgMetric, vgMap) {
         val computed = withContext(Dispatchers.Default) {
             sortCompactTableItems(
                 items = items,
                 sortCol = effectiveSortCol,
                 sortAsc = sortAsc,
                 tsTimeframe = selectedTsTimeframe,
-                hubScores = hubScores
+                hubScores = hubScores,
+                vgMetric = selectedVgMetric,
+                vgMap = vgMap
             )
         }
         sortedItems = computed
@@ -703,14 +758,14 @@ fun TradingViewCompactTable(
         }
     }
 
-    val symbolWeight = if (isPortfolio) 1.38f else 1.50f
-    val chgWeight = if (isPortfolio) 0.96f else 1.00f
-    val pnlWeight = 0.96f
-    val volPctWeight = if (isPortfolio) 0.92f else 0.96f
-    val week52Weight = if (isPortfolio) 1.00f else 1.04f
-    val tsWeight = if (isPortfolio) 1.24f else 1.30f
-    val scoreWeight = if (isPortfolio) 0.58f else 0.62f
-    val fPctWeight = if (isPortfolio) 0.90f else 0.96f
+    val symbolWeight = if (isPortfolio) 1.32f else 1.44f
+    val chgWeight = if (isPortfolio) 0.94f else 0.98f
+    val pnlWeight = 0.94f
+    val volPctWeight = if (isPortfolio) 1.06f else 1.12f
+    val week52Weight = if (isPortfolio) 0.98f else 1.02f
+    val tsWeight = if (isPortfolio) 1.22f else 1.28f
+    val scoreWeight = if (isPortfolio) 0.56f else 0.60f
+    val fPctWeight = if (isPortfolio) 0.88f else 0.94f
 
     Column(
         modifier = modifier
@@ -753,7 +808,123 @@ fun TradingViewCompactTable(
                 if (isPortfolio) {
                     CompactSortHeader("P&L%", Modifier.weight(pnlWeight), effectiveSortCol == CompactTableSortCol.PNL, sortAsc) { onTapHeader(CompactTableSortCol.PNL) }
                 }
-                CompactSortHeader("Vol %", Modifier.weight(volPctWeight), effectiveSortCol == CompactTableSortCol.VOL_PCT, sortAsc) { onTapHeader(CompactTableSortCol.VOL_PCT) }
+                Box(
+                    modifier = Modifier.weight(volPctWeight),
+                    contentAlignment = Alignment.CenterEnd
+                ) {
+                    val isVgActive = effectiveSortCol == CompactTableSortCol.VOL_PCT
+                    val vgHeaderTint = if (isVgActive) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(4.dp))
+                            .clickable { showVgMetricMenu = true }
+                            .padding(end = 1.dp)
+                            .testTag("tv_table_vg_header")
+                    ) {
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(
+                                text = "Vol %",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 7.0.sp,
+                                    lineHeight = 7.5.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                ),
+                                color = vgHeaderTint,
+                                textAlign = TextAlign.End,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                            Text(
+                                text = selectedVgMetric.tableSubLabel,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 7.1.sp,
+                                    lineHeight = 8.0.sp,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = vgHeaderTint,
+                                textAlign = TextAlign.End,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Rounded.ArrowDropDown,
+                            contentDescription = "Select Volume Gainer metric",
+                            tint = if (isVgActive) MaterialTheme.colorScheme.primary else marketColors.subtleText,
+                            modifier = Modifier.size(11.dp)
+                        )
+                    }
+
+                    DropdownMenu(
+                        expanded = showVgMetricMenu,
+                        onDismissRequest = { showVgMetricMenu = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = "Sort by ${selectedVgMetric.shortLabel} ${if (isVgActive && sortAsc) "↑" else "↓"}",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = if (isVgActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                )
+                            },
+                            trailingIcon = {
+                                Icon(
+                                    imageVector = if (isVgActive && sortAsc) {
+                                        Icons.Rounded.ArrowDropUp
+                                    } else {
+                                        Icons.Rounded.ArrowDropDown
+                                    },
+                                    contentDescription = null,
+                                    tint = if (isVgActive) MaterialTheme.colorScheme.primary else marketColors.subtleText
+                                )
+                            },
+                            onClick = {
+                                onTapHeader(CompactTableSortCol.VOL_PCT)
+                                showVgMetricMenu = false
+                            },
+                            modifier = Modifier.testTag("tv_table_vg_sort_action")
+                        )
+                        HorizontalDivider()
+                        VolumeGainerMetric.entries.forEach { metric ->
+                            val isSelected = metric == selectedVgMetric
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = metric.label,
+                                        style = MaterialTheme.typography.bodySmall.copy(
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                                        ),
+                                        color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                    )
+                                },
+                                trailingIcon = if (isSelected) {
+                                    {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = "Selected",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                    }
+                                } else null,
+                                onClick = {
+                                    onSelectVgMetric(metric)
+                                    sortCol = CompactTableSortCol.VOL_PCT
+                                    sortAsc = false
+                                    showVgMetricMenu = false
+                                },
+                                modifier = Modifier.testTag("tv_table_vg_${metric.name.lowercase(Locale.US)}")
+                            )
+                        }
+                    }
+                }
                 CompactTwoLineSortHeader(
                     topLabel = "52W",
                     bottomLabel = "High ↓",
@@ -895,12 +1066,12 @@ fun TradingViewCompactTable(
             ) { item ->
                 val dayPos = item.changePct >= 0.0
                 val dayColor = if (dayPos) marketColors.gain else marketColors.loss
-                val volPct = item.volumeChangePct?.takeIf { it.isFinite() }
+                val volPct = item.vgChangePctFor(selectedVgMetric, vgMap)
                 val volColor = when {
                     volPct == null -> marketColors.subtleText
                     volPct >= 50.0 -> marketColors.strongGain
                     volPct > 0.0 -> marketColors.gain
-                    volPct <= -20.0 -> marketColors.loss
+                    volPct < 0.0 -> marketColors.loss
                     else -> marketColors.subtleText
                 }
                 val down52Pct = item.downFrom52WHighPct?.takeIf { it.isFinite() }
@@ -962,9 +1133,11 @@ fun TradingViewCompactTable(
                         )
                     }
                     CompactValueCell(
-                        text = formatCompactVolPercent(volPct),
+                        text = VolumeGainerEngine.formatCompactPercent(volPct),
                         color = volColor,
-                        modifier = Modifier.weight(volPctWeight)
+                        modifier = Modifier
+                            .weight(volPctWeight)
+                            .testTag("tv_table_vg_cell_${item.ticker}")
                     )
                     CompactValueCell(
                         text = formatCompact52WDownPercent(down52Pct),
@@ -1556,6 +1729,13 @@ fun TradingViewWideChartsList(
                                                 includeVwap = selectedTf != MultiChartTimeframeOption.D1 &&
                                                     selectedTf != MultiChartTimeframeOption.W1
                                             )
+                                            if (selectedTf == MultiChartTimeframeOption.D1) {
+                                                VolumeGainerEngine.updateForDailyCandles(
+                                                    symbol = item.symbol,
+                                                    dailyCandles = data.candles,
+                                                    liveVolume = item.currentVolume
+                                                )
+                                            }
                                             withContext(Dispatchers.Main) {
                                                 candlesCache[cacheKey] = computed
                                             }
