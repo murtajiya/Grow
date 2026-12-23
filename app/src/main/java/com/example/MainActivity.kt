@@ -40,8 +40,14 @@ private const val DEBUG_TOKEN_EXTRA = "FIREBASE_APPCHECK_DEBUG_TOKEN"
 
 fun configureAppCheck(context: Context, intent: Intent?) {
     try {
-        if (FirebaseApp.getApps(context).isEmpty()) {
+        val firebaseApp = if (FirebaseApp.getApps(context).isEmpty()) {
             FirebaseApp.initializeApp(context)
+        } else {
+            FirebaseApp.getInstance()
+        }
+        if (firebaseApp == null) {
+            Log.w(APP_CHECK_TAG, "FirebaseApp not initialized (google-services.json missing); skipping App Check setup.")
+            return
         }
         AppCheckProviderInstaller.install(context, intent)
     } catch (e: Throwable) {

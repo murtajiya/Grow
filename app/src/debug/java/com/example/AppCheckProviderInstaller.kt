@@ -14,9 +14,14 @@ internal object AppCheckProviderInstaller {
     private const val DEBUG_SECRET_KEY = "com.google.firebase.appcheck.debug.DEBUG_SECRET"
 
     fun install(context: Context, intent: Intent?) {
+        val firebaseApp = FirebaseApp.getApps(context).firstOrNull() ?: run {
+            Log.w(TAG, "Default FirebaseApp is not initialized; skipping debug App Check setup.")
+            return
+        }
+
         val debugToken = intent?.getStringExtra(DEBUG_TOKEN_EXTRA)
         if (!debugToken.isNullOrEmpty()) {
-            val persistenceKey = FirebaseApp.getInstance().persistenceKey
+            val persistenceKey = firebaseApp.persistenceKey
             val prefs = context.getSharedPreferences(
                 "$DEBUG_STORE_PREFIX$persistenceKey",
                 Context.MODE_PRIVATE
@@ -29,7 +34,7 @@ internal object AppCheckProviderInstaller {
             Log.w(TAG, "No debug token found in Intent extra.")
         }
 
-        FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
+        FirebaseAppCheck.getInstance(firebaseApp).installAppCheckProviderFactory(
             DebugAppCheckProviderFactory.getInstance()
         )
         Log.d(TAG, "DebugAppCheckProviderFactory installed.")
