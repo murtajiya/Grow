@@ -207,6 +207,7 @@ class QuoteHub(
 
     fun start() {
         if (!started.compareAndSet(false, true)) return
+        VolumeGainerEngine.initIfNeeded(appContext)
 
         // Mirror MarketRepository stock stream into QuoteHub's fast lookup StateFlow
         // and opportunistically push throttled foreground widget updates when portfolio prices change.
@@ -234,6 +235,21 @@ class QuoteHub(
                     _quotes.value = map
                     TechnicalScoreHub.updateFromStocks(stocks)
                     VolumeGainerEngine.updateFromStocks(stocks)
+                    val vgTargets = LinkedHashSet<String>(
+                        latestPortfolioSymbols.size + latestWatchlistSymbols.size + visibleScreenerSymbols.size
+                    ).apply {
+                        addAll(latestPortfolioSymbols)
+                        addAll(latestWatchlistSymbols)
+                        addAll(visibleScreenerSymbols)
+                    }
+                    if (vgTargets.isNotEmpty()) {
+                        val liveVols = HashMap<String, Long>(vgTargets.size * 2)
+                        for (sym in vgTargets) {
+                            val vol = map[sym]?.volume
+                            if (vol != null && vol > 0L) liveVols[sym] = vol
+                        }
+                        VolumeGainerEngine.ensureDailyHistory(vgTargets, liveVols)
+                    }
                     if (maxExchangeTs > _lastExchangeTimestampMillis.value) {
                         _lastExchangeTimestampMillis.value = maxExchangeTs
                     }
@@ -279,6 +295,9 @@ class QuoteHub(
                     latestPortfolioSymbols = holdings.mapTo(LinkedHashSet(holdings.size * 2)) {
                         it.symbol.trim().uppercase(Locale.US)
                     }
+                    if (latestPortfolioSymbols.isNotEmpty()) {
+                        VolumeGainerEngine.ensureDailyHistory(latestPortfolioSymbols)
+                    }
                 }
         }
 
@@ -288,6 +307,9 @@ class QuoteHub(
                 .collect { symbols ->
                     latestWatchlistSymbols = symbols.mapTo(LinkedHashSet(symbols.size * 2)) {
                         it.trim().uppercase(Locale.US)
+                    }
+                    if (latestWatchlistSymbols.isNotEmpty()) {
+                        VolumeGainerEngine.ensureDailyHistory(latestWatchlistSymbols)
                     }
                 }
         }
@@ -480,6 +502,15 @@ class QuoteHub(
             if (clean.size >= VISIBLE_SCREENER_LIMIT) break
         }
         visibleScreenerSymbols = clean
+        if (clean.isNotEmpty()) {
+            val quoteSnapshot = _quotes.value
+            val liveVols = HashMap<String, Long>(clean.size)
+            for (sym in clean) {
+                val vol = quoteSnapshot[sym]?.volume
+                if (vol != null && vol > 0L) liveVols[sym] = vol
+            }
+            VolumeGainerEngine.ensureDailyHistory(clean, liveVols)
+        }
     }
 
     fun updateActiveTimeframe(timeframe: ChartTimeframe) {

@@ -1,6 +1,10 @@
 package com.example.data.repository
 
+import android.content.Context
+import android.content.SharedPreferences
+import android.util.Log
 import androidx.compose.runtime.Immutable
+import com.example.data.remote.NetworkModule
 import com.example.domain.model.ChartTimeframe
 import com.example.domain.model.IntradayStock
 import com.example.domain.model.OhlcCandle
@@ -14,6 +18,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -79,18 +85,43 @@ data class VolumeGainerResult(
     }
 }
 
+/** Daily volume bar stored in memory and persisted on disk (`timestampSec:volume`). */
+data class DailyVolumeBar(
+    val timestampSec: Long,
+    val volume: Long
+)
+
+private data class CachedDailyVolumeSeries(
+    val istDay: Long,
+    val fetchedAtMillis: Long,
+    val bars: List<DailyVolumeBar>
+)
+
 /**
  * Single source of truth for Volume Gainer (`VG`) metrics across Portfolio Cards, Table views
  * (Portfolio, Screener, Watchlist), and Watchlist Cards.
  *
- * Computes `Prev` (1D Vol Chg %) and `SMA 5/10/20/30/50/100/200` strictly from real daily OHLCV
- * history cached by [MarketDataHub] (plus optional longer daily candle payloads when charts load),
- * caching results per normalized symbol on [Dispatchers.Default] and updating reactively.
+ * Automatically fetches 1-year daily OHLCV volume bars (`range=1y&interval=1d` via Yahoo Finance,
+ * `.NS` with `.BO` fallback) in the background on [Dispatchers.IO] for Portfolio, Watchlist, and
+ * visible Screener symbols whenever missing or stale from a previous trading day, persists them
+ * locally in a dedicated `SharedPreferences` disk cache keyed by `symbol + date`, filters invalid
+ * (`<= 0`) bars, excludes today's incomplete/live bar from SMA denominators, and emits updated
+ * [VolumeGainerResult] entries reactively on [results].
  */
 object VolumeGainerEngine {
 
+    private const val TAG = "VolumeGainerEngine"
+    private const val CACHE_PREFS_NAME = "volume_gainer_daily_cache_v1"
+    private const val KEY_PREFIX_BARS = "vg_bars_"
+    private const val KEY_PREFIX_DAY = "vg_day_"
+    private const val KEY_PREFIX_TS = "vg_ts_"
+
     private const val IST_OFFSET_SEC = 19_800L
     private const val SECONDS_PER_DAY = 86_400L
+    private const val RETRY_BACKOFF_MS = 10 * 60_000L
+    private const val MAX_CONCURRENT_FETCHES = 4
+    private const val MAX_STORED_DAILY_BARS = 260
+    private const val MIN_MEANINGFUL_YEAR_BARS = 80
 
     private const val WEIGHT_PREV = 0.15
     private const val WEIGHT_SMA_5 = 0.18
@@ -101,22 +132,63 @@ object VolumeGainerEngine {
     private const val WEIGHT_SMA_100 = 0.07
     private const val WEIGHT_SMA_200 = 0.06
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val computeScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val fetchSemaphore = Semaphore(MAX_CONCURRENT_FETCHES)
+
     private val _results = MutableStateFlow<Map<String, VolumeGainerResult>>(emptyMap())
     val results: StateFlow<Map<String, VolumeGainerResult>> = _results.asStateFlow()
 
-    /** Keeps the richest real daily OHLCV series seen per symbol (e.g. 1Y chart payload). */
-    private val richDailyHistory = ConcurrentHashMap<String, List<OhlcCandle>>(256)
+    /** In-memory store of daily volume bars (hydrated from disk cache + 1Y network fetches). */
+    private val dailyBarsCache = ConcurrentHashMap<String, CachedDailyVolumeSeries>(256)
+
+    /** Latest known live volume & fallback previous volume per normalized symbol. */
+    private val latestLiveVolume = ConcurrentHashMap<String, Long>(512)
+    private val latestFallbackPrevVolume = ConcurrentHashMap<String, Long>(512)
+    private val latestUpdatedMillis = ConcurrentHashMap<String, Long>(512)
+
     private val lastStockSignature = ConcurrentHashMap<String, String>(512)
+    private val inFlightFetches = ConcurrentHashMap.newKeySet<String>()
+    private val lastFailedFetchMillis = ConcurrentHashMap<String, Long>(128)
     private val batchRunning = AtomicBoolean(false)
+    private val initialized = AtomicBoolean(false)
+
+    @Volatile
+    private var cachePrefs: SharedPreferences? = null
 
     @Volatile
     private var pendingStockBatch: List<IntradayStock>? = null
+
+    /**
+     * Injectable daily fetcher for unit testing; defaults to Yahoo Finance
+     * `v8/finance/chart/{symbol}?range=1y&interval=1d` (`.NS` then `.BO` fallback).
+     */
+    @Volatile
+    internal var dailyVolumeFetcher: suspend (rawSymbol: String) -> List<DailyVolumeBar> =
+        ::fetchYearDailyVolumeFromYahoo
 
     fun normalizeSymbol(rawSymbol: String): String {
         val trimmed = rawSymbol.trim().uppercase(Locale.US)
         if (trimmed.isEmpty()) return ""
         return trimmed.substringAfter(':').substringBefore('.').trim()
+    }
+
+    /**
+     * Initializes the persistent disk cache once and immediately hydrates cached daily volume
+     * bars on [Dispatchers.IO] so `SMA 5..200` populate on cold start without repeating API calls.
+     */
+    fun initIfNeeded(context: Context) {
+        if (!initialized.compareAndSet(false, true)) return
+        val appContext = context.applicationContext
+        val prefs = appContext.getSharedPreferences(CACHE_PREFS_NAME, Context.MODE_PRIVATE)
+        cachePrefs = prefs
+        ioScope.launch {
+            runCatching { hydrateFromDiskCache(prefs) }
+                .onFailure { err ->
+                    if (err is CancellationException) throw err
+                    Log.w(TAG, "Failed to hydrate VG disk cache: ${err.message}")
+                }
+        }
     }
 
     fun resolve(
@@ -145,7 +217,7 @@ object VolumeGainerEngine {
         if (stocks.isEmpty()) return
         pendingStockBatch = stocks
         if (!batchRunning.compareAndSet(false, true)) return
-        scope.launch {
+        computeScope.launch {
             try {
                 while (true) {
                     val batch = pendingStockBatch ?: break
@@ -166,8 +238,86 @@ object VolumeGainerEngine {
     }
 
     /**
+     * Ensures 1-year daily volume history (`range=1y&interval=1d`) is loaded locally for each
+     * supplied symbol (Portfolio, Watchlist, or visible Screener rows). Any symbol missing daily
+     * history or stale from a previous IST trading day is fetched automatically on [Dispatchers.IO].
+     */
+    fun ensureDailyHistory(
+        symbols: Collection<String>,
+        liveVolumesBySymbol: Map<String, Long> = emptyMap(),
+        referenceTimeMillis: Long = System.currentTimeMillis()
+    ) {
+        if (symbols.isEmpty()) return
+        val todayIst = istDay(referenceTimeMillis / 1000L)
+        val seenNorm = HashSet<String>(symbols.size * 2)
+
+        for (raw in symbols) {
+            val cleanedRaw = raw.trim().uppercase(Locale.US)
+            val norm = normalizeSymbol(cleanedRaw)
+            if (norm.isEmpty() || !seenNorm.add(norm)) continue
+
+            val liveVol = liveVolumesBySymbol[cleanedRaw]
+                ?: liveVolumesBySymbol[norm]
+                ?: 0L
+            if (liveVol > 0L) {
+                latestLiveVolume[norm] = liveVol
+            }
+
+            if (!needsRemoteRefresh(norm, todayIst, referenceTimeMillis)) continue
+            if (!inFlightFetches.add(norm)) continue
+
+            ioScope.launch {
+                try {
+                    fetchSemaphore.withPermit {
+                        // Re-check staleness inside permit in case another update populated it
+                        if (!needsRemoteRefresh(norm, todayIst, System.currentTimeMillis())) {
+                            return@withPermit
+                        }
+                        val fetchedBars = dailyVolumeFetcher(cleanedRaw)
+                        val normalized = normalizeDailyVolumeBars(fetchedBars)
+                            .takeLast(MAX_STORED_DAILY_BARS)
+                        if (normalized.isNotEmpty()) {
+                            val nowMillis = System.currentTimeMillis()
+                            val nowIst = istDay(nowMillis / 1000L)
+                            val existing = dailyBarsCache[norm]
+                            val merged = if (existing != null && existing.bars.size > normalized.size) {
+                                mergeDailyVolumeBars(existing.bars, normalized).takeLast(MAX_STORED_DAILY_BARS)
+                            } else {
+                                normalized
+                            }
+                            val entry = CachedDailyVolumeSeries(
+                                istDay = nowIst,
+                                fetchedAtMillis = nowMillis,
+                                bars = merged
+                            )
+                            dailyBarsCache[norm] = entry
+                            lastFailedFetchMillis.remove(norm)
+                            lastStockSignature.remove(norm)
+                            persistToDiskCache(norm, entry)
+                            publishComputedResult(
+                                norm = norm,
+                                bars = merged,
+                                referenceTimeMillis = maxOf(latestUpdatedMillis[norm] ?: 0L, nowMillis)
+                            )
+                        } else {
+                            lastFailedFetchMillis[norm] = System.currentTimeMillis()
+                        }
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    lastFailedFetchMillis[norm] = System.currentTimeMillis()
+                    Log.w(TAG, "1y daily volume fetch failed for $norm: ${t.message}")
+                } finally {
+                    inFlightFetches.remove(norm)
+                }
+            }
+        }
+    }
+
+    /**
      * Absorbs a richer daily OHLCV candle series (e.g., 1Y chart load in Wide Charts or Stock Detail)
-     * so `SMA 100` and `SMA 200` populate automatically without extra network calls.
+     * so `SMA 100` and `SMA 200` populate automatically and persist to disk with zero extra calls.
      */
     fun updateForDailyCandles(
         symbol: String,
@@ -177,31 +327,31 @@ object VolumeGainerEngine {
     ) {
         val norm = normalizeSymbol(symbol)
         if (norm.isEmpty() || dailyCandles.size < 2) return
-        scope.launch {
-            val prevHistory = richDailyHistory[norm]
-            val dedupedIncoming = normalizeDailyBars(dailyCandles)
-            val chosen = if (prevHistory == null || dedupedIncoming.size >= prevHistory.size) {
-                richDailyHistory[norm] = dedupedIncoming
-                dedupedIncoming
-            } else {
-                val merged = mergeDailyBars(prevHistory, dedupedIncoming)
-                richDailyHistory[norm] = merged
-                merged
+        if (liveVolume > 0L) {
+            latestLiveVolume[norm] = liveVolume
+        }
+        computeScope.launch {
+            val incoming = normalizeDailyVolumeBars(dailyCandles.map { DailyVolumeBar(it.timestampSec, it.volume) })
+            if (incoming.isEmpty()) return@launch
+
+            val existing = dailyBarsCache[norm]
+            val merged = mergeDailyVolumeBars(existing?.bars.orEmpty(), incoming).takeLast(MAX_STORED_DAILY_BARS)
+            val nowIst = istDay(referenceTimeMillis / 1000L)
+            val entry = CachedDailyVolumeSeries(
+                istDay = maxOf(existing?.istDay ?: 0L, nowIst),
+                fetchedAtMillis = referenceTimeMillis,
+                bars = merged
+            )
+            dailyBarsCache[norm] = entry
+            lastStockSignature.remove(norm)
+            if (merged.size >= MIN_MEANINGFUL_YEAR_BARS || existing == null || merged.size > existing.bars.size) {
+                persistToDiskCache(norm, entry)
             }
-            val currentVol = liveVolume.takeIf { it > 0L }
-                ?: _results.value[norm]?.currentVolume?.takeIf { it > 0L }
-                ?: chosen.lastOrNull()?.volume
-                ?: 0L
-            val result = computeFromDailyBars(
-                symbol = norm,
-                rawDailyCandles = chosen,
-                currentVolume = currentVol,
-                fallbackPrevVolume = 0L,
+            publishComputedResult(
+                norm = norm,
+                bars = merged,
                 referenceTimeMillis = referenceTimeMillis
             )
-            // Invalidate stock signature so next MarketDataHub tick blends with the richer history
-            lastStockSignature.remove(norm)
-            mergeUpdates(mapOf(norm to result))
         }
     }
 
@@ -211,31 +361,21 @@ object VolumeGainerEngine {
      */
     fun computeImmediate(stock: IntradayStock): VolumeGainerResult {
         val norm = normalizeSymbol(stock.metadata.symbol)
-        val stockDaily = extractDailyCandles(stock)
-        val cachedDaily = richDailyHistory[norm]
-        val effectiveDaily = when {
-            cachedDaily != null && cachedDaily.size > stockDaily.size ->
-                if (stockDaily.isEmpty()) cachedDaily else mergeDailyBars(cachedDaily, stockDaily)
-            else -> stockDaily
-        }
-        return computeFromDailyBars(
+        val stockDaily = extractDailyVolumeBars(stock)
+        val cachedDaily = dailyBarsCache[norm]?.bars
+        val effectiveDaily = mergeDailyVolumeBars(cachedDaily.orEmpty(), stockDaily)
+        val currentVol = stock.volume.takeIf { it > 0L } ?: latestLiveVolume[norm] ?: 0L
+        return computeFromDailyVolumeBars(
             symbol = norm,
-            rawDailyCandles = effectiveDaily,
-            currentVolume = stock.volume,
+            rawDailyBars = effectiveDaily,
+            currentVolume = currentVol,
             fallbackPrevVolume = stock.oneDayAgoVolume,
             referenceTimeMillis = stock.lastUpdatedMillis.takeIf { it > 0L } ?: System.currentTimeMillis()
         )
     }
 
     /**
-     * Pure deterministic calculation exposed for unit testing.
-     *
-     * Computes:
-     * - `Prev` = `((currentVol - prevVol) / prevVol) * 100`
-     * - `SMA N` = `((currentVol - smaN) / smaN) * 100` for `N` in `5, 10, 20, 30, 50, 100, 200`,
-     *   where `smaN` is the simple moving average of the last `N` completed trading days' volume.
-     *
-     * Returns `null` cleanly for any metric lacking sufficient completed trading days or with `smaN <= 0`.
+     * Pure deterministic calculation over [OhlcCandle] daily bars (kept for compatibility).
      */
     fun computeFromDailyBars(
         symbol: String,
@@ -243,11 +383,34 @@ object VolumeGainerEngine {
         currentVolume: Long,
         fallbackPrevVolume: Long = 0L,
         referenceTimeMillis: Long = System.currentTimeMillis()
+    ): VolumeGainerResult = computeFromDailyVolumeBars(
+        symbol = symbol,
+        rawDailyBars = rawDailyCandles.map { DailyVolumeBar(it.timestampSec, it.volume) },
+        currentVolume = currentVolume,
+        fallbackPrevVolume = fallbackPrevVolume,
+        referenceTimeMillis = referenceTimeMillis
+    )
+
+    /**
+     * Pure deterministic calculation strictly over daily (`1d`) volume bars:
+     * - Filters out invalid bars (`volume <= 0L` or `timestampSec <= 0L`).
+     * - Excludes today's incomplete/live bar from SMA denominators.
+     * - Computes `Prev` = `((currentVol - prevVol) / prevVol) * 100`.
+     * - Computes `SMA N` = `((currentVol - smaN) / smaN) * 100` for `N` in `5, 10, 20, 30, 50, 100, 200`,
+     *   where `smaN` averages the last `N` completed valid trading days' volume.
+     * - Returns `null` cleanly when `completedBars.size < N` or `smaN <= 0`.
+     */
+    fun computeFromDailyVolumeBars(
+        symbol: String,
+        rawDailyBars: List<DailyVolumeBar>,
+        currentVolume: Long,
+        fallbackPrevVolume: Long = 0L,
+        referenceTimeMillis: Long = System.currentTimeMillis()
     ): VolumeGainerResult {
         val norm = normalizeSymbol(symbol)
-        val dailyBars = normalizeDailyBars(rawDailyCandles)
+        val dailyBars = normalizeDailyVolumeBars(rawDailyBars)
 
-        val todayIstDay = (referenceTimeMillis / 1000L + IST_OFFSET_SEC) / SECONDS_PER_DAY
+        val todayIstDay = istDay(referenceTimeMillis / 1000L)
         val dow = (((todayIstDay + 4L) % 7L) + 7L).toInt() % 7 // 0=Sun..6=Sat (1970-01-01 was Thu)
         val isTradingWeekday = dow in 1..5
 
@@ -257,10 +420,11 @@ object VolumeGainerEngine {
             val lastBarIstDay = istDay(lastBar.timestampSec)
             when {
                 lastBarIstDay >= todayIstDay -> {
+                    // Exclude today's incomplete/live bar from the SMA denominator
                     if (lastBar.volume > effectiveCurrentVol) {
                         effectiveCurrentVol = lastBar.volume
                     }
-                    dailyBars.subList(0, dailyBars.lastIndex).map { it.volume.coerceAtLeast(0L) }
+                    dailyBars.subList(0, dailyBars.lastIndex).map { it.volume }
                 }
                 (!isTradingWeekday || effectiveCurrentVol <= 0L || effectiveCurrentVol == lastBar.volume) &&
                     dailyBars.size >= 2 -> {
@@ -268,10 +432,10 @@ object VolumeGainerEngine {
                     if (lastBar.volume > effectiveCurrentVol) {
                         effectiveCurrentVol = lastBar.volume
                     }
-                    dailyBars.subList(0, dailyBars.lastIndex).map { it.volume.coerceAtLeast(0L) }
+                    dailyBars.subList(0, dailyBars.lastIndex).map { it.volume }
                 }
                 else -> {
-                    dailyBars.map { it.volume.coerceAtLeast(0L) }
+                    dailyBars.map { it.volume }
                 }
             }
         } else {
@@ -362,31 +526,212 @@ object VolumeGainerEngine {
         }
     }
 
+    private fun needsRemoteRefresh(
+        norm: String,
+        todayIst: Long,
+        nowMillis: Long
+    ): Boolean {
+        val lastFail = lastFailedFetchMillis[norm]
+        if (lastFail != null && (nowMillis - lastFail) in 0L until RETRY_BACKOFF_MS) {
+            return false
+        }
+        val cached = dailyBarsCache[norm] ?: return true
+        if (cached.istDay < todayIst) return true
+        // If only a tiny partial snapshot exists from MarketRepository (not fetched from 1y), allow 1y fetch once
+        return cached.bars.isEmpty()
+    }
+
+    private suspend fun fetchYearDailyVolumeFromYahoo(rawSymbol: String): List<DailyVolumeBar> {
+        val upper = rawSymbol.trim().uppercase(Locale.US)
+        val norm = normalizeSymbol(upper)
+        if (norm.isEmpty()) return emptyList()
+
+        val candidates = if (upper.endsWith(".BO")) {
+            listOf("$norm.BO", "$norm.NS")
+        } else {
+            listOf("$norm.NS", "$norm.BO")
+        }
+
+        for (candidate in candidates) {
+            val primaryBars = runCatching {
+                val resp = NetworkModule.yahooFinanceApi.getChart(
+                    symbol = candidate,
+                    interval = "1d",
+                    range = "1y",
+                    includePrePost = false
+                )
+                extractBarsFromChartResponse(resp.chart?.result?.firstOrNull())
+            }.getOrElse { err ->
+                if (err is CancellationException) throw err
+                emptyList()
+            }
+            if (primaryBars.isNotEmpty()) return primaryBars
+
+            val fallbackBars = runCatching {
+                val resp = NetworkModule.yahooFinanceFallbackApi.getChart(
+                    symbol = candidate,
+                    interval = "1d",
+                    range = "1y",
+                    includePrePost = false
+                )
+                extractBarsFromChartResponse(resp.chart?.result?.firstOrNull())
+            }.getOrElse { err ->
+                if (err is CancellationException) throw err
+                emptyList()
+            }
+            if (fallbackBars.isNotEmpty()) return fallbackBars
+        }
+        return emptyList()
+    }
+
+    private fun extractBarsFromChartResponse(
+        result: com.example.data.remote.ChartResult?
+    ): List<DailyVolumeBar> {
+        if (result == null) return emptyList()
+        val timestamps = result.timestamp ?: return emptyList()
+        val volumes = result.indicators?.quote?.firstOrNull()?.volume ?: return emptyList()
+        val size = minOf(timestamps.size, volumes.size)
+        if (size == 0) return emptyList()
+        val out = ArrayList<DailyVolumeBar>(size)
+        for (i in 0 until size) {
+            val ts = timestamps[i]
+            val vol = volumes[i] ?: continue
+            if (ts > 0L && vol > 0L) {
+                out.add(DailyVolumeBar(timestampSec = ts, volume = vol))
+            }
+        }
+        return out
+    }
+
+    private fun hydrateFromDiskCache(prefs: SharedPreferences) {
+        val allEntries = prefs.all
+        if (allEntries.isEmpty()) return
+        val nowMillis = System.currentTimeMillis()
+        val updates = LinkedHashMap<String, VolumeGainerResult>(allEntries.size / 3 + 4)
+
+        for ((key, value) in allEntries) {
+            if (!key.startsWith(KEY_PREFIX_BARS)) continue
+            val norm = key.removePrefix(KEY_PREFIX_BARS)
+            if (norm.isEmpty()) continue
+            val encoded = value as? String ?: continue
+            val bars = decodeCompactBars(encoded)
+            if (bars.isEmpty()) continue
+            val day = prefs.getLong("$KEY_PREFIX_DAY$norm", 0L)
+            val ts = prefs.getLong("$KEY_PREFIX_TS$norm", 0L)
+            dailyBarsCache[norm] = CachedDailyVolumeSeries(
+                istDay = day,
+                fetchedAtMillis = ts,
+                bars = bars
+            )
+            val refMillis = latestUpdatedMillis[norm]?.takeIf { it > 0L } ?: nowMillis
+            val currentVol = latestLiveVolume[norm] ?: 0L
+            val fallbackPrev = latestFallbackPrevVolume[norm] ?: 0L
+            updates[norm] = computeFromDailyVolumeBars(
+                symbol = norm,
+                rawDailyBars = bars,
+                currentVolume = currentVol,
+                fallbackPrevVolume = fallbackPrev,
+                referenceTimeMillis = refMillis
+            )
+        }
+        if (updates.isNotEmpty()) {
+            mergeUpdates(updates)
+        }
+    }
+
+    private fun persistToDiskCache(norm: String, entry: CachedDailyVolumeSeries) {
+        val prefs = cachePrefs ?: return
+        val encoded = encodeCompactBars(entry.bars)
+        if (encoded.isEmpty()) return
+        prefs.edit()
+            .putString("$KEY_PREFIX_BARS$norm", encoded)
+            .putLong("$KEY_PREFIX_DAY$norm", entry.istDay)
+            .putLong("$KEY_PREFIX_TS$norm", entry.fetchedAtMillis)
+            .apply()
+    }
+
+    internal fun encodeCompactBars(bars: List<DailyVolumeBar>): String {
+        if (bars.isEmpty()) return ""
+        val sb = StringBuilder(bars.size * 20)
+        bars.forEachIndexed { idx, bar ->
+            if (bar.timestampSec <= 0L || bar.volume <= 0L) return@forEachIndexed
+            if (sb.isNotEmpty()) sb.append(',')
+            sb.append(bar.timestampSec)
+            sb.append(':')
+            sb.append(bar.volume)
+        }
+        return sb.toString()
+    }
+
+    internal fun decodeCompactBars(encoded: String): List<DailyVolumeBar> {
+        if (encoded.isBlank()) return emptyList()
+        val parts = encoded.split(',')
+        val out = ArrayList<DailyVolumeBar>(parts.size)
+        for (part in parts) {
+            val sep = part.indexOf(':')
+            if (sep <= 0 || sep >= part.lastIndex) continue
+            val ts = part.substring(0, sep).toLongOrNull() ?: continue
+            val vol = part.substring(sep + 1).toLongOrNull() ?: continue
+            if (ts > 0L && vol > 0L) {
+                out.add(DailyVolumeBar(timestampSec = ts, volume = vol))
+            }
+        }
+        return normalizeDailyVolumeBars(out)
+    }
+
+    private fun publishComputedResult(
+        norm: String,
+        bars: List<DailyVolumeBar>,
+        referenceTimeMillis: Long
+    ) {
+        val result = computeFromDailyVolumeBars(
+            symbol = norm,
+            rawDailyBars = bars,
+            currentVolume = latestLiveVolume[norm] ?: 0L,
+            fallbackPrevVolume = latestFallbackPrevVolume[norm] ?: 0L,
+            referenceTimeMillis = referenceTimeMillis
+        )
+        mergeUpdates(mapOf(norm to result))
+    }
+
     private fun processStockBatch(stocks: List<IntradayStock>) {
         val updates = LinkedHashMap<String, VolumeGainerResult>(stocks.size)
         for (stock in stocks) {
             val norm = normalizeSymbol(stock.metadata.symbol)
             if (norm.isEmpty()) continue
-            val stockDaily = extractDailyCandles(stock)
-            val cachedDaily = richDailyHistory[norm]
-            val sig = buildStockSignature(stock, stockDaily.size, cachedDaily?.size ?: 0)
+            if (stock.volume > 0L) {
+                latestLiveVolume[norm] = stock.volume
+            }
+            if (stock.oneDayAgoVolume > 0L) {
+                latestFallbackPrevVolume[norm] = stock.oneDayAgoVolume
+            }
+            if (stock.lastUpdatedMillis > 0L) {
+                latestUpdatedMillis[norm] = stock.lastUpdatedMillis
+            }
+
+            val stockDaily = extractDailyVolumeBars(stock)
+            val cachedEntry = dailyBarsCache[norm]
+            val cachedSize = cachedEntry?.bars?.size ?: 0
+            val sig = buildStockSignature(stock, stockDaily.size, cachedSize)
             if (lastStockSignature[norm] == sig) continue
             lastStockSignature[norm] = sig
 
-            val effectiveDaily = when {
-                cachedDaily != null && cachedDaily.size > stockDaily.size ->
-                    if (stockDaily.isEmpty()) cachedDaily else mergeDailyBars(cachedDaily, stockDaily)
-                stockDaily.size > (cachedDaily?.size ?: 0) -> {
-                    val normalized = normalizeDailyBars(stockDaily)
-                    richDailyHistory[norm] = normalized
-                    normalized
-                }
-                else -> stockDaily
+            val effectiveDaily = mergeDailyVolumeBars(cachedEntry?.bars.orEmpty(), stockDaily)
+                .takeLast(MAX_STORED_DAILY_BARS)
+
+            // Keep in-memory bars fresh without marking a partial 3mo batch as "today's full 1y fetch"
+            if (effectiveDaily.size > cachedSize) {
+                val keepDay = cachedEntry?.istDay ?: 0L
+                dailyBarsCache[norm] = CachedDailyVolumeSeries(
+                    istDay = keepDay,
+                    fetchedAtMillis = cachedEntry?.fetchedAtMillis ?: stock.lastUpdatedMillis,
+                    bars = effectiveDaily
+                )
             }
 
-            updates[norm] = computeFromDailyBars(
+            updates[norm] = computeFromDailyVolumeBars(
                 symbol = norm,
-                rawDailyCandles = effectiveDaily,
+                rawDailyBars = effectiveDaily,
                 currentVolume = stock.volume,
                 fallbackPrevVolume = stock.oneDayAgoVolume,
                 referenceTimeMillis = stock.lastUpdatedMillis.takeIf { it > 0L } ?: System.currentTimeMillis()
@@ -436,10 +781,17 @@ object VolumeGainerEngine {
         return abs(a - b) >= 0.05
     }
 
-    private fun extractDailyCandles(stock: IntradayStock): List<OhlcCandle> {
+    private fun extractDailyVolumeBars(stock: IntradayStock): List<DailyVolumeBar> {
         val full = stock.candlesByPriceTimeframe[PriceIndicatorTimeframe.D1]
-        if (!full.isNullOrEmpty()) return full
-        return stock.candlesByTimeframe[ChartTimeframe.D1].orEmpty()
+        val chosen = if (!full.isNullOrEmpty()) full else stock.candlesByTimeframe[ChartTimeframe.D1].orEmpty()
+        if (chosen.isEmpty()) return emptyList()
+        return chosen.mapNotNull { candle ->
+            if (candle.timestampSec > 0L && candle.volume > 0L) {
+                DailyVolumeBar(timestampSec = candle.timestampSec, volume = candle.volume)
+            } else {
+                null
+            }
+        }
     }
 
     private fun buildStockSignature(
@@ -452,36 +804,40 @@ object VolumeGainerEngine {
 
     private fun istDay(timestampSec: Long): Long = (timestampSec + IST_OFFSET_SEC) / SECONDS_PER_DAY
 
-    private fun normalizeDailyBars(candles: List<OhlcCandle>): List<OhlcCandle> {
-        if (candles.isEmpty()) return emptyList()
-        val byDay = LinkedHashMap<Long, OhlcCandle>(candles.size)
-        for (bar in candles) {
-            if (bar.timestampSec <= 0L) continue
+    internal fun normalizeDailyVolumeBars(bars: List<DailyVolumeBar>): List<DailyVolumeBar> {
+        if (bars.isEmpty()) return emptyList()
+        val byDay = LinkedHashMap<Long, DailyVolumeBar>(bars.size)
+        for (bar in bars) {
+            if (bar.timestampSec <= 0L || bar.volume <= 0L) continue
             val day = istDay(bar.timestampSec)
             val existing = byDay[day]
-            if (existing == null || bar.volume >= existing.volume || bar.timestampSec >= existing.timestampSec) {
+            if (existing == null || bar.volume > existing.volume) {
                 byDay[day] = bar
             }
         }
         return byDay.entries.sortedBy { it.key }.map { it.value }
     }
 
-    private fun mergeDailyBars(
-        older: List<OhlcCandle>,
-        newer: List<OhlcCandle>
-    ): List<OhlcCandle> {
-        if (older.isEmpty()) return normalizeDailyBars(newer)
-        if (newer.isEmpty()) return normalizeDailyBars(older)
-        val byDay = LinkedHashMap<Long, OhlcCandle>(older.size + newer.size)
+    private fun mergeDailyVolumeBars(
+        older: List<DailyVolumeBar>,
+        newer: List<DailyVolumeBar>
+    ): List<DailyVolumeBar> {
+        if (older.isEmpty()) return normalizeDailyVolumeBars(newer)
+        if (newer.isEmpty()) return normalizeDailyVolumeBars(older)
+        val byDay = LinkedHashMap<Long, DailyVolumeBar>(older.size + newer.size)
         for (bar in older) {
-            if (bar.timestampSec <= 0L) continue
-            byDay[istDay(bar.timestampSec)] = bar
-        }
-        for (bar in newer) {
-            if (bar.timestampSec <= 0L) continue
+            if (bar.timestampSec <= 0L || bar.volume <= 0L) continue
             val day = istDay(bar.timestampSec)
             val prev = byDay[day]
-            if (prev == null || bar.volume >= prev.volume || bar.timestampSec >= prev.timestampSec) {
+            if (prev == null || bar.volume > prev.volume) {
+                byDay[day] = bar
+            }
+        }
+        for (bar in newer) {
+            if (bar.timestampSec <= 0L || bar.volume <= 0L) continue
+            val day = istDay(bar.timestampSec)
+            val prev = byDay[day]
+            if (prev == null || bar.volume > prev.volume) {
                 byDay[day] = bar
             }
         }
@@ -493,7 +849,9 @@ object VolumeGainerEngine {
         val start = completedVolumes.size - n
         var sum = 0.0
         for (i in start until completedVolumes.size) {
-            sum += completedVolumes[i].toDouble()
+            val v = completedVolumes[i]
+            if (v <= 0L) return null
+            sum += v.toDouble()
         }
         val avg = sum / n.toDouble()
         return if (avg > 0.0 && avg.isFinite()) avg else null
@@ -529,8 +887,14 @@ object VolumeGainerEngine {
 
     /** Clears internal caches (for unit tests). */
     internal fun resetForTest() {
-        richDailyHistory.clear()
+        dailyBarsCache.clear()
+        latestLiveVolume.clear()
+        latestFallbackPrevVolume.clear()
+        latestUpdatedMillis.clear()
         lastStockSignature.clear()
+        inFlightFetches.clear()
+        lastFailedFetchMillis.clear()
+        dailyVolumeFetcher = ::fetchYearDailyVolumeFromYahoo
         _results.value = emptyMap()
     }
 }

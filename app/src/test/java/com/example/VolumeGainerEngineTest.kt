@@ -165,4 +165,98 @@ class VolumeGainerEngineTest {
         assertEquals("+1.3k%", VolumeGainerEngine.formatCompactPercent(1250.0))
         assertEquals("+12k%", VolumeGainerEngine.formatCompactPercent(12400.0))
     }
+
+    @Test
+    fun `filters out zero and negative daily bars before computing sma`() {
+        val mixedBars = listOf(
+            com.example.data.repository.DailyVolumeBar(wednesdaySec - 7 * daySec, 1000L),
+            com.example.data.repository.DailyVolumeBar(wednesdaySec - 6 * daySec, 0L),
+            com.example.data.repository.DailyVolumeBar(wednesdaySec - 5 * daySec, -50L),
+            com.example.data.repository.DailyVolumeBar(wednesdaySec - 4 * daySec, 1000L),
+            com.example.data.repository.DailyVolumeBar(wednesdaySec - 3 * daySec, 1000L),
+            com.example.data.repository.DailyVolumeBar(wednesdaySec - 2 * daySec, 1000L),
+            com.example.data.repository.DailyVolumeBar(wednesdaySec - 1 * daySec, 1000L),
+            // Today's incomplete/live bar must be excluded from SMA denominator
+            com.example.data.repository.DailyVolumeBar(wednesdaySec, 3000L)
+        )
+
+        val result = VolumeGainerEngine.computeFromDailyVolumeBars(
+            symbol = "INFY.NS",
+            rawDailyBars = mixedBars,
+            currentVolume = 2000L,
+            referenceTimeMillis = wednesdayMiddayMillis
+        )
+
+        // Exactly 5 valid completed days (each 1000L); today's 3000L bar updates effective current vol
+        assertEquals(5, result.completedDaysCount)
+        assertEquals(3000L, result.currentVolume)
+        // (3000 - 1000) / 1000 * 100 = +200%
+        assertEquals(200.0, result.prevChangePct!!, 0.01)
+        assertEquals(200.0, result.sma5ChangePct!!, 0.01)
+        assertNull(result.sma10ChangePct)
+    }
+
+    @Test
+    fun `compact bar encoding round trip skips invalid entries`() {
+        val bars = listOf(
+            com.example.data.repository.DailyVolumeBar(wednesdaySec - 2 * daySec, 1500L),
+            com.example.data.repository.DailyVolumeBar(0L, 999L),
+            com.example.data.repository.DailyVolumeBar(wednesdaySec - 1 * daySec, 0L),
+            com.example.data.repository.DailyVolumeBar(wednesdaySec - 1 * daySec, 2200L)
+        )
+        val encoded = VolumeGainerEngine.encodeCompactBars(bars)
+        val decoded = VolumeGainerEngine.decodeCompactBars(encoded)
+        assertEquals(2, decoded.size)
+        assertEquals(1500L, decoded[0].volume)
+        assertEquals(2200L, decoded[1].volume)
+    }
+
+    @Test
+    fun `ensureDailyHistory fetches once and emits reactive stateflow update`() =
+        kotlinx.coroutines.runBlocking {
+            VolumeGainerEngine.resetForTest()
+            try {
+                var fetchCount = 0
+                val nowSec = System.currentTimeMillis() / 1000L
+                val yearBars = (205 downTo 1).map { daysAgo ->
+                    com.example.data.repository.DailyVolumeBar(
+                        timestampSec = nowSec - daysAgo * daySec,
+                        volume = 1000L
+                    )
+                }
+                VolumeGainerEngine.dailyVolumeFetcher = { _ ->
+                    fetchCount++
+                    yearBars
+                }
+
+                VolumeGainerEngine.ensureDailyHistory(
+                    symbols = listOf("HDFCBANK.NS", "HDFCBANK"),
+                    liveVolumesBySymbol = mapOf("HDFCBANK" to 1500L)
+                )
+
+                val emitted = kotlinx.coroutines.withTimeout(3000L) {
+                    var found: com.example.data.repository.VolumeGainerResult? = null
+                    while (found == null) {
+                        val candidate = VolumeGainerEngine.results.value["HDFCBANK"]
+                        if (candidate != null && candidate.sma200ChangePct != null) {
+                            found = candidate
+                        } else {
+                            kotlinx.coroutines.delay(25L)
+                        }
+                    }
+                    found
+                }
+
+                assertEquals(1, fetchCount)
+                assertEquals(8, emitted.availableMetricsCount)
+                assertEquals(50.0, emitted.sma200ChangePct!!, 0.01)
+
+                // Subsequent call on same day must not refetch
+                VolumeGainerEngine.ensureDailyHistory(listOf("HDFCBANK.NS"))
+                kotlinx.coroutines.delay(100L)
+                assertEquals(1, fetchCount)
+            } finally {
+                VolumeGainerEngine.resetForTest()
+            }
+        }
 }

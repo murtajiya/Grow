@@ -163,6 +163,7 @@ class GrowApplication : Application(), ViewModelStoreOwner {
             runCatching { LiveMarketForegroundService.ensureChannel(applicationContext) }
             runCatching { AtlasLiveAlertStore.initIfNeeded(applicationContext) }
             runCatching { AiStockCacheStore.initIfNeeded(applicationContext) }
+            runCatching { com.example.data.repository.VolumeGainerEngine.initIfNeeded(applicationContext) }
             runCatching { FastLocalStateStore.clearLegacyGitHubGistPrefs(applicationContext) }
             runCatching { LocalCachePruner.pruneIfNeeded(applicationContext, database) }
             runCatching { clearLegacyBrokerCredentials() }
