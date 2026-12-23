@@ -233,7 +233,7 @@ class PortfolioHoldingsWidgetProvider : AppWidgetProvider() {
                 }
             )
 
-            // Summary strip: Compact Value, Overall P&L ₹ (%), Today 1D ₹ (%)
+            // Summary strip: Compact Value, Today 1D ₹ (%), Overall P&L ₹ (%)
             views.setTextViewText(
                 R.id.widget_total_value,
                 if (hasHoldings) PortfolioWidgetDataStore.formatCompactInr(snapshot.totalValue) else "—"

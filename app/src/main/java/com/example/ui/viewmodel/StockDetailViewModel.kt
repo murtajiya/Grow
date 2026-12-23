@@ -710,6 +710,12 @@ class StockDetailViewModel(
             for (tfLabel in MultiTimeframeTechnicalCalculator.TIMEFRAME_ORDER) {
                 fetchedByLabel[tfLabel]?.first?.let { results[tfLabel] = it }
             }
+            com.example.data.repository.TechnicalScoreHub.publishSummaries(
+                symbol = symbol,
+                summaries = results,
+                fallbackRsi = snapshot?.technicals?.rsi14,
+                fallbackMacdBullish = snapshot?.technicals?.isMacdBullish
+            )
             researchFlow.update {
                 it.copy(
                     multiTimeframeTechnicals = results,

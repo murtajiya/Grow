@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import androidx.compose.runtime.LaunchedEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.repository.TechnicalScoreHub
 import android.Manifest
 import android.app.Activity
 import android.content.Context
@@ -376,10 +379,37 @@ fun StockDetailScreen(
                 lookbackCount = 110
             )
         }
-        val centralizedTfTs = uiState.multiTimeframeTechnicals[activeTfLabel]
-            ?: uiState.multiTimeframeTechnicals.values.firstOrNull()
-        val tsPillScore = centralizedTfTs?.score ?: technicals?.technicalScore
-        val tsPillRating = centralizedTfTs?.rating ?: technicals?.technicalRating
+        val hubScores by TechnicalScoreHub.scores.collectAsStateWithLifecycle()
+        LaunchedEffect(activeSymbol, activeTfLabel, uiState.candles, priceVal) {
+            if (uiState.candles.size >= 2) {
+                TechnicalScoreHub.updateForCandles(
+                    symbol = activeSymbol,
+                    timeframeLabel = activeTfLabel,
+                    candles = uiState.candles,
+                    livePrice = priceVal.takeIf { it > 0.0 },
+                    includeVwap = uiState.selectedInterval.isIntraday,
+                    fallbackRsi = technicals?.rsi14,
+                    fallbackMacdBullish = technicals?.isMacdBullish
+                )
+            }
+        }
+        val hubMergedSummaries = remember(hubScores, activeSymbol, uiState.multiTimeframeTechnicals) {
+            val fromHub = TechnicalScoreHub.getAllTimeframeSummaries(activeSymbol, hubScores)
+            if (fromHub.isEmpty()) {
+                uiState.multiTimeframeTechnicals
+            } else {
+                LinkedHashMap<String, com.example.domain.indicator.TimeframeTechnicalSummary>(8).apply {
+                    putAll(uiState.multiTimeframeTechnicals)
+                    putAll(fromHub)
+                }
+            }
+        }
+        val hubTfTs = TechnicalScoreHub.resolve(hubScores, activeSymbol, activeTfLabel)
+        val centralizedTfTs = hubTfTs?.summary
+            ?: hubMergedSummaries[TechnicalScoreHub.normalizeTimeframe(activeTfLabel)]
+            ?: hubMergedSummaries.values.firstOrNull()
+        val tsPillScore = hubTfTs?.score ?: centralizedTfTs?.score ?: technicals?.technicalScore
+        val tsPillRating = hubTfTs?.scoreRating ?: centralizedTfTs?.rating ?: technicals?.technicalRating
         val tsPillLabel = tsPillRating?.label
         val tsPillTone = when (tsPillRating) {
             ScoreRating.STRONG_BUY, ScoreRating.BUY -> 1
@@ -500,15 +530,15 @@ fun StockDetailScreen(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        technicals?.let { tech ->
-                            val (tsColor, tsBg) = scoreColors(tech.technicalRating, marketColors)
+                        if (tsPillScore != null && tsPillRating != null) {
+                            val (tsColor, tsBg) = scoreColors(tsPillRating, marketColors)
                             Surface(
                                 shape = RoundedCornerShape(6.dp),
                                 color = tsBg,
                                 modifier = Modifier.testTag("detail_ts_badge")
                             ) {
                                 Text(
-                                    text = "TS ${tech.technicalScore} · ${tech.technicalRating.label}",
+                                    text = "TS $tsPillScore · ${tsPillRating.label}",
                                     style = TabularPriceStyle.copy(fontSize = 10.5.sp, fontWeight = FontWeight.Bold),
                                     color = tsColor,
                                     maxLines = 1,
@@ -1107,12 +1137,12 @@ fun StockDetailScreen(
                         stock = stock,
                         technicals = tech,
                         breakdown = uiState.indicatorBreakdown,
-                        multiTimeframeTechnicals = uiState.multiTimeframeTechnicals,
+                        multiTimeframeTechnicals = hubMergedSummaries,
                         isLoadingMultiTimeframe = uiState.isLoadingMultiTimeframeTs,
                         livePrice = priceVal,
                         chartAnalysis = uiState.chartAnalysis,
                         supportResistance = srOverlay,
-                        syncedTimeframeLabel = activeTfLabel,
+                        syncedTimeframeLabel = TechnicalScoreHub.normalizeTimeframe(activeTfLabel),
                         initiallyExpanded = true
                     )
                 }

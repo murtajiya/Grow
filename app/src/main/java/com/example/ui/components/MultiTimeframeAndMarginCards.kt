@@ -1,5 +1,7 @@
 package com.example.ui.components
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.repository.TechnicalScoreHub
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -100,11 +102,25 @@ fun MultiTimeframeTechnicalScoreCard(
         }
     }
 
-    val activeSummary = multiTimeframeTechnicals[selectedTf]
-        ?: multiTimeframeTechnicals.values.firstOrNull()
+    val hubScores by TechnicalScoreHub.scores.collectAsStateWithLifecycle()
+    val effectiveSummaries = remember(hubScores, symKey, multiTimeframeTechnicals) {
+        val fromHub = TechnicalScoreHub.getAllTimeframeSummaries(symKey, hubScores)
+        if (fromHub.isEmpty()) {
+            multiTimeframeTechnicals
+        } else {
+            LinkedHashMap<String, TimeframeTechnicalSummary>(8).apply {
+                putAll(multiTimeframeTechnicals)
+                putAll(fromHub)
+            }
+        }
+    }
+    val hubSelectedResult = TechnicalScoreHub.resolve(hubScores, symKey, selectedTf)
+    val activeSummary = hubSelectedResult?.summary
+        ?: effectiveSummaries[selectedTf]
+        ?: effectiveSummaries.values.firstOrNull()
 
-    val headerScore = activeSummary?.score ?: technicals.technicalScore
-    val headerRating = activeSummary?.rating ?: technicals.technicalRating
+    val headerScore = hubSelectedResult?.score ?: activeSummary?.score ?: technicals.technicalScore
+    val headerRating = hubSelectedResult?.scoreRating ?: activeSummary?.rating ?: technicals.technicalRating
     val (tsColor, tsBg) = mtfScoreColors(headerRating, marketColors)
 
     val displayS1 = supportResistance?.supports?.firstOrNull()?.price ?: chartAnalysis?.supportLevel
@@ -220,10 +236,13 @@ fun MultiTimeframeTechnicalScoreCard(
                         horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         MultiTimeframeTechnicalCalculator.TIMEFRAME_ORDER.forEach { tf ->
-                            val tfSummary = multiTimeframeTechnicals[tf]
+                            val tfHub = TechnicalScoreHub.resolve(hubScores, symKey, tf)
+                            val tfSummary = tfHub?.summary ?: effectiveSummaries[tf]
+                            val tfDisplayScore = tfHub?.score ?: tfSummary?.score
+                            val tfDisplayRating = tfHub?.scoreRating ?: tfSummary?.rating
                             val isSelected = selectedTf == tf
-                            val (cellFg, cellBg) = if (tfSummary != null) {
-                                mtfScoreColors(tfSummary.rating, marketColors)
+                            val (cellFg, cellBg) = if (tfDisplayRating != null) {
+                                mtfScoreColors(tfDisplayRating, marketColors)
                             } else {
                                 marketColors.subtleText to MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
                             }
@@ -253,9 +272,9 @@ fun MultiTimeframeTechnicalScoreCard(
                                         color = if (isSelected) cellFg else MaterialTheme.colorScheme.onSurface
                                     )
                                     Spacer(modifier = Modifier.height(2.dp))
-                                    if (tfSummary != null) {
+                                    if (tfDisplayScore != null && tfDisplayRating != null) {
                                         Text(
-                                            text = "${tfSummary.score}",
+                                            text = "$tfDisplayScore",
                                             style = TabularPriceStyle.copy(
                                                 fontSize = 13.sp,
                                                 fontWeight = FontWeight.ExtraBold
@@ -263,7 +282,7 @@ fun MultiTimeframeTechnicalScoreCard(
                                             color = cellFg
                                         )
                                         Text(
-                                            text = tfSummary.rating.shortCode,
+                                            text = tfDisplayRating.shortCode,
                                             style = MaterialTheme.typography.labelSmall.copy(
                                                 fontSize = 9.sp,
                                                 fontWeight = FontWeight.Bold

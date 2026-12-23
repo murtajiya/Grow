@@ -55,16 +55,21 @@ import com.example.domain.model.defaultPriceVsMaRules
 import com.example.domain.model.defaultTechnicalScoreConditionRules
 import com.example.domain.model.defaultVolumeConditionRules
 import com.example.domain.model.defaultVolumeSmaConditionRules
+import com.example.domain.model.PriceAlertType
+import com.example.domain.model.StockPriceAlert
 import com.google.firebase.Timestamp
+import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.SetOptions
 import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.WriteBatch
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import kotlinx.coroutines.Dispatchers
@@ -72,15 +77,19 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.net.UnknownHostException
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.coroutines.resume
 
 data class FirestorePagedResult<T>(
     val items: List<T>,
@@ -168,16 +177,69 @@ class CloudSyncRepository private constructor(
         firestoreBackoffUntilMillis = 0L
     }
 
+    fun clearBackoff() {
+        consecutiveNetworkErrors = 0
+        firestoreBackoffUntilMillis = 0L
+    }
+
+    /**
+     * Waits until FirebaseAuth.getInstance().currentUser matches [expectedUserId] and holds a
+     * valid ID token before attaching Firestore snapshot listeners or executing reads/writes.
+     * Prevents unauthenticated early calls that fail with PERMISSION_DENIED.
+     */
+    suspend fun awaitValidAuthUser(
+        expectedUserId: String,
+        forceRefreshToken: Boolean = false,
+        timeoutMs: Long = AUTH_WAIT_TIMEOUT_MS
+    ): Boolean {
+        if (expectedUserId.isBlank()) return false
+        val auth = runCatching { FirebaseAuth.getInstance() }.getOrNull()
+            ?: return appContext == null
+        val matchedUser = withTimeoutOrNull(timeoutMs) {
+            val existing = auth.currentUser
+            if (existing != null && existing.uid == expectedUserId) {
+                existing
+            } else {
+                suspendCancellableCoroutine { cont ->
+                    val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
+                        val candidate = firebaseAuth.currentUser
+                        if (candidate != null && candidate.uid == expectedUserId && cont.isActive) {
+                            cont.resume(candidate)
+                        }
+                    }
+                    auth.addAuthStateListener(listener)
+                    cont.invokeOnCancellation { auth.removeAuthStateListener(listener) }
+                }
+            }
+        } ?: return false
+
+        return try {
+            val tokenResult = matchedUser.getIdToken(forceRefreshToken).await()
+            !tokenResult?.token.isNullOrBlank()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Auth token refresh failed for cloud sync: ${e.message}")
+            false
+        }
+    }
+
     private fun userDoc(userId: String) = db.collection("users").document(userId)
 
-    private fun syncProfileDoc(userId: String) =
-        userDoc(userId).collection("sync_state").document("profile")
+    private fun metaSyncStateDoc(userId: String) =
+        userDoc(userId).collection("meta").document("syncState")
 
     private fun watchlistCollection(userId: String) =
         userDoc(userId).collection("watchlist")
 
     private fun screenersCollection(userId: String) =
         userDoc(userId).collection("screeners")
+
+    private fun tabsCollection(userId: String) =
+        userDoc(userId).collection("tabs")
+
+    private fun alertsCollection(userId: String) =
+        userDoc(userId).collection("alerts")
 
     private fun portfolioCollection(userId: String) =
         userDoc(userId).collection("portfolio")
@@ -187,6 +249,10 @@ class CloudSyncRepository private constructor(
         limit: Long = MAX_LIVE_WATCHLIST_DOCS
     ): Flow<Set<String>> = flow {
         if (shouldSkipFirestoreNetwork()) return@flow
+        if (!awaitValidAuthUser(userId)) {
+            Log.w(TAG, "Skipping watchlist listener: valid auth token unavailable for $userId")
+            return@flow
+        }
         runCatching { db.enableNetwork() }
         emitAll(
             watchlistCollection(userId)
@@ -246,11 +312,15 @@ class CloudSyncRepository private constructor(
     private val watchlistCreatedAtCache = ConcurrentHashMap<String, Timestamp>()
     private val portfolioCreatedAtCache = ConcurrentHashMap<String, Timestamp>()
     private val screenerCreatedAtCache = ConcurrentHashMap<String, Timestamp>()
+    private val tabCreatedAtCache = ConcurrentHashMap<String, Timestamp>()
+    private val alertCreatedAtCache = ConcurrentHashMap<String, Timestamp>()
     private val seededUserIdsCache = ConcurrentHashMap.newKeySet<String>()
 
     private fun watchlistCacheKey(userId: String, docId: String): String = "$userId/$docId"
     private fun portfolioCacheKey(userId: String, docId: String): String = "$userId/$docId"
     private fun screenerCacheKey(userId: String, docId: String): String = "$userId/$docId"
+    private fun tabCacheKey(userId: String, docId: String): String = "$userId/$docId"
+    private fun alertCacheKey(userId: String, docId: String): String = "$userId/$docId"
 
     private suspend fun commitBatchOpsInChunks(ops: List<(WriteBatch) -> Unit>) {
         if (ops.isEmpty()) return
@@ -289,44 +359,187 @@ class CloudSyncRepository private constructor(
         limit: Long = MAX_LIVE_SCREENER_DOCS
     ): Flow<SyncedScreenersBundle> = flow {
         if (shouldSkipFirestoreNetwork()) return@flow
+        if (!awaitValidAuthUser(userId)) {
+            Log.w(TAG, "Skipping screeners/tabs listener: valid auth token unavailable for $userId")
+            return@flow
+        }
+        runCatching { db.enableNetwork() }
+
+        val customScreenersFlow = screenersCollection(userId)
+            .orderBy("isBuiltIn", Query.Direction.ASCENDING)
+            .orderBy("createdAtMillis", Query.Direction.ASCENDING)
+            .limit(limit.coerceIn(1L, 300L))
+            .snapshots()
+            .map { snapshot ->
+                markFirestoreHealthy()
+                val saved = mutableListOf<SavedScreener>()
+                val legacyBuiltIns = mutableMapOf<GrowwScreenerTab, SavedScreener>()
+                for (doc in snapshot.documents) {
+                    doc.getTimestamp("createdAt")?.let { ts ->
+                        screenerCreatedAtCache[screenerCacheKey(userId, doc.id)] = ts
+                    }
+                    val screener = doc.toSavedScreenerOrNull() ?: continue
+                    val isBuiltIn = doc.getBoolean("isBuiltIn") ?: false
+                    if (isBuiltIn) {
+                        legacyBuiltIns[screener.screenerTab] = screener
+                    } else {
+                        saved.add(screener)
+                    }
+                }
+                saved to legacyBuiltIns
+            }
+            .catch { err ->
+                if (err is CancellationException) throw err
+                if (isDnsOrConnectivityError(err)) {
+                    tripFirestoreNetworkBackoff(err, "screeners")
+                } else {
+                    throw CloudPathException("users/$userId/screeners", err)
+                }
+            }
+
+        val tabsFlow: Flow<Map<GrowwScreenerTab, SavedScreener>> = tabsCollection(userId)
+            .limit(50L)
+            .snapshots()
+            .map { snapshot ->
+                markFirestoreHealthy()
+                val builtIns = mutableMapOf<GrowwScreenerTab, SavedScreener>()
+                for (doc in snapshot.documents) {
+                    doc.getTimestamp("createdAt")?.let { ts ->
+                        tabCreatedAtCache[tabCacheKey(userId, doc.id)] = ts
+                    }
+                    val tabCfg = doc.toSavedScreenerOrNull() ?: continue
+                    builtIns[tabCfg.screenerTab] = tabCfg
+                }
+                builtIns
+            }
+            .catch { err ->
+                if (err is CancellationException) throw err
+                if (isDnsOrConnectivityError(err)) {
+                    tripFirestoreNetworkBackoff(err, "tabs")
+                } else {
+                    throw CloudPathException("users/$userId/tabs", err)
+                }
+            }
+
+        emitAll(
+            combine(
+                customScreenersFlow,
+                tabsFlow.onStart { emit(emptyMap<GrowwScreenerTab, SavedScreener>()) }
+            ) { (saved, legacyBuiltIns), syncedTabs ->
+                val mergedBuiltIns = LinkedHashMap<GrowwScreenerTab, SavedScreener>()
+                legacyBuiltIns.forEach { (tab, cfg) -> mergedBuiltIns[tab] = cfg }
+                syncedTabs.forEach { (tab, cfg) -> mergedBuiltIns[tab] = cfg }
+                SyncedScreenersBundle(
+                    savedScreeners = saved,
+                    builtInConfigs = mergedBuiltIns
+                )
+            }
+        )
+    }.flowOn(Dispatchers.IO)
+
+    fun observePriceAlerts(
+        userId: String,
+        limit: Long = 200L
+    ): Flow<List<StockPriceAlert>> = flow {
+        if (shouldSkipFirestoreNetwork()) return@flow
+        if (!awaitValidAuthUser(userId)) return@flow
         runCatching { db.enableNetwork() }
         emitAll(
-            screenersCollection(userId)
-                .orderBy("isBuiltIn", Query.Direction.ASCENDING)
-                .orderBy("createdAtMillis", Query.Direction.ASCENDING)
-                .limit(limit.coerceIn(1L, 300L))
+            alertsCollection(userId)
+                .orderBy("createdAtMillis", Query.Direction.DESCENDING)
+                .limit(limit.coerceIn(1L, 500L))
                 .snapshots()
                 .map { snapshot ->
                     markFirestoreHealthy()
-                    val saved = mutableListOf<SavedScreener>()
-                    val builtIns = mutableMapOf<GrowwScreenerTab, SavedScreener>()
-                    for (doc in snapshot.documents) {
+                    snapshot.documents.mapNotNull { doc ->
                         doc.getTimestamp("createdAt")?.let { ts ->
-                            screenerCreatedAtCache[screenerCacheKey(userId, doc.id)] = ts
+                            alertCreatedAtCache[alertCacheKey(userId, doc.id)] = ts
                         }
-                        val screener = doc.toSavedScreenerOrNull() ?: continue
-                        val isBuiltIn = doc.getBoolean("isBuiltIn") ?: false
-                        if (isBuiltIn) {
-                            builtIns[screener.screenerTab] = screener
-                        } else {
-                            saved.add(screener)
-                        }
+                        doc.toStockPriceAlertOrNull()
                     }
-                    SyncedScreenersBundle(
-                        savedScreeners = saved,
-                        builtInConfigs = builtIns
-                    )
                 }
                 .catch { err ->
                     if (err is CancellationException) throw err
                     if (isDnsOrConnectivityError(err)) {
-                        tripFirestoreNetworkBackoff(err, "screeners")
+                        tripFirestoreNetworkBackoff(err, "alerts")
                     } else {
-                        throw err
+                        throw CloudPathException("users/$userId/alerts", err)
                     }
                 }
         )
     }.flowOn(Dispatchers.IO)
+
+    suspend fun upsertPriceAlert(userId: String, alert: StockPriceAlert) = withContext(Dispatchers.IO) {
+        if (userId.isBlank() || alert.id.isBlank()) return@withContext
+        if (!awaitValidAuthUser(userId)) {
+            throw CloudPathException(
+                "users/$userId/alerts",
+                IllegalStateException("Google Sign-In session is not ready.")
+            )
+        }
+        val docId = sanitizeDocId(alert.id)
+        val docRef = alertsCollection(userId).document(docId)
+        val cacheKey = alertCacheKey(userId, docId)
+        try {
+            val knownCreatedAt = alertCreatedAtCache[cacheKey]
+                ?: runCatching { docRef.get(Source.CACHE).await() }
+                    .getOrNull()
+                    ?.takeIf { it.exists() }
+                    ?.getTimestamp("createdAt")
+                    ?.also { alertCreatedAtCache[cacheKey] = it }
+
+            val baseFields = alert.toFirestoreMutableMap(userId)
+            val payload = if (knownCreatedAt != null) {
+                baseFields
+            } else {
+                baseFields + ("createdAt" to FieldValue.serverTimestamp())
+            }
+            try {
+                docRef.set(payload, SetOptions.merge()).await()
+            } catch (setErr: Exception) {
+                if (setErr is CancellationException) throw setErr
+                if (knownCreatedAt == null &&
+                    unwrapFirestoreError(setErr)?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED
+                ) {
+                    val serverSnap = runCatching { docRef.get(Source.SERVER).await() }.getOrNull()
+                    if (serverSnap?.exists() == true) {
+                        serverSnap.getTimestamp("createdAt")?.let { alertCreatedAtCache[cacheKey] = it }
+                        docRef.set(baseFields, SetOptions.merge()).await()
+                    } else {
+                        throw setErr
+                    }
+                } else {
+                    throw setErr
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docRef.path)
+            throw CloudPathException(docRef.path, e)
+        }
+    }
+
+    suspend fun deletePriceAlert(userId: String, alertId: String) = withContext(Dispatchers.IO) {
+        if (userId.isBlank() || alertId.isBlank()) return@withContext
+        if (!awaitValidAuthUser(userId)) {
+            throw CloudPathException(
+                "users/$userId/alerts",
+                IllegalStateException("Google Sign-In session is not ready.")
+            )
+        }
+        val docId = sanitizeDocId(alertId)
+        val docRef = alertsCollection(userId).document(docId)
+        alertCreatedAtCache.remove(alertCacheKey(userId, docId))
+        try {
+            docRef.delete().await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docRef.path)
+            throw CloudPathException(docRef.path, e)
+        }
+    }
 
     suspend fun fetchCustomScreenersPage(
         userId: String,
@@ -364,6 +577,10 @@ class CloudSyncRepository private constructor(
         limit: Long = MAX_LIVE_PORTFOLIO_DOCS
     ): Flow<List<PortfolioHolding>> = flow {
         if (shouldSkipFirestoreNetwork()) return@flow
+        if (!awaitValidAuthUser(userId)) {
+            Log.w(TAG, "Skipping portfolio listener: valid auth token unavailable for $userId")
+            return@flow
+        }
         runCatching { db.enableNetwork() }
         emitAll(
             portfolioCollection(userId)
@@ -381,7 +598,7 @@ class CloudSyncRepository private constructor(
                     if (isDnsOrConnectivityError(err)) {
                         tripFirestoreNetworkBackoff(err, "portfolio")
                     } else {
-                        throw err
+                        throw CloudPathException("users/$userId/portfolio", err)
                     }
                 }
         )
@@ -433,6 +650,7 @@ class CloudSyncRepository private constructor(
         localHoldings: List<PortfolioHolding>
     ) = withContext(Dispatchers.IO) {
         if (localHoldings.isEmpty() || shouldSkipFirestoreNetwork()) return@withContext
+        if (!awaitValidAuthUser(userId)) return@withContext
         val col = portfolioCollection(userId)
         try {
             val existing = col.limit(1).get().await()
@@ -451,7 +669,7 @@ class CloudSyncRepository private constructor(
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
-                val op: (WriteBatch) -> Unit = { batch -> batch.set(ref, payload) }
+                val op: (WriteBatch) -> Unit = { batch -> batch.set(ref, payload, SetOptions.merge()) }
                 op
             }
             commitBatchOpsInChunks(ops)
@@ -591,16 +809,20 @@ class CloudSyncRepository private constructor(
                 val existingCreatedAt = portfolioCreatedAtCache[cacheKey]
                     ?: existingByDocId[docId]?.also { portfolioCreatedAtCache[cacheKey] = it }
                 val docRef = col.document(docId)
-                val payload = mapOf(
+                val basePayload = mapOf(
                     "userId" to userId,
                     "symbol" to holding.symbol,
                     "quantity" to holding.quantity.coerceAtLeast(0.0),
                     "avgBuyPrice" to holding.avgBuyPrice.coerceAtLeast(0.0),
                     "addedAtMillis" to holding.addedAtMillis.coerceAtLeast(0L),
-                    "createdAt" to (existingCreatedAt ?: FieldValue.serverTimestamp()),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
-                ops.add { batch -> batch.set(docRef, payload) }
+                val payload = if (existingCreatedAt != null) {
+                    basePayload
+                } else {
+                    basePayload + ("createdAt" to FieldValue.serverTimestamp())
+                }
+                ops.add { batch -> batch.set(docRef, payload, SetOptions.merge()) }
             }
             commitBatchOpsInChunks(ops)
         } catch (e: CancellationException) {
@@ -634,17 +856,23 @@ class CloudSyncRepository private constructor(
         localBuiltIns: Map<GrowwScreenerTab, SavedScreener>
     ) = withContext(Dispatchers.IO) {
         if (userId in seededUserIdsCache || shouldSkipFirestoreNetwork()) return@withContext
-        val profileRef = syncProfileDoc(userId)
+        if (!awaitValidAuthUser(userId)) {
+            throw CloudPathException(
+                "users/$userId/meta/syncState",
+                IllegalStateException("Google Sign-In session is not ready.")
+            )
+        }
+        val metaRef = metaSyncStateDoc(userId)
         try {
-            val cachedProfile = runCatching { profileRef.get(Source.CACHE).await() }.getOrNull()
-            if (cachedProfile?.exists() == true && cachedProfile.getBoolean("seededFromLocal") == true) {
+            val cachedMeta = runCatching { metaRef.get(Source.CACHE).await() }.getOrNull()
+            if (cachedMeta?.exists() == true && cachedMeta.getBoolean("seededFromLocal") == true) {
                 seededUserIdsCache.add(userId)
                 return@withContext
             }
 
-            val profileSnap = profileRef.get().await()
+            val metaSnap = metaRef.get().await()
             markFirestoreHealthy()
-            if (profileSnap.exists() && profileSnap.getBoolean("seededFromLocal") == true) {
+            if (metaSnap.exists() && metaSnap.getBoolean("seededFromLocal") == true) {
                 seededUserIdsCache.add(userId)
                 return@withContext
             }
@@ -663,40 +891,53 @@ class CloudSyncRepository private constructor(
                             "createdAt" to FieldValue.serverTimestamp(),
                             "updatedAt" to FieldValue.serverTimestamp()
                         )
-                        ops.add { batch -> batch.set(ref, payload) }
+                        ops.add { batch -> batch.set(ref, payload, SetOptions.merge()) }
                     }
                 }
             }
 
-            if (localSaved.isNotEmpty() || localBuiltIns.isNotEmpty()) {
+            if (localSaved.isNotEmpty()) {
                 val existingScreeners = screenersCollection(userId).limit(1).get().await()
                 if (existingScreeners.isEmpty) {
                     for (screener in localSaved) {
                         val ref = screenersCollection(userId).document(sanitizeDocId(screener.id))
-                        val payload = screener.toFirestoreMap(userId = userId, isBuiltIn = false, existingCreatedAt = null)
-                        ops.add { batch -> batch.set(ref, payload) }
-                    }
-                    for ((tab, config) in localBuiltIns) {
-                        val docId = builtInDocId(tab)
-                        val ref = screenersCollection(userId).document(docId)
-                        val payload = config.toFirestoreMap(userId = userId, isBuiltIn = true, existingCreatedAt = null)
-                        ops.add { batch -> batch.set(ref, payload) }
+                        val payload = screener.toFirestoreMap(
+                            userId = userId,
+                            isBuiltIn = false,
+                            includeCreatedAt = true
+                        )
+                        ops.add { batch -> batch.set(ref, payload, SetOptions.merge()) }
                     }
                 }
             }
 
-            val existingProfileCreatedAt = if (profileSnap.exists()) {
-                profileSnap.getTimestamp("createdAt")
-            } else {
-                null
+            if (localBuiltIns.isNotEmpty()) {
+                val existingTabs = tabsCollection(userId).limit(1).get().await()
+                if (existingTabs.isEmpty) {
+                    for ((tab, config) in localBuiltIns) {
+                        val tabId = tabDocId(tab)
+                        val ref = tabsCollection(userId).document(tabId)
+                        val payload = config.toFirestoreMap(
+                            userId = userId,
+                            isBuiltIn = true,
+                            includeCreatedAt = true
+                        )
+                        ops.add { batch -> batch.set(ref, payload, SetOptions.merge()) }
+                    }
+                }
             }
-            val profilePayload = mapOf(
+
+            val metaBasePayload = mapOf<String, Any>(
                 "userId" to userId,
                 "seededFromLocal" to true,
-                "createdAt" to (existingProfileCreatedAt ?: FieldValue.serverTimestamp()),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-            ops.add { batch -> batch.set(profileRef, profilePayload) }
+            val metaPayload = if (metaSnap.exists()) {
+                metaBasePayload
+            } else {
+                metaBasePayload + ("createdAt" to FieldValue.serverTimestamp())
+            }
+            ops.add { batch -> batch.set(metaRef, metaPayload, SetOptions.merge()) }
             commitBatchOpsInChunks(ops)
             seededUserIdsCache.add(userId)
         } catch (e: CancellationException) {
@@ -706,13 +947,19 @@ class CloudSyncRepository private constructor(
                 tripFirestoreNetworkBackoff(e, "seed_local")
                 return@withContext
             }
-            handleFirestoreError(e, OperationType.WRITE, profileRef.path)
-            throw e
+            handleFirestoreError(e, OperationType.WRITE, metaRef.path)
+            throw CloudPathException(metaRef.path, e)
         }
     }
 
     suspend fun setWatchlistSymbol(userId: String, symbol: String, pinned: Boolean) = withContext(Dispatchers.IO) {
         if (userId.isBlank()) return@withContext
+        if (!awaitValidAuthUser(userId)) {
+            throw CloudPathException(
+                "users/$userId/watchlist",
+                IllegalStateException("Google Sign-In session is not ready.")
+            )
+        }
         val cleanSymbol = symbol.trim().take(32)
         if (cleanSymbol.isEmpty()) return@withContext
         val docId = symbolDocId(cleanSymbol)
@@ -726,7 +973,8 @@ class CloudSyncRepository private constructor(
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
-                val mutableFields = mapOf<String, Any>(
+                val mergeFields = mapOf<String, Any>(
+                    "userId" to userId,
                     "symbol" to cleanSymbol,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
@@ -739,50 +987,23 @@ class CloudSyncRepository private constructor(
                     ?: cachedSnap?.takeIf { it.exists() }?.getTimestamp("createdAt")?.also {
                         watchlistCreatedAtCache[cacheKey] = it
                     }
-                val existingOwner = cachedSnap?.takeIf { it.exists() }?.getString("userId") ?: userId
-                val knownExists = existingCreatedAt != null && existingOwner == userId
-
-                suspend fun repairOrCreateFromServer(originalErr: Exception) {
-                    val serverSnap = runCatching { docRef.get(Source.SERVER).await() }.getOrNull()
-                        ?: throw originalErr
-                    if (!serverSnap.exists()) {
-                        watchlistCreatedAtCache.remove(cacheKey)
-                        docRef.set(createPayload).await()
-                        return
-                    }
-                    val serverCreatedAt = serverSnap.getTimestamp("createdAt")
-                    val serverOwner = serverSnap.getString("userId")
-                    if (serverCreatedAt != null && serverOwner == userId) {
-                        watchlistCreatedAtCache[cacheKey] = serverCreatedAt
-                        docRef.update(mutableFields).await()
-                    } else {
-                        watchlistCreatedAtCache.remove(cacheKey)
-                        docRef.delete().await()
-                        docRef.set(createPayload).await()
-                    }
-                }
+                val knownExists = existingCreatedAt != null
 
                 if (knownExists) {
-                    try {
-                        docRef.update(mutableFields).await()
-                    } catch (updateErr: Exception) {
-                        if (updateErr is CancellationException) throw updateErr
-                        val code = unwrapFirestoreError(updateErr)?.code
-                        if (code == FirebaseFirestoreException.Code.NOT_FOUND ||
-                            code == FirebaseFirestoreException.Code.PERMISSION_DENIED
-                        ) {
-                            repairOrCreateFromServer(updateErr)
-                        } else {
-                            throw updateErr
-                        }
-                    }
+                    docRef.set(mergeFields, SetOptions.merge()).await()
                 } else {
                     try {
-                        docRef.set(createPayload).await()
+                        docRef.set(createPayload, SetOptions.merge()).await()
                     } catch (setErr: Exception) {
                         if (setErr is CancellationException) throw setErr
                         if (unwrapFirestoreError(setErr)?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
-                            repairOrCreateFromServer(setErr)
+                            val serverSnap = runCatching { docRef.get(Source.SERVER).await() }.getOrNull()
+                            if (serverSnap?.exists() == true) {
+                                serverSnap.getTimestamp("createdAt")?.let { watchlistCreatedAtCache[cacheKey] = it }
+                                docRef.set(mergeFields, SetOptions.merge()).await()
+                            } else {
+                                throw setErr
+                            }
                         } else {
                             throw setErr
                         }
@@ -800,7 +1021,7 @@ class CloudSyncRepository private constructor(
                 if (pinned) OperationType.WRITE else OperationType.DELETE,
                 docRef.path
             )
-            throw e
+            throw CloudPathException(docRef.path, e)
         }
     }
 
@@ -809,28 +1030,36 @@ class CloudSyncRepository private constructor(
         screener: SavedScreener,
         isBuiltIn: Boolean
     ) = withContext(Dispatchers.IO) {
+        val collectionRef = if (isBuiltIn) tabsCollection(userId) else screenersCollection(userId)
         val docId = if (isBuiltIn) {
-            builtInDocId(screener.screenerTab)
+            tabDocId(screener.screenerTab)
         } else {
             sanitizeDocId(screener.id)
         }
-        val docRef = screenersCollection(userId).document(docId)
-        val cacheKey = screenerCacheKey(userId, docId)
+        val docRef = collectionRef.document(docId)
+        if (!awaitValidAuthUser(userId)) {
+            throw CloudPathException(
+                docRef.path,
+                IllegalStateException("Google Sign-In session is not ready.")
+            )
+        }
+        val cacheMap = if (isBuiltIn) tabCreatedAtCache else screenerCreatedAtCache
+        val cacheKey = if (isBuiltIn) tabCacheKey(userId, docId) else screenerCacheKey(userId, docId)
         try {
-            val cachedCreatedAt = screenerCreatedAtCache[cacheKey]
+            val cachedCreatedAt = cacheMap[cacheKey]
                 ?: runCatching { docRef.get(Source.CACHE).await() }
                     .getOrNull()
                     ?.takeIf { it.exists() }
                     ?.getTimestamp("createdAt")
-                    ?.also { screenerCreatedAtCache[cacheKey] = it }
+                    ?.also { cacheMap[cacheKey] = it }
 
             val payload = screener.toFirestoreMap(
                 userId = userId,
                 isBuiltIn = isBuiltIn,
-                existingCreatedAt = cachedCreatedAt
+                includeCreatedAt = cachedCreatedAt == null
             )
             try {
-                docRef.set(payload).await()
+                docRef.set(payload, SetOptions.merge()).await()
             } catch (setErr: Exception) {
                 if (setErr is CancellationException) throw setErr
                 if (cachedCreatedAt == null &&
@@ -840,14 +1069,15 @@ class CloudSyncRepository private constructor(
                         .getOrNull()
                         ?.takeIf { it.exists() }
                         ?.getTimestamp("createdAt")
-                        ?.also { screenerCreatedAtCache[cacheKey] = it }
+                        ?.also { cacheMap[cacheKey] = it }
                     if (serverCreatedAt != null) {
                         docRef.set(
                             screener.toFirestoreMap(
                                 userId = userId,
                                 isBuiltIn = isBuiltIn,
-                                existingCreatedAt = serverCreatedAt
-                            )
+                                includeCreatedAt = false
+                            ),
+                            SetOptions.merge()
                         ).await()
                     } else {
                         throw setErr
@@ -860,13 +1090,19 @@ class CloudSyncRepository private constructor(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, docRef.path)
-            throw e
+            throw CloudPathException(docRef.path, e)
         }
     }
 
     suspend fun deleteScreener(userId: String, screenerId: String) = withContext(Dispatchers.IO) {
         val docId = sanitizeDocId(screenerId)
         val docRef = screenersCollection(userId).document(docId)
+        if (!awaitValidAuthUser(userId)) {
+            throw CloudPathException(
+                docRef.path,
+                IllegalStateException("Google Sign-In session is not ready.")
+            )
+        }
         screenerCreatedAtCache.remove(screenerCacheKey(userId, docId))
         try {
             docRef.delete().await()
@@ -874,21 +1110,31 @@ class CloudSyncRepository private constructor(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.DELETE, docRef.path)
-            throw e
+            throw CloudPathException(docRef.path, e)
         }
     }
 
     suspend fun deleteBuiltInScreener(userId: String, tab: GrowwScreenerTab) = withContext(Dispatchers.IO) {
-        val docId = builtInDocId(tab)
-        val docRef = screenersCollection(userId).document(docId)
-        screenerCreatedAtCache.remove(screenerCacheKey(userId, docId))
+        val tabId = tabDocId(tab)
+        val docRef = tabsCollection(userId).document(tabId)
+        if (!awaitValidAuthUser(userId)) {
+            throw CloudPathException(
+                docRef.path,
+                IllegalStateException("Google Sign-In session is not ready.")
+            )
+        }
+        tabCreatedAtCache.remove(tabCacheKey(userId, tabId))
         try {
             docRef.delete().await()
+            // Clean up any legacy built-in doc stored under users/{uid}/screeners/builtin_*
+            val legacyDocId = builtInDocId(tab)
+            screenerCreatedAtCache.remove(screenerCacheKey(userId, legacyDocId))
+            runCatching { screenersCollection(userId).document(legacyDocId).delete().await() }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.DELETE, docRef.path)
-            throw e
+            throw CloudPathException(docRef.path, e)
         }
     }
 
@@ -897,14 +1143,25 @@ class CloudSyncRepository private constructor(
      * custom screeners, and customized built-in screeners for export (e.g. GitHub Gist sync).
      */
     suspend fun fetchUserCloudSnapshot(userId: String): CloudUserSnapshot = withContext(Dispatchers.IO) {
+        if (!awaitValidAuthUser(userId)) {
+            throw CloudPathException(
+                "users/$userId/meta/syncState",
+                IllegalStateException("Google Sign-In session is not ready.")
+            )
+        }
         coroutineScope {
             val portfolioDeferred = async { fetchAllDocsPaginated(portfolioCollection(userId), DEFAULT_PORTFOLIO_PAGE_SIZE) }
             val watchlistDeferred = async { fetchAllDocsPaginated(watchlistCollection(userId), DEFAULT_WATCHLIST_PAGE_SIZE) }
             val screenersDeferred = async { fetchAllDocsPaginated(screenersCollection(userId), DEFAULT_SCREENER_PAGE_SIZE) }
+            val tabsDeferred = async {
+                runCatching { fetchAllDocsPaginated(tabsCollection(userId), DEFAULT_SCREENER_PAGE_SIZE) }
+                    .getOrDefault(emptyList())
+            }
 
             val portfolioDocs = portfolioDeferred.await()
             val watchlistDocs = watchlistDeferred.await()
             val screenerDocs = screenersDeferred.await()
+            val tabDocs = tabsDeferred.await()
 
             val holdings = portfolioDocs.mapNotNull { doc ->
                 doc.toPortfolioHoldingOrNull(userId)
@@ -930,6 +1187,13 @@ class CloudSyncRepository private constructor(
                 } else {
                     saved.add(screener)
                 }
+            }
+            for (doc in tabDocs) {
+                doc.getTimestamp("createdAt")?.let { ts ->
+                    tabCreatedAtCache[tabCacheKey(userId, doc.id)] = ts
+                }
+                val tabCfg = doc.toSavedScreenerOrNull() ?: continue
+                builtIns[tabCfg.screenerTab] = tabCfg
             }
 
             CloudUserSnapshot(
@@ -963,9 +1227,14 @@ class CloudSyncRepository private constructor(
                 runCatching { fetchAllDocsPaginated(screenersCollection(userId), DEFAULT_SCREENER_PAGE_SIZE) }.getOrNull().orEmpty()
             }
 
+            val existingTabsDeferred = async {
+                runCatching { fetchAllDocsPaginated(tabsCollection(userId), DEFAULT_SCREENER_PAGE_SIZE) }.getOrNull().orEmpty()
+            }
+
             val existingPortfolioDocs = existingPortfolioDeferred.await()
             val existingWatchlistDocs = existingWatchlistDeferred.await()
             val existingScreenerDocs = existingScreenersDeferred.await()
+            val existingTabDocs = existingTabsDeferred.await()
 
             val existingPortfolioCreatedAt = existingPortfolioDocs.associateBy(
                 { it.id },
@@ -979,10 +1248,14 @@ class CloudSyncRepository private constructor(
                 { it.id },
                 { it.getTimestamp("createdAt")?.also { ts -> screenerCreatedAtCache[screenerCacheKey(userId, it.id)] = ts } }
             )
+            val existingTabCreatedAt = existingTabDocs.associateBy(
+                { it.id },
+                { it.getTimestamp("createdAt")?.also { ts -> tabCreatedAtCache[tabCacheKey(userId, it.id)] = ts } }
+            )
 
             val ops = mutableListOf<(WriteBatch) -> Unit>()
 
-            // 1. Portfolio upserts & stale deletes
+            // 1. Portfolio upserts & stale deletes (merge-safe, preserves createdAt)
             val cleanPortfolio = portfolio.mapNotNull { h ->
                 val sym = h.symbol.trim().take(32)
                 if (sym.isEmpty()) null else h.copy(symbol = sym)
@@ -993,16 +1266,20 @@ class CloudSyncRepository private constructor(
                 val docRef = portfolioCollection(userId).document(docId)
                 val existingCreated = portfolioCreatedAtCache[portfolioCacheKey(userId, docId)]
                     ?: existingPortfolioCreatedAt[docId]
-                val payload = mapOf(
+                val basePayload = mapOf(
                     "userId" to userId,
                     "symbol" to holding.symbol,
                     "quantity" to holding.quantity.coerceAtLeast(0.0),
                     "avgBuyPrice" to holding.avgBuyPrice.coerceAtLeast(0.0),
                     "addedAtMillis" to holding.addedAtMillis.coerceAtLeast(0L),
-                    "createdAt" to (existingCreated ?: FieldValue.serverTimestamp()),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
-                ops.add { batch -> batch.set(docRef, payload) }
+                val payload = if (existingCreated != null) {
+                    basePayload
+                } else {
+                    basePayload + ("createdAt" to FieldValue.serverTimestamp())
+                }
+                ops.add { batch -> batch.set(docRef, payload, SetOptions.merge()) }
             }
             for (doc in existingPortfolioDocs) {
                 if (doc.id !in targetPortfolioDocIds) {
@@ -1011,7 +1288,7 @@ class CloudSyncRepository private constructor(
                 }
             }
 
-            // 2. Watchlist upserts & stale deletes
+            // 2. Watchlist upserts & stale deletes (merge-safe, preserves createdAt)
             val cleanWatchlist = watchlist.mapNotNull { sym -> sym.trim().take(32).ifEmpty { null } }.toSet()
             val targetWatchlistDocIds = cleanWatchlist.mapTo(HashSet()) { symbolDocId(it) }
             for (symbol in cleanWatchlist) {
@@ -1019,13 +1296,17 @@ class CloudSyncRepository private constructor(
                 val docRef = watchlistCollection(userId).document(docId)
                 val existingCreated = watchlistCreatedAtCache[watchlistCacheKey(userId, docId)]
                     ?: existingWatchlistCreatedAt[docId]
-                val payload = mapOf(
+                val basePayload = mapOf(
                     "userId" to userId,
                     "symbol" to symbol,
-                    "createdAt" to (existingCreated ?: FieldValue.serverTimestamp()),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
-                ops.add { batch -> batch.set(docRef, payload) }
+                val payload = if (existingCreated != null) {
+                    basePayload
+                } else {
+                    basePayload + ("createdAt" to FieldValue.serverTimestamp())
+                }
+                ops.add { batch -> batch.set(docRef, payload, SetOptions.merge()) }
             }
             for (doc in existingWatchlistDocs) {
                 if (doc.id !in targetWatchlistDocIds) {
@@ -1034,11 +1315,8 @@ class CloudSyncRepository private constructor(
                 }
             }
 
-            // 3. Saved & built-in screener upserts & stale deletes
-            val targetScreenerDocIds = buildSet {
-                savedScreeners.forEach { add(sanitizeDocId(it.id)) }
-                builtInConfigs.keys.forEach { add(builtInDocId(it)) }
-            }
+            // 3. Saved screeners under users/{uid}/screeners/{screenerId}
+            val targetScreenerDocIds = savedScreeners.mapTo(HashSet()) { sanitizeDocId(it.id) }
             for (screener in savedScreeners) {
                 val docId = sanitizeDocId(screener.id)
                 val docRef = screenersCollection(userId).document(docId)
@@ -1047,25 +1325,34 @@ class CloudSyncRepository private constructor(
                 val payload = screener.toFirestoreMap(
                     userId = userId,
                     isBuiltIn = false,
-                    existingCreatedAt = existingCreated
+                    includeCreatedAt = existingCreated == null
                 )
-                ops.add { batch -> batch.set(docRef, payload) }
-            }
-            for ((tab, config) in builtInConfigs) {
-                val docId = builtInDocId(tab)
-                val docRef = screenersCollection(userId).document(docId)
-                val existingCreated = screenerCreatedAtCache[screenerCacheKey(userId, docId)]
-                    ?: existingScreenerCreatedAt[docId]
-                val payload = config.toFirestoreMap(
-                    userId = userId,
-                    isBuiltIn = true,
-                    existingCreatedAt = existingCreated
-                )
-                ops.add { batch -> batch.set(docRef, payload) }
+                ops.add { batch -> batch.set(docRef, payload, SetOptions.merge()) }
             }
             for (doc in existingScreenerDocs) {
                 if (doc.id !in targetScreenerDocIds) {
                     screenerCreatedAtCache.remove(screenerCacheKey(userId, doc.id))
+                    ops.add { batch -> batch.delete(doc.reference) }
+                }
+            }
+
+            // 4. Built-in tab configs under users/{uid}/tabs/{tabId}
+            val targetTabDocIds = builtInConfigs.keys.mapTo(HashSet()) { tabDocId(it) }
+            for ((tab, config) in builtInConfigs) {
+                val docId = tabDocId(tab)
+                val docRef = tabsCollection(userId).document(docId)
+                val existingCreated = tabCreatedAtCache[tabCacheKey(userId, docId)]
+                    ?: existingTabCreatedAt[docId]
+                val payload = config.toFirestoreMap(
+                    userId = userId,
+                    isBuiltIn = true,
+                    includeCreatedAt = existingCreated == null
+                )
+                ops.add { batch -> batch.set(docRef, payload, SetOptions.merge()) }
+            }
+            for (doc in existingTabDocs) {
+                if (doc.id !in targetTabDocIds) {
+                    tabCreatedAtCache.remove(tabCacheKey(userId, doc.id))
                     ops.add { batch -> batch.delete(doc.reference) }
                 }
             }
@@ -1076,6 +1363,7 @@ class CloudSyncRepository private constructor(
 
     companion object {
         private const val TAG = "CloudSyncRepo"
+        private const val AUTH_WAIT_TIMEOUT_MS = 5_000L
         const val DEFAULT_WATCHLIST_PAGE_SIZE = 100
         const val DEFAULT_PORTFOLIO_PAGE_SIZE = 100
         const val DEFAULT_SCREENER_PAGE_SIZE = 50
@@ -1097,6 +1385,20 @@ class CloudSyncRepository private constructor(
 
         fun builtInDocId(tab: GrowwScreenerTab): String = "builtin_${tab.name.lowercase()}"
 
+        fun tabDocId(tab: GrowwScreenerTab): String = tab.name.lowercase(Locale.US)
+
+        fun formatCloudSyncError(defaultPath: String, error: Throwable): String {
+            val path = (error as? CloudPathException)?.collectionPath ?: defaultPath
+            val root = unwrapFirestoreError(error) ?: (error as? CloudPathException)?.cause ?: error
+            val code = (root as? FirebaseFirestoreException)?.code
+            return if (code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                "PERMISSION_DENIED on $path"
+            } else {
+                val detail = root.localizedMessage?.takeIf { it.isNotBlank() } ?: "Sync paused"
+                "$detail ($path)"
+            }
+        }
+
         fun symbolDocId(symbol: String): String {
             return symbol.trim()
                 .replace("&", "_AMP_")
@@ -1115,39 +1417,85 @@ class CloudSyncRepository private constructor(
     }
 }
 
+class CloudPathException(
+    val collectionPath: String,
+    cause: Throwable
+) : Exception(cause.message, cause)
+
+private fun StockPriceAlert.toFirestoreMutableMap(userId: String): Map<String, Any> {
+    return buildMap {
+        put("userId", userId)
+        put("alertId", id.trim().take(128))
+        put("symbol", symbol.trim().take(32))
+        put("ticker", ticker.trim().take(32))
+        put("companyName", companyName.trim().take(120))
+        put("targetPrice", targetPrice.safeFirestoreDouble(0.0).coerceAtLeast(0.0))
+        put("alertType", alertType.name)
+        put("isEnabled", isEnabled)
+        put("isTriggered", isTriggered)
+        triggeredPrice?.takeIf { it.isFinite() && it >= 0.0 }?.let { put("triggeredPrice", it) }
+        triggeredAtMillis?.takeIf { it >= 0L }?.let { put("triggeredAtMillis", it) }
+        put("createdAtMillis", createdAtMillis.coerceAtLeast(0L))
+        put("updatedAt", FieldValue.serverTimestamp())
+    }
+}
+
+private fun DocumentSnapshot.toStockPriceAlertOrNull(): StockPriceAlert? {
+    val data = data ?: return null
+    val symbol = (data["symbol"] as? String)?.takeIf { it.isNotBlank() } ?: return null
+    val alertId = (data["alertId"] as? String)?.takeIf { it.isNotBlank() } ?: id
+    val targetPrice = (data["targetPrice"] as? Number)?.toDouble() ?: return null
+    val alertType = enumOrDefault(data["alertType"] as? String, PriceAlertType.SELL)
+    return StockPriceAlert(
+        id = alertId,
+        symbol = symbol,
+        ticker = (data["ticker"] as? String).orEmpty().ifBlank { symbol.substringBefore('.') },
+        companyName = (data["companyName"] as? String).orEmpty().ifBlank { symbol },
+        targetPrice = targetPrice.coerceAtLeast(0.0),
+        alertType = alertType,
+        isEnabled = (data["isEnabled"] as? Boolean) ?: true,
+        isTriggered = (data["isTriggered"] as? Boolean) ?: false,
+        triggeredPrice = (data["triggeredPrice"] as? Number)?.toDouble(),
+        triggeredAtMillis = (data["triggeredAtMillis"] as? Number)?.toLong(),
+        createdAtMillis = ((data["createdAtMillis"] as? Number)?.toLong() ?: 0L).coerceAtLeast(0L)
+    )
+}
+
 private fun SavedScreener.toFirestoreMap(
     userId: String,
     isBuiltIn: Boolean,
-    existingCreatedAt: Timestamp?
+    includeCreatedAt: Boolean
 ): Map<String, Any> {
-    return mapOf(
-        "userId" to userId,
-        "name" to name.trim().take(80).ifEmpty { screenerTab.label },
-        "isBuiltIn" to isBuiltIn,
-        "screenerTab" to screenerTab.name,
-        "timeframe" to timeframe.name,
-        "conditionLogic" to conditionLogic.name,
-        "conditionMatchMode" to conditionMatchMode.name,
-        "minMatchCount" to minMatchCount.coerceIn(1, 20),
-        "marketCapMin" to marketCapMin.name,
-        "selectedPresets" to selectedPresets.take(30).map { it.name },
-        "selectedCaps" to selectedCaps.take(10).map { it.name },
-        "selectedSectors" to selectedSectors.take(50),
-        "selectedPriceRanges" to selectedPriceRanges.take(15).map { it.name },
-        "selectedRsiZones" to selectedRsiZones.take(15).map { it.name },
-        "selectedMacdFilters" to selectedMacdFilters.take(15).map { it.name },
-        "selectedChanges" to selectedChanges.take(20).map { it.name },
-        "selectedVolWeekAvgs" to selectedVolWeekAvgs.take(20).map { it.name },
-        "selected52WHighs" to selected52WHighs.take(20).map { it.name },
-        "selected52WLows" to selected52WLows.take(20).map { it.name },
-        "selectedTsRatings" to selectedTsRatings.take(10).map { it.name },
-        "selectedFsRatings" to selectedFsRatings.take(10).map { it.name },
-        "sortOption" to sortOption.name,
-        "conditionConfig" to conditionConfig.toFirestoreMap(),
-        "createdAtMillis" to createdAtMillis.coerceAtLeast(0L),
-        "createdAt" to (existingCreatedAt ?: FieldValue.serverTimestamp()),
-        "updatedAt" to FieldValue.serverTimestamp()
-    )
+    return buildMap {
+        put("userId", userId)
+        put("name", name.trim().take(80).ifEmpty { screenerTab.label })
+        put("isBuiltIn", isBuiltIn)
+        put("screenerTab", screenerTab.name)
+        put("timeframe", timeframe.name)
+        put("conditionLogic", conditionLogic.name)
+        put("conditionMatchMode", conditionMatchMode.name)
+        put("minMatchCount", minMatchCount.coerceIn(1, 20))
+        put("marketCapMin", marketCapMin.name)
+        put("selectedPresets", selectedPresets.take(30).map { it.name })
+        put("selectedCaps", selectedCaps.take(10).map { it.name })
+        put("selectedSectors", selectedSectors.take(50))
+        put("selectedPriceRanges", selectedPriceRanges.take(15).map { it.name })
+        put("selectedRsiZones", selectedRsiZones.take(15).map { it.name })
+        put("selectedMacdFilters", selectedMacdFilters.take(15).map { it.name })
+        put("selectedChanges", selectedChanges.take(20).map { it.name })
+        put("selectedVolWeekAvgs", selectedVolWeekAvgs.take(20).map { it.name })
+        put("selected52WHighs", selected52WHighs.take(20).map { it.name })
+        put("selected52WLows", selected52WLows.take(20).map { it.name })
+        put("selectedTsRatings", selectedTsRatings.take(10).map { it.name })
+        put("selectedFsRatings", selectedFsRatings.take(10).map { it.name })
+        put("sortOption", sortOption.name)
+        put("conditionConfig", conditionConfig.toFirestoreMap())
+        put("createdAtMillis", createdAtMillis.coerceAtLeast(0L))
+        if (includeCreatedAt) {
+            put("createdAt", FieldValue.serverTimestamp())
+        }
+        put("updatedAt", FieldValue.serverTimestamp())
+    }
 }
 
 private val cloudScreenerJson = Json {

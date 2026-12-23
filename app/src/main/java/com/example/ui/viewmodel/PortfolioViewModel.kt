@@ -200,6 +200,7 @@ class PortfolioViewModel(
     private var pdfExtractionJob: Job? = null
     private var liveQuotePollingJob: Job? = null
     private var pnlHistorySyncJob: Job? = null
+    private var cloudSyncJob: Job? = null
 
     private val initialPortfolioUiState: PortfolioUiState = PortfolioUiState(isMarketLoading = true)
 
@@ -715,8 +716,35 @@ class PortfolioViewModel(
         }
     }
 
-    private fun startRealtimeCloudSync(syncRepo: CloudSyncRepository, userId: String) {
-        viewModelScope.launch(Dispatchers.IO) {
+    fun retryCloudSync() {
+        val syncRepo = cloudSyncRepository ?: return
+        val uid = currentUserId ?: return
+        syncRepo.clearBackoff()
+        syncMetaFlow.update { it.copy(cloudSyncError = null) }
+        startRealtimeCloudSync(syncRepo, uid, forceRefreshToken = true)
+    }
+
+    private fun startRealtimeCloudSync(
+        syncRepo: CloudSyncRepository,
+        userId: String,
+        forceRefreshToken: Boolean = false
+    ) {
+        cloudSyncJob?.cancel()
+        cloudSyncJob = viewModelScope.launch(Dispatchers.IO) {
+            val authReady = syncRepo.awaitValidAuthUser(
+                expectedUserId = userId,
+                forceRefreshToken = forceRefreshToken
+            )
+            if (!authReady) {
+                syncMetaFlow.update {
+                    it.copy(
+                        isCloudSynced = false,
+                        cloudSyncError = "Auth token not ready for users/$userId/portfolio — tap Retry Sync"
+                    )
+                }
+                return@launch
+            }
+
             try {
                 val localHoldings = prefsRepository.portfolioHoldings.first()
                 if (pendingUpserts.isEmpty() && pendingDeletes.isEmpty()) {
@@ -726,9 +754,14 @@ class PortfolioViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                val root = unwrapFirestoreError(e) ?: e
                 syncMetaFlow.update {
-                    it.copy(cloudSyncError = root.localizedMessage ?: "Portfolio cloud sync setup failed")
+                    it.copy(
+                        isCloudSynced = false,
+                        cloudSyncError = CloudSyncRepository.formatCloudSyncError(
+                            "users/$userId/portfolio",
+                            e
+                        )
+                    )
                 }
             }
 
@@ -742,7 +775,10 @@ class PortfolioViewModel(
                     syncMetaFlow.update {
                         it.copy(
                             isCloudSynced = false,
-                            cloudSyncError = root.localizedMessage ?: "Portfolio sync paused"
+                            cloudSyncError = CloudSyncRepository.formatCloudSyncError(
+                                "users/$userId/portfolio",
+                                error
+                            )
                         )
                     }
                 }
@@ -893,9 +929,14 @@ class PortfolioViewModel(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    val root = unwrapFirestoreError(e) ?: e
                     syncMetaFlow.update {
-                        it.copy(cloudSyncError = root.localizedMessage ?: "Failed to remove holding from cloud")
+                        it.copy(
+                            isCloudSynced = false,
+                            cloudSyncError = CloudSyncRepository.formatCloudSyncError(
+                                "users/$uid/portfolio",
+                                e
+                            )
+                        )
                     }
                 }
             } else {
@@ -1011,7 +1052,13 @@ class PortfolioViewModel(
                 } catch (e: Exception) {
                     val root = unwrapFirestoreError(e) ?: e
                     syncMetaFlow.update {
-                        it.copy(cloudSyncError = root.localizedMessage ?: "Imported locally; cloud sync pending")
+                        it.copy(
+                            isCloudSynced = false,
+                            cloudSyncError = CloudSyncRepository.formatCloudSyncError(
+                                "users/$uid/portfolio",
+                                e
+                            )
+                        )
                     }
                 }
             } else {
@@ -1365,7 +1412,13 @@ class PortfolioViewModel(
                 } catch (e: Exception) {
                     val root = unwrapFirestoreError(e) ?: e
                     syncMetaFlow.update {
-                        it.copy(cloudSyncError = root.localizedMessage ?: "Added locally; cloud sync pending")
+                        it.copy(
+                            isCloudSynced = false,
+                            cloudSyncError = CloudSyncRepository.formatCloudSyncError(
+                                "users/$uid/portfolio",
+                                e
+                            )
+                        )
                     }
                 }
             } else {
@@ -1912,12 +1965,24 @@ class PortfolioViewModel(
                 val comparator = if (sortState.descending) {
                     compareBy<PortfolioHoldingUi> { it.stock == null }
                         .thenByDescending { combinedScoringValue(it.stock) }
-                        .thenByDescending { it.stock?.technicals?.technicalScore ?: -1 }
+                        .thenByDescending { st ->
+                            val sym = st.stock?.metadata?.symbol ?: st.holding.symbol
+                            com.example.data.repository.TechnicalScoreHub.getScore(sym, "15m")?.score
+                                ?: com.example.data.repository.TechnicalScoreHub.getScore(sym, "1D")?.score
+                                ?: st.stock?.technicals?.technicalScore
+                                ?: -1
+                        }
                         .thenBy { it.holding.symbol.uppercase() }
                 } else {
                     compareBy<PortfolioHoldingUi> { it.stock == null }
                         .thenBy { combinedScoringValue(it.stock) }
-                        .thenBy { it.stock?.technicals?.technicalScore ?: Int.MAX_VALUE }
+                        .thenBy { st ->
+                            val sym = st.stock?.metadata?.symbol ?: st.holding.symbol
+                            com.example.data.repository.TechnicalScoreHub.getScore(sym, "15m")?.score
+                                ?: com.example.data.repository.TechnicalScoreHub.getScore(sym, "1D")?.score
+                                ?: st.stock?.technicals?.technicalScore
+                                ?: Int.MAX_VALUE
+                        }
                         .thenBy { it.holding.symbol.uppercase() }
                 }
                 items.sortedWith(comparator)
@@ -1949,7 +2014,9 @@ class PortfolioViewModel(
 
     private fun combinedScoringValue(stock: IntradayStock?): Double {
         if (stock == null) return -1.0
-        val ts = stock.technicals.technicalScore.toDouble()
+        val ts = (com.example.data.repository.TechnicalScoreHub.getScore(stock.metadata.symbol, "15m")?.score
+            ?: com.example.data.repository.TechnicalScoreHub.getScore(stock.metadata.symbol, "1D")?.score
+            ?: stock.technicals.technicalScore).toDouble()
         val fs = stock.fundamentalSummary.fundamentalScore.toDouble()
         return if (stock.returnSummary.hasAnyMultiPeriodData) {
             (ts + fs + stock.returnSummary.returnScore.toDouble()) / 3.0
@@ -1979,7 +2046,13 @@ class PortfolioViewModel(
         } catch (e: Exception) {
             val root = unwrapFirestoreError(e) ?: e
             syncMetaFlow.update {
-                it.copy(cloudSyncError = root.localizedMessage ?: "Saved locally; cloud sync pending")
+                it.copy(
+                    isCloudSynced = false,
+                    cloudSyncError = CloudSyncRepository.formatCloudSyncError(
+                        "users/$uid/portfolio",
+                        e
+                    )
+                )
             }
         }
     }

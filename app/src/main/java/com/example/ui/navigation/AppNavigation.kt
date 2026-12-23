@@ -119,6 +119,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -327,6 +328,26 @@ fun IntradayPulseApp(
         .collectAsStateWithLifecycle(initialValue = com.example.data.repository.FeedStatusSnapshot())
     val liveBackgroundSyncEnabled by prefsRepository.liveBackgroundSyncEnabled
         .collectAsStateWithLifecycle(initialValue = prefsRepository.getCachedLiveBackgroundSyncEnabledSync())
+
+    // Observe user price alerts under users/{uid}/alerts/{alertId} when signed in
+    LaunchedEffect(currentUserId, cloudSyncRepository) {
+        val syncRepo = cloudSyncRepository ?: return@LaunchedEffect
+        val uid = currentUserId ?: return@LaunchedEffect
+        syncRepo.observePriceAlerts(uid)
+            .catch { /* surfaced via screener/portfolio sync status */ }
+            .collect { cloudAlerts ->
+                if (cloudAlerts.isNotEmpty()) {
+                    val localAlerts = prefsRepository.priceAlerts.first()
+                    val mergedById = LinkedHashMap<String, StockPriceAlert>()
+                    localAlerts.forEach { mergedById[it.id] = it }
+                    cloudAlerts.forEach { mergedById[it.id] = it }
+                    val merged = mergedById.values.sortedByDescending { it.createdAtMillis }
+                    if (merged != localAlerts) {
+                        merged.forEach { prefsRepository.addPriceAlert(it) }
+                    }
+                }
+            }
+    }
 
     // Monitor live MarketDataHub quotes against active user price alerts with cooldown protection
     val alertCooldownMap = remember { java.util.concurrent.ConcurrentHashMap<String, Long>() }
@@ -766,7 +787,11 @@ fun IntradayPulseApp(
                                 screenerViewModel.refreshPrioritySymbols(symbols, forceRefresh = true)
                             },
                             marketRepository = marketRepository,
-                            feedStatus = feedStatus
+                            feedStatus = feedStatus,
+                            onRetryCloudSync = {
+                                screenerViewModel.retryCloudSync()
+                                portfolioViewModel.retryCloudSync()
+                            }
                         )
                     }
 
@@ -849,17 +874,45 @@ fun IntradayPulseApp(
                                             createdAtMillis = System.currentTimeMillis()
                                         )
                                         prefsRepository.addPriceAlert(alert)
+                                        val uid = currentUserId
+                                        if (cloudSyncRepository != null && uid != null) {
+                                            runCatching { cloudSyncRepository.upsertPriceAlert(uid, alert) }
+                                        }
                                     }
                                 }
                             },
                             onTogglePriceAlert = { alertId ->
-                                appScope.launch { prefsRepository.togglePriceAlertEnabled(alertId) }
+                                appScope.launch {
+                                    prefsRepository.togglePriceAlertEnabled(alertId)
+                                    val uid = currentUserId
+                                    if (cloudSyncRepository != null && uid != null) {
+                                        val updated = prefsRepository.priceAlerts.first().firstOrNull { it.id == alertId }
+                                        if (updated != null) {
+                                            runCatching { cloudSyncRepository.upsertPriceAlert(uid, updated) }
+                                        }
+                                    }
+                                }
                             },
                             onRearmPriceAlert = { alertId ->
-                                appScope.launch { prefsRepository.rearmPriceAlert(alertId) }
+                                appScope.launch {
+                                    prefsRepository.rearmPriceAlert(alertId)
+                                    val uid = currentUserId
+                                    if (cloudSyncRepository != null && uid != null) {
+                                        val updated = prefsRepository.priceAlerts.first().firstOrNull { it.id == alertId }
+                                        if (updated != null) {
+                                            runCatching { cloudSyncRepository.upsertPriceAlert(uid, updated) }
+                                        }
+                                    }
+                                }
                             },
                             onDeletePriceAlert = { alertId ->
-                                appScope.launch { prefsRepository.deletePriceAlert(alertId) }
+                                appScope.launch {
+                                    prefsRepository.deletePriceAlert(alertId)
+                                    val uid = currentUserId
+                                    if (cloudSyncRepository != null && uid != null) {
+                                        runCatching { cloudSyncRepository.deletePriceAlert(uid, alertId) }
+                                    }
+                                }
                             },
                             marketRepository = marketRepository,
                             feedStatus = feedStatus
@@ -1091,6 +1144,10 @@ fun IntradayPulseApp(
                         com.example.service.LiveMarketServiceController.stop(context.applicationContext)
                     }
                 }
+            },
+            onRetryCloudSync = {
+                screenerViewModel.retryCloudSync()
+                portfolioViewModel.retryCloudSync()
             }
         )
     }

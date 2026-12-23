@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -225,7 +226,8 @@ fun ScreenerScreen(
     onSelectAtlasLive: () -> Unit = {},
     onRefreshPrioritySymbols: (Collection<String>) -> Unit = {},
     marketRepository: com.example.data.repository.MarketRepository? = null,
-    feedStatus: com.example.data.repository.FeedStatusSnapshot? = null
+    feedStatus: com.example.data.repository.FeedStatusSnapshot? = null,
+    onRetryCloudSync: (() -> Unit)? = null
 ) {
     val marketColors = LocalMarketColors.current
     val context = LocalContext.current
@@ -850,7 +852,7 @@ fun ScreenerScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = if (uiState.isCloudSynced) {
+                        text = if (uiState.isCloudSynced && uiState.cloudSyncError == null) {
                             "Real-time sync active across all devices"
                         } else if (uiState.cloudSyncError != null) {
                             "Sync paused: ${uiState.cloudSyncError}"
@@ -872,15 +874,30 @@ fun ScreenerScreen(
                         )
                     }
                     Text(
-                        text = "Every built-in tab, custom screener, and pinned watchlist stock syncs automatically.",
+                        text = "Every built-in tab, custom screener, timeframe, alert, and pinned watchlist stock syncs under your account.",
                         style = MaterialTheme.typography.bodySmall,
                         color = marketColors.subtleText
                     )
                 }
             },
             confirmButton = {
-                TextButton(onClick = { showSyncDialog = false }) {
-                    Text("Done")
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (uiState.cloudSyncError != null && onRetryCloudSync != null) {
+                        TextButton(
+                            onClick = { onRetryCloudSync() },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("retry_sync_button")
+                        ) {
+                            Text("Retry Sync")
+                        }
+                    }
+                    TextButton(
+                        onClick = { showSyncDialog = false },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Text("Done")
+                    }
                 }
             },
             dismissButton = onSignOut?.let { signOutAction ->
@@ -890,7 +907,9 @@ fun ScreenerScreen(
                             showSyncDialog = false
                             signOutAction()
                         },
-                        modifier = Modifier.testTag("sign_out_button")
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("sign_out_button")
                     ) {
                         Text("Sign out", color = MaterialTheme.colorScheme.error)
                     }

@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.repository.TechnicalScoreHub
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -1222,7 +1224,12 @@ private fun UniverseSearchResultsPanel(
                         val isAdded = stock.metadata.symbol.uppercase() in portfolioSymbols
                         val isPos = stock.change >= 0
                         val deltaColor = if (isPos) marketColors.gain else marketColors.loss
-                        val (tsColor, tsBg) = scoreColors(stock.technicals.technicalRating, marketColors)
+                        val hubScores by TechnicalScoreHub.scores.collectAsStateWithLifecycle()
+                        val hubTs = TechnicalScoreHub.resolve(hubScores, stock.metadata.symbol, "15m")
+                            ?: TechnicalScoreHub.resolve(hubScores, stock.metadata.symbol, "1D")
+                        val effTsScore = hubTs?.score ?: stock.technicals.technicalScore
+                        val effTsRating = hubTs?.scoreRating ?: stock.technicals.technicalRating
+                        val (tsColor, tsBg) = scoreColors(effTsRating, marketColors)
                         val (fsColor, fsBg) = scoreColors(stock.fundamentalSummary.fundamentalRating, marketColors)
 
                         Row(
@@ -1257,7 +1264,7 @@ private fun UniverseSearchResultsPanel(
                                     }
                                     Surface(shape = RoundedCornerShape(4.dp), color = tsBg) {
                                         Text(
-                                            text = "TS ${stock.technicals.technicalScore} · ${stock.technicals.technicalRating.shortCode}",
+                                            text = "TS $effTsScore · ${effTsRating.shortCode}",
                                             style = TabularPriceStyle.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
                                             color = tsColor,
                                             modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)

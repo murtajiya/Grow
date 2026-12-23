@@ -1265,9 +1265,13 @@ private fun SelectedSectorScreenerSection(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(5.dp)
                             ) {
+                                val hubSectorScores by com.example.data.repository.TechnicalScoreHub.scores.collectAsStateWithLifecycle()
+                                val sectorTs = com.example.data.repository.TechnicalScoreHub.resolve(hubSectorScores, stock.metadata.symbol, "15m")?.score
+                                    ?: com.example.data.repository.TechnicalScoreHub.resolve(hubSectorScores, stock.metadata.symbol, "1D")?.score
+                                    ?: stock.technicals.technicalScore
                                 SectorScoreBadge(
                                     label = "TS",
-                                    score = stock.technicals.technicalScore
+                                    score = sectorTs
                                 )
                                 SectorScoreBadge(
                                     label = "FS",

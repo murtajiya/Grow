@@ -1,5 +1,8 @@
 package com.example.ui.components
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.repository.TechnicalScoreHub
+import com.example.data.repository.TechnicalScoreResult
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -503,11 +506,19 @@ private fun ChartTimeframe.compactTableLabel(): String = when (this) {
     ChartTimeframe.W1 -> "1W"
 }
 
-private fun MultiModeStockItem.tsScoreFor(timeframe: ChartTimeframe): Int =
-    technicalsByTimeframe[timeframe]?.technicalScore ?: ts
+private fun MultiModeStockItem.tsScoreFor(
+    timeframe: ChartTimeframe,
+    hubScores: Map<String, TechnicalScoreResult> = emptyMap()
+): Int = TechnicalScoreHub.resolve(hubScores, symbol, timeframe)?.score
+    ?: technicalsByTimeframe[timeframe]?.technicalScore
+    ?: ts
 
-private fun MultiModeStockItem.tsRatingFor(timeframe: ChartTimeframe): ScoreRating =
-    technicalsByTimeframe[timeframe]?.technicalRating ?: TechnicalIndicators.ratingForScore(ts)
+private fun MultiModeStockItem.tsRatingFor(
+    timeframe: ChartTimeframe,
+    hubScores: Map<String, TechnicalScoreResult> = emptyMap()
+): ScoreRating = TechnicalScoreHub.resolve(hubScores, symbol, timeframe)?.scoreRating
+    ?: technicalsByTimeframe[timeframe]?.technicalRating
+    ?: TechnicalIndicators.ratingForScore(ts)
 
 private fun formatCompactVolPercent(volPct: Double?): String {
     if (volPct == null || !volPct.isFinite()) return "—"
@@ -546,7 +557,8 @@ private fun sortCompactTableItems(
     items: List<MultiModeStockItem>,
     sortCol: CompactTableSortCol,
     sortAsc: Boolean,
-    tsTimeframe: ChartTimeframe
+    tsTimeframe: ChartTimeframe,
+    hubScores: Map<String, TechnicalScoreResult> = emptyMap()
 ): List<MultiModeStockItem> {
     if (items.isEmpty()) return emptyList()
     val unique = items.distinctBy { it.symbol }
@@ -588,8 +600,8 @@ private fun sortCompactTableItems(
                 )
         )
         CompactTableSortCol.TS -> unique.sortedWith(
-            if (sortAsc) compareBy { it.tsScoreFor(tsTimeframe) }
-            else compareByDescending { it.tsScoreFor(tsTimeframe) }
+            if (sortAsc) compareBy { it.tsScoreFor(tsTimeframe, hubScores) }
+            else compareByDescending { it.tsScoreFor(tsTimeframe, hubScores) }
         )
         CompactTableSortCol.FS -> unique.sortedWith(
             if (sortAsc) compareBy { it.fs }
@@ -657,23 +669,26 @@ fun TradingViewCompactTable(
         sortCol
     }
 
+    val hubScores by TechnicalScoreHub.scores.collectAsStateWithLifecycle()
+
     var sortedItems by remember {
         mutableStateOf(
             if (items.size <= 150) {
-                sortCompactTableItems(items, effectiveSortCol, sortAsc, selectedTsTimeframe)
+                sortCompactTableItems(items, effectiveSortCol, sortAsc, selectedTsTimeframe, hubScores)
             } else {
                 emptyList()
             }
         )
     }
 
-    LaunchedEffect(items, effectiveSortCol, sortAsc, selectedTsTimeframe) {
+    LaunchedEffect(items, effectiveSortCol, sortAsc, selectedTsTimeframe, hubScores) {
         val computed = withContext(Dispatchers.Default) {
             sortCompactTableItems(
                 items = items,
                 sortCol = effectiveSortCol,
                 sortAsc = sortAsc,
-                tsTimeframe = selectedTsTimeframe
+                tsTimeframe = selectedTsTimeframe,
+                hubScores = hubScores
             )
         }
         sortedItems = computed
@@ -900,8 +915,8 @@ fun TradingViewCompactTable(
                 } else {
                     marketColors.subtleText
                 }
-                val tsScore = item.tsScoreFor(selectedTsTimeframe)
-                val tsRating = item.tsRatingFor(selectedTsTimeframe)
+                val tsScore = item.tsScoreFor(selectedTsTimeframe, hubScores)
+                val tsRating = item.tsRatingFor(selectedTsTimeframe, hubScores)
                 val (tsFg, tsBg) = scoreColors(tsRating, marketColors)
                 val isPopoverOpen = popoverStockSymbol == item.symbol
 
@@ -994,6 +1009,7 @@ fun TradingViewCompactTable(
                                 expanded = true,
                                 item = item,
                                 selectedTimeframe = selectedTsTimeframe,
+                                hubScores = hubScores,
                                 onSelectTimeframe = { tf ->
                                     onSelectTsTimeframe(tf)
                                     popoverStockSymbol = null
@@ -1043,12 +1059,13 @@ private fun TableMultiTimeframeTsPopover(
     expanded: Boolean,
     item: MultiModeStockItem,
     selectedTimeframe: ChartTimeframe,
+    hubScores: Map<String, TechnicalScoreResult> = emptyMap(),
     onSelectTimeframe: (ChartTimeframe) -> Unit,
     onOpenChart: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val marketColors = LocalMarketColors.current
-    val activeRating = item.tsRatingFor(selectedTimeframe)
+    val activeRating = item.tsRatingFor(selectedTimeframe, hubScores)
     val (activeFg, _) = scoreColors(activeRating, marketColors)
 
     DropdownMenu(
@@ -1106,8 +1123,8 @@ private fun TableMultiTimeframeTsPopover(
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     tfRow.forEach { tf ->
-                        val tfScore = item.tsScoreFor(tf)
-                        val tfRating = item.tsRatingFor(tf)
+                        val tfScore = item.tsScoreFor(tf, hubScores)
+                        val tfRating = item.tsRatingFor(tf, hubScores)
                         val (fg, bg) = scoreColors(tfRating, marketColors)
                         val isActiveTf = tf == selectedTimeframe
                         Surface(
@@ -1419,6 +1436,8 @@ fun TradingViewWideChartsList(
     var emaMode by rememberSaveable { mutableStateOf(MultiChartEmaOverlayMode.EMA_20_50) }
     var showSupportResistance by rememberSaveable("charts_sr_enabled") { mutableStateOf(true) }
 
+    val hubScores by TechnicalScoreHub.scores.collectAsStateWithLifecycle()
+
     // Cache fetched live candles + aligned EMA 20/50/200 series keyed by "SYMBOL|TF|EMA"
     val candlesCache = remember { mutableStateMapOf<String, CachedChartSeries>() }
     val initialSeriesCache = remember { mutableStateMapOf<String, CachedChartSeries>() }
@@ -1529,6 +1548,14 @@ fun TradingViewWideChartsList(
                                                     referencePrice = item.ltp.takeIf { it > 0.0 }
                                                 )
                                             }
+                                            TechnicalScoreHub.updateForCandles(
+                                                symbol = item.symbol,
+                                                timeframeLabel = selectedTf.label,
+                                                candles = data.candles,
+                                                livePrice = item.ltp.takeIf { it > 0.0 },
+                                                includeVwap = selectedTf != MultiChartTimeframeOption.D1 &&
+                                                    selectedTf != MultiChartTimeframeOption.W1
+                                            )
                                             withContext(Dispatchers.Main) {
                                                 candlesCache[cacheKey] = computed
                                             }
@@ -1796,9 +1823,11 @@ fun TradingViewWideChartsList(
                                         )
                                     }
                                 }
-                                val tsRating = TechnicalIndicators.ratingForScore(item.ts)
-                                val (tsFg, tsBg) = scoreColors(tsRating, marketColors)
-                                MiniScoreChip("TS ${item.ts} · ${tsRating.label}", tsFg, tsBg)
+                                val hubChartTs = TechnicalScoreHub.resolve(hubScores, item.symbol, selectedTf.label)
+                                val chartTsScore = hubChartTs?.score ?: item.ts
+                                val chartTsRating = hubChartTs?.scoreRating ?: TechnicalIndicators.ratingForScore(chartTsScore)
+                                val (tsFg, tsBg) = scoreColors(chartTsRating, marketColors)
+                                MiniScoreChip("TS $chartTsScore · ${chartTsRating.label}", tsFg, tsBg)
                                 MiniScoreChip("FS ${item.fs}", compactScoreColor(item.fs, marketColors))
                                 item.rs?.let { rs ->
                                     MiniScoreChip("RS $rs", compactScoreColor(rs, marketColors))

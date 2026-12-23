@@ -60,7 +60,8 @@ fun AppSettingsDialog(
     onSignOut: (() -> Unit)?,
     onDismiss: () -> Unit,
     liveBackgroundSyncEnabled: Boolean = false,
-    onToggleLiveBackgroundSync: ((Boolean) -> Unit)? = null
+    onToggleLiveBackgroundSync: ((Boolean) -> Unit)? = null,
+    onRetryCloudSync: (() -> Unit)? = null
 ) {
     val marketColors = LocalMarketColors.current
 
@@ -337,6 +338,24 @@ fun AppSettingsDialog(
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.error
                                 )
+                                if (onRetryCloudSync != null) {
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    OutlinedButton(
+                                        onClick = onRetryCloudSync,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 48.dp)
+                                            .testTag("settings_retry_sync_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.CloudSync,
+                                            contentDescription = "Retry cloud sync",
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Retry Sync")
+                                    }
+                                }
                             }
                         }
                     }

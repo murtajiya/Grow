@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.repository.TechnicalScoreHub
 import android.Manifest
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -460,7 +462,8 @@ fun WatchlistScreen(
 
             Spacer(modifier = Modifier.height(6.dp))
 
-            val sortedWatchlist = remember(watchlistStocks, sortState) {
+            val hubScores by TechnicalScoreHub.scores.collectAsStateWithLifecycle()
+            val sortedWatchlist = remember(watchlistStocks, sortState, hubScores) {
                 val unique = watchlistStocks.distinctBy { it.metadata.symbol }
                 when (sortState.field) {
                     HoldingSortField.DEFAULT -> unique
@@ -478,11 +481,17 @@ fun WatchlistScreen(
                     HoldingSortField.COMBINED_SCORE -> {
                         val comparator = if (sortState.descending) {
                             compareByDescending<IntradayStock> {
-                                it.technicals.technicalScore + it.fundamentalSummary.fundamentalScore + it.returnSummary.returnScore
+                                val ts = TechnicalScoreHub.resolve(hubScores, it.metadata.symbol, "15m")?.score
+                                    ?: TechnicalScoreHub.resolve(hubScores, it.metadata.symbol, "1D")?.score
+                                    ?: it.technicals.technicalScore
+                                ts + it.fundamentalSummary.fundamentalScore + it.returnSummary.returnScore
                             }.thenBy { it.metadata.ticker.uppercase() }
                         } else {
                             compareBy<IntradayStock> {
-                                it.technicals.technicalScore + it.fundamentalSummary.fundamentalScore + it.returnSummary.returnScore
+                                val ts = TechnicalScoreHub.resolve(hubScores, it.metadata.symbol, "15m")?.score
+                                    ?: TechnicalScoreHub.resolve(hubScores, it.metadata.symbol, "1D")?.score
+                                    ?: it.technicals.technicalScore
+                                ts + it.fundamentalSummary.fundamentalScore + it.returnSummary.returnScore
                             }.thenBy { it.metadata.ticker.uppercase() }
                         }
                         unique.sortedWith(comparator)

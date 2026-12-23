@@ -489,6 +489,31 @@ service cloud.firestore {
       ]);
     }
 
+    function isValidPriceAlert(data, userId) {
+      return data.userId == userId &&
+             data.alertId is string &&
+             data.alertId.size() >= 1 &&
+             data.alertId.size() <= 128 &&
+             data.symbol is string &&
+             data.symbol.size() >= 1 &&
+             data.symbol.size() <= 32 &&
+             data.ticker is string &&
+             data.ticker.size() <= 32 &&
+             data.companyName is string &&
+             data.companyName.size() <= 120 &&
+             data.targetPrice is number &&
+             data.targetPrice >= 0 &&
+             data.alertType in ['BUY', 'SELL'] &&
+             data.isEnabled is bool &&
+             data.isTriggered is bool &&
+             (!('triggeredPrice' in data) || (data.triggeredPrice is number && data.triggeredPrice >= 0)) &&
+             (!('triggeredAtMillis' in data) || (data.triggeredAtMillis is int && data.triggeredAtMillis >= 0)) &&
+             data.createdAtMillis is int &&
+             data.createdAtMillis >= 0 &&
+             data.createdAt is timestamp &&
+             (!('updatedAt' in data) || (data.updatedAt is timestamp && data.updatedAt <= request.time));
+    }
+
     match /users/{userId}/screeners/{screenerId} {
       allow get: if isOwner(userId) && isValidId(screenerId);
       allow list: if isOwner(userId);
@@ -507,6 +532,89 @@ service cloud.firestore {
                        isValidScreener(incoming(), userId);
 
       allow delete: if isOwner(userId) && isValidId(screenerId);
+    }
+
+    match /users/{userId}/tabs/{tabId} {
+      allow get: if isOwner(userId) && isValidId(tabId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(tabId) &&
+                       hasOnlyScreenerKeys(incoming()) &&
+                       incoming().createdAt <= request.time &&
+                       isValidScreener(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(tabId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       hasOnlyScreenerKeys(incoming()) &&
+                       isValidScreener(incoming(), userId);
+
+      allow delete: if isOwner(userId) && isValidId(tabId);
+    }
+
+    match /users/{userId}/meta/{docId} {
+      allow get: if isOwner(userId) && isValidId(docId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(docId) &&
+                       incoming().keys().hasAll(['userId', 'seededFromLocal', 'createdAt']) &&
+                       incoming().keys().hasOnly(['userId', 'seededFromLocal', 'createdAt', 'updatedAt']) &&
+                       incoming().createdAt <= request.time &&
+                       isValidSyncProfile(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(docId) &&
+                       incoming().keys().hasOnly(['userId', 'seededFromLocal', 'createdAt', 'updatedAt']) &&
+                       isValidSyncProfile(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['seededFromLocal', 'updatedAt']);
+
+      allow delete: if isOwner(userId) && isValidId(docId);
+    }
+
+    match /users/{userId}/alerts/{alertId} {
+      allow get: if isOwner(userId) && isValidId(alertId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(alertId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'alertId', 'symbol', 'ticker', 'companyName',
+                         'targetPrice', 'alertType', 'isEnabled', 'isTriggered',
+                         'createdAtMillis', 'createdAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'alertId', 'symbol', 'ticker', 'companyName',
+                         'targetPrice', 'alertType', 'isEnabled', 'isTriggered',
+                         'triggeredPrice', 'triggeredAtMillis', 'createdAtMillis',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().createdAt <= request.time &&
+                       isValidPriceAlert(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(alertId) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'alertId', 'symbol', 'ticker', 'companyName',
+                         'targetPrice', 'alertType', 'isEnabled', 'isTriggered',
+                         'triggeredPrice', 'triggeredAtMillis', 'createdAtMillis',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidPriceAlert(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'alertId', 'symbol', 'ticker', 'companyName',
+                         'targetPrice', 'alertType', 'isEnabled', 'isTriggered',
+                         'triggeredPrice', 'triggeredAtMillis', 'createdAtMillis',
+                         'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(alertId);
     }
   }
 }

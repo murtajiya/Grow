@@ -1,5 +1,8 @@
 package com.example.ui.components
 
+import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.repository.TechnicalScoreHub
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -129,6 +132,8 @@ fun ScreenerTableView(
             }
         }
 
+        val hubScores by TechnicalScoreHub.scores.collectAsStateWithLifecycle()
+
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize()
@@ -137,7 +142,11 @@ fun ScreenerTableView(
                 val isPositive = stock.change >= 0
                 val changeColor = if (isPositive) marketColors.gain else marketColors.loss
                 val volWeekColor = if (stock.volumeVsWeekAvgPercent >= 0) marketColors.gain else marketColors.loss
-                val (tsColor, tsBg) = scoreColors(stock.technicals.technicalRating, marketColors)
+                val hubTs = TechnicalScoreHub.resolve(hubScores, stock.metadata.symbol, "15m")
+                    ?: TechnicalScoreHub.resolve(hubScores, stock.metadata.symbol, "1D")
+                val effectiveTsScore = hubTs?.score ?: stock.technicals.technicalScore
+                val effectiveTsRating = hubTs?.scoreRating ?: stock.technicals.technicalRating
+                val (tsColor, tsBg) = scoreColors(effectiveTsRating, marketColors)
                 val (fsColor, fsBg) = scoreColors(stock.fundamentalSummary.fundamentalRating, marketColors)
                 val isPinned = stock.metadata.symbol in watchlistSymbols
 
@@ -191,7 +200,7 @@ fun ScreenerTableView(
                         )
                         ValueCell(String.format("+%.1f%%", stock.upFrom52WLowPercent), 82.dp, marketColors.gain)
                         ScorePillCell(
-                            text = "${stock.technicals.technicalScore} ${stock.technicals.technicalRating.shortCode}",
+                            text = "$effectiveTsScore ${effectiveTsRating.shortCode}",
                             width = 86.dp,
                             textColor = tsColor,
                             bgColor = tsBg

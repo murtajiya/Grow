@@ -41,9 +41,9 @@
         android:layout_weight="1.20"
         android:background="@drawable/widget_pill_gain"
         android:ellipsize="end"
-        android:gravity="center"
+        android:gravity="end"
         android:maxLines="1"
-        android:paddingHorizontal="3dp"
+        android:paddingHorizontal="4dp"
         android:paddingVertical="2dp"
         android:textSize="9.5sp"
         android:textStyle="bold" />

@@ -26,9 +26,12 @@ import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.coroutines.resume
 
 class FirebaseTradingRepository(private val db: FirebaseFirestore) {
 
@@ -46,6 +49,34 @@ class FirebaseTradingRepository(private val db: FirebaseFirestore) {
   private fun requireUserId(): String {
     return auth.currentUser?.uid
       ?: throw IllegalStateException("User must be signed in with Google before accessing Firestore.")
+  }
+
+  private suspend fun awaitValidAuthUser(expectedUid: String, timeoutMs: Long = 5_000L): Boolean {
+    if (expectedUid.isBlank()) return false
+    val matchedUser = withTimeoutOrNull(timeoutMs) {
+      val existing = auth.currentUser
+      if (existing != null && existing.uid == expectedUid) {
+        existing
+      } else {
+        suspendCancellableCoroutine { cont ->
+          val listener = com.google.firebase.auth.FirebaseAuth.AuthStateListener { firebaseAuth ->
+            val candidate = firebaseAuth.currentUser
+            if (candidate != null && candidate.uid == expectedUid && cont.isActive) {
+              cont.resume(candidate)
+            }
+          }
+          auth.addAuthStateListener(listener)
+          cont.invokeOnCancellation { auth.removeAuthStateListener(listener) }
+        }
+      }
+    } ?: return false
+    return try {
+      !matchedUser.getIdToken(false).await()?.token.isNullOrBlank()
+    } catch (e: CancellationException) {
+      throw e
+    } catch (_: Exception) {
+      false
+    }
   }
 
   private fun cacheKey(uid: String, docId: String): String = "$uid/$docId"
@@ -69,7 +100,7 @@ class FirebaseTradingRepository(private val db: FirebaseFirestore) {
 
   fun observeUserProfile(): Flow<UserProfile?> = flow {
     val uid = auth.currentUser?.uid
-    if (uid == null) {
+    if (uid == null || !awaitValidAuthUser(uid)) {
       emit(null)
       return@flow
     }
@@ -199,7 +230,7 @@ class FirebaseTradingRepository(private val db: FirebaseFirestore) {
 
   fun observeWatchlist(limit: Long = DEFAULT_WATCHLIST_LIMIT): Flow<List<UserWatchlistItem>> = flow {
     val uid = auth.currentUser?.uid
-    if (uid == null) {
+    if (uid == null || !awaitValidAuthUser(uid)) {
       emit(emptyList())
       return@flow
     }
@@ -236,7 +267,7 @@ class FirebaseTradingRepository(private val db: FirebaseFirestore) {
     limit: Long = DEFAULT_WATCHLIST_LIMIT
   ): Flow<List<UserWatchlistItem>> = flow {
     val uid = auth.currentUser?.uid
-    if (uid == null) {
+    if (uid == null || !awaitValidAuthUser(uid)) {
       emit(emptyList())
       return@flow
     }
@@ -444,7 +475,7 @@ class FirebaseTradingRepository(private val db: FirebaseFirestore) {
 
   fun observeCustomScanners(limit: Long = DEFAULT_SCANNERS_LIMIT): Flow<List<UserCustomScanner>> = flow {
     val uid = auth.currentUser?.uid
-    if (uid == null) {
+    if (uid == null || !awaitValidAuthUser(uid)) {
       emit(emptyList())
       return@flow
     }
@@ -478,7 +509,7 @@ class FirebaseTradingRepository(private val db: FirebaseFirestore) {
 
   fun observePinnedCustomScanners(limit: Long = DEFAULT_PINNED_SCANNERS_LIMIT): Flow<List<UserCustomScanner>> = flow {
     val uid = auth.currentUser?.uid
-    if (uid == null) {
+    if (uid == null || !awaitValidAuthUser(uid)) {
       emit(emptyList())
       return@flow
     }

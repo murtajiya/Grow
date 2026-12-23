@@ -232,6 +232,7 @@ class QuoteHub(
                         }
                     }
                     _quotes.value = map
+                    TechnicalScoreHub.updateFromStocks(stocks)
                     if (maxExchangeTs > _lastExchangeTimestampMillis.value) {
                         _lastExchangeTimestampMillis.value = maxExchangeTs
                     }

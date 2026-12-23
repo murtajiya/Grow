@@ -1,5 +1,8 @@
 package com.example.ui.components
 
+import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.repository.TechnicalScoreHub
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -259,8 +262,13 @@ fun IntradayStockCard(
             Spacer(modifier = Modifier.height(if (compact) 3.dp else 6.dp))
 
             // Screener Attribute Grid: Row 1 (%Chg | Vol1W | 52H | 52L), Row 2 (TS | FS | RS | F%)
+            val hubScores by TechnicalScoreHub.scores.collectAsStateWithLifecycle()
+            val hubTs = TechnicalScoreHub.resolve(hubScores, stock.metadata.symbol, "15m")
+                ?: TechnicalScoreHub.resolve(hubScores, stock.metadata.symbol, "1D")
+            val effectiveTsScore = hubTs?.score ?: stock.technicals.technicalScore
+            val effectiveTsRating = hubTs?.scoreRating ?: stock.technicals.technicalRating
             val volWeekColor = if (stock.volumeVsWeekAvgPercent >= 0) marketColors.gain else marketColors.loss
-            val (tsColor, tsBg) = scoreColors(stock.technicals.technicalRating, marketColors)
+            val (tsColor, tsBg) = scoreColors(effectiveTsRating, marketColors)
             val (fsColor, fsBg) = scoreColors(stock.fundamentalSummary.fundamentalRating, marketColors)
             val rs = stock.returnSummary
             val (rsColor, rsBg) = returnScoreColors(
@@ -316,8 +324,8 @@ fun IntradayStockCard(
                 ) {
                     CompactScorePair(
                         label = "TS",
-                        score = stock.technicals.technicalScore,
-                        rating = stock.technicals.technicalRating,
+                        score = effectiveTsScore,
+                        rating = effectiveTsRating,
                         textColor = tsColor,
                         bgColor = tsBg,
                         modifier = Modifier.weight(1f)
@@ -387,8 +395,8 @@ fun IntradayStockCard(
                 ) {
                     ScoreBadgeColumn(
                         label = "TS",
-                        score = stock.technicals.technicalScore,
-                        rating = stock.technicals.technicalRating,
+                        score = effectiveTsScore,
+                        rating = effectiveTsRating,
                         textColor = tsColor,
                         bgColor = tsBg,
                         modifier = Modifier.weight(1f)

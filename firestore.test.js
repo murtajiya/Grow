@@ -758,3 +758,82 @@ test("Portfolio: owner can create, update, ordered list, and delete; invalid cre
 
   await assertSucceeds(portfolioCol.doc("RELIANCE_DOT_NS").delete());
 });
+
+test("Owner tabs, meta/syncState, and alerts: merge updates preserve createdAt and isolate cross-user access", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+
+  // 1. users/{uid}/tabs/{tabId}
+  const tabRef = aliceDb.collection("users").doc(ALICE_UID).collection("tabs").doc("intraday");
+  await assertSucceeds(
+    tabRef.set(
+      validScreenerPayload(ALICE_UID, {
+        name: "Intraday",
+        isBuiltIn: true,
+        screenerTab: "INTRADAY",
+        timeframe: "M5",
+      })
+    )
+  );
+  // Device B merge-update omitting createdAt preserves existing createdAt and updates per-tab timeframe
+  await assertSucceeds(
+    tabRef.set(
+      { timeframe: "M15", updatedAt: recentTimestamp(200) },
+      { merge: true }
+    )
+  );
+  const tabSnap = await assertSucceeds(tabRef.get());
+  if (tabSnap.data().timeframe !== "M15") {
+    throw new Error("Expected merged tab timeframe to be M15");
+  }
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("tabs").doc("intraday").get());
+  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("tabs").doc("intraday").get());
+
+  // 2. users/{uid}/meta/syncState
+  const metaRef = aliceDb.collection("users").doc(ALICE_UID).collection("meta").doc("syncState");
+  await assertSucceeds(
+    metaRef.set({
+      userId: ALICE_UID,
+      seededFromLocal: true,
+      createdAt: recentTimestamp(5000),
+      updatedAt: recentTimestamp(1000),
+    })
+  );
+  await assertSucceeds(
+    metaRef.set({ seededFromLocal: true, updatedAt: recentTimestamp(200) }, { merge: true })
+  );
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("meta").doc("syncState").get());
+  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("meta").doc("syncState").get());
+
+  // 3. users/{uid}/alerts/{alertId}
+  const alertRef = aliceDb.collection("users").doc(ALICE_UID).collection("alerts").doc("alert_infy_1");
+  await assertSucceeds(
+    alertRef.set({
+      userId: ALICE_UID,
+      alertId: "alert_infy_1",
+      symbol: "INFY.NS",
+      ticker: "INFY",
+      companyName: "Infosys",
+      targetPrice: 1650.0,
+      alertType: "SELL",
+      isEnabled: true,
+      isTriggered: false,
+      createdAtMillis: 1700000000000,
+      createdAt: recentTimestamp(5000),
+      updatedAt: recentTimestamp(1000),
+    })
+  );
+  await assertSucceeds(
+    alertRef.set({ isEnabled: false, updatedAt: recentTimestamp(200) }, { merge: true })
+  );
+  await assertFails(
+    alertRef.set({ alertType: "INVALID", updatedAt: recentTimestamp(100) }, { merge: true })
+  );
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("alerts").doc("alert_infy_1").get());
+  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("alerts").doc("alert_infy_1").get());
+
+  await assertSucceeds(tabRef.delete());
+  await assertSucceeds(alertRef.delete());
+});
+

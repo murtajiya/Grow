@@ -1,5 +1,7 @@
 package com.example.ui.components
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.repository.TechnicalScoreHub
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -617,8 +619,15 @@ fun PortfolioHoldingCard(
             if (stock != null) {
                 Spacer(modifier = Modifier.height(8.dp))
 
-                // Box 2 — Technical Score (TS): Header + RSI/MACD + 8 timeframe pills
-                val (hdrTsColor, hdrTsBg) = scoreColors(stock.technicals.technicalRating, marketColors)
+                // Box 2 — Technical Score (TS): Header + RSI/MACD + 8 timeframe pills bound to TechnicalScoreHub
+                val hubScores by TechnicalScoreHub.scores.collectAsStateWithLifecycle()
+                val hubHeaderTs = TechnicalScoreHub.resolve(hubScores, holding.symbol, ChartTimeframe.M15)
+                    ?: TechnicalScoreHub.resolve(hubScores, holding.symbol, ChartTimeframe.D1)
+                val hdrTsScore = hubHeaderTs?.score ?: stock.technicals.technicalScore
+                val hdrTsRating = hubHeaderTs?.scoreRating ?: stock.technicals.technicalRating
+                val hdrRsi = hubHeaderTs?.rsi ?: stock.technicals.rsi14
+                val hdrMacdBullish = hubHeaderTs?.isMacdBullish ?: stock.technicals.isMacdBullish
+                val (hdrTsColor, hdrTsBg) = scoreColors(hdrTsRating, marketColors)
                 HoldingParameterBox(borderColor = marketColors.cardBorder) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -627,16 +636,17 @@ fun PortfolioHoldingCard(
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                             modifier = Modifier.weight(1f, fill = false)
                         ) {
                             Text(
                                 text = "Technical Score (TS)",
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
                             )
                             Surface(
                                 shape = RoundedCornerShape(5.dp),
@@ -644,19 +654,19 @@ fun PortfolioHoldingCard(
                                 modifier = Modifier.testTag("portfolio_ts_rating_${ticker}")
                             ) {
                                 Text(
-                                    text = "${stock.technicals.technicalScore} · ${stock.technicals.technicalRating.label}",
+                                    text = "$hdrTsScore · ${hdrTsRating.label}",
                                     style = TabularPriceStyle.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
                                     color = hdrTsColor,
                                     maxLines = 1,
                                     softWrap = false,
-                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp)
+                                    modifier = Modifier.padding(horizontal = 4.5.dp, vertical = 1.5.dp)
                                 )
                             }
                         }
-                        Spacer(modifier = Modifier.width(6.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
                         Text(
-                            text = "RSI ${String.format("%.1f", stock.technicals.rsi14)} • ${if (stock.technicals.isMacdBullish) "MACD+" else "MACD-"}",
-                            style = TabularPriceStyle.copy(fontSize = 9.5.sp),
+                            text = "RSI ${String.format("%.1f", hdrRsi)} • ${if (hdrMacdBullish) "MACD+" else "MACD-"}",
+                            style = TabularPriceStyle.copy(fontSize = 9.sp),
                             color = marketColors.subtleText,
                             maxLines = 1,
                             softWrap = false
@@ -666,12 +676,16 @@ fun PortfolioHoldingCard(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            .horizontalScroll(rememberScrollState())
+                            .padding(end = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(3.5.dp)
                     ) {
                         ChartTimeframe.entries.forEach { tf ->
-                            val tfSummary = stock.technicalsByTimeframe[tf] ?: stock.technicals
-                            val (scoreColor, scoreBg) = scoreColors(tfSummary.technicalRating, marketColors)
+                            val hubTf = TechnicalScoreHub.resolve(hubScores, holding.symbol, tf)
+                            val fallbackTf = stock.technicalsByTimeframe[tf] ?: stock.technicals
+                            val tfScore = hubTf?.score ?: fallbackTf.technicalScore
+                            val tfRating = hubTf?.scoreRating ?: fallbackTf.technicalRating
+                            val (scoreColor, scoreBg) = scoreColors(tfRating, marketColors)
                             Surface(
                                 shape = RoundedCornerShape(6.dp),
                                 color = scoreBg,
@@ -680,7 +694,7 @@ fun PortfolioHoldingCard(
                             ) {
                                 Column(
                                     horizontalAlignment = Alignment.CenterHorizontally,
-                                    modifier = Modifier.padding(horizontal = 5.5.dp, vertical = 2.dp)
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
                                 ) {
                                     Text(
                                         text = tf.label,
@@ -690,7 +704,7 @@ fun PortfolioHoldingCard(
                                         softWrap = false
                                     )
                                     Text(
-                                        text = "${tfSummary.technicalScore} ${tfSummary.technicalRating.shortCode}",
+                                        text = "$tfScore ${tfRating.shortCode}",
                                         style = TabularPriceStyle.copy(fontSize = 9.5.sp, lineHeight = 11.sp, fontWeight = FontWeight.Bold),
                                         color = scoreColor,
                                         maxLines = 1,

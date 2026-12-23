@@ -241,6 +241,7 @@ class ScreenerViewModel(
     private var activeHydrationJob: Job? = null
     private var activeHydrationKey: PriceHydrationSpec? = null
     private var activePdfHydrationJob: Job? = null
+    private var cloudSyncJob: Job? = null
 
     private val _alertToastEvents = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val alertToastEvents: SharedFlow<String> = _alertToastEvents.asSharedFlow()
@@ -456,7 +457,11 @@ class ScreenerViewModel(
                     SortOption.PRICE_DESC -> atlasStocks.sortedByDescending { it.lastPrice }
                     SortOption.VOLUME_DESC -> atlasStocks.sortedByDescending { it.volume }
                     SortOption.VOL_WEEK_AVG_DESC -> atlasStocks.sortedByDescending { it.volumeVsWeekAvgPercent }
-                    SortOption.TECH_SCORE_DESC -> atlasStocks.sortedByDescending { it.technicals.technicalScore }
+                    SortOption.TECH_SCORE_DESC -> atlasStocks.sortedByDescending {
+                        com.example.data.repository.TechnicalScoreHub.getScore(it.metadata.symbol, "15m")?.score
+                            ?: com.example.data.repository.TechnicalScoreHub.getScore(it.metadata.symbol, "1D")?.score
+                            ?: it.technicals.technicalScore
+                    }
                     SortOption.FUND_SCORE_DESC -> atlasStocks.sortedByDescending { it.fundamentalSummary.fundamentalScore }
                     SortOption.RETURN_SCORE_DESC -> atlasStocks.sortedByDescending { it.returnSummary.returnScore }
                     SortOption.RSI_DESC -> atlasStocks.sortedByDescending { it.technicals.rsi14 }
@@ -575,7 +580,8 @@ class ScreenerViewModel(
                 latestSavedScreeners = savedCustomList
                 latestWatchlistSymbols = prefsRepository.watchlistSymbols.first()
 
-                // Restore the last viewed dashboard tab / saved screener / timeframe from DataStore
+                // Restore the last viewed dashboard tab / saved screener from DataStore.
+                // Each screener strictly keeps its own saved timeframe (never overridden by a global timeframe).
                 val lastSnapshot = fastSnapshotFlow.value
                     ?: runCatching { marketDataCacheStore?.cachedMarketSnapshot?.first() }.getOrNull()
                 val restoredCustom = lastSnapshot?.activeSavedScreenerId?.let { id ->
@@ -585,8 +591,8 @@ class ScreenerViewModel(
                     activeSavedIdFlow.value = restoredCustom.id
                     filterFlow.update { current ->
                         restoredCustom.toCriteria(query = current.query)
-                            .copy(timeframe = lastSnapshot.resolvedTimeframe())
                     }
+                    quoteHub?.updateActiveTimeframe(restoredCustom.timeframe)
                 } else {
                     val requestedTab = lastSnapshot?.resolvedTab() ?: GrowwScreenerTab.INTRADAY
                     val visibleTab = if (requestedTab !in deletedBuiltIns) {
@@ -596,17 +602,17 @@ class ScreenerViewModel(
                     }
                     if (visibleTab != null) {
                         val tabConfig = savedBuiltIns[visibleTab]
-                        filterFlow.update { current ->
-                            val base = tabConfig?.toCriteria(query = current.query)
-                                ?: defaultCriteriaForTab(visibleTab, query = current.query)
-                            if (lastSnapshot != null) base.copy(timeframe = lastSnapshot.resolvedTimeframe()) else base
-                        }
+                        val nextCriteria = tabConfig?.toCriteria(query = filterFlow.value.query)
+                            ?: defaultCriteriaForTab(visibleTab, query = filterFlow.value.query)
+                        filterFlow.value = nextCriteria
+                        quoteHub?.updateActiveTimeframe(nextCriteria.timeframe)
                     } else if (savedCustomList.isNotEmpty()) {
                         val firstCustom = savedCustomList.first()
                         activeSavedIdFlow.value = firstCustom.id
                         filterFlow.update { current ->
                             firstCustom.toCriteria(query = current.query)
                         }
+                        quoteHub?.updateActiveTimeframe(firstCustom.timeframe)
                     }
                 }
             } catch (e: CancellationException) {
@@ -1605,8 +1611,37 @@ class ScreenerViewModel(
         val criteriaWithoutQuery: ScreenerCriteria
     )
 
-    private fun startRealtimeCloudSync(syncRepo: CloudSyncRepository, userId: String) {
-        viewModelScope.launch(Dispatchers.IO) {
+    fun retryCloudSync() {
+        val syncRepo = cloudSyncRepository ?: return
+        val uid = currentUserId ?: return
+        syncRepo.clearBackoff()
+        syncMetaFlow.update { it.copy(cloudSyncError = null) }
+        startRealtimeCloudSync(syncRepo, uid, forceRefreshToken = true)
+    }
+
+    private fun startRealtimeCloudSync(
+        syncRepo: CloudSyncRepository,
+        userId: String,
+        forceRefreshToken: Boolean = false
+    ) {
+        cloudSyncJob?.cancel()
+        cloudSyncJob = viewModelScope.launch(Dispatchers.IO) {
+            // Wait until FirebaseAuth.getInstance().currentUser matches userId and has a valid ID token
+            // before issuing any Firestore reads, writes, or snapshot listeners.
+            val authReady = syncRepo.awaitValidAuthUser(
+                expectedUserId = userId,
+                forceRefreshToken = forceRefreshToken
+            )
+            if (!authReady) {
+                syncMetaFlow.update {
+                    it.copy(
+                        isCloudSynced = false,
+                        cloudSyncError = "Auth token not ready for users/$userId — tap Retry Sync"
+                    )
+                }
+                return@launch
+            }
+
             try {
                 val localWatchlist = prefsRepository.watchlistSymbols.first()
                 val localSaved = prefsRepository.savedScreeners.first()
@@ -1620,9 +1655,14 @@ class ScreenerViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                val root = unwrapFirestoreError(e) ?: e
                 syncMetaFlow.update {
-                    it.copy(cloudSyncError = root.localizedMessage ?: "Cloud sync setup failed")
+                    it.copy(
+                        isCloudSynced = false,
+                        cloudSyncError = CloudSyncRepository.formatCloudSyncError(
+                            "users/$userId/meta/syncState",
+                            e
+                        )
+                    )
                 }
             }
 
@@ -1637,7 +1677,10 @@ class ScreenerViewModel(
                         syncMetaFlow.update {
                             it.copy(
                                 isCloudSynced = false,
-                                cloudSyncError = root.localizedMessage ?: "Watchlist sync paused"
+                                cloudSyncError = CloudSyncRepository.formatCloudSyncError(
+                                    "users/$userId/watchlist",
+                                    error
+                                )
                             )
                         }
                     }
@@ -1668,12 +1711,17 @@ class ScreenerViewModel(
                         val firestoreErr = unwrapFirestoreError(error)
                         if (firestoreErr == null && error is CancellationException) throw error
                         val root = firestoreErr ?: error
-                        handleFirestoreError(root, OperationType.LIST, "users/$userId/screeners")
-                        Log.w("ScreenerVM", "Screener cloud sync error", root)
+                        val failPath = (error as? com.example.data.repository.CloudPathException)?.collectionPath
+                            ?: "users/$userId/screeners"
+                        handleFirestoreError(root, OperationType.LIST, failPath)
+                        Log.w("ScreenerVM", "Screener/tab cloud sync error on $failPath", root)
                         syncMetaFlow.update {
                             it.copy(
                                 isCloudSynced = false,
-                                cloudSyncError = root.localizedMessage ?: "Screener sync paused"
+                                cloudSyncError = CloudSyncRepository.formatCloudSyncError(
+                                    failPath,
+                                    error
+                                )
                             )
                         }
                     }
@@ -1727,13 +1775,18 @@ class ScreenerViewModel(
                                     val nextCriteria = updatedCustom.toCriteria(query = currentFilters.query)
                                     if (nextCriteria != currentFilters) {
                                         filterFlow.value = nextCriteria
+                                        if (nextCriteria.timeframe != currentFilters.timeframe) {
+                                            quoteHub?.updateActiveTimeframe(nextCriteria.timeframe)
+                                        }
                                     }
                                 } else {
                                     activeSavedIdFlow.value = null
                                     val tab = GrowwScreenerTab.INTRADAY
-                                    filterFlow.value = cleanedBuiltIns[tab]
+                                    val nextCriteria = cleanedBuiltIns[tab]
                                         ?.toCriteria(query = currentFilters.query)
                                         ?: defaultCriteriaForTab(tab, query = currentFilters.query)
+                                    filterFlow.value = nextCriteria
+                                    quoteHub?.updateActiveTimeframe(nextCriteria.timeframe)
                                 }
                             } else {
                                 val tab = currentFilters.screenerTab
@@ -1742,6 +1795,9 @@ class ScreenerViewModel(
                                     ?: defaultCriteriaForTab(tab, query = currentFilters.query)
                                 if (nextCriteria != currentFilters) {
                                     filterFlow.value = nextCriteria
+                                    if (nextCriteria.timeframe != currentFilters.timeframe) {
+                                        quoteHub?.updateActiveTimeframe(nextCriteria.timeframe)
+                                    }
                                 }
                             }
                         }
@@ -1934,6 +1990,7 @@ class ScreenerViewModel(
         val nextCriteria = savedConfig?.toCriteria(query = currentQuery)
             ?: defaultCriteriaForTab(tab, query = currentQuery)
         filterFlow.value = nextCriteria
+        quoteHub?.updateActiveTimeframe(nextCriteria.timeframe)
         if (nextCriteria.timeframe != prevTimeframe) {
             refreshTimeframeFast(nextCriteria.timeframe)
         }
@@ -1953,6 +2010,7 @@ class ScreenerViewModel(
         val currentQuery = filterFlow.value.query
         filterFlow.value = saved.toCriteria(query = currentQuery)
         activeSavedIdFlow.value = saved.id
+        quoteHub?.updateActiveTimeframe(saved.timeframe)
         if (saved.timeframe != prevTimeframe) {
             refreshTimeframeFast(saved.timeframe)
         }
@@ -2320,6 +2378,7 @@ class ScreenerViewModel(
             val prevTf = filterFlow.value.timeframe
             val reset = defaultCriteriaForTab(tab, query = currentQuery)
             filterFlow.value = reset
+            quoteHub?.updateActiveTimeframe(reset.timeframe)
             if (reset.timeframe != prevTf) {
                 refreshTimeframeFast(reset.timeframe)
             }
@@ -2329,6 +2388,11 @@ class ScreenerViewModel(
     private suspend fun syncScreenerToCloud(screener: SavedScreener, isBuiltIn: Boolean) {
         val syncRepo = cloudSyncRepository ?: return
         val uid = currentUserId ?: return
+        val path = if (isBuiltIn) {
+            "users/$uid/tabs/${CloudSyncRepository.tabDocId(screener.screenerTab)}"
+        } else {
+            "users/$uid/screeners/${CloudSyncRepository.sanitizeDocId(screener.id)}"
+        }
         try {
             syncRepo.saveScreener(uid, screener, isBuiltIn = isBuiltIn)
             if (isBuiltIn) {
@@ -2340,9 +2404,11 @@ class ScreenerViewModel(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            val root = unwrapFirestoreError(e) ?: e
             syncMetaFlow.update {
-                it.copy(cloudSyncError = root.localizedMessage ?: "Failed to sync screener")
+                it.copy(
+                    isCloudSynced = false,
+                    cloudSyncError = CloudSyncRepository.formatCloudSyncError(path, e)
+                )
             }
         }
     }
@@ -2350,6 +2416,7 @@ class ScreenerViewModel(
     private suspend fun deleteScreenerFromCloud(screenerId: String) {
         val syncRepo = cloudSyncRepository ?: return
         val uid = currentUserId ?: return
+        val path = "users/$uid/screeners/${CloudSyncRepository.sanitizeDocId(screenerId)}"
         try {
             syncRepo.deleteScreener(uid, screenerId)
             pendingSavedDeletes.remove(screenerId)
@@ -2357,9 +2424,11 @@ class ScreenerViewModel(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            val root = unwrapFirestoreError(e) ?: e
             syncMetaFlow.update {
-                it.copy(cloudSyncError = root.localizedMessage ?: "Failed to remove screener from cloud")
+                it.copy(
+                    isCloudSynced = false,
+                    cloudSyncError = CloudSyncRepository.formatCloudSyncError(path, e)
+                )
             }
         }
     }
@@ -2367,6 +2436,7 @@ class ScreenerViewModel(
     private suspend fun deleteBuiltInFromCloud(tab: GrowwScreenerTab) {
         val syncRepo = cloudSyncRepository ?: return
         val uid = currentUserId ?: return
+        val path = "users/$uid/tabs/${CloudSyncRepository.tabDocId(tab)}"
         try {
             syncRepo.deleteBuiltInScreener(uid, tab)
             pendingBuiltInResets.remove(tab)
@@ -2374,17 +2444,67 @@ class ScreenerViewModel(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            val root = unwrapFirestoreError(e) ?: e
             syncMetaFlow.update {
-                it.copy(cloudSyncError = root.localizedMessage ?: "Failed to reset screener in cloud")
+                it.copy(
+                    isCloudSynced = false,
+                    cloudSyncError = CloudSyncRepository.formatCloudSyncError(path, e)
+                )
             }
         }
     }
 
     fun selectTimeframe(timeframe: ChartTimeframe) {
-        if (filterFlow.value.timeframe == timeframe) return
-        filterFlow.update { it.copy(timeframe = timeframe) }
+        val current = filterFlow.value
+        if (current.timeframe == timeframe) {
+            quoteHub?.updateActiveTimeframe(timeframe)
+            return
+        }
+        val nextCriteria = current.copy(timeframe = timeframe)
+        filterFlow.value = nextCriteria
+        quoteHub?.updateActiveTimeframe(timeframe)
         refreshTimeframeFast(timeframe)
+
+        // Persist timeframe directly on the currently active screener model and sync to Firestore
+        val activeId = activeSavedIdFlow.value
+        val now = System.currentTimeMillis()
+        viewModelScope.launch {
+            try {
+                if (activeId != null) {
+                    val existing = latestSavedScreeners.firstOrNull { it.id == activeId }
+                    if (existing != null) {
+                        val updated = existing.copy(timeframe = timeframe)
+                        pendingSavedDeletes.remove(updated.id)
+                        pendingSavedUpserts[updated.id] = updated
+                        latestSavedScreeners = latestSavedScreeners.map { if (it.id == updated.id) updated else it }
+                        prefsRepository.saveScreener(updated)
+                        runCatching { prefsRepository.saveActiveScreenerSnapshot(updated) }
+                        syncScreenerToCloud(updated, isBuiltIn = false)
+                    }
+                } else {
+                    val tab = nextCriteria.screenerTab
+                    val existing = latestBuiltInConfigs[tab]
+                    val updated = if (existing != null) {
+                        existing.copy(timeframe = timeframe)
+                    } else {
+                        nextCriteria.toSavedScreener(
+                            id = CloudSyncRepository.builtInDocId(tab),
+                            name = tab.label,
+                            createdAtMillis = now
+                        )
+                    }
+                    pendingBuiltInResets.remove(tab)
+                    pendingBuiltInUpserts[tab] = updated
+                    latestBuiltInConfigs = latestBuiltInConfigs + (tab to updated)
+                    prefsRepository.saveBuiltInScreenerConfig(tab, updated)
+                    runCatching { prefsRepository.saveActiveScreenerSnapshot(updated) }
+                    syncScreenerToCloud(updated, isBuiltIn = true)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("ScreenerViewModel", "Failed to persist per-screener timeframe: ${e.message}", e)
+            }
+        }
     }
 
     fun toggleConditionLogic() {
@@ -2859,9 +2979,14 @@ class ScreenerViewModel(
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        val root = unwrapFirestoreError(e) ?: e
                         syncMetaFlow.update {
-                            it.copy(cloudSyncError = root.localizedMessage ?: "Failed to sync watchlist")
+                            it.copy(
+                                isCloudSynced = false,
+                                cloudSyncError = CloudSyncRepository.formatCloudSyncError(
+                                    "users/$uid/watchlist",
+                                    e
+                                )
+                            )
                         }
                     }
                 }

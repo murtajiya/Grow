@@ -1,5 +1,7 @@
 package com.example.ui.components
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.repository.TechnicalScoreHub
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -509,13 +511,23 @@ fun TechnicalScoreBreakdownCard(
     var showBreakdown by rememberSaveable("ts_breakdown_${stock?.metadata?.symbol ?: "ts"}") {
         mutableStateOf(false)
     }
-    val (tsColor, tsBg) = scoreColors(technicals.technicalRating, marketColors)
-    val briefSubtitle = remember(technicals, breakdown, expanded) {
+    val hubScores by TechnicalScoreHub.scores.collectAsStateWithLifecycle()
+    val symId = stock?.metadata?.symbol.orEmpty()
+    val hubHeader = if (symId.isNotEmpty()) {
+        TechnicalScoreHub.resolve(hubScores, symId, ChartTimeframe.M15)
+            ?: TechnicalScoreHub.resolve(hubScores, symId, ChartTimeframe.D1)
+    } else null
+    val tsScore = hubHeader?.score ?: technicals.technicalScore
+    val tsRating = hubHeader?.scoreRating ?: technicals.technicalRating
+    val tsRsi = hubHeader?.rsi ?: technicals.rsi14
+    val tsMacdBullish = hubHeader?.isMacdBullish ?: technicals.isMacdBullish
+    val (tsColor, tsBg) = scoreColors(tsRating, marketColors)
+    val briefSubtitle = remember(tsRsi, tsMacdBullish, breakdown, expanded) {
         buildString {
             append("RSI ")
-            append(String.format(Locale.US, "%.1f", technicals.rsi14))
+            append(String.format(Locale.US, "%.1f", tsRsi))
             append(" • MACD ")
-            append(if (technicals.isMacdBullish) "Bull" else "Bear")
+            append(if (tsMacdBullish) "Bull" else "Bear")
             if (breakdown != null) {
                 val totalBuy = breakdown.oscBuyCount + breakdown.maBuyCount
                 val totalSell = breakdown.oscSellCount + breakdown.maSellCount
@@ -572,7 +584,7 @@ fun TechnicalScoreBreakdownCard(
                 ) {
                     Surface(shape = RoundedCornerShape(6.dp), color = tsBg) {
                         Text(
-                            text = "${technicals.technicalScore}/100 • ${technicals.technicalRating.label}",
+                            text = "$tsScore/100 • ${tsRating.label}",
                             style = TabularPriceStyle.copy(
                                 fontSize = 10.5.sp,
                                 fontWeight = FontWeight.Bold
@@ -611,22 +623,29 @@ fun TechnicalScoreBreakdownCard(
                             horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
                             ChartTimeframe.entries.forEach { tf ->
+                                val hubTf = TechnicalScoreHub.resolve(hubScores, symId, tf)
                                 val tfTech = stock.technicalsByTimeframe[tf] ?: technicals
-                                val (c, bg) = scoreColors(tfTech.technicalRating, marketColors)
+                                val cellScore = hubTf?.score ?: tfTech.technicalScore
+                                val cellRating = hubTf?.scoreRating ?: tfTech.technicalRating
+                                val (c, bg) = scoreColors(cellRating, marketColors)
                                 Surface(shape = RoundedCornerShape(6.dp), color = bg) {
                                     Column(
                                         horizontalAlignment = Alignment.CenterHorizontally,
-                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
                                     ) {
                                         Text(
                                             text = tf.label,
                                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
-                                            color = marketColors.subtleText
+                                            color = marketColors.subtleText,
+                                            maxLines = 1,
+                                            softWrap = false
                                         )
                                         Text(
-                                            text = "${tfTech.technicalScore} ${tfTech.technicalRating.shortCode}",
+                                            text = "$cellScore ${cellRating.shortCode}",
                                             style = TabularPriceStyle.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
-                                            color = c
+                                            color = c,
+                                            maxLines = 1,
+                                            softWrap = false
                                         )
                                     }
                                 }
