@@ -73,7 +73,8 @@ data class PnlGrowthRow(
     val qoyPct: Double?,
     val ttmYoyPct: Double?,
     val cagr3YPct: Double?,
-    val cagr5YPct: Double?
+    val cagr5YPct: Double?,
+    val yoyPct: Double? = null
 )
 
 @Immutable
@@ -92,7 +93,8 @@ data class OtherFinancialMetrics(
     val evToEbitda: Double? = null,
     val currentRatio: Double? = null,
     val dividendYieldPct: Double? = null,
-    val opmTrendDeltaPct: Double? = null
+    val opmTrendDeltaPct: Double? = null,
+    val beta: Double? = null
 )
 
 @Immutable
@@ -209,14 +211,14 @@ data class ChartIndicatorSettings(
     val selectedPeriodName: String = ChartPeriodTimeframe.D1.name,
     val selectedIntervalName: String? = null,
     val chartStyleName: String = ChartStyle.CANDLE.name,
-    val showVwap: Boolean = true,
+    val showVwap: Boolean = false,
     val showSma20: Boolean = true,
     val showSma50: Boolean = false,
     val showEma20: Boolean = true,
     val showEma50: Boolean = false,
     val showVolume: Boolean = true,
-    val showRsi: Boolean = true,
-    val showMacd: Boolean = true,
+    val showRsi: Boolean = false,
+    val showMacd: Boolean = false,
     val showPivots: Boolean = true
 ) {
     fun resolvedPeriod(): ChartPeriodTimeframe =

@@ -97,14 +97,14 @@ data class StockDetailUiState(
     val marginSummary: MarginScoreSummary = MarginScoreSummary(),
     val chartAnalysis: TechnicalChartAnalysis? = null,
     val chartStyle: ChartStyle = ChartStyle.CANDLE,
-    val showVwap: Boolean = true,
+    val showVwap: Boolean = false,
     val showSma20: Boolean = true,
     val showSma50: Boolean = false,
     val showEma20: Boolean = true,
     val showEma50: Boolean = false,
     val showVolume: Boolean = true,
-    val showRsi: Boolean = true,
-    val showMacd: Boolean = true,
+    val showRsi: Boolean = false,
+    val showMacd: Boolean = false,
     val showPivots: Boolean = true,
     val dailyPivots: PivotLevels? = null,
     val drawingTool: ChartDrawingTool = ChartDrawingTool.NONE,
@@ -280,6 +280,9 @@ class StockDetailViewModel(
             ChartCandleInterval.W1 -> ChartTimeframe.W1
             null -> if (period == ChartPeriodTimeframe.D1) ChartTimeframe.M5 else ChartTimeframe.D1
         }
+        val resolvedBeta = researchBundle.research.deepFinancialData?.metrics?.beta
+            ?: stock?.technicals?.beta
+            ?: MultiTimeframeTechnicalCalculator.getCachedBeta(symbol)
         val technicals = if (stock != null && candles.isNotEmpty()) {
             TechnicalIndicators.compute(
                 candles = candles,
@@ -289,7 +292,8 @@ class StockDetailViewModel(
                 previousClose = prevClose.takeIf { it > 0.0 } ?: stock.previousClose,
                 volumeVsWeekAvgPercent = stock.volumeVsWeekAvgPercent,
                 symbol = symbol,
-                timeframe = activeChartTf
+                timeframe = activeChartTf,
+                beta = resolvedBeta
             )
         } else if (candles.isNotEmpty()) {
             TechnicalIndicators.compute(
@@ -300,7 +304,8 @@ class StockDetailViewModel(
                 previousClose = prevClose.takeIf { it > 0.0 } ?: candles.first().open,
                 volumeVsWeekAvgPercent = 0.0,
                 symbol = symbol,
-                timeframe = activeChartTf
+                timeframe = activeChartTf,
+                beta = resolvedBeta
             )
         } else {
             stock?.technicals
@@ -312,7 +317,8 @@ class StockDetailViewModel(
             scannerFallbackScore = stock?.technicals?.technicalScore,
             symbol = symbol,
             includeVwap = activeChartTf.isIntraday,
-            timeframeLabel = activeChartTf.label
+            timeframeLabel = activeChartTf.label,
+            beta = resolvedBeta
         )
 
         val closes = candles.map { it.close }
@@ -369,16 +375,25 @@ class StockDetailViewModel(
         )
         val updatedClock = Formatters.formatUpdatedTime(effectiveUpdatedMillis)
         val marketOpenNow = MarketHoursUtil.isIndianMarketOpen()
+        val fetchedAgeMs = if (effectiveUpdatedMillis > 0L) {
+            (System.currentTimeMillis() - effectiveUpdatedMillis).coerceAtLeast(0L)
+        } else {
+            Long.MAX_VALUE
+        }
+        val exchangeTs = marketRepository.getQuoteExchangeTimestamp(symbol)
+            .takeIf { it > 0L } ?: effectiveUpdatedMillis
         val freshnessInfo = when {
             effectiveUpdatedMillis <= 0L -> rawFreshness
-            rawFreshness.level == DataFreshnessLevel.REAL_TIME -> rawFreshness.copy(
-                label = if (marketOpenNow) "SYNCED" else "CLOSED",
-                detail = updatedClock
+            !marketOpenNow -> rawFreshness.copy(
+                label = "CLOSED",
+                detail = if (exchangeTs > 0L) Formatters.formatUpdatedTime(exchangeTs) else updatedClock
             )
-            rawFreshness.level == DataFreshnessLevel.DELAYED -> rawFreshness.copy(
+            rawFreshness.level == DataFreshnessLevel.REAL_TIME && fetchedAgeMs < 15_000L -> rawFreshness.copy(
+                label = "LIVE",
                 detail = updatedClock
             )
             else -> rawFreshness.copy(
+                label = "DELAYED / STALE",
                 detail = if (isFromCache) "Cached • $updatedClock" else updatedClock
             )
         }
@@ -608,11 +623,16 @@ class StockDetailViewModel(
         }
     }
 
-    private fun loadMultiTimeframeTechnicals() {
+    private fun loadMultiTimeframeTechnicals(betaOverride: Double? = null) {
         viewModelScope.launch(Dispatchers.IO) {
             researchFlow.update { it.copy(isLoadingMultiTimeframeTs = true) }
             val semaphore = kotlinx.coroutines.sync.Semaphore(6)
-            val livePrice = marketRepository.observeStock(symbol).first()?.lastPrice?.takeIf { it > 0.0 }
+            val snapshot = marketRepository.observeStock(symbol).first()
+            val livePrice = snapshot?.lastPrice?.takeIf { it > 0.0 }
+            val resolvedBeta = betaOverride
+                ?: researchFlow.value.deepFinancialData?.metrics?.beta
+                ?: snapshot?.technicals?.beta
+                ?: MultiTimeframeTechnicalCalculator.getCachedBeta(symbol)
             val specs = listOf(
                 Triple("1m", ChartPeriodTimeframe.D1, ChartCandleInterval.M1),
                 Triple("5m", ChartPeriodTimeframe.W1, ChartCandleInterval.M5),
@@ -645,7 +665,8 @@ class StockDetailViewModel(
                                     rawCandles = candles,
                                     includeVwap = interval.isIntraday,
                                     symbol = symbol,
-                                    livePriceOverride = livePrice
+                                    livePriceOverride = livePrice,
+                                    beta = resolvedBeta
                                 )
                             }.getOrNull()
                         }
@@ -673,7 +694,8 @@ class StockDetailViewModel(
                             rawCandles = bars10m,
                             includeVwap = true,
                             symbol = symbol,
-                            livePriceOverride = livePrice
+                            livePriceOverride = livePrice,
+                            beta = resolvedBeta
                         )
                     }.getOrNull()
                 }
@@ -764,7 +786,13 @@ class StockDetailViewModel(
                     emptyMap()
                 }
             }
+            val prevBeta = researchFlow.value.deepFinancialData?.metrics?.beta
+                ?: MultiTimeframeTechnicalCalculator.getCachedBeta(symbol)
             val deep = deepDeferred.await()
+            val newBeta = deep?.metrics?.beta?.takeIf { it.isFinite() }
+            if (newBeta != null) {
+                MultiTimeframeTechnicalCalculator.putCachedBeta(symbol, newBeta)
+            }
             val peerOpms = peerOpmDeferred.await()
             peerShareholdingDeferred.await()
             researchFlow.update { state ->
@@ -774,6 +802,9 @@ class StockDetailViewModel(
                     isLoadingFinancials = false,
                     isLoadingPeers = false
                 )
+            }
+            if (newBeta != null && (prevBeta == null || kotlin.math.abs(newBeta - prevBeta) > 0.005)) {
+                loadMultiTimeframeTechnicals(betaOverride = newBeta)
             }
             newsJob.join()
         }

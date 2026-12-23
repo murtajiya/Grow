@@ -155,6 +155,7 @@ dependencies {
   // implementation(libs.androidx.browser)
   implementation(libs.androidx.webkit)
   implementation(libs.androidx.work.runtime.ktx)
+  implementation(libs.androidx.security.crypto)
   // Removed unused Glance widget dependencies (AppWidget uses native RemoteViews)
   // implementation(libs.androidx.glance.appwidget)
   // implementation(libs.androidx.glance.material3)

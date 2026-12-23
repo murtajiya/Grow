@@ -37,6 +37,7 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.Newspaper
 import androidx.compose.material.icons.rounded.ShowChart
 import androidx.compose.material.icons.rounded.TableChart
 import androidx.compose.material.icons.rounded.ViewAgenda
@@ -64,8 +65,13 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
@@ -76,6 +82,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.domain.indicator.SupportResistanceEngine
+import com.example.domain.indicator.SupportResistanceOverlay
 import com.example.domain.indicator.TechnicalIndicators
 import com.example.data.local.FastLocalStateStore
 import com.example.data.repository.MarketRepository
@@ -106,6 +114,7 @@ enum class TradingViewDisplayMode(val label: String) {
     CARDS("Cards"),
     TABLE("Table"),
     CHARTS("Charts"),
+    PULSE("Pulse"),
     HEATMAP("Heatmap")
 }
 
@@ -160,6 +169,8 @@ data class MultiModeStockItem(
     val fPct: Double? = null,
     val ss: Int? = null,
     val ms: Int? = null,
+    val downFrom52WHighPct: Double? = null,
+    val upFrom52WLowPct: Double? = null,
     val initialCandles: List<OhlcCandle> = emptyList()
 )
 
@@ -172,6 +183,38 @@ private fun resolveVolumeChangePercent(stock: IntradayStock): Double? {
     }
     if (stock.volumeVsWeekAvgPercent.isFinite() && stock.volumeVsWeekAvgPercent != 0.0) {
         return stock.volumeVsWeekAvgPercent
+    }
+    return null
+}
+
+private fun resolveDownFrom52WHighPct(
+    stock: IntradayStock,
+    overridePrice: Double? = null
+): Double? {
+    val ltp = overridePrice?.takeIf { it.isFinite() && it > 0.0 } ?: stock.lastPrice
+    val high = stock.week52High
+    if (ltp.isFinite() && high.isFinite() && ltp > 0.0 && high > 0.0) {
+        return (((high - ltp) / high) * 100.0).coerceAtLeast(0.0)
+    }
+    val cached = stock.downFrom52WHighPercent
+    if (cached.isFinite() && cached != 0.0) {
+        return abs(cached)
+    }
+    return null
+}
+
+private fun resolveUpFrom52WLowPct(
+    stock: IntradayStock,
+    overridePrice: Double? = null
+): Double? {
+    val ltp = overridePrice?.takeIf { it.isFinite() && it > 0.0 } ?: stock.lastPrice
+    val low = stock.week52Low
+    if (ltp.isFinite() && low.isFinite() && ltp > 0.0 && low > 0.0) {
+        return (((ltp - low) / low) * 100.0).coerceAtLeast(0.0)
+    }
+    val cached = stock.upFrom52WLowPercent
+    if (cached.isFinite() && cached != 0.0) {
+        return cached.coerceAtLeast(0.0)
     }
     return null
 }
@@ -195,6 +238,8 @@ fun IntradayStock.toMultiModeStockItem(): MultiModeStockItem {
         fPct = shareholdingPdf?.qoqChangePct?.takeIf { it.isFinite() },
         ss = ssSummary.takeIf { it.hasData }?.score,
         ms = marginSummary.takeIf { it.hasData }?.score,
+        downFrom52WHighPct = resolveDownFrom52WHighPct(this),
+        upFrom52WLowPct = resolveUpFrom52WLowPct(this),
         initialCandles = candles
     )
 }
@@ -224,6 +269,8 @@ fun PortfolioHoldingUi.toMultiModeStockItem(): MultiModeStockItem {
         fPct = st?.shareholdingPdf?.qoqChangePct?.takeIf { it.isFinite() },
         ss = ssSummary.takeIf { it.hasData }?.score,
         ms = st?.marginSummary?.takeIf { it.hasData }?.score,
+        downFrom52WHighPct = st?.let { resolveDownFrom52WHighPct(it, overridePrice = price) },
+        upFrom52WLowPct = st?.let { resolveUpFrom52WLowPct(it, overridePrice = price) },
         initialCandles = st?.candles.orEmpty()
     )
 }
@@ -279,9 +326,29 @@ fun TradingViewModeSwitcherBar(
     selectedMode: TradingViewDisplayMode,
     onSelectMode: (TradingViewDisplayMode) -> Unit,
     tabKey: String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    showPulseMode: Boolean = false
 ) {
     val marketColors = LocalMarketColors.current
+    val visibleModes = remember(showPulseMode) {
+        if (showPulseMode) {
+            listOf(
+                TradingViewDisplayMode.CARDS,
+                TradingViewDisplayMode.TABLE,
+                TradingViewDisplayMode.CHARTS,
+                TradingViewDisplayMode.PULSE,
+                TradingViewDisplayMode.HEATMAP
+            )
+        } else {
+            listOf(
+                TradingViewDisplayMode.CARDS,
+                TradingViewDisplayMode.TABLE,
+                TradingViewDisplayMode.CHARTS,
+                TradingViewDisplayMode.HEATMAP
+            )
+        }
+    }
+    val compactText = visibleModes.size > 4
     Surface(
         shape = RoundedCornerShape(9.dp),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
@@ -297,12 +364,13 @@ fun TradingViewModeSwitcherBar(
             horizontalArrangement = Arrangement.spacedBy(2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            TradingViewDisplayMode.entries.forEach { mode ->
+            visibleModes.forEach { mode ->
                 val isSelected = selectedMode == mode
                 val icon = when (mode) {
                     TradingViewDisplayMode.CARDS -> Icons.Rounded.ViewAgenda
                     TradingViewDisplayMode.TABLE -> Icons.Rounded.TableChart
                     TradingViewDisplayMode.CHARTS -> Icons.Rounded.ShowChart
+                    TradingViewDisplayMode.PULSE -> Icons.Rounded.Newspaper
                     TradingViewDisplayMode.HEATMAP -> Icons.Rounded.GridView
                 }
                 Row(
@@ -323,13 +391,13 @@ fun TradingViewModeSwitcherBar(
                         imageVector = icon,
                         contentDescription = "${mode.label} view",
                         tint = if (isSelected) MaterialTheme.colorScheme.onPrimary else marketColors.subtleText,
-                        modifier = Modifier.size(13.dp)
+                        modifier = Modifier.size(if (compactText) 11.5.dp else 13.dp)
                     )
-                    Spacer(modifier = Modifier.width(3.dp))
+                    Spacer(modifier = Modifier.width(if (compactText) 2.dp else 3.dp))
                     Text(
                         text = mode.label,
                         style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 10.5.sp,
+                            fontSize = if (compactText) 9.5.sp else 10.5.sp,
                             fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
                         ),
                         color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -399,7 +467,8 @@ fun TradingViewMultiModeContainer(
                     modifier = Modifier.weight(1f)
                 )
             }
-            TradingViewDisplayMode.CARDS -> {
+            TradingViewDisplayMode.CARDS,
+            TradingViewDisplayMode.PULSE -> {
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                     cardsContent()
                 }
@@ -413,6 +482,8 @@ private enum class CompactTableSortCol(val label: String) {
     CHG("1D%"),
     PNL("P&L%"),
     VOL_PCT("Vol %"),
+    HIGH_52W_DOWN("52W High ↓"),
+    LOW_52W_UP("52W Low ↑"),
     TS("TS"),
     FS("FS"),
     RS("RS"),
@@ -452,6 +523,25 @@ private fun formatCompactVolPercent(volPct: Double?): String {
     }
 }
 
+private fun formatCompact52WDownPercent(downPct: Double?): String {
+    if (downPct == null || !downPct.isFinite()) return "—"
+    return when {
+        downPct < 0.05 -> "0.0%"
+        downPct >= 100.0 -> String.format(Locale.US, "-%.0f%%", downPct)
+        else -> String.format(Locale.US, "-%.1f%%", downPct)
+    }
+}
+
+private fun formatCompact52WUpPercent(upPct: Double?): String {
+    if (upPct == null || !upPct.isFinite()) return "—"
+    return when {
+        upPct < 0.05 -> "0.0%"
+        upPct >= 1_000.0 -> String.format(Locale.US, "+%.1fk%%", upPct / 1_000.0)
+        upPct >= 100.0 -> String.format(Locale.US, "+%.0f%%", upPct)
+        else -> String.format(Locale.US, "+%.1f%%", upPct)
+    }
+}
+
 private fun sortCompactTableItems(
     items: List<MultiModeStockItem>,
     sortCol: CompactTableSortCol,
@@ -481,6 +571,20 @@ private fun sortCompactTableItems(
                 .thenComparing(
                     if (sortAsc) compareBy { it.volumeChangePct ?: 0.0 }
                     else compareByDescending { it.volumeChangePct ?: 0.0 }
+                )
+        )
+        CompactTableSortCol.HIGH_52W_DOWN -> unique.sortedWith(
+            compareBy<MultiModeStockItem> { it.downFrom52WHighPct == null || !it.downFrom52WHighPct.isFinite() }
+                .thenComparing(
+                    if (sortAsc) compareBy { it.downFrom52WHighPct ?: 0.0 }
+                    else compareByDescending { it.downFrom52WHighPct ?: 0.0 }
+                )
+        )
+        CompactTableSortCol.LOW_52W_UP -> unique.sortedWith(
+            compareBy<MultiModeStockItem> { it.upFrom52WLowPct == null || !it.upFrom52WLowPct.isFinite() }
+                .thenComparing(
+                    if (sortAsc) compareBy { it.upFrom52WLowPct ?: 0.0 }
+                    else compareByDescending { it.upFrom52WLowPct ?: 0.0 }
                 )
         )
         CompactTableSortCol.TS -> unique.sortedWith(
@@ -523,9 +627,10 @@ private fun sortCompactTableItems(
 }
 
 /**
- * Mode 1: Compact full-fit Table (`Symbol`, `1D%`, `P&L%` for Portfolio, `Vol %`, interactive
- * multi-timeframe `TS`, `FS`, `RS`, `F%`, `SS`, `MS`) with `LTP` and `EMA` hidden so every metric
- * fits cleanly on screen without horizontal clipping, plus tap-to-sort headers.
+ * Mode 1: Compact full-fit Table (`Symbol`, `1D%`, `P&L%` for Portfolio, `Vol %`, `52W High ↓`,
+ * `52W Low ↑`, interactive multi-timeframe `TS`, `FS`, `RS`, `F%`, `SS`, `MS`) with `LTP` and
+ * `EMA` hidden so every metric fits cleanly on screen without horizontal clipping, plus tap-to-sort
+ * headers.
  */
 @Composable
 fun TradingViewCompactTable(
@@ -583,13 +688,14 @@ fun TradingViewCompactTable(
         }
     }
 
-    val symbolWeight = if (isPortfolio) 1.55f else 1.80f
-    val chgWeight = if (isPortfolio) 1.15f else 1.22f
-    val pnlWeight = 1.15f
-    val volPctWeight = if (isPortfolio) 1.10f else 1.16f
-    val tsWeight = if (isPortfolio) 1.32f else 1.38f
-    val scoreWeight = if (isPortfolio) 0.64f else 0.68f
-    val fPctWeight = if (isPortfolio) 1.00f else 1.06f
+    val symbolWeight = if (isPortfolio) 1.38f else 1.50f
+    val chgWeight = if (isPortfolio) 0.96f else 1.00f
+    val pnlWeight = 0.96f
+    val volPctWeight = if (isPortfolio) 0.92f else 0.96f
+    val week52Weight = if (isPortfolio) 1.00f else 1.04f
+    val tsWeight = if (isPortfolio) 1.24f else 1.30f
+    val scoreWeight = if (isPortfolio) 0.58f else 0.62f
+    val fPctWeight = if (isPortfolio) 0.90f else 0.96f
 
     Column(
         modifier = modifier
@@ -603,7 +709,7 @@ fun TradingViewCompactTable(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(vertical = 7.dp, horizontal = 6.dp),
+                    .padding(vertical = 7.dp, horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(
@@ -614,7 +720,7 @@ fun TradingViewCompactTable(
                 ) {
                     Text(
                         text = "Symbol",
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, fontWeight = FontWeight.Bold),
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.6.sp, fontWeight = FontWeight.Bold),
                         color = if (effectiveSortCol == CompactTableSortCol.SYMBOL) MaterialTheme.colorScheme.primary else marketColors.subtleText,
                         maxLines = 1,
                         softWrap = false
@@ -624,7 +730,7 @@ fun TradingViewCompactTable(
                             imageVector = if (sortAsc) Icons.Rounded.ArrowDropUp else Icons.Rounded.ArrowDropDown,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(11.dp)
+                            modifier = Modifier.size(10.dp)
                         )
                     }
                 }
@@ -633,6 +739,26 @@ fun TradingViewCompactTable(
                     CompactSortHeader("P&L%", Modifier.weight(pnlWeight), effectiveSortCol == CompactTableSortCol.PNL, sortAsc) { onTapHeader(CompactTableSortCol.PNL) }
                 }
                 CompactSortHeader("Vol %", Modifier.weight(volPctWeight), effectiveSortCol == CompactTableSortCol.VOL_PCT, sortAsc) { onTapHeader(CompactTableSortCol.VOL_PCT) }
+                CompactTwoLineSortHeader(
+                    topLabel = "52W",
+                    bottomLabel = "High ↓",
+                    modifier = Modifier
+                        .weight(week52Weight)
+                        .testTag("tv_table_header_52w_high"),
+                    active = effectiveSortCol == CompactTableSortCol.HIGH_52W_DOWN,
+                    ascending = sortAsc,
+                    onClick = { onTapHeader(CompactTableSortCol.HIGH_52W_DOWN) }
+                )
+                CompactTwoLineSortHeader(
+                    topLabel = "52W",
+                    bottomLabel = "Low ↑",
+                    modifier = Modifier
+                        .weight(week52Weight)
+                        .testTag("tv_table_header_52w_low"),
+                    active = effectiveSortCol == CompactTableSortCol.LOW_52W_UP,
+                    ascending = sortAsc,
+                    onClick = { onTapHeader(CompactTableSortCol.LOW_52W_UP) }
+                )
 
                 Box(
                     modifier = Modifier.weight(tsWeight),
@@ -645,12 +771,12 @@ fun TradingViewCompactTable(
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(4.dp))
                             .clickable { showTsTimeframeMenu = true }
-                            .padding(end = 2.dp)
+                            .padding(end = 1.dp)
                             .testTag("tv_table_ts_header")
                     ) {
                         Text(
                             text = "TS (${selectedTsTimeframe.compactTableLabel()})",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.8.sp, fontWeight = FontWeight.Bold),
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.0.sp, fontWeight = FontWeight.Bold),
                             color = if (effectiveSortCol == CompactTableSortCol.TS) {
                                 MaterialTheme.colorScheme.primary
                             } else {
@@ -762,6 +888,18 @@ fun TradingViewCompactTable(
                     volPct <= -20.0 -> marketColors.loss
                     else -> marketColors.subtleText
                 }
+                val down52Pct = item.downFrom52WHighPct?.takeIf { it.isFinite() }
+                val down52Color = if (down52Pct != null && down52Pct > 5.0) {
+                    marketColors.gain
+                } else {
+                    marketColors.subtleText
+                }
+                val up52Pct = item.upFrom52WLowPct?.takeIf { it.isFinite() }
+                val up52Color = if (up52Pct != null && up52Pct > 15.0) {
+                    marketColors.gain
+                } else {
+                    marketColors.subtleText
+                }
                 val tsScore = item.tsScoreFor(selectedTsTimeframe)
                 val tsRating = item.tsRatingFor(selectedTsTimeframe)
                 val (tsFg, tsBg) = scoreColors(tsRating, marketColors)
@@ -772,7 +910,7 @@ fun TradingViewCompactTable(
                         .fillMaxWidth()
                         .clickable { onStockClick(item.symbol) }
                         .background(MaterialTheme.colorScheme.surface)
-                        .padding(vertical = 8.dp, horizontal = 6.dp)
+                        .padding(vertical = 8.dp, horizontal = 4.dp)
                         .testTag("tv_table_row_${item.ticker}"),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -783,14 +921,14 @@ fun TradingViewCompactTable(
                     ) {
                         Text(
                             text = item.ticker,
-                            style = MaterialTheme.typography.labelMedium.copy(fontSize = 10.5.sp, fontWeight = FontWeight.Bold),
+                            style = MaterialTheme.typography.labelMedium.copy(fontSize = 9.5.sp, fontWeight = FontWeight.Bold),
                             color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             text = item.exchange,
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp),
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 7.5.sp),
                             color = marketColors.subtleText,
                             maxLines = 1
                         )
@@ -813,6 +951,20 @@ fun TradingViewCompactTable(
                         color = volColor,
                         modifier = Modifier.weight(volPctWeight)
                     )
+                    CompactValueCell(
+                        text = formatCompact52WDownPercent(down52Pct),
+                        color = down52Color,
+                        modifier = Modifier
+                            .weight(week52Weight)
+                            .testTag("tv_table_52w_high_cell_${item.ticker}")
+                    )
+                    CompactValueCell(
+                        text = formatCompact52WUpPercent(up52Pct),
+                        color = up52Color,
+                        modifier = Modifier
+                            .weight(week52Weight)
+                            .testTag("tv_table_52w_low_cell_${item.ticker}")
+                    )
                     Box(
                         modifier = Modifier
                             .weight(tsWeight)
@@ -828,12 +980,12 @@ fun TradingViewCompactTable(
                         ) {
                             Text(
                                 text = "$tsScore ${tsRating.shortCode}",
-                                style = TabularPriceStyle.copy(fontSize = 8.8.sp, fontWeight = FontWeight.Bold),
+                                style = TabularPriceStyle.copy(fontSize = 8.0.sp, fontWeight = FontWeight.Bold),
                                 color = tsFg,
                                 maxLines = 1,
                                 softWrap = false,
                                 overflow = TextOverflow.Clip,
-                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.5.dp)
+                                modifier = Modifier.padding(horizontal = 3.dp, vertical = 1.5.dp)
                             )
                         }
 
@@ -1013,11 +1165,11 @@ private fun CompactSortHeader(
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier
             .clickable(onClick = onClick)
-            .padding(end = 2.dp)
+            .padding(end = 1.dp)
     ) {
         Text(
             text = label,
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.2.sp, fontWeight = FontWeight.Bold),
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.2.sp, fontWeight = FontWeight.Bold),
             color = if (active) MaterialTheme.colorScheme.primary else LocalMarketColors.current.subtleText,
             textAlign = TextAlign.End,
             maxLines = 1,
@@ -1028,7 +1180,61 @@ private fun CompactSortHeader(
                 imageVector = if (ascending) Icons.Rounded.ArrowDropUp else Icons.Rounded.ArrowDropDown,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(11.dp)
+                modifier = Modifier.size(10.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun CompactTwoLineSortHeader(
+    topLabel: String,
+    bottomLabel: String,
+    modifier: Modifier,
+    active: Boolean,
+    ascending: Boolean,
+    onClick: () -> Unit
+) {
+    val textColor = if (active) MaterialTheme.colorScheme.primary else LocalMarketColors.current.subtleText
+    Row(
+        horizontalArrangement = Arrangement.End,
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = modifier
+            .clickable(onClick = onClick)
+            .padding(end = 1.dp)
+    ) {
+        Column(horizontalAlignment = Alignment.End) {
+            Text(
+                text = topLabel,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 7.0.sp,
+                    lineHeight = 7.5.sp,
+                    fontWeight = FontWeight.SemiBold
+                ),
+                color = textColor,
+                textAlign = TextAlign.End,
+                maxLines = 1,
+                softWrap = false
+            )
+            Text(
+                text = bottomLabel,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 7.4.sp,
+                    lineHeight = 8.0.sp,
+                    fontWeight = FontWeight.Bold
+                ),
+                color = textColor,
+                textAlign = TextAlign.End,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+        if (active) {
+            Icon(
+                imageVector = if (ascending) Icons.Rounded.ArrowDropUp else Icons.Rounded.ArrowDropDown,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(9.dp)
             )
         }
     }
@@ -1042,13 +1248,13 @@ private fun CompactValueCell(
 ) {
     Text(
         text = text,
-        style = TabularPriceStyle.copy(fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold),
+        style = TabularPriceStyle.copy(fontSize = 8.4.sp, fontWeight = FontWeight.SemiBold),
         color = color,
         textAlign = TextAlign.End,
         maxLines = 1,
         softWrap = false,
         overflow = TextOverflow.Clip,
-        modifier = modifier.padding(end = 2.dp)
+        modifier = modifier.padding(end = 1.dp)
     )
 }
 
@@ -1069,7 +1275,8 @@ private data class CachedChartSeries(
     val ema50: List<Double?> = emptyList(),
     val ema200: List<Double?> = emptyList(),
     val cross20_50: EmaCrossDetection = EmaCrossDetection(null, null),
-    val cross50_200: EmaCrossDetection = EmaCrossDetection(null, null)
+    val cross50_200: EmaCrossDetection = EmaCrossDetection(null, null),
+    val supportResistance: SupportResistanceOverlay = SupportResistanceOverlay()
 )
 
 private fun computeEmaOverlaySeries(
@@ -1150,7 +1357,10 @@ private fun detectEmaCross(
 private fun buildCachedChartSeries(
     rawCandles: List<OhlcCandle>,
     includeEmaOverlays: Boolean,
-    visibleCount: Int = 70
+    visibleCount: Int = 70,
+    symbol: String = "",
+    timeframeLabel: String = "",
+    referencePrice: Double? = null
 ): CachedChartSeries {
     val valid = rawCandles.filter {
         it.open.isFinite() && it.high.isFinite() && it.low.isFinite() && it.close.isFinite() && it.high >= it.low
@@ -1158,8 +1368,15 @@ private fun buildCachedChartSeries(
     if (valid.isEmpty()) return CachedChartSeries(emptyList())
     val visibleStart = (valid.size - visibleCount).coerceAtLeast(0)
     val visibleCandles = valid.subList(visibleStart, valid.size)
+    val srOverlay = SupportResistanceEngine.computeCached(
+        symbol = symbol,
+        timeframeLabel = timeframeLabel,
+        candles = valid,
+        referencePrice = referencePrice,
+        lookbackCount = 110
+    )
     if (!includeEmaOverlays) {
-        return CachedChartSeries(candles = visibleCandles)
+        return CachedChartSeries(candles = visibleCandles, supportResistance = srOverlay)
     }
     val fullEma20 = computeEmaOverlaySeries(valid, 20)
     val fullEma50 = computeEmaOverlaySeries(valid, 50)
@@ -1173,7 +1390,8 @@ private fun buildCachedChartSeries(
         ema50 = visEma50,
         ema200 = visEma200,
         cross20_50 = detectEmaCross(visEma20, visEma50),
-        cross50_200 = detectEmaCross(visEma50, visEma200)
+        cross50_200 = detectEmaCross(visEma50, visEma200),
+        supportResistance = srOverlay
     )
 }
 
@@ -1190,6 +1408,7 @@ fun TradingViewWideChartsList(
     marketRepository: MarketRepository?,
     onStockClick: (String) -> Unit,
     showEma50And200: Boolean = true,
+    showSupportResistanceToggle: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val marketColors = LocalMarketColors.current
@@ -1198,6 +1417,7 @@ fun TradingViewWideChartsList(
     var chartType by rememberSaveable { mutableStateOf(MultiChartDrawType.CANDLE) }
     var selectedTf by rememberSaveable { mutableStateOf(MultiChartTimeframeOption.M15) }
     var emaMode by rememberSaveable { mutableStateOf(MultiChartEmaOverlayMode.EMA_20_50) }
+    var showSupportResistance by rememberSaveable("charts_sr_enabled") { mutableStateOf(true) }
 
     // Cache fetched live candles + aligned EMA 20/50/200 series keyed by "SYMBOL|TF|EMA"
     val candlesCache = remember { mutableStateMapOf<String, CachedChartSeries>() }
@@ -1215,7 +1435,10 @@ fun TradingViewWideChartsList(
                 "${item.symbol}|$showEma50And200" to buildCachedChartSeries(
                     rawCandles = item.initialCandles,
                     includeEmaOverlays = showEma50And200,
-                    visibleCount = 70
+                    visibleCount = 70,
+                    symbol = item.symbol,
+                    timeframeLabel = "SEED",
+                    referencePrice = item.ltp.takeIf { it > 0.0 }
                 )
             }
         }
@@ -1300,7 +1523,10 @@ fun TradingViewWideChartsList(
                                                 buildCachedChartSeries(
                                                     rawCandles = data.candles,
                                                     includeEmaOverlays = showEma50And200,
-                                                    visibleCount = 70
+                                                    visibleCount = 70,
+                                                    symbol = item.symbol,
+                                                    timeframeLabel = selectedTf.label,
+                                                    referencePrice = item.ltp.takeIf { it > 0.0 }
                                                 )
                                             }
                                             withContext(Dispatchers.Main) {
@@ -1422,6 +1648,33 @@ fun TradingViewWideChartsList(
                                     fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
                                 ),
                                 color = if (active) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.5.dp)
+                            )
+                        }
+                    }
+
+                    if (showSupportResistanceToggle) {
+                        val srActive = showSupportResistance
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = if (srActive) marketColors.gainContainer.copy(alpha = 0.75f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                            border = BorderStroke(
+                                0.75.dp,
+                                if (srActive) marketColors.gain else marketColors.cardBorder
+                            ),
+                            modifier = Modifier
+                                .clickable { showSupportResistance = !showSupportResistance }
+                                .testTag("tv_chart_sr_toggle")
+                        ) {
+                            Text(
+                                text = "S/R",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 9.5.sp,
+                                    fontWeight = if (srActive) FontWeight.Bold else FontWeight.Medium
+                                ),
+                                color = if (srActive) marketColors.gain else MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 softWrap = false,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.5.dp)
@@ -1569,11 +1822,17 @@ fun TradingViewWideChartsList(
                         }
 
                         if (liveCandles.size >= 2) {
+                            val activeSr = if (showSupportResistanceToggle && showSupportResistance) {
+                                chartSeries.supportResistance
+                            } else {
+                                null
+                            }
                             WideLiveMiniChartCanvas(
                                 candles = liveCandles,
                                 ema20 = if (showEma20) chartSeries.ema20 else emptyList(),
                                 ema50 = if (showEma50) chartSeries.ema50 else emptyList(),
                                 ema200 = if (showEma200) chartSeries.ema200 else emptyList(),
+                                supportResistance = activeSr,
                                 crossoverIndex = activeCross.visibleCrossIndex,
                                 crossoverIsBullish = activeCross.signal?.isBullish,
                                 chartType = chartType,
@@ -1657,6 +1916,7 @@ private fun WideLiveMiniChartCanvas(
     ema20: List<Double?> = emptyList(),
     ema50: List<Double?> = emptyList(),
     ema200: List<Double?> = emptyList(),
+    supportResistance: SupportResistanceOverlay? = null,
     crossoverIndex: Int? = null,
     crossoverIsBullish: Boolean? = null,
     chartType: MultiChartDrawType,
@@ -1669,15 +1929,47 @@ private fun WideLiveMiniChartCanvas(
     ema200Color: Color = Color.Unspecified,
     modifier: Modifier = Modifier
 ) {
+    val density = LocalDensity.current
+    val dashedEffect = remember { PathEffect.dashPathEffect(floatArrayOf(10f, 7f), 0f) }
+    val labelTextPaint = remember(density) {
+        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = with(density) { 8.5.sp.toPx() }
+            typeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
+            textAlign = android.graphics.Paint.Align.RIGHT
+        }
+    }
+    val labelBgPaint = remember {
+        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            style = android.graphics.Paint.Style.FILL
+        }
+    }
+    val gainArgb = remember(gainColor) { gainColor.toArgb() }
+    val lossArgb = remember(lossColor) { lossColor.toArgb() }
+    val gainBgArgb = remember(gainColor) { gainColor.copy(alpha = 0.16f).toArgb() }
+    val lossBgArgb = remember(lossColor) { lossColor.copy(alpha = 0.16f).toArgb() }
+    val minLabelGapPx = remember(density) { with(density) { 14.dp.toPx() } }
+    val labelPadHPx = remember(density) { with(density) { 4.dp.toPx() } }
+    val labelPadVPx = remember(density) { with(density) { 2.dp.toPx() } }
+    val labelCornerPx = remember(density) { with(density) { 3.dp.toPx() } }
+    val rightInsetPx = remember(density, supportResistance) {
+        if (supportResistance != null && (supportResistance.supports.isNotEmpty() || supportResistance.resistances.isNotEmpty())) {
+            with(density) { 54.dp.toPx() }
+        } else {
+            0f
+        }
+    }
+
     Canvas(modifier = modifier.padding(horizontal = 4.dp, vertical = 4.dp)) {
         if (candles.size < 2 || size.width <= 0f || size.height <= 0f) return@Canvas
 
         var minPrice = Double.POSITIVE_INFINITY
         var maxPrice = Double.NEGATIVE_INFINITY
+        var maxVolume = 0L
         for (c in candles) {
             if (!c.low.isFinite() || !c.high.isFinite()) continue
             if (c.low < minPrice) minPrice = c.low
             if (c.high > maxPrice) maxPrice = c.high
+            if (c.volume > maxVolume) maxVolume = c.volume
         }
         if (!minPrice.isFinite() || !maxPrice.isFinite()) return@Canvas
 
@@ -1693,14 +1985,30 @@ private fun WideLiveMiniChartCanvas(
         includeSeriesBounds(ema50)
         includeSeriesBounds(ema200)
 
+        val baseSpan = (maxPrice - minPrice).takeIf { it.isFinite() && it > 1e-6 } ?: 1.0
+        val srLevels = if (supportResistance != null) {
+            (supportResistance.resistances + supportResistance.supports).filter { lv ->
+                lv.price.isFinite() &&
+                    lv.price >= minPrice - baseSpan * 0.45 &&
+                    lv.price <= maxPrice + baseSpan * 0.45
+            }
+        } else {
+            emptyList()
+        }
+        for (lv in srLevels) {
+            if (lv.price < minPrice) minPrice = lv.price
+            if (lv.price > maxPrice) maxPrice = lv.price
+        }
+
         val span = (maxPrice - minPrice).takeIf { it.isFinite() && it > 1e-6 } ?: 1.0
-        val pad = span * 0.06
+        val pad = span * 0.08
         val lowBound = minPrice - pad
         val range = (maxPrice + pad) - lowBound
 
         val w = size.width
+        val plotW = (w - rightInsetPx).coerceAtLeast(w * 0.6f)
         val h = size.height
-        val stepX = w / candles.size.toFloat()
+        val stepX = plotW / candles.size.toFloat()
 
         // Subtle horizontal reference grid lines
         for (i in 1..3) {
@@ -1708,7 +2016,25 @@ private fun WideLiveMiniChartCanvas(
             drawLine(color = gridColor, start = Offset(0f, gy), end = Offset(w, gy), strokeWidth = 1f)
         }
 
-        fun priceToY(p: Double): Float = (h - (((p - lowBound) / range) * h).toFloat()).coerceIn(0f, h)
+        fun priceToY(p: Double): Float = (h - (((p - lowBound) / range) * h).toFloat()).coerceIn(2f, h - 2f)
+
+        // Subtle volume histogram along bottom 18% of chart
+        if (maxVolume > 0L) {
+            val volMaxH = h * 0.18f
+            val volBarW = (stepX * 0.6f).coerceIn(1.2f, 12f)
+            for (idx in candles.indices) {
+                val c = candles[idx]
+                if (c.volume <= 0L) continue
+                val vh = ((c.volume.toFloat() / maxVolume.toFloat()) * volMaxH).coerceAtLeast(1f)
+                val vx = idx * stepX + (stepX - volBarW) / 2f
+                val vColor = if (c.close >= c.open) gainColor.copy(alpha = 0.22f) else lossColor.copy(alpha = 0.22f)
+                drawRect(
+                    color = vColor,
+                    topLeft = Offset(vx, h - vh),
+                    size = Size(volBarW, vh)
+                )
+            }
+        }
 
         when (chartType) {
             MultiChartDrawType.CANDLE -> {
@@ -1753,6 +2079,62 @@ private fun WideLiveMiniChartCanvas(
                     )
                 }
                 drawPath(path = linePath, color = trendColor, style = Stroke(width = 2.4f))
+            }
+        }
+
+        // Strong Support & Resistance dashed lines + non-overlapping right-edge labels
+        if (srLevels.isNotEmpty()) {
+            val placedLabelYs = ArrayList<Float>(srLevels.size)
+            val orderedLevels = srLevels.sortedBy { priceToY(it.price) }
+            for (lv in orderedLevels) {
+                val lineY = priceToY(lv.price)
+                val lineColor = if (lv.isResistance) lossColor.copy(alpha = 0.78f) else gainColor.copy(alpha = 0.78f)
+                drawLine(
+                    color = lineColor,
+                    start = Offset(0f, lineY),
+                    end = Offset(w, lineY),
+                    strokeWidth = 1.4f,
+                    pathEffect = dashedEffect
+                )
+
+                var labelY = lineY
+                for (prevY in placedLabelYs) {
+                    if (abs(labelY - prevY) < minLabelGapPx) {
+                        labelY = prevY + minLabelGapPx
+                    }
+                }
+                labelY = labelY.coerceIn(minLabelGapPx * 0.5f, h - minLabelGapPx * 0.5f)
+                placedLabelYs.add(labelY)
+
+                val priceText = if (lv.price >= 1000.0) {
+                    "₹${lv.price.roundToLong()}"
+                } else {
+                    String.format(Locale.US, "₹%.1f", lv.price)
+                }
+                val text = "${lv.label} $priceText"
+                drawIntoCanvas { canvas ->
+                    val native = canvas.nativeCanvas
+                    val textW = labelTextPaint.measureText(text)
+                    val fm = labelTextPaint.fontMetrics
+                    val textH = fm.descent - fm.ascent
+                    val rightX = w - 2f
+                    val bgLeft = rightX - textW - labelPadHPx * 2f
+                    val bgTop = labelY - textH / 2f - labelPadVPx
+                    val bgBottom = labelY + textH / 2f + labelPadVPx
+                    labelBgPaint.color = if (lv.isResistance) lossBgArgb else gainBgArgb
+                    native.drawRoundRect(
+                        bgLeft,
+                        bgTop,
+                        rightX,
+                        bgBottom,
+                        labelCornerPx,
+                        labelCornerPx,
+                        labelBgPaint
+                    )
+                    labelTextPaint.color = if (lv.isResistance) lossArgb else gainArgb
+                    val baseline = labelY - (fm.ascent + fm.descent) / 2f
+                    native.drawText(text, rightX - labelPadHPx, baseline, labelTextPaint)
+                }
             }
         }
 

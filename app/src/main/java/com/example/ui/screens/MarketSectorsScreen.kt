@@ -16,6 +16,7 @@ import com.example.util.WebViewStabilityHelper
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,7 +31,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.FilterListOff
 import androidx.compose.material.icons.rounded.Refresh
@@ -53,6 +56,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -60,6 +64,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.repository.MarketRepository
 import com.example.domain.indicator.ExchangeDeduplicator
 import com.example.GrowApplication
@@ -78,6 +83,11 @@ import org.json.JSONObject
 import java.util.Locale
 import kotlin.math.sqrt
 
+private enum class MarketHeatmapTab(val label: String) {
+    SECTORS("Sectors"),
+    INDICES("Indices")
+}
+
 private enum class TreemapSizingMode(val label: String) {
     WEIGHT("Weight / Turnover"),
     EQUAL("Equal Tiles")
@@ -87,7 +97,8 @@ private data class SectorDefinition(
     val name: String,
     val shortLabel: String,
     val constituentTickers: Set<String>,
-    val sectorKeywords: List<String>
+    val sectorKeywords: List<String>,
+    val groupLabel: String = ""
 )
 
 private data class SectorScreenerMatchRow(
@@ -225,7 +236,98 @@ private val NseSectorDefinitions = listOf(
             "TIPSINDLTD", "DBCORP", "HATHWAY", "DISHTV", "TV18BRDCST", "NDTV"
         ),
         sectorKeywords = listOf("media", "entertainment", "broadcast")
+    ),
+    SectorDefinition(
+        name = "NIFTY PRIVATE BANK",
+        shortLabel = "PVT BANK",
+        constituentTickers = setOf(
+            "HDFCBANK", "ICICIBANK", "KOTAKBANK", "AXISBANK", "INDUSINDBK",
+            "FEDERALBNK", "IDFCFIRSTB", "BANDHANBNK", "RBLBANK", "CITYUNIONBK"
+        ),
+        sectorKeywords = listOf("private bank", "bank")
+    ),
+    SectorDefinition(
+        name = "NIFTY HEALTHCARE INDEX",
+        shortLabel = "HEALTHCARE",
+        constituentTickers = setOf(
+            "SUNPHARMA", "APOLLOHOSP", "MAXHEALTH", "CIPLA", "DRREDDY", "DIVISLAB",
+            "LUPIN", "AUROPHARMA", "TORNTPHARM", "FORTIS", "NARAYANA", "LALPATHLAB"
+        ),
+        sectorKeywords = listOf("healthcare", "hospital", "diagnostic", "pharma")
+    ),
+    SectorDefinition(
+        name = "NIFTY CONSUMER DURABLES",
+        shortLabel = "CONS DURABLES",
+        constituentTickers = setOf(
+            "TITAN", "DIXON", "HAVELLS", "VOLTAS", "BLUESTARCO", "CROMPTON",
+            "KALYANKJIL", "AMBER", "WHIRLPOOL", "BATAINDIA", "CENTURYPLY", "KAJARIACER"
+        ),
+        sectorKeywords = listOf("consumer durable", "electronics", "appliance", "jewellery", "footwear")
+    ),
+    SectorDefinition(
+        name = "NIFTY INDIA CONSUMPTION",
+        shortLabel = "CONSUMPTION",
+        constituentTickers = setOf(
+            "ITC", "HINDUNILVR", "BHARTIARTL", "M&M", "MARUTI", "TITAN",
+            "NESTLEIND", "TRENT", "ASIANPAINT", "ZOMATO", "DMART", "TATACONSUM"
+        ),
+        sectorKeywords = listOf("consumption", "retail", "fmcg", "consumer")
+    ),
+    SectorDefinition(
+        name = "NIFTY FINANCIAL SERVICES 25/50",
+        shortLabel = "FIN SERV 25/50",
+        constituentTickers = setOf(
+            "HDFCBANK", "ICICIBANK", "SBIN", "BAJFINANCE", "KOTAKBANK", "AXISBANK",
+            "SHRIRAMFIN", "CHOLAFIN", "PFC", "RECLTD", "JIOFIN", "HDFCLIFE", "SBILIFE"
+        ),
+        sectorKeywords = listOf("financial", "finance", "nbfc", "insurance")
+    ),
+    SectorDefinition(
+        name = "NIFTY COMMODITIES",
+        shortLabel = "COMMODITIES",
+        constituentTickers = setOf(
+            "RELIANCE", "NTPC", "ONGC", "TATASTEEL", "HINDALCO", "JSWSTEEL",
+            "ULTRACEMCO", "GRASIM", "COALINDIA", "VEDL", "SHREECEM", "AMBUJACEM", "PIDILITIND"
+        ),
+        sectorKeywords = listOf("commodity", "cement", "metal", "oil", "gas", "chemical")
+    ),
+    SectorDefinition(
+        name = "NIFTY INDIA DEFENCE",
+        shortLabel = "DEFENCE",
+        constituentTickers = setOf(
+            "HAL", "BEL", "MAZDOCK", "COCHINSHIP", "BDL", "GRSE",
+            "SOLARINDS", "DATA", "DATAPATTNS", "PARAS", "ZENTEC", "ASTRAZENEC"
+        ),
+        sectorKeywords = listOf("defence", "defense", "aerospace", "ship")
     )
+)
+
+private val NseBroadIndexDefinitions = listOf(
+    // Benchmark
+    SectorDefinition("NIFTY 50", "NIFTY 50", setOf("HDFCBANK", "RELIANCE", "ICICIBANK", "INFY", "TCS", "ITC", "LT", "SBIN"), listOf(), "Benchmark"),
+    SectorDefinition("SENSEX", "SENSEX", setOf("HDFCBANK", "RELIANCE", "ICICIBANK", "INFY", "TCS", "ITC", "LT", "BHARTIARTL"), listOf(), "Benchmark"),
+    SectorDefinition("NIFTY NEXT 50", "NEXT 50", setOf("HAL", "TRENT", "BEL", "VBL", "PFC", "RECLTD", "DLF", "INDIGO"), listOf(), "Benchmark"),
+    SectorDefinition("NIFTY 100", "NIFTY 100", setOf("HDFCBANK", "RELIANCE", "ICICIBANK", "INFY", "TCS", "HAL", "TRENT"), listOf(), "Benchmark"),
+    SectorDefinition("NIFTY 200", "NIFTY 200", setOf("HDFCBANK", "RELIANCE", "INFY", "PERSISTENT", "DIXON", "COFORGE"), listOf(), "Benchmark"),
+    SectorDefinition("NIFTY 500", "NIFTY 500", setOf("HDFCBANK", "RELIANCE", "INFY", "TCS", "SBIN"), listOf(), "Benchmark"),
+    SectorDefinition("INDIA VIX", "INDIA VIX", emptySet(), listOf(), "Benchmark"),
+
+    // Market Cap
+    SectorDefinition("NIFTY MIDCAP 50", "MIDCAP 50", setOf("PERSISTENT", "COFORGE", "DIXON", "FEDERALBNK", "ASHOKLEY", "POLYCAB"), listOf("midcap"), "Market Cap"),
+    SectorDefinition("NIFTY MIDCAP 100", "MIDCAP 100", setOf("PERSISTENT", "COFORGE", "DIXON", "MAXHEALTH", "BSE", "SUZLON"), listOf("midcap"), "Market Cap"),
+    SectorDefinition("NIFTY MIDCAP 150", "MIDCAP 150", setOf("PERSISTENT", "COFORGE", "DIXON", "MAXHEALTH", "VOLTAS", "FORTIS"), listOf("midcap"), "Market Cap"),
+    SectorDefinition("NIFTY SMALLCAP 50", "SMALLCAP 50", setOf("CDSL", "ANGELONE", "KPITTECH", "LAURUSLABS", "SONATSOFTW"), listOf("smallcap"), "Market Cap"),
+    SectorDefinition("NIFTY SMALLCAP 100", "SMALLCAP 100", setOf("CDSL", "ANGELONE", "MCX", "NBCC", "IREDA", "INOXWIND"), listOf("smallcap"), "Market Cap"),
+    SectorDefinition("NIFTY SMALLCAP 250", "SMALLCAP 250", setOf("CDSL", "ANGELONE", "MCX", "AMBER", "PARAS", "ZENTEC"), listOf("smallcap"), "Market Cap"),
+    SectorDefinition("NIFTY MICROCAP 250", "MICROCAP 250", emptySet(), listOf("microcap"), "Market Cap"),
+
+    // Thematic / Strategy
+    SectorDefinition("NIFTY CPSE", "CPSE", setOf("NTPC", "ONGC", "POWERGRID", "COALINDIA", "BEL", "NHPC", "SJVN", "NBCC"), listOf("cpse", "psu"), "Thematic / Strategy"),
+    SectorDefinition("NIFTY PSE", "PSE", setOf("NTPC", "ONGC", "POWERGRID", "COALINDIA", "BEL", "HAL", "IOC", "BPCL", "GAIL", "PFC", "RECLTD"), listOf("pse", "psu"), "Thematic / Strategy"),
+    SectorDefinition("NIFTY MNC", "MNC", setOf("HINDUNILVR", "NESTLEIND", "MARUTI", "BOSCHLTD", "COLPAL", "ABBOTINDIA", "SIEMENS", "ABB"), listOf("mnc"), "Thematic / Strategy"),
+    SectorDefinition("NIFTY INFRA", "INFRA", setOf("LT", "RELIANCE", "BHARTIARTL", "NTPC", "POWERGRID", "ULTRACEMCO", "ADANIPORTS", "GRASIM"), listOf("infra", "infrastructure", "construction", "port"), "Thematic / Strategy"),
+    SectorDefinition("NIFTY COMMODITIES", "COMMODITIES", setOf("RELIANCE", "NTPC", "ONGC", "TATASTEEL", "HINDALCO", "JSWSTEEL", "ULTRACEMCO", "COALINDIA"), listOf("commodity", "metal", "cement"), "Thematic / Strategy"),
+    SectorDefinition("NIFTY INDIA DEFENCE", "DEFENCE", setOf("HAL", "BEL", "MAZDOCK", "COCHINSHIP", "BDL", "GRSE", "SOLARINDS", "DATAPATTNS"), listOf("defence", "defense", "aerospace"), "Thematic / Strategy")
 )
 
 private fun stockBelongsToSector(stock: IntradayStock, def: SectorDefinition): Boolean {
@@ -239,7 +341,8 @@ private fun stockBelongsToSector(stock: IntradayStock, def: SectorDefinition): B
     return def.sectorKeywords.any { kw -> sectorLower.contains(kw) }
 }
 
-private fun buildSectorTiles(
+private fun buildTilesForDefinitions(
+    definitions: List<SectorDefinition>,
     liveIndexMap: Map<String, MarketIndex>,
     allStocks: List<IntradayStock>
 ): List<SectorTreemapTile> {
@@ -251,7 +354,7 @@ private fun buildSectorTiles(
         }
     }
 
-    return NseSectorDefinitions.map { def ->
+    return definitions.map { def ->
         val directConstituents = def.constituentTickers.mapNotNull { stockByTicker[it] }
         val constituents = if (directConstituents.size >= 4) {
             directConstituents
@@ -387,20 +490,30 @@ fun MarketSectorsScreen(
     modifier: Modifier = Modifier
 ) {
     val marketColors = LocalMarketColors.current
+    val context = LocalContext.current
+    val quoteHub = remember(context) { GrowApplication.from(context.applicationContext)?.quoteHub }
+    val hubIndices = quoteHub?.indices?.collectAsStateWithLifecycle()?.value.orEmpty()
     val scope = rememberCoroutineScope()
-    var liveSectorMap by remember { mutableStateOf<Map<String, MarketIndex>>(emptyMap()) }
+    var localIndexMap by remember { mutableStateOf<Map<String, MarketIndex>>(emptyMap()) }
+    val liveSectorMap = if (hubIndices.isNotEmpty()) hubIndices else localIndexMap
     var isRefreshing by remember { mutableStateOf(false) }
+    var activeTab by rememberSaveable { mutableStateOf(MarketHeatmapTab.SECTORS) }
     var sizingMode by rememberSaveable { mutableStateOf(TreemapSizingMode.WEIGHT) }
     var selectedSectorName by rememberSaveable { mutableStateOf("NIFTY BANK") }
+    var selectedIndexName by rememberSaveable { mutableStateOf("NIFTY 50") }
     var lastUpdatedMillis by remember { mutableStateOf(0L) }
 
     suspend fun refreshSectorsSuspend() {
         if (isRefreshing || isOffline) return
         isRefreshing = true
         try {
-            val fetched = marketRepository.fetchNseSectoralIndices()
+            val fetched = if (quoteHub != null) {
+                quoteHub.refreshAllIndices()
+            } else {
+                marketRepository.fetchNseSectoralIndices()
+            }
             if (fetched.isNotEmpty()) {
-                liveSectorMap = fetched
+                localIndexMap = fetched
                 lastUpdatedMillis = System.currentTimeMillis()
             }
         } finally {
@@ -430,12 +543,17 @@ fun MarketSectorsScreen(
         }
     }
 
-    val tiles = remember(liveSectorMap, allStocks) {
-        buildSectorTiles(liveSectorMap, allStocks)
+    val sectorTiles = remember(liveSectorMap, allStocks) {
+        buildTilesForDefinitions(NseSectorDefinitions, liveSectorMap, allStocks)
     }
+    val broadIndexTiles = remember(liveSectorMap, allStocks) {
+        buildTilesForDefinitions(NseBroadIndexDefinitions, liveSectorMap, allStocks)
+    }
+    val activeTiles = if (activeTab == MarketHeatmapTab.SECTORS) sectorTiles else broadIndexTiles
+    val activeSelectedName = if (activeTab == MarketHeatmapTab.SECTORS) selectedSectorName else selectedIndexName
 
-    val selectedTile = remember(tiles, selectedSectorName) {
-        tiles.firstOrNull { it.name == selectedSectorName } ?: tiles.firstOrNull()
+    val selectedTile = remember(activeTiles, activeSelectedName) {
+        activeTiles.firstOrNull { it.name == activeSelectedName } ?: activeTiles.firstOrNull()
     }
 
     val sectorScreenerMatches = remember(
@@ -455,8 +573,8 @@ fun MarketSectorsScreen(
         )
     }
 
-    val advancingCount = remember(tiles) { tiles.count { (it.changePercent ?: 0.0) > 0.0 } }
-    val decliningCount = remember(tiles) { tiles.count { (it.changePercent ?: 0.0) < 0.0 } }
+    val advancingCount = remember(activeTiles) { activeTiles.count { (it.changePercent ?: 0.0) > 0.0 } }
+    val decliningCount = remember(activeTiles) { activeTiles.count { (it.changePercent ?: 0.0) < 0.0 } }
 
     Column(
         modifier = modifier
@@ -490,7 +608,11 @@ fun MarketSectorsScreen(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "NSE Sectoral Treemap • $advancingCount Up • $decliningCount Down",
+                        text = if (activeTab == MarketHeatmapTab.SECTORS) {
+                            "NSE Sectoral (${sectorTiles.size}) • $advancingCount Up • $decliningCount Down"
+                        } else {
+                            "Indian Indices (${broadIndexTiles.size}) • $advancingCount Up • $decliningCount Down"
+                        },
                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                         color = marketColors.subtleText,
                         maxLines = 1,
@@ -523,15 +645,50 @@ fun MarketSectorsScreen(
             }
         }
 
-        // Sizing toggle pills + live badge
+        // Compact Sectors | Indices toggle alongside Weight / Turnover | Equal Tiles
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 1.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 12.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            // Sectors | Indices segmented pill group
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                border = BorderStroke(1.dp, marketColors.cardBorder)
+            ) {
+                Row(
+                    modifier = Modifier.padding(2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    MarketHeatmapTab.entries.forEach { tab ->
+                        val active = activeTab == tab
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (active) MaterialTheme.colorScheme.primaryContainer else androidx.compose.ui.graphics.Color.Transparent,
+                            onClick = { activeTab = tab },
+                            modifier = Modifier.testTag(
+                                if (tab == MarketHeatmapTab.SECTORS) "market_tab_sectors" else "market_tab_indices"
+                            )
+                        ) {
+                            Text(
+                                text = tab.label,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 10.sp,
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
+                                ),
+                                color = if (active) MaterialTheme.colorScheme.primary else marketColors.subtleText,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (activeTab == MarketHeatmapTab.SECTORS) {
                 TreemapSizingMode.entries.forEach { mode ->
                     val active = sizingMode == mode
                     Surface(
@@ -557,7 +714,7 @@ fun MarketSectorsScreen(
                                 fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
                             ),
                             color = if (active) MaterialTheme.colorScheme.primary else marketColors.subtleText,
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
                         )
                     }
                 }
@@ -567,14 +724,15 @@ fun MarketSectorsScreen(
                 Text(
                     text = "Live NSE",
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
-                    color = marketColors.gain
+                    color = marketColors.gain,
+                    modifier = Modifier.padding(start = 2.dp)
                 )
             }
         }
 
         Spacer(modifier = Modifier.height(5.dp))
 
-        // Compact Interactive D3.js Sector Treemap Heatmap (Sector Name + % Change only)
+        // Heatmap card: Sectors treemap OR grouped Broad/Market-Cap/Thematic Indices heatmap
         Surface(
             shape = RoundedCornerShape(10.dp),
             color = MaterialTheme.colorScheme.surface,
@@ -582,17 +740,26 @@ fun MarketSectorsScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 10.dp)
-                .height(194.dp)
+                .height(if (activeTab == MarketHeatmapTab.SECTORS) 226.dp else 258.dp)
                 .testTag("market_sectors_d3_treemap")
         ) {
-            D3SectorTreemapWebView(
-                tiles = tiles,
-                sizingMode = sizingMode,
-                selectedSectorName = selectedSectorName,
-                isDarkTheme = isDarkTheme,
-                onSelectSector = { name -> selectedSectorName = name },
-                modifier = Modifier.fillMaxSize()
-            )
+            if (activeTab == MarketHeatmapTab.SECTORS) {
+                D3SectorTreemapWebView(
+                    tiles = sectorTiles,
+                    sizingMode = sizingMode,
+                    selectedSectorName = selectedSectorName,
+                    isDarkTheme = isDarkTheme,
+                    onSelectSector = { name -> selectedSectorName = name },
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                GroupedIndicesHeatmap(
+                    tiles = broadIndexTiles,
+                    selectedIndexName = selectedIndexName,
+                    onSelectIndex = { name -> selectedIndexName = name },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
         }
 
         Spacer(modifier = Modifier.height(6.dp))
@@ -724,6 +891,112 @@ private fun NativeComposeSectorTreemap(
                                 color = tileTextColor.copy(alpha = 0.92f),
                                 maxLines = 1
                             )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GroupedIndicesHeatmap(
+    tiles: List<SectorTreemapTile>,
+    selectedIndexName: String,
+    onSelectIndex: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val marketColors = LocalMarketColors.current
+    val grouped = remember(tiles) {
+        tiles.groupBy { it.definition.groupLabel.ifBlank { "Indices" } }
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .verticalScroll(rememberScrollState())
+            .padding(6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        grouped.forEach { (groupTitle, groupTiles) ->
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = groupTitle.uppercase(Locale.US),
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.5.sp
+                    ),
+                    color = marketColors.subtleText,
+                    modifier = Modifier.padding(horizontal = 2.dp)
+                )
+                groupTiles.chunked(4).forEach { rowTiles ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        rowTiles.forEach { tile ->
+                            val pct = tile.changePercent
+                            val isSelected = tile.name.equals(selectedIndexName, ignoreCase = true)
+                            val tileBg = when {
+                                pct == null -> MaterialTheme.colorScheme.surfaceVariant
+                                pct >= 1.5 -> marketColors.gain.copy(alpha = 0.88f)
+                                pct > 0.0 -> marketColors.gain.copy(alpha = 0.58f)
+                                pct <= -1.5 -> marketColors.loss.copy(alpha = 0.88f)
+                                pct < 0.0 -> marketColors.loss.copy(alpha = 0.58f)
+                                else -> MaterialTheme.colorScheme.surfaceVariant
+                            }
+                            val tileTextColor = if (pct != null && pct != 0.0) {
+                                androidx.compose.ui.graphics.Color.White
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = tileBg,
+                                border = if (isSelected) {
+                                    BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
+                                } else {
+                                    BorderStroke(0.5.dp, marketColors.cardBorder.copy(alpha = 0.45f))
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(44.dp)
+                                    .clickable { onSelectIndex(tile.name) }
+                                    .testTag("index_tile_${tile.shortLabel}")
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(horizontal = 3.dp, vertical = 2.dp),
+                                    verticalArrangement = Arrangement.Center,
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    Text(
+                                        text = tile.shortLabel,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.Bold
+                                        ),
+                                        color = tileTextColor,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = pct?.let { String.format(Locale.US, "%+.2f%%", it) } ?: "—",
+                                        style = TabularPriceStyle.copy(
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        ),
+                                        color = tileTextColor.copy(alpha = 0.94f),
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                        repeat((4 - rowTiles.size).coerceAtLeast(0)) {
+                            Spacer(modifier = Modifier.weight(1f))
                         }
                     }
                 }

@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -84,10 +85,9 @@ fun VicoTechnicalIndicatorSuite(
     showRsi: Boolean,
     showMacd: Boolean,
     periodTimeframe: ChartPeriodTimeframe,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    showOscillators: Boolean = false
 ) {
-    if (!showVwap && !showRsi && !showMacd) return
-
     val sliceStart = (candles.size - MAX_VICO_POINTS).coerceAtLeast(0)
     val visibleCandles = remember(candles, sliceStart) {
         if (candles.size > MAX_VICO_POINTS) candles.subList(sliceStart, candles.size) else candles
@@ -123,25 +123,27 @@ fun VicoTechnicalIndicatorSuite(
             .fillMaxWidth()
             .testTag("vico_indicator_suite")
     ) {
-        // 1. Compact VWAP Inline Strip (VWAP line is overlaid on main candlestick chart above)
-        AnimatedVisibility(visible = showVwap) {
-            CompactVwapInlineStrip(
-                candles = visibleCandles,
-                vwapSeries = visibleVwap
-            )
-        }
+        // 1. Evenly spaced 3-column badge row: VWAP | RSI(14) | MACD (zero clipping)
+        IndicatorValueBadgeRow(
+            candles = visibleCandles,
+            vwapSeries = visibleVwap,
+            rsiSeries = visibleRsi,
+            macdLineSeries = visibleMacdLine,
+            macdSignalSeries = visibleMacdSignal,
+            macdHistogramSeries = visibleMacdHist
+        )
 
-        // 2. Compact Integrated RSI (14) Vico Pane
-        AnimatedVisibility(visible = showRsi) {
+        // 2. Collapsible RSI (14) Vico Pane (64.dp, hidden by default)
+        AnimatedVisibility(visible = showOscillators) {
             CompactVicoRsiPane(
                 rsiSeries = visibleRsi,
                 timeLabels = timeLabels,
-                showBottomAxis = !showMacd
+                showBottomAxis = false
             )
         }
 
-        // 3. Compact Integrated MACD (12, 26, 9) Vico Pane
-        AnimatedVisibility(visible = showMacd) {
+        // 3. Collapsible MACD (12, 26, 9) Vico Pane (64.dp, hidden by default)
+        AnimatedVisibility(visible = showOscillators) {
             CompactVicoMacdPane(
                 macdLineSeries = visibleMacdLine,
                 macdSignalSeries = visibleMacdSignal,
@@ -151,6 +153,167 @@ fun VicoTechnicalIndicatorSuite(
             )
         }
     }
+}
+
+@Composable
+private fun IndicatorValueBadgeRow(
+    candles: List<OhlcCandle>,
+    vwapSeries: List<Double>,
+    rsiSeries: List<Double>,
+    macdLineSeries: List<Double>,
+    macdSignalSeries: List<Double>,
+    macdHistogramSeries: List<Double>
+) {
+    val marketColors = LocalMarketColors.current
+    val latestClose = candles.lastOrNull()?.close?.takeIf { it.isFinite() }
+    val latestVwap = vwapSeries.lastOrNull()?.takeIf { it.isFinite() }
+    val vwapDiffPct = if (latestClose != null && latestVwap != null && latestVwap > 0.0) {
+        ((latestClose - latestVwap) / latestVwap) * 100.0
+    } else null
+    val isAboveVwap = (vwapDiffPct ?: 0.0) >= 0.0
+    val vwapAccent = if (vwapDiffPct == null) marketColors.subtleText else if (isAboveVwap) marketColors.gain else marketColors.loss
+    val vwapBg = if (vwapDiffPct == null) {
+        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+    } else if (isAboveVwap) {
+        marketColors.gainContainer.copy(alpha = 0.55f)
+    } else {
+        marketColors.lossContainer.copy(alpha = 0.55f)
+    }
+
+    val latestRsi = rsiSeries.lastOrNull()?.takeIf { it.isFinite() }?.coerceIn(0.0, 100.0)
+    val (rsiZone, rsiColor, rsiBg) = when {
+        latestRsi == null -> Triple("—", marketColors.subtleText, MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+        latestRsi >= 70.0 -> Triple("Overbought", marketColors.loss, marketColors.lossContainer.copy(alpha = 0.55f))
+        latestRsi <= 30.0 -> Triple("Oversold", marketColors.gain, marketColors.gainContainer.copy(alpha = 0.55f))
+        latestRsi >= 55.0 -> Triple("Bullish", marketColors.gain, marketColors.gainContainer.copy(alpha = 0.55f))
+        latestRsi <= 45.0 -> Triple("Bearish", marketColors.loss, marketColors.lossContainer.copy(alpha = 0.55f))
+        else -> Triple("Neutral", marketColors.signalAmber, marketColors.signalAmberContainer.copy(alpha = 0.55f))
+    }
+
+    val latestMacd = macdLineSeries.lastOrNull()?.takeIf { it.isFinite() }
+    val latestSig = macdSignalSeries.lastOrNull()?.takeIf { it.isFinite() }
+    val latestHist = macdHistogramSeries.lastOrNull()?.takeIf { it.isFinite() }
+    val macdBull = (latestHist ?: if (latestMacd != null && latestSig != null) latestMacd - latestSig else 0.0) >= 0.0
+    val macdColor = if (latestMacd == null) marketColors.subtleText else if (macdBull) marketColors.gain else marketColors.loss
+    val macdBg = if (latestMacd == null) {
+        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+    } else if (macdBull) {
+        marketColors.gainContainer.copy(alpha = 0.55f)
+    } else {
+        marketColors.lossContainer.copy(alpha = 0.55f)
+    }
+    val macdStatus = when {
+        latestMacd == null -> "—"
+        macdBull -> "Bullish"
+        else -> "Bearish"
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp, vertical = 5.dp)
+            .testTag("vico_consolidated_inline_strip"),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        IndicatorBadgePill(
+            title = "VWAP",
+            value = latestVwap?.let { Formatters.formatInr(it) } ?: "—",
+            status = vwapDiffPct?.let { Formatters.formatSignedPercent(it) } ?: "—",
+            accentColor = vwapAccent,
+            containerColor = vwapBg,
+            modifier = Modifier
+                .weight(1f)
+                .testTag("vico_vwap_chart_card")
+        )
+        IndicatorBadgePill(
+            title = "RSI (14)",
+            value = latestRsi?.let { String.format(Locale.US, "%.1f", it) } ?: "—",
+            status = rsiZone,
+            accentColor = rsiColor,
+            containerColor = rsiBg,
+            modifier = Modifier
+                .weight(1f)
+                .testTag("vico_rsi_badge_pill")
+        )
+        IndicatorBadgePill(
+            title = "MACD",
+            value = latestMacd?.let { String.format(Locale.US, "%.2f", it) } ?: "—",
+            status = macdStatus,
+            accentColor = macdColor,
+            containerColor = macdBg,
+            modifier = Modifier
+                .weight(1f)
+                .testTag("vico_macd_badge_pill")
+        )
+    }
+}
+
+@Composable
+private fun IndicatorBadgePill(
+    title: String,
+    value: String,
+    status: String,
+    accentColor: Color,
+    containerColor: Color,
+    modifier: Modifier = Modifier
+) {
+    val marketColors = LocalMarketColors.current
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = containerColor,
+        border = BorderStroke(0.75.dp, accentColor.copy(alpha = 0.35f)),
+        modifier = modifier
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(1.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 5.dp, vertical = 5.dp)
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 8.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 0.2.sp
+                ),
+                color = marketColors.subtleText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = value,
+                style = TabularPriceStyle.copy(
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.Bold
+                ),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = status,
+                style = TabularPriceStyle.copy(
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.SemiBold
+                ),
+                color = accentColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun InlineDotSeparator() {
+    Text(
+        text = "•",
+        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+        color = LocalMarketColors.current.subtleText
+    )
 }
 
 @Composable
@@ -248,46 +411,9 @@ private fun CompactVicoRsiPane(
             .testTag("vico_rsi_chart_card")
     ) {
         HorizontalDivider(
-            thickness = 0.75.dp,
-            color = marketColors.cardBorder.copy(alpha = 0.5f)
+            thickness = 0.5.dp,
+            color = marketColors.cardBorder.copy(alpha = 0.45f)
         )
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 2.dp, vertical = 3.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.weight(1f)
-            ) {
-                CompactLegendItem(
-                    label = "RSI(14)",
-                    color = rsiAccent,
-                    value = latestRsi?.let { String.format(Locale.US, "%.1f", it) } ?: "—"
-                )
-                Text(
-                    text = "70/30",
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
-                    color = marketColors.subtleText,
-                    maxLines = 1
-                )
-            }
-            Surface(
-                shape = RoundedCornerShape(4.dp),
-                color = zoneBg
-            ) {
-                Text(
-                    text = zoneLabel,
-                    style = TabularPriceStyle.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
-                    color = zoneColor,
-                    maxLines = 1,
-                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                )
-            }
-        }
 
         if (sanitizedRsi.size < 2) {
             CompactIndicatorEmptyRow("Loading RSI(14)...")
@@ -382,7 +508,7 @@ private fun CompactVicoRsiPane(
                 zoomState = rememberVicoZoomState(zoomEnabled = true, initialZoom = Zoom.Content),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(if (showBottomAxis) 78.dp else 62.dp)
+                    .height(64.dp)
                     .testTag("vico_rsi_canvas")
             )
         }
@@ -428,50 +554,9 @@ private fun CompactVicoMacdPane(
             .testTag("vico_macd_chart_card")
     ) {
         HorizontalDivider(
-            thickness = 0.75.dp,
-            color = marketColors.cardBorder.copy(alpha = 0.5f)
+            thickness = 0.5.dp,
+            color = marketColors.cardBorder.copy(alpha = 0.45f)
         )
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 2.dp, vertical = 3.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
-                modifier = Modifier.weight(1f)
-            ) {
-                CompactLegendItem(
-                    label = "MACD",
-                    color = marketColors.vwapCyan,
-                    value = latestMacd?.let { String.format(Locale.US, "%.2f", it) } ?: "—"
-                )
-                CompactLegendItem(
-                    label = "Sig",
-                    color = marketColors.signalAmber,
-                    value = latestSignal?.let { String.format(Locale.US, "%.2f", it) } ?: "—"
-                )
-                CompactLegendItem(
-                    label = "H",
-                    color = badgeColor,
-                    value = latestHist?.let { String.format(Locale.US, "%+.2f", it) } ?: "—"
-                )
-            }
-            Surface(
-                shape = RoundedCornerShape(4.dp),
-                color = badgeBg
-            ) {
-                Text(
-                    text = if (isBullish) "Bullish" else "Bearish",
-                    style = TabularPriceStyle.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
-                    color = badgeColor,
-                    maxLines = 1,
-                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                )
-            }
-        }
 
         if (validCount < 2) {
             CompactIndicatorEmptyRow("Loading MACD(12,26,9)...")
@@ -585,7 +670,7 @@ private fun CompactVicoMacdPane(
                 zoomState = rememberVicoZoomState(zoomEnabled = true, initialZoom = Zoom.Content),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(if (showBottomAxis) 84.dp else 68.dp)
+                    .height(64.dp)
                     .testTag("vico_macd_canvas")
             )
         }

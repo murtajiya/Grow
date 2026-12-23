@@ -90,20 +90,83 @@ fun PortfolioSummaryAndAiReviewCard(
     val marketColors = LocalMarketColors.current
     val pnlPositive = uiState.totalPnl >= 0.0
     val pnlColor = if (pnlPositive) marketColors.gain else marketColors.loss
-    val periodGrowth = remember(uiState.holdings, uiState.pnlHistoryCandlesBySymbol) {
-        computePortfolioPeriodPnlGrowth(
-            holdings = uiState.holdings,
-            candlesBySymbol = uiState.pnlHistoryCandlesBySymbol
+
+    val formattedCurrentValue = remember(uiState.totalCurrentValue) {
+        Formatters.formatInr(uiState.totalCurrentValue, decimals = 0)
+    }
+    val formattedTotalPnl = remember(uiState.totalPnl, uiState.totalPnlPercent) {
+        com.example.widget.PortfolioWidgetDataStore.formatSignedCompactInrWithPct(
+            amountInr = uiState.totalPnl,
+            pct = uiState.totalPnlPercent,
+            pctDecimals = 2
         )
+    }
+    val avgFsText = remember(uiState.avgFundamentalScore) {
+        "${uiState.avgFundamentalScore}/100"
     }
 
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, marketColors.cardBorder),
-        modifier = modifier.fillMaxWidth()
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("portfolio_summary_card")
     ) {
-        Column(modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp)) {
+        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(
+                        text = "AI Portfolio TS & FS Health",
+                        style = MaterialTheme.typography.titleSmall.copy(fontSize = 12.5.sp),
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(modifier = Modifier.width(6.dp))
+                FilledTonalButton(
+                    onClick = onReviewPortfolioAi,
+                    enabled = uiState.portfolioAiState !is AiPortfolioUiState.Loading,
+                    shape = RoundedCornerShape(8.dp),
+                    contentPadding = PaddingValues(horizontal = 9.dp, vertical = 0.dp),
+                    modifier = Modifier
+                        .height(28.dp)
+                        .testTag("portfolio_ai_review_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = "Run AI portfolio review",
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = when (uiState.portfolioAiState) {
+                            is AiPortfolioUiState.Loading -> "Analyzing..."
+                            is AiPortfolioUiState.Success -> "Refresh"
+                            else -> "AI Review"
+                        },
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        ),
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(7.dp))
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween
@@ -111,197 +174,25 @@ fun PortfolioSummaryAndAiReviewCard(
                 PortfolioMetricItem(
                     label = "Holdings",
                     value = "${uiState.holdings.size}",
-                    modifier = Modifier.weight(0.75f)
+                    modifier = Modifier.weight(0.68f)
                 )
                 PortfolioMetricItem(
                     label = "Current Value",
-                    value = Formatters.formatInr(uiState.totalCurrentValue, decimals = 0),
-                    modifier = Modifier.weight(1.2f)
+                    value = formattedCurrentValue,
+                    modifier = Modifier.weight(1.15f)
                 )
                 PortfolioMetricItem(
                     label = "Total P&L",
-                    value = "${if (pnlPositive) "+" else "-"}${Formatters.formatNumber(kotlin.math.abs(uiState.totalPnl), 0)} (${Formatters.formatSignedPercent(uiState.totalPnlPercent)})",
+                    value = formattedTotalPnl,
                     valueColor = pnlColor,
-                    modifier = Modifier.weight(1.45f)
+                    modifier = Modifier.weight(1.42f)
                 )
                 PortfolioMetricItem(
                     label = "Avg FS",
-                    value = "${uiState.avgFundamentalScore}/100",
+                    value = avgFsText,
                     valueColor = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.weight(0.8f)
+                    modifier = Modifier.weight(0.75f)
                 )
-            }
-
-            if (uiState.holdings.isNotEmpty()) {
-                Spacer(modifier = Modifier.height(6.dp))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("portfolio_cumulative_growth_strip"),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    val dayPos = periodGrowth.dayPnlInr >= 0.0
-                    val dayColor = if (!periodGrowth.hasDayData) {
-                        marketColors.subtleText
-                    } else if (dayPos) {
-                        marketColors.gain
-                    } else {
-                        marketColors.loss
-                    }
-                    val dayBg = if (!periodGrowth.hasDayData) {
-                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
-                    } else if (dayPos) {
-                        marketColors.gainContainer.copy(alpha = 0.65f)
-                    } else {
-                        marketColors.lossContainer.copy(alpha = 0.65f)
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = dayBg,
-                        border = BorderStroke(0.5.dp, dayColor.copy(alpha = 0.25f)),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("portfolio_growth_1d")
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 8.dp, vertical = 4.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "1D P&L",
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontSize = 9.5.sp,
-                                    fontWeight = FontWeight.Bold
-                                ),
-                                color = marketColors.subtleText,
-                                maxLines = 1
-                            )
-                            Text(
-                                text = if (periodGrowth.hasDayData) {
-                                    val sign = if (dayPos) "+" else "-"
-                                    "${sign}₹${Formatters.formatNumber(kotlin.math.abs(periodGrowth.dayPnlInr), 0)} (${Formatters.formatSignedPercent(periodGrowth.dayPnlPct)})"
-                                } else {
-                                    "—"
-                                },
-                                style = TabularPriceStyle.copy(
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold
-                                ),
-                                color = dayColor,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-
-                    val weekInr = periodGrowth.weekPnlInr
-                    val weekPct = periodGrowth.weekPnlPct
-                    val hasWeek = weekInr != null && weekPct != null
-                    val weekPos = (weekInr ?: 0.0) >= 0.0
-                    val weekColor = if (!hasWeek) {
-                        marketColors.subtleText
-                    } else if (weekPos) {
-                        marketColors.gain
-                    } else {
-                        marketColors.loss
-                    }
-                    val weekBg = if (!hasWeek) {
-                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
-                    } else if (weekPos) {
-                        marketColors.gainContainer.copy(alpha = 0.65f)
-                    } else {
-                        marketColors.lossContainer.copy(alpha = 0.65f)
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = weekBg,
-                        border = BorderStroke(0.5.dp, weekColor.copy(alpha = 0.25f)),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("portfolio_growth_1w")
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 8.dp, vertical = 4.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "1W P&L",
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontSize = 9.5.sp,
-                                    fontWeight = FontWeight.Bold
-                                ),
-                                color = marketColors.subtleText,
-                                maxLines = 1
-                            )
-                            Text(
-                                text = if (hasWeek) {
-                                    val sign = if (weekPos) "+" else "-"
-                                    "${sign}₹${Formatters.formatNumber(kotlin.math.abs(weekInr!!), 0)} (${Formatters.formatSignedPercent(weekPct!!)})"
-                                } else {
-                                    "—"
-                                },
-                                style = TabularPriceStyle.copy(
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold
-                                ),
-                                color = weekColor,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(5.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "AI Portfolio TS & FS Health",
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                FilledTonalButton(
-                    onClick = onReviewPortfolioAi,
-                    enabled = uiState.portfolioAiState !is AiPortfolioUiState.Loading,
-                    shape = RoundedCornerShape(8.dp),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                    modifier = Modifier
-                        .height(26.dp)
-                        .testTag("portfolio_ai_review_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.AutoAwesome,
-                        contentDescription = null,
-                        modifier = Modifier.size(13.dp)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = when (uiState.portfolioAiState) {
-                            is AiPortfolioUiState.Loading -> "Analyzing..."
-                            is AiPortfolioUiState.Success -> "Refresh Review"
-                            else -> "AI Review"
-                        },
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                }
             }
 
             when (val ai = uiState.portfolioAiState) {
@@ -492,6 +383,26 @@ internal fun resolveHoldingOverallSentiment(
 }
 
 @Composable
+private fun HoldingParameterBox(
+    borderColor: Color,
+    content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        border = BorderStroke(1.dp, borderColor.copy(alpha = 0.85f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 9.dp, vertical = 8.dp),
+            content = content
+        )
+    }
+}
+
+@Composable
 fun PortfolioHoldingCard(
     item: PortfolioHoldingUi,
     isWatchlisted: Boolean,
@@ -591,6 +502,18 @@ fun PortfolioHoldingCard(
                     val isPos = stock.change >= 0
                     val deltaColor = if (isPos) marketColors.gain else marketColors.loss
                     val deltaBg = if (isPos) marketColors.gainContainer else marketColors.lossContainer
+                    if (stock.candles.size >= 2) {
+                        SparklineChart(
+                            candles = stock.candles.takeLast(36),
+                            previousClose = stock.previousClose,
+                            isPositive = isPos,
+                            strokeWidth = 1.5.dp,
+                            modifier = Modifier
+                                .width(44.dp)
+                                .height(22.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                    }
                     Column(horizontalAlignment = Alignment.End) {
                         Text(
                             text = Formatters.formatInr(stock.lastPrice),
@@ -657,20 +580,14 @@ fun PortfolioHoldingCard(
                 }
             }
 
-            // Position & P&L strip
+            Spacer(modifier = Modifier.height(8.dp))
+
+            // Box 1 — Holding Snapshot: Qty | Avg Buy | Value | P&L
             val pnlPositive = item.pnl >= 0.0
             val pnlColor = if (pnlPositive) marketColors.gain else marketColors.loss
-            Surface(
-                shape = RoundedCornerShape(7.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 4.dp)
-            ) {
+            HoldingParameterBox(borderColor = marketColors.cardBorder) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 7.dp, vertical = 4.dp),
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     PortfolioMetricItem(
@@ -698,94 +615,96 @@ fun PortfolioHoldingCard(
             }
 
             if (stock != null) {
-                Spacer(modifier = Modifier.height(5.dp))
+                Spacer(modifier = Modifier.height(8.dp))
 
-                // Multi-Timeframe Technical Score (TS) Matrix
+                // Box 2 — Technical Score (TS): Header + RSI/MACD + 8 timeframe pills
                 val (hdrTsColor, hdrTsBg) = scoreColors(stock.technicals.technicalRating, marketColors)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+                HoldingParameterBox(borderColor = marketColors.cardBorder) {
                     Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        modifier = Modifier.weight(1f, fill = false)
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = "Technical Score (TS)",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Surface(
-                            shape = RoundedCornerShape(5.dp),
-                            color = hdrTsBg,
-                            modifier = Modifier.testTag("portfolio_ts_rating_${ticker}")
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            modifier = Modifier.weight(1f, fill = false)
                         ) {
                             Text(
-                                text = "${stock.technicals.technicalScore} · ${stock.technicals.technicalRating.label}",
-                                style = TabularPriceStyle.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
-                                color = hdrTsColor,
+                                text = "Technical Score (TS)",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
-                                softWrap = false,
-                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp)
+                                overflow = TextOverflow.Ellipsis
                             )
-                        }
-                    }
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "RSI ${String.format("%.1f", stock.technicals.rsi14)} • ${if (stock.technicals.isMacdBullish) "MACD+" else "MACD-"}",
-                        style = TabularPriceStyle.copy(fontSize = 9.5.sp),
-                        color = marketColors.subtleText,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                }
-                Spacer(modifier = Modifier.height(3.dp))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    ChartTimeframe.entries.forEach { tf ->
-                        val tfSummary = stock.technicalsByTimeframe[tf] ?: stock.technicals
-                        val (scoreColor, scoreBg) = scoreColors(tfSummary.technicalRating, marketColors)
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = scoreBg,
-                            border = BorderStroke(0.5.dp, scoreColor.copy(alpha = 0.25f)),
-                            modifier = Modifier.testTag("portfolio_ts_${ticker}_${tf.name.lowercase()}")
-                        ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                modifier = Modifier.padding(horizontal = 5.5.dp, vertical = 2.dp)
+                            Surface(
+                                shape = RoundedCornerShape(5.dp),
+                                color = hdrTsBg,
+                                modifier = Modifier.testTag("portfolio_ts_rating_${ticker}")
                             ) {
                                 Text(
-                                    text = tf.label,
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp, lineHeight = 10.sp),
-                                    color = marketColors.subtleText,
+                                    text = "${stock.technicals.technicalScore} · ${stock.technicals.technicalRating.label}",
+                                    style = TabularPriceStyle.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
+                                    color = hdrTsColor,
                                     maxLines = 1,
-                                    softWrap = false
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp)
                                 )
-                                Text(
-                                    text = "${tfSummary.technicalScore} ${tfSummary.technicalRating.shortCode}",
-                                    style = TabularPriceStyle.copy(fontSize = 9.5.sp, lineHeight = 11.sp, fontWeight = FontWeight.Bold),
-                                    color = scoreColor,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "RSI ${String.format("%.1f", stock.technicals.rsi14)} • ${if (stock.technicals.isMacdBullish) "MACD+" else "MACD-"}",
+                            style = TabularPriceStyle.copy(fontSize = 9.5.sp),
+                            color = marketColors.subtleText,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(5.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        ChartTimeframe.entries.forEach { tf ->
+                            val tfSummary = stock.technicalsByTimeframe[tf] ?: stock.technicals
+                            val (scoreColor, scoreBg) = scoreColors(tfSummary.technicalRating, marketColors)
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = scoreBg,
+                                border = BorderStroke(0.5.dp, scoreColor.copy(alpha = 0.25f)),
+                                modifier = Modifier.testTag("portfolio_ts_${ticker}_${tf.name.lowercase()}")
+                            ) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    modifier = Modifier.padding(horizontal = 5.5.dp, vertical = 2.dp)
+                                ) {
+                                    Text(
+                                        text = tf.label,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp, lineHeight = 10.sp),
+                                        color = marketColors.subtleText,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                    Text(
+                                        text = "${tfSummary.technicalScore} ${tfSummary.technicalRating.shortCode}",
+                                        style = TabularPriceStyle.copy(fontSize = 9.5.sp, lineHeight = 11.sp, fontWeight = FontWeight.Bold),
+                                        color = scoreColor,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
                             }
                         }
                     }
                 }
 
-                Spacer(modifier = Modifier.height(5.dp))
+                Spacer(modifier = Modifier.height(8.dp))
 
-                // Fundamental Score (FS) Multi-Horizon + F% Shareholding QoQ Badge + 4-Pillar Strip
+                // Box 3 — Fundamental Score (FS): Header + F% + QoQ/Q(YoY)/TTM/Y(YoY) & Sales/Profit/EPS/EBITDA
                 val fs = stock.fundamentalSummary
                 val fm = fs.metrics
                 val (fsColor, fsBg) = scoreColors(fs.fundamentalRating, marketColors)
@@ -795,120 +714,122 @@ fun PortfolioHoldingCard(
                     marketColors = marketColors,
                     neutralBg = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Fundamental Score (FS)",
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
+                HoldingParameterBox(borderColor = marketColors.cardBorder) {
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Surface(shape = RoundedCornerShape(5.dp), color = fsBg) {
-                            Text(
-                                text = "${fs.fundamentalScore}/100 • ${fs.fundamentalRating.label}",
-                                style = TabularPriceStyle.copy(fontSize = 9.5.sp, fontWeight = FontWeight.Bold),
-                                color = fsColor,
-                                maxLines = 1,
-                                softWrap = false,
-                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                            )
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(5.dp),
-                            color = pdfBg,
-                            modifier = Modifier.testTag("portfolio_f_pct_${ticker}")
+                        Text(
+                            text = "Fundamental Score (FS)",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = "F% ${formatShareholdingPdfValue(pdfMetric)}",
-                                style = TabularPriceStyle.copy(fontSize = 9.5.sp, fontWeight = FontWeight.Bold),
-                                color = pdfColor,
-                                maxLines = 1,
-                                softWrap = false,
-                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                            )
+                            Surface(shape = RoundedCornerShape(5.dp), color = fsBg) {
+                                Text(
+                                    text = "${fs.fundamentalScore}/100 • ${fs.fundamentalRating.label}",
+                                    style = TabularPriceStyle.copy(fontSize = 9.5.sp, fontWeight = FontWeight.Bold),
+                                    color = fsColor,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(5.dp),
+                                color = pdfBg,
+                                modifier = Modifier.testTag("portfolio_f_pct_${ticker}")
+                            ) {
+                                Text(
+                                    text = "F% ${formatShareholdingPdfValue(pdfMetric)}",
+                                    style = TabularPriceStyle.copy(fontSize = 9.5.sp, fontWeight = FontWeight.Bold),
+                                    color = pdfColor,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                )
+                            }
                         }
                     }
-                }
-                Spacer(modifier = Modifier.height(3.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    PortfolioMetricItem(
-                        label = "QoQ",
-                        value = Formatters.formatSignedPercent(fm.qoqGrowthPct),
-                        valueColor = if (fm.qoqGrowthPct >= 0) marketColors.gain else marketColors.loss,
-                        modifier = Modifier.weight(1f)
-                    )
-                    PortfolioMetricItem(
-                        label = "Q(YoY)",
-                        value = Formatters.formatSignedPercent(fm.qoqYoyGrowthPct),
-                        valueColor = if (fm.qoqYoyGrowthPct >= 0) marketColors.gain else marketColors.loss,
-                        modifier = Modifier.weight(1f)
-                    )
-                    PortfolioMetricItem(
-                        label = "TTM",
-                        value = Formatters.formatSignedPercent(fm.ttmGrowthPct),
-                        valueColor = if (fm.ttmGrowthPct >= 0) marketColors.gain else marketColors.loss,
-                        modifier = Modifier.weight(1f)
-                    )
-                    PortfolioMetricItem(
-                        label = "Y(YoY)",
-                        value = Formatters.formatSignedPercent(fm.yoyGrowthPct),
-                        valueColor = if (fm.yoyGrowthPct >= 0) marketColors.gain else marketColors.loss,
-                        modifier = Modifier.weight(1f)
-                    )
+                    Spacer(modifier = Modifier.height(5.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        PortfolioMetricItem(
+                            label = "QoQ",
+                            value = Formatters.formatSignedPercent(fm.qoqGrowthPct),
+                            valueColor = if (fm.qoqGrowthPct >= 0) marketColors.gain else marketColors.loss,
+                            modifier = Modifier.weight(1f)
+                        )
+                        PortfolioMetricItem(
+                            label = "Q(YoY)",
+                            value = Formatters.formatSignedPercent(fm.qoqYoyGrowthPct),
+                            valueColor = if (fm.qoqYoyGrowthPct >= 0) marketColors.gain else marketColors.loss,
+                            modifier = Modifier.weight(1f)
+                        )
+                        PortfolioMetricItem(
+                            label = "TTM",
+                            value = Formatters.formatSignedPercent(fm.ttmGrowthPct),
+                            valueColor = if (fm.ttmGrowthPct >= 0) marketColors.gain else marketColors.loss,
+                            modifier = Modifier.weight(1f)
+                        )
+                        PortfolioMetricItem(
+                            label = "Y(YoY)",
+                            value = Formatters.formatSignedPercent(fm.yoyGrowthPct),
+                            valueColor = if (fm.yoyGrowthPct >= 0) marketColors.gain else marketColors.loss,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        val salesTtm = fm.salesTtmGrowthPct ?: fm.yoyGrowthPct
+                        val profitTtm = fm.profitTtmGrowthPct ?: fm.ttmGrowthPct
+                        val epsTtm = fm.epsTtmGrowthPct ?: fm.ttmGrowthPct
+                        val ebitdaTtm = fm.ebitdaTtmGrowthPct ?: fm.ttmGrowthPct
+                        PortfolioMetricItem(
+                            label = "Sales",
+                            value = Formatters.formatSignedPercent(salesTtm),
+                            valueColor = if (salesTtm >= 0) marketColors.gain else marketColors.loss,
+                            modifier = Modifier.weight(1f)
+                        )
+                        PortfolioMetricItem(
+                            label = "Profit",
+                            value = Formatters.formatSignedPercent(profitTtm),
+                            valueColor = if (profitTtm >= 0) marketColors.gain else marketColors.loss,
+                            modifier = Modifier.weight(1f)
+                        )
+                        PortfolioMetricItem(
+                            label = "EPS",
+                            value = Formatters.formatSignedPercent(epsTtm),
+                            valueColor = if (epsTtm >= 0) marketColors.gain else marketColors.loss,
+                            modifier = Modifier.weight(1f)
+                        )
+                        PortfolioMetricItem(
+                            label = "EBITDA",
+                            value = Formatters.formatSignedPercent(ebitdaTtm),
+                            valueColor = if (ebitdaTtm >= 0) marketColors.gain else marketColors.loss,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
 
-                Spacer(modifier = Modifier.height(2.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    val salesTtm = fm.salesTtmGrowthPct ?: fm.yoyGrowthPct
-                    val profitTtm = fm.profitTtmGrowthPct ?: fm.ttmGrowthPct
-                    val epsTtm = fm.epsTtmGrowthPct ?: fm.ttmGrowthPct
-                    val ebitdaTtm = fm.ebitdaTtmGrowthPct ?: fm.ttmGrowthPct
-                    PortfolioMetricItem(
-                        label = "Sales",
-                        value = Formatters.formatSignedPercent(salesTtm),
-                        valueColor = if (salesTtm >= 0) marketColors.gain else marketColors.loss,
-                        modifier = Modifier.weight(1f)
-                    )
-                    PortfolioMetricItem(
-                        label = "Profit",
-                        value = Formatters.formatSignedPercent(profitTtm),
-                        valueColor = if (profitTtm >= 0) marketColors.gain else marketColors.loss,
-                        modifier = Modifier.weight(1f)
-                    )
-                    PortfolioMetricItem(
-                        label = "EPS",
-                        value = Formatters.formatSignedPercent(epsTtm),
-                        valueColor = if (epsTtm >= 0) marketColors.gain else marketColors.loss,
-                        modifier = Modifier.weight(1f)
-                    )
-                    PortfolioMetricItem(
-                        label = "EBITDA",
-                        value = Formatters.formatSignedPercent(ebitdaTtm),
-                        valueColor = if (ebitdaTtm >= 0) marketColors.gain else marketColors.loss,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
+                Spacer(modifier = Modifier.height(8.dp))
 
-                Spacer(modifier = Modifier.height(5.dp))
-
-                // Return Score (RS) + Multi-Period Return Grid (1D%, 1W%, 1M%, 3M%, 6M%, 1Y%, 5Y%)
+                // Box 4 — Return Score (RS): Header + 1D% through 5Y% grid
                 val rs = stock.returnSummary
                 val (rsColor, rsBg) = returnScoreColors(
                     rating = rs.rating,
@@ -916,64 +837,66 @@ fun PortfolioHoldingCard(
                     marketColors = marketColors,
                     neutralBg = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Return Score (RS)",
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Surface(
-                        shape = RoundedCornerShape(5.dp),
-                        color = rsBg,
-                        modifier = Modifier.testTag("portfolio_rs_badge_$ticker")
+                HoldingParameterBox(borderColor = marketColors.cardBorder) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = if (rs.hasAnyMultiPeriodData) {
-                                "${rs.returnScore}/100 • ${rs.rating.label}"
-                            } else {
-                                "— • N/A"
-                            },
-                            style = TabularPriceStyle.copy(fontSize = 9.5.sp, fontWeight = FontWeight.Bold),
-                            color = rsColor,
+                            text = "Return Score (RS)",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
-                            softWrap = false,
-                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Surface(
+                            shape = RoundedCornerShape(5.dp),
+                            color = rsBg,
+                            modifier = Modifier.testTag("portfolio_rs_badge_$ticker")
+                        ) {
+                            Text(
+                                text = if (rs.hasAnyMultiPeriodData) {
+                                    "${rs.returnScore}/100 • ${rs.rating.label}"
+                                } else {
+                                    "— • N/A"
+                                },
+                                style = TabularPriceStyle.copy(fontSize = 9.5.sp, fontWeight = FontWeight.Bold),
+                                color = rsColor,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(5.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        PortfolioReturnMetricCell("1D%", rs.return1D, Modifier.weight(1f))
+                        PortfolioReturnMetricCell("1W%", rs.return1W, Modifier.weight(1f))
+                        PortfolioReturnMetricCell("1M%", rs.return1M, Modifier.weight(1f))
+                        PortfolioReturnMetricCell("3M%", rs.return3M, Modifier.weight(1f))
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        PortfolioReturnMetricCell("6M%", rs.return6M, Modifier.weight(1f))
+                        PortfolioReturnMetricCell("1Y%", rs.return1Y, Modifier.weight(1f))
+                        PortfolioReturnMetricCell("5Y%", rs.return5Y, Modifier.weight(1f))
+                        Spacer(modifier = Modifier.weight(1f))
                     }
                 }
-                Spacer(modifier = Modifier.height(3.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    PortfolioReturnMetricCell("1D%", rs.return1D, Modifier.weight(1f))
-                    PortfolioReturnMetricCell("1W%", rs.return1W, Modifier.weight(1f))
-                    PortfolioReturnMetricCell("1M%", rs.return1M, Modifier.weight(1f))
-                    PortfolioReturnMetricCell("3M%", rs.return3M, Modifier.weight(1f))
-                }
-                Spacer(modifier = Modifier.height(2.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    PortfolioReturnMetricCell("6M%", rs.return6M, Modifier.weight(1f))
-                    PortfolioReturnMetricCell("1Y%", rs.return1Y, Modifier.weight(1f))
-                    PortfolioReturnMetricCell("5Y%", rs.return5Y, Modifier.weight(1f))
-                    Spacer(modifier = Modifier.weight(1f))
-                }
 
-                Spacer(modifier = Modifier.height(5.dp))
+                Spacer(modifier = Modifier.height(8.dp))
 
-                // Shareholding Score (SS) + Promoter / FII / DII / F% 4-Column Breakdown
+                // Box 5 — Shareholding Score (SS): Header + Promoter / FII / DII / F%
                 val ss = item.shareholdingScore
                 val (ssColor, ssBg) = shareholdingScoreColors(
                     rating = ss.rating,
@@ -981,72 +904,74 @@ fun PortfolioHoldingCard(
                     marketColors = marketColors,
                     neutralBg = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Shareholding Score (SS)",
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Surface(
-                        shape = RoundedCornerShape(5.dp),
-                        color = ssBg,
-                        modifier = Modifier.testTag("portfolio_ss_badge_$ticker")
+                HoldingParameterBox(borderColor = marketColors.cardBorder) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = if (ss.hasData) {
-                                "SS ${ss.score}/100 • ${ss.rating.label}"
-                            } else {
-                                "SS — • N/A"
-                            },
-                            style = TabularPriceStyle.copy(fontSize = 9.5.sp, fontWeight = FontWeight.Bold),
-                            color = ssColor,
+                            text = "Shareholding Score (SS)",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
-                            softWrap = false,
-                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Surface(
+                            shape = RoundedCornerShape(5.dp),
+                            color = ssBg,
+                            modifier = Modifier.testTag("portfolio_ss_badge_$ticker")
+                        ) {
+                            Text(
+                                text = if (ss.hasData) {
+                                    "SS ${ss.score}/100 • ${ss.rating.label}"
+                                } else {
+                                    "SS — • N/A"
+                                },
+                                style = TabularPriceStyle.copy(fontSize = 9.5.sp, fontWeight = FontWeight.Bold),
+                                color = ssColor,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(5.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        PortfolioShareholdingMetricCell(
+                            label = "Promoter",
+                            latestPct = ss.promoterLatestPct,
+                            qoqPct = ss.promoterQoqPct,
+                            modifier = Modifier.weight(1f)
+                        )
+                        PortfolioShareholdingMetricCell(
+                            label = "FII",
+                            latestPct = ss.fiiLatestPct,
+                            qoqPct = ss.fiiQoqPct,
+                            modifier = Modifier.weight(1f)
+                        )
+                        PortfolioShareholdingMetricCell(
+                            label = "DII",
+                            latestPct = ss.diiLatestPct,
+                            qoqPct = ss.diiQoqPct,
+                            modifier = Modifier.weight(1f)
+                        )
+                        PortfolioShareholdingMetricCell(
+                            label = "F%",
+                            latestPct = ss.pdfLatestPct,
+                            qoqPct = ss.pdfQoqPct,
+                            modifier = Modifier.weight(1f)
                         )
                     }
                 }
-                Spacer(modifier = Modifier.height(3.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    PortfolioShareholdingMetricCell(
-                        label = "Promoter",
-                        latestPct = ss.promoterLatestPct,
-                        qoqPct = ss.promoterQoqPct,
-                        modifier = Modifier.weight(1f)
-                    )
-                    PortfolioShareholdingMetricCell(
-                        label = "FII",
-                        latestPct = ss.fiiLatestPct,
-                        qoqPct = ss.fiiQoqPct,
-                        modifier = Modifier.weight(1f)
-                    )
-                    PortfolioShareholdingMetricCell(
-                        label = "DII",
-                        latestPct = ss.diiLatestPct,
-                        qoqPct = ss.diiQoqPct,
-                        modifier = Modifier.weight(1f)
-                    )
-                    PortfolioShareholdingMetricCell(
-                        label = "F%",
-                        latestPct = ss.pdfLatestPct,
-                        qoqPct = ss.pdfQoqPct,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
 
-                Spacer(modifier = Modifier.height(5.dp))
+                Spacer(modifier = Modifier.height(8.dp))
                 HorizontalDivider(
                     thickness = 0.5.dp,
                     color = marketColors.cardBorder.copy(alpha = 0.5f)

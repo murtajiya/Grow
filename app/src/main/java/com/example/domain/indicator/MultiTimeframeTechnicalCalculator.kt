@@ -50,9 +50,10 @@ data class TimeframeTechnicalSummary(
  * modeled on TradingView, Investing.com, and Groww across all 8 timeframes
  * (`1m`, `5m`, `10m`, `15m`, `30m`, `1h`, `1D`, `1W`):
  *
- * - **Oscillators (50% weight — 10 indicators):**
+ * - **Oscillators (50% weight — 10 core indicators + optional Beta):**
  *   RSI(14), Stochastic %K(14,3,3), CCI(20), ADX(14) with +DI/-DI, Awesome Oscillator(5,34),
- *   Momentum(10), MACD(12,26,9), StochRSI(14), Williams %R(14), Ultimate Oscillator(7,14,28).
+ *   Momentum(10), MACD(12,26,9), StochRSI(14), Williams %R(14), Ultimate Oscillator(7,14,28),
+ *   and Beta (risk-adjusted volatility; omitted neutrally when unavailable).
  *
  * - **Moving Averages & Trend (50% weight — up to 16 indicators):**
  *   EMA & SMA across periods 10, 20, 30, 50, 100, 200, intraday VWAP, Ichimoku Base Line(26),
@@ -68,10 +69,52 @@ object MultiTimeframeTechnicalCalculator {
     private const val MAX_CACHE_ENTRIES = 4_000
     private val summaryCache = ConcurrentHashMap<String, TimeframeTechnicalSummary>(512)
     private val fastRecCache = ConcurrentHashMap<String, Double>(1024)
+    private val cachedBetaBySymbol = ConcurrentHashMap<String, Double>(1024)
 
     fun clearCache() {
         summaryCache.clear()
         fastRecCache.clear()
+    }
+
+    private fun normalizeBetaKey(symbol: String): String {
+        val trimmed = symbol.trim().uppercase(Locale.US)
+        val withoutExchange = trimmed.substringAfter(':')
+        return withoutExchange.substringBefore('.').trim()
+    }
+
+    /**
+     * Stores a real fetched Beta value (from TradingView India or Yahoo Finance) for reuse
+     * across Screener, Watchlist, Portfolio, Table View, and Chart Open with zero extra network calls.
+     */
+    fun putCachedBeta(symbol: String?, beta: Double?) {
+        if (symbol.isNullOrBlank() || beta == null || !beta.isFinite()) return
+        val key = normalizeBetaKey(symbol)
+        if (key.isNotEmpty()) {
+            cachedBetaBySymbol[key] = beta
+        }
+    }
+
+    fun getCachedBeta(symbol: String?): Double? {
+        if (symbol.isNullOrBlank()) return null
+        val key = normalizeBetaKey(symbol)
+        if (key.isEmpty()) return null
+        return cachedBetaBySymbol[key]?.takeIf { it.isFinite() }
+    }
+
+    /**
+     * Standard risk-adjusted volatility vote for Beta:
+     * - `0.8 .. 1.3`: Buy (+1) — healthy market-aligned momentum
+     * - `0.5 ..< 0.8` or `1.3 < .. 1.6`: Neutral (0)
+     * - `< 0.5` or `> 1.6`: Sell (-1) — overly sluggish or excessively volatile
+     * - `null` / non-finite: null (omitted neutrally without skewing the score)
+     */
+    fun voteBeta(beta: Double?): Int? {
+        if (beta == null || !beta.isFinite()) return null
+        return when {
+            beta in 0.8..1.3 -> 1
+            beta in 0.5..1.6 -> 0
+            else -> -1
+        }
     }
 
     private fun buildCacheKey(
@@ -80,11 +123,13 @@ object MultiTimeframeTechnicalCalculator {
         lastTimestampSec: Long,
         candleCount: Int,
         lastClose: Double,
-        includeVwap: Boolean
+        includeVwap: Boolean,
+        beta: Double?
     ): String? {
         if (symbol.isNullOrBlank()) return null
         val priceBucket = (lastClose * 100.0).roundToLong()
-        return "${symbol.uppercase(Locale.US)}|$timeframeLabel|$lastTimestampSec|$candleCount|$priceBucket|${if (includeVwap) 1 else 0}"
+        val betaBucket = beta?.takeIf { it.isFinite() }?.let { (it * 100.0).roundToInt() }?.toString() ?: "na"
+        return "${symbol.uppercase(Locale.US)}|$timeframeLabel|$lastTimestampSec|$candleCount|$priceBucket|${if (includeVwap) 1 else 0}|$betaBucket"
     }
 
     private fun trimCachesIfNeeded() {
@@ -106,7 +151,8 @@ object MultiTimeframeTechnicalCalculator {
         lastPrice: Double = rawCandles.lastOrNull()?.close ?: 0.0,
         includeVwap: Boolean = true,
         symbol: String? = null,
-        timeframeLabel: String = "M5"
+        timeframeLabel: String = "M5",
+        beta: Double? = null
     ): Double {
         if (rawCandles.size < 2 || !lastPrice.isFinite() || lastPrice <= 0.0) return 0.0
         val lastRaw = rawCandles[rawCandles.lastIndex]
@@ -116,7 +162,8 @@ object MultiTimeframeTechnicalCalculator {
             lastTimestampSec = lastRaw.timestampSec,
             candleCount = rawCandles.size,
             lastClose = lastPrice,
-            includeVwap = includeVwap
+            includeVwap = includeVwap,
+            beta = beta
         )
         if (cacheKey != null) {
             fastRecCache[cacheKey]?.let { return it }
@@ -242,6 +289,13 @@ object MultiTimeframeTechnicalCalculator {
             if (uo > 70.0) oscBuy++ else if (uo < 30.0) oscSell++
         }
 
+        // 11. Beta (risk-adjusted volatility; omitted neutrally if unavailable)
+        val betaVote = voteBeta(beta)
+        if (betaVote != null) {
+            oscTotal++
+            if (betaVote > 0) oscBuy++ else if (betaVote < 0) oscSell++
+        }
+
         // --- Moving Averages & Trend (50% weight) ---
         var maBuy = 0
         var maSell = 0
@@ -334,7 +388,8 @@ object MultiTimeframeTechnicalCalculator {
         rawCandles: List<OhlcCandle>,
         includeVwap: Boolean,
         symbol: String? = null,
-        livePriceOverride: Double? = null
+        livePriceOverride: Double? = null,
+        beta: Double? = null
     ): TimeframeTechnicalSummary? {
         if (rawCandles.size < 2) return null
         val lastRaw = rawCandles[rawCandles.lastIndex]
@@ -347,7 +402,8 @@ object MultiTimeframeTechnicalCalculator {
             lastTimestampSec = lastRaw.timestampSec,
             candleCount = rawCandles.size,
             lastClose = effLastPrice,
-            includeVwap = includeVwap
+            includeVwap = includeVwap,
+            beta = beta
         )
         if (cacheKey != null) {
             summaryCache[cacheKey]?.let { return it }
@@ -504,6 +560,20 @@ object MultiTimeframeTechnicalCalculator {
                 else -> IndicatorSignal.NEUTRAL
             }
             readings.add(TechnicalIndicatorReading("Ultimate Osc (7,14,28)", fmt2(uo), sig, true))
+        }
+
+        // 11. Beta (risk-adjusted volatility; omitted neutrally when unavailable)
+        val effBeta = beta?.takeIf { it.isFinite() }
+        val betaVote = voteBeta(effBeta)
+        if (effBeta != null && betaVote != null) {
+            readings.add(
+                TechnicalIndicatorReading(
+                    name = "Beta",
+                    formattedValue = fmt2(effBeta),
+                    signal = signalFromVote(betaVote),
+                    isOscillator = true
+                )
+            )
         }
 
         // ==================== MOVING AVERAGES & TREND (50% WEIGHT) ====================

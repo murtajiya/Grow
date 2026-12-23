@@ -317,7 +317,6 @@ object WebViewStabilityHelper {
     // Never block core financial/auth origins
     if (host.endsWith("chartink.com") ||
       host.endsWith("tradingview.com") ||
-      host.endsWith("dhan.co") ||
       host.endsWith("screener.in") ||
       host.endsWith("scanx.trade") ||
       host.endsWith("accounts.google.com")

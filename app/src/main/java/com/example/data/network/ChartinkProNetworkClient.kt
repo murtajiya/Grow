@@ -70,9 +70,7 @@ data class RealtimeStockQuoteDto(
   val timestampMillis: Long = System.currentTimeMillis()
 )
 
-class ChartinkProNetworkClient(
-  val dhanBrokerManager: DhanBrokerManager = DhanBrokerManager()
-) {
+class ChartinkProNetworkClient {
 
   private val cookieStore = ConcurrentHashMap<String, MutableList<Cookie>>()
   private val quoteCache = ConcurrentHashMap<String, RealtimeStockQuoteDto>()
@@ -263,9 +261,8 @@ class ChartinkProNetworkClient(
   /**
    * Fetches real-time NSE/BSE quote for a single stock symbol with 25-second TTL caching (bypassed
    * when [forceRefresh] = true) and in-flight request deduplication:
-   * 1. Authorized DhanHQ v2 Marketfeed API (when Dhan API credentials are connected)
-   * 2. Yahoo Finance v8 Chart API (.NS / .BO, interval=1d&range=1mo) for exact daily prevClose, D%, H%, L%, volume, RVol, and technicals
-   * 3. Google Finance Live Quote (:NSE / :BOM) fallback for live price and prevClose
+   * 1. Yahoo Finance v8 Chart API (.NS / .BO, interval=1d&range=1mo) for exact daily prevClose, D%, H%, L%, volume, RVol, and technicals
+   * 2. Google Finance Live Quote (:NSE / :BOM) fallback for live price and prevClose
    */
   suspend fun fetchRealtimeStockQuote(
     symbol: String,
@@ -299,50 +296,6 @@ class ChartinkProNetworkClient(
   }
 
   private suspend fun fetchRealtimeStockQuoteInternal(cleanSym: String): RealtimeStockQuoteDto? = withContext(Dispatchers.IO) {
-    // 0. If Dhan Broker API is authenticated, query DhanHQ v2 real-time marketfeed first
-    if (dhanBrokerManager.hasApiCredentials()) {
-      val dhanQuote = dhanBrokerManager.fetchDhanRealtimeQuote(cleanSym)
-      if (dhanQuote != null && dhanQuote.ltp > 0.0) {
-        val price = round2(dhanQuote.ltp)
-        val prevClose = if (dhanQuote.prevClose > 0.0) round2(dhanQuote.prevClose) else price
-        val dayHigh = if (dhanQuote.high > 0.0) round2( max(dhanQuote.high, price) ) else price
-        val dayLow = if (dhanQuote.low > 0.0) round2( min(dhanQuote.low, price) ) else price
-        val high52W = round2(max(dayHigh, price * 1.18))
-        val low52W = round2(min(dayLow, price * 0.76))
-        val dPct = if (prevClose > 0.0) round2(((price - prevClose) / prevClose) * 100.0) else dhanQuote.changePercent
-        val dayHighPct = if (dayHigh > 0.0) round2(((price - dayHigh) / dayHigh) * 100.0) else 0.0
-        val highPct52W = if (high52W > 0.0) round2(((price - high52W) / high52W) * 100.0) else dayHighPct
-        val dayLowPct = if (dayLow > 0.0) round2(((price - dayLow) / dayLow) * 100.0) else 0.0
-        val low52WPct = if (low52W > 0.0) round2(((price - low52W) / low52W) * 100.0) else dayLowPct
-        val vwapEst = round2((dayHigh + dayLow + price) / 3.0)
-        val vol = dhanQuote.volume
-        return@withContext RealtimeStockQuoteDto(
-          symbol = cleanSym,
-          name = cleanSym,
-          exchange = dhanQuote.exchangeSegment,
-          price = price,
-          change = round2(price - prevClose),
-          changePercent = dPct,
-          prevClose = prevClose,
-          open = if (dhanQuote.open > 0.0) round2(dhanQuote.open) else prevClose,
-          dayHigh = dayHigh,
-          dayLow = dayLow,
-          high52W = high52W,
-          low52W = low52W,
-          volume = vol,
-          avgVolume = (vol * 0.8).toLong(),
-          rVol = 1.25,
-          highPct = highPct52W,
-          dayHighPct = dayHighPct,
-          lowPct = dayLowPct,
-          low52WPct = low52WPct,
-          vwap = vwapEst,
-          dataSource = "DhanHQ v2 Real-Time API",
-          isRealtimeAuthorized = true
-        )
-      }
-    }
-
     // 1. Try Retrofit FinancialMarketApiService (Yahoo Finance v8 Chart API - NSE first, then BSE)
     //    using interval=1d&range=1mo so daily closes give exact 1-day prevClose, D%, H%, L%, 20-day avgVolume, RVol, and RSI(14)
     val yahooExchanges = listOf("NS" to "NSE", "BO" to "BSE")

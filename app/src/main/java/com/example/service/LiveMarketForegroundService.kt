@@ -83,6 +83,7 @@ class LiveMarketForegroundService : Service() {
     private var lastNotifiedSubtitle: String = ""
     @Volatile
     private var lastNotificationUpdateMillis: Long = 0L
+    private val alertCooldownMap = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     override fun onCreate() {
         MarketHoursUtil.ensureIstDefaultTimeZone()
@@ -392,13 +393,28 @@ class LiveMarketForegroundService : Service() {
             universeStocks = marketRepository.observeStocks().first()
         }
 
-        // Batched single-request Fast Lane quote refresh for active tracked symbols
+        // Batched Fast Lane quote refresh routed through the single MarketDataHub pipeline
         var fastTrackedStocks: List<IntradayStock> = emptyList()
         if (trackedSymbols.isNotEmpty()) {
-            runCatching {
-                marketRepository.pollFastLaneQuotes(
-                    visibleSymbols = trackedSymbols,
-                    forceRefresh = isOneShot
+            val pollUpdated = runCatching {
+                val hub = app?.marketDataHub
+                if (hub != null) {
+                    hub.pollDeduplicated(
+                        symbols = trackedSymbols,
+                        forceRefresh = isOneShot
+                    )
+                } else {
+                    marketRepository.pollFastLaneQuotes(
+                        visibleSymbols = trackedSymbols,
+                        forceRefresh = isOneShot
+                    )
+                }
+            }.getOrDefault(0)
+            if (pollUpdated > 0) {
+                app?.marketDataHub?.notifyExternalPollResult(
+                    updatedCount = pollUpdated,
+                    exchangeTimestampMillis = marketRepository.getLatestExchangeTimestampMillis(),
+                    fetchedAtMillis = nowMillis
                 )
             }
             fastTrackedStocks = marketRepository.getCachedStocksForSymbols(trackedSymbols)
@@ -539,8 +555,12 @@ class LiveMarketForegroundService : Service() {
                     val triggered = FinancialAnalysisCalculator.evaluateTriggeredAlerts(
                         alerts = activePriceAlerts,
                         stocksBySymbol = alertStocksBySymbol
-                    )
+                    ).filter { (alert, _) ->
+                        val lastSent = alertCooldownMap[alert.id] ?: 0L
+                        (nowMillis - lastSent) >= ALERT_COOLDOWN_MS
+                    }
                     if (triggered.isNotEmpty()) {
+                        triggered.forEach { (alert, _) -> alertCooldownMap[alert.id] = nowMillis }
                         prefs.markAlertsTriggered(triggered = triggered, triggeredAtMillis = nowMillis)
                         if (PriceAlertNotifier.hasNotificationPermission(applicationContext)) {
                             triggered.forEach { (alert, livePrice) ->
@@ -613,6 +633,7 @@ class LiveMarketForegroundService : Service() {
         private const val UNIVERSE_SCAN_MIN_INTERVAL_MS = 60_000L
         private const val SCREEN_OFF_UNIVERSE_SCAN_INTERVAL_MS = 300_000L
         private const val NOTIFICATION_MIN_UPDATE_INTERVAL_MS = 5L * 60L * 1000L
+        private const val ALERT_COOLDOWN_MS = 60_000L
 
         private val isRunningFlag = AtomicBoolean(false)
 

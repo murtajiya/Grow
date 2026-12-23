@@ -23,8 +23,6 @@ import com.example.data.local.MarketDataCacheStore
 import com.example.data.local.MarketDatabase
 import com.example.data.local.SwotCacheStore
 import com.example.data.local.UserPreferencesRepository
-import com.example.data.remote.broker.BrokerCredentialStore
-import com.example.data.remote.broker.BrokerLiveWebSocketManager
 import com.example.data.repository.CloudSyncRepository
 import com.example.data.repository.MarketRepository
 import com.example.data.repository.PortfolioPdfRepository
@@ -62,8 +60,6 @@ class GrowApplication : Application(), ViewModelStoreOwner {
 
     @Volatile
     private var retainedChartinkHost: ChartinkAtlasWebViewHost? = null
-    @Volatile
-    private var brokerManagerInitialized: Boolean = false
 
     private val screenStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -134,32 +130,26 @@ class GrowApplication : Application(), ViewModelStoreOwner {
         MarketDataCacheStore(applicationContext)
     }
 
-    val brokerCredentialStore: BrokerCredentialStore by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
-        BrokerCredentialStore(applicationContext)
-    }
-
-    val brokerLiveWebSocketManager: BrokerLiveWebSocketManager by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
-        brokerManagerInitialized = true
-        BrokerLiveWebSocketManager(
-            credentialStore = brokerCredentialStore,
-            onTickBatch = { ticks ->
-                marketRepository.ingestExternalLiveTicks(ticks)
-            }
-        )
-    }
-
     /**
-     * Single app-wide quote hub owning ONE foreground-gated polling loop for Screener, Portfolio,
-     * Watchlist, and active Price Alerts.
+     * Single app-wide quote & index hub ([MarketDataHub]) owning ONE foreground-gated 100% free
+     * multi-source real-time pipeline for Screener, Portfolio, Watchlist, Sectors/Indices, Charts,
+     * active Price Alerts, and the Homescreen Widget.
      */
     val quoteHub: QuoteHub by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         QuoteHub(
             appContext = applicationContext,
             marketRepository = marketRepository,
-            prefsRepository = prefsRepository,
-            brokerLiveWebSocketManager = brokerLiveWebSocketManager
+            prefsRepository = prefsRepository
         )
     }
+
+    /** Alias pointing to the single Application-scoped [QuoteHub] instance. */
+    val marketDataHub: com.example.data.repository.MarketDataHub
+        get() = quoteHub
+
+    /** Single shared Market Pulse news cache observed across tabs. */
+    val newsHub: com.example.data.repository.NewsHub
+        get() = com.example.data.repository.NewsHub
 
     override fun onCreate() {
         MarketHoursUtil.ensureIstDefaultTimeZone()
@@ -175,6 +165,7 @@ class GrowApplication : Application(), ViewModelStoreOwner {
             runCatching { AiStockCacheStore.initIfNeeded(applicationContext) }
             runCatching { FastLocalStateStore.clearLegacyGitHubGistPrefs(applicationContext) }
             runCatching { LocalCachePruner.pruneIfNeeded(applicationContext, database) }
+            runCatching { clearLegacyBrokerCredentials() }
         }
     }
 
@@ -189,17 +180,12 @@ class GrowApplication : Application(), ViewModelStoreOwner {
                 override fun onStart(owner: LifecycleOwner) {
                     setScreenInteractive(queryPowerManagerInteractive())
                     setAppInForeground(true)
-                    if (brokerManagerInitialized) {
-                        brokerLiveWebSocketManager.resumeFromBackground()
-                    }
+                    quoteHub.onAppResumed()
                 }
 
                 override fun onStop(owner: LifecycleOwner) {
                     setAppInForeground(false)
                     retainedChartinkHost?.onScreenInteractiveChanged(false)
-                    if (brokerManagerInitialized) {
-                        brokerLiveWebSocketManager.pauseForBackground()
-                    }
                 }
             })
         }
@@ -215,6 +201,31 @@ class GrowApplication : Application(), ViewModelStoreOwner {
                 filter,
                 ContextCompat.RECEIVER_NOT_EXPORTED
             )
+        }
+    }
+
+    /**
+     * One-time cleanup deleting any previously stored DhanHQ encrypted/legacy credentials and
+     * cancelling the removed pre-market token renewal WorkManager job.
+     */
+    private fun clearLegacyBrokerCredentials() {
+        runCatching {
+            androidx.work.WorkManager.getInstance(applicationContext)
+                .cancelUniqueWork("dhan_daily_premarket_token_renewal")
+        }
+        val legacyPrefNames = listOf(
+            "dhan_hq_encrypted_prefs_v1",
+            "grow_broker_feed_secure_prefs",
+            "dhan_broker_secure_prefs"
+        )
+        for (name in legacyPrefNames) {
+            runCatching {
+                applicationContext.getSharedPreferences(name, Context.MODE_PRIVATE)
+                    .edit()
+                    .clear()
+                    .apply()
+                applicationContext.deleteSharedPreferences(name)
+            }
         }
     }
 

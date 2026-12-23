@@ -192,8 +192,10 @@ fun ChartinkScreenerWebView(
   var canGoBack by remember { mutableStateOf(false) }
   var canGoForward by remember { mutableStateOf(false) }
   var currentUrl by remember { mutableStateOf(CHARTINK_ATLAS_DASHBOARD_URL) }
-  // Open the actual Chartink dashboard by default. Native Atlas is retained only as a recovery fallback.
-  var useNativeEngine by remember { mutableStateOf(false) }
+  // Open the actual Chartink dashboard on real devices; use crash-safe native engine in emulators or after recovery budget exhaustion.
+  var useNativeEngine by remember {
+    mutableStateOf(WebViewStabilityHelper.shouldUseNativeComposeEngine(WebViewSurface.CHARTINK_SCREENER))
+  }
   var isLoading by remember { mutableStateOf(false) }
   var loadProgress by remember { mutableIntStateOf(15) }
   var hasLoadError by remember {
@@ -557,74 +559,66 @@ fun ChartinkScreenerWebView(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp)
       ) {
-        // Ultra-compact Separated Login & Cloud Sync pill (Chartink on Atlas tab, Grow on Grow/Portfolio/Watchlist)
+        // Ultra-compact Login & Cloud Sync pill for Chartink Atlas only (Grow login removed)
         val isAtlasActive = selectedTab == MainShellTab.ATLAS
-        val syncBg = when {
-          cloudSyncError != null -> BearishRed.copy(alpha = 0.16f)
-          (isCloudUserSignedIn && isCloudSynced) || isPlatformWebLoggedIn -> BullishGreen.copy(alpha = 0.14f)
-          isCloudUserSignedIn -> AccentCyan.copy(alpha = 0.14f)
-          else -> AccentGold.copy(alpha = 0.14f)
-        }
-        val syncTint = when {
-          cloudSyncError != null -> BearishRed
-          (isCloudUserSignedIn && isCloudSynced) || isPlatformWebLoggedIn -> BullishGreen
-          isCloudUserSignedIn -> AccentCyan
-          else -> AccentGold
-        }
-        val syncLabel = if (isAtlasActive) {
-          when {
+        if (isAtlasActive) {
+          val syncBg = when {
+            cloudSyncError != null -> BearishRed.copy(alpha = 0.16f)
+            (isCloudUserSignedIn && isCloudSynced) || isPlatformWebLoggedIn -> BullishGreen.copy(alpha = 0.14f)
+            isCloudUserSignedIn -> AccentCyan.copy(alpha = 0.14f)
+            else -> AccentGold.copy(alpha = 0.14f)
+          }
+          val syncTint = when {
+            cloudSyncError != null -> BearishRed
+            (isCloudUserSignedIn && isCloudSynced) || isPlatformWebLoggedIn -> BullishGreen
+            isCloudUserSignedIn -> AccentCyan
+            else -> AccentGold
+          }
+          val syncLabel = when {
             cloudSyncError != null -> "Atlas Err"
             isCloudUserSignedIn && isCloudSynced -> "Atlas Sync"
             isPlatformWebLoggedIn -> "Chartink"
             isCloudUserSignedIn -> "Syncing"
             else -> "CI Login"
           }
-        } else {
-          when {
-            cloudSyncError != null -> "Grow Err"
-            isCloudUserSignedIn && isCloudSynced -> "Grow Sync"
-            isPlatformWebLoggedIn -> "Groww"
-            isCloudUserSignedIn -> "Syncing"
-            else -> "Grow Login"
+          val syncIcon = when {
+            cloudSyncError != null -> Icons.Rounded.CloudOff
+            (isCloudUserSignedIn && isCloudSynced) || isPlatformWebLoggedIn -> Icons.Rounded.CloudDone
+            else -> Icons.Rounded.CloudSync
           }
-        }
-        val syncIcon = when {
-          cloudSyncError != null -> Icons.Rounded.CloudOff
-          (isCloudUserSignedIn && isCloudSynced) || isPlatformWebLoggedIn -> Icons.Rounded.CloudDone
-          else -> Icons.Rounded.CloudSync
-        }
-        Box(
-          modifier = Modifier
-            .clip(RoundedCornerShape(3.5.dp))
-            .background(syncBg)
-            .border(
-              width = 0.5.dp,
-              color = syncTint.copy(alpha = 0.55f),
-              shape = RoundedCornerShape(3.5.dp)
-            )
-            .clickable { onOpenCloudAccount() }
-            .padding(horizontal = 4.dp, vertical = 2.dp)
-            .testTag("atlas_cloud_sync_button"),
-          contentAlignment = Alignment.Center
-        ) {
-          Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp)
+          Box(
+            modifier = Modifier
+              .clip(RoundedCornerShape(3.5.dp))
+              .background(syncBg)
+              .border(
+                width = 0.5.dp,
+                color = syncTint.copy(alpha = 0.55f),
+                shape = RoundedCornerShape(3.5.dp)
+              )
+              .clickable { onOpenCloudAccount() }
+              .padding(horizontal = 4.dp, vertical = 2.dp)
+              .testTag("atlas_cloud_sync_button"),
+            contentAlignment = Alignment.Center
           ) {
-            Icon(
-              imageVector = syncIcon,
-              contentDescription = "Google Cloud Sync",
-              tint = syncTint,
-              modifier = Modifier.size(8.dp)
-            )
-            Text(
-              text = syncLabel,
-              color = syncTint,
-              fontSize = 7.5.sp,
-              fontWeight = FontWeight.Bold,
-              maxLines = 1,
-              softWrap = false
-            )
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+              Icon(
+                imageVector = syncIcon,
+                contentDescription = "Chartink Cloud Sync",
+                tint = syncTint,
+                modifier = Modifier.size(8.dp)
+              )
+              Text(
+                text = syncLabel,
+                color = syncTint,
+                fontSize = 7.5.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                softWrap = false
+              )
+            }
           }
         }
 

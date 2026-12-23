@@ -23,8 +23,9 @@ object FinancialAnalysisCalculator {
     fun computeGrowthPct(current: Double?, prior: Double?): Double? {
         if (current == null || prior == null) return null
         if (!current.isFinite() || !prior.isFinite()) return null
-        if (prior <= 0.0) return null
-        return ((current - prior) / prior) * 100.0
+        if (prior == 0.0) return null
+        val pct = ((current - prior) / abs(prior)) * 100.0
+        return pct.takeIf { it.isFinite() }
     }
 
     fun computeCagrPct(latestValue: Double?, baseValue: Double?, years: Double): Double? {
@@ -74,7 +75,8 @@ object FinancialAnalysisCalculator {
         quarterlySeries: List<FinancialPeriodPoint>,
         fallbackQoqPct: Double? = null,
         fallbackQoyPct: Double? = null,
-        fallbackTtmYoyPct: Double? = null
+        fallbackTtmYoyPct: Double? = null,
+        fallbackYoyPct: Double? = null
     ): PnlGrowthRow {
         val sortedQ = quarterlySeries
             .filter { it.value.isFinite() }
@@ -86,7 +88,7 @@ object FinancialAnalysisCalculator {
             .distinctBy { it.epochSeconds }
             .sortedByDescending { it.epochSeconds }
 
-        // 1. QoQ: Latest quarter vs immediately preceding quarter (~70..120 days prior)
+        // 1. QOQ: ((Current Quarter - Previous Quarter) / |Previous Quarter|) * 100 (~60..135 days gap)
         val computedQoq = if (sortedQ.size >= 2) {
             val latest = sortedQ[0]
             val prev = sortedQ[1]
@@ -94,25 +96,36 @@ object FinancialAnalysisCalculator {
             if (dayGap in 60.0..135.0) computeGrowthPct(latest.value, prev.value) else null
         } else null
 
-        // 2. Quarterly YoY (QOY): Latest quarter vs same quarter ~1 year ago (~320..410 days prior)
+        // 2. QOY (Quarterly YoY): ((Current Quarter - Same Quarter Previous Year) / |Same Quarter Previous Year|) * 100
         val computedQoy = if (sortedQ.size >= 2) {
             val latest = sortedQ[0]
-            val yearAgoQ = findNearestByDayGap(sortedQ, latest.epochSeconds, targetDays = 365.25, toleranceDays = 50.0)
+            val yearAgoQ = findNearestByDayGap(sortedQ, latest.epochSeconds, targetDays = DAYS_PER_YEAR, toleranceDays = 50.0)
             computeGrowthPct(latest.value, yearAgoQ?.value)
         } else null
 
-        // 3. TTM YoY: Sum of latest 4 sequential quarters vs prior 4 sequential quarters
+        // 3. TTM: ((Sum of Last 4 Quarters - Sum of Prior 4 Quarters) / |Sum of Prior 4 Quarters|) * 100 (8 consecutive quarters required)
         val computedTtmYoy = if (sortedQ.size >= 8) {
-            val current4 = sortedQ.subList(0, 4)
-            val prior4 = sortedQ.subList(4, 8)
-            if (areQuarterlySpansContiguous(current4) && areQuarterlySpansContiguous(prior4)) {
-                val ttmCur = current4.sumOf { it.value }
-                val ttmPrev = prior4.sumOf { it.value }
+            val all8 = sortedQ.subList(0, 8)
+            if (areQuarterlySpansContiguous(all8)) {
+                val ttmCur = all8.subList(0, 4).sumOf { it.value }
+                val ttmPrev = all8.subList(4, 8).sumOf { it.value }
                 computeGrowthPct(ttmCur, ttmPrev)
             } else null
         } else null
 
-        // 4. 3Y CAGR from verified annual FY statements
+        // 4. YOY (Annual Fiscal Year): ((Current FY - Previous FY) / |Previous FY|) * 100 (strictly FY, never TTM)
+        val computedYoy = if (sortedA.size >= 2) {
+            val latestA = sortedA[0]
+            val prevA = findNearestByDayGap(
+                points = sortedA,
+                latestEpochSec = latestA.epochSeconds,
+                targetDays = DAYS_PER_YEAR,
+                toleranceDays = 55.0
+            )
+            computeGrowthPct(latestA.value, prevA?.value)
+        } else null
+
+        // 5. 3Y CAGR from verified annual FY statements
         val computed3YCagr = if (sortedA.size >= 2) {
             val latestA = sortedA[0]
             val base3Y = findNearestByDayGap(
@@ -130,7 +143,7 @@ object FinancialAnalysisCalculator {
             } else null
         } else null
 
-        // 5. 5Y CAGR from verified annual FY statements
+        // 6. 5Y CAGR from verified annual FY statements
         val computed5YCagr = if (sortedA.size >= 2) {
             val latestA = sortedA[0]
             val base5Y = findNearestByDayGap(
@@ -154,7 +167,8 @@ object FinancialAnalysisCalculator {
             qoyPct = computedQoy ?: fallbackQoyPct?.takeIf { it.isFinite() },
             ttmYoyPct = computedTtmYoy ?: fallbackTtmYoyPct?.takeIf { it.isFinite() },
             cagr3YPct = computed3YCagr,
-            cagr5YPct = computed5YCagr
+            cagr5YPct = computed5YCagr,
+            yoyPct = computedYoy ?: fallbackYoyPct?.takeIf { it.isFinite() }
         )
     }
 

@@ -104,17 +104,17 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.domain.indicator.ExtractedPdfStock
+import com.example.domain.indicator.UnmatchedPdfRow
 import com.example.domain.model.HoldingSortField
 import com.example.domain.model.IntradayStock
 import com.example.domain.model.PortfolioHolding
 import com.example.domain.model.PortfolioPdfDocument
 import com.example.ui.components.EditHoldingDialog
 import com.example.ui.components.Formatters
+import com.example.ui.components.PortfolioAllocationRiskCard
 import com.example.ui.components.PortfolioHoldingCard
-import com.example.ui.components.PortfolioAssetAllocationCard
-import com.example.ui.components.PortfolioHeatmapCard
 import com.example.ui.components.PortfolioMarketPulseCard
-import com.example.ui.components.PortfolioPnlGrowthChartCard
+import com.example.ui.components.PortfolioMultiPeriodPnlCard
 import com.example.ui.components.PortfolioSummaryAndAiReviewCard
 import com.example.ui.components.StockSortBar
 import com.example.ui.components.TradingViewCompactHeatmap
@@ -163,6 +163,7 @@ fun PortfolioScreen(
     onToggleExtractedPdfStock: (String) -> Unit = {},
     onSelectAllExtractedPdfStocks: (Boolean) -> Unit = {},
     onAddExtractedPdfStocks: (Boolean) -> Unit = {},
+    onAssignManualPdfSymbol: (String, IntradayStock) -> Unit = { _, _ -> },
     onDismissPdfExtractionPreview: () -> Unit = {},
     onAnalyzeStockSwot: (IntradayStock, Boolean) -> Unit = { _, _ -> },
     onOpenSettingsSync: (() -> Unit)? = null,
@@ -730,6 +731,7 @@ fun PortfolioScreen(
                 selectedMode = viewMode,
                 onSelectMode = onSelectViewMode,
                 tabKey = "portfolio",
+                showPulseMode = true,
                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
             )
 
@@ -749,6 +751,16 @@ fun PortfolioScreen(
                         marketRepository = marketRepository,
                         onStockClick = onOpenStockChart,
                         showEma50And200 = true,
+                        showSupportResistanceToggle = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                TradingViewDisplayMode.PULSE -> {
+                    PortfolioMarketPulseCard(
+                        holdings = uiState.holdings,
+                        watchlistSymbols = watchlistSymbols,
+                        defaultExpanded = true,
+                        isFullTab = true,
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -772,33 +784,22 @@ fun PortfolioScreen(
                             .fillMaxWidth()
                             .testTag("portfolio_holdings_list")
                     ) {
-                        item(key = "portfolio_summary_card") {
+                        item(key = "portfolio_summary_card", contentType = "portfolio_summary") {
                             PortfolioSummaryAndAiReviewCard(
                                 uiState = uiState,
                                 onReviewPortfolioAi = onReviewPortfolioAi
                             )
                         }
 
-                        item(key = "portfolio_pnl_growth_chart") {
-                            PortfolioPnlGrowthChartCard(uiState = uiState)
+                        item(key = "portfolio_period_pnl_card", contentType = "portfolio_period_pnl") {
+                            PortfolioMultiPeriodPnlCard(uiState = uiState)
                         }
 
-                        item(key = "portfolio_asset_allocation") {
-                            PortfolioAssetAllocationCard(uiState = uiState)
+                        item(key = "portfolio_allocation_risk_card", contentType = "portfolio_allocation_risk") {
+                            PortfolioAllocationRiskCard(holdings = uiState.holdings)
                         }
 
-                        item(key = "portfolio_market_pulse") {
-                            PortfolioMarketPulseCard(holdings = uiState.holdings)
-                        }
-
-                        item(key = "portfolio_heatmap_card") {
-                            PortfolioHeatmapCard(
-                                holdings = uiState.holdings,
-                                onOpenStockChart = onOpenStockChart
-                            )
-                        }
-
-                        item(key = "portfolio_sort_bar") {
+                        item(key = "portfolio_sort_bar", contentType = "portfolio_sort_bar") {
                             StockSortBar(
                                 sortState = uiState.sortState,
                                 onSelectField = onSelectSortField,
@@ -908,6 +909,7 @@ fun PortfolioScreen(
             onSelectAll = onSelectAllExtractedPdfStocks,
             onAddSelected = { onAddExtractedPdfStocks(false) },
             onAddAll = { onAddExtractedPdfStocks(true) },
+            onAssignManualSymbol = onAssignManualPdfSymbol,
             onDismiss = onDismissPdfExtractionPreview
         )
     }
@@ -1519,9 +1521,12 @@ private fun PdfExtractedStocksDialog(
     onSelectAll: (Boolean) -> Unit,
     onAddSelected: () -> Unit,
     onAddAll: () -> Unit,
+    onAssignManualSymbol: (String, IntradayStock) -> Unit,
     onDismiss: () -> Unit
 ) {
     val marketColors = LocalMarketColors.current
+    var pickingSymbolForRow by remember { mutableStateOf<UnmatchedPdfRow?>(null) }
+
     val availableStocks = remember(previewState.extractedStocks) {
         previewState.extractedStocks.filterNot { it.alreadyInPortfolio }
     }
@@ -1531,6 +1536,7 @@ private fun PdfExtractedStocksDialog(
         }
     }
     val allAvailableSelected = availableStocks.isNotEmpty() && selectedAvailableCount == availableStocks.size
+    val hasAnyRows = previewState.extractedStocks.isNotEmpty() || previewState.unmatchedRows.isNotEmpty()
 
     ModalCardOverlay(onDismiss = onDismiss) {
         Surface(
@@ -1540,11 +1546,12 @@ private fun PdfExtractedStocksDialog(
             border = BorderStroke(1.dp, marketColors.cardBorder),
             modifier = Modifier
                 .fillMaxWidth()
+                .widthIn(max = 560.dp)
                 .testTag("portfolio_pdf_extraction_dialog")
         ) {
             Column(
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.padding(18.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(16.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1564,7 +1571,7 @@ private fun PdfExtractedStocksDialog(
                         )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Extracted NSE/BSE Stocks",
+                                text = "PDF Import Preview",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold
                             )
@@ -1581,9 +1588,7 @@ private fun PdfExtractedStocksDialog(
                     }
                     IconButton(
                         onClick = onDismiss,
-                        modifier = Modifier
-                            .size(30.dp)
-                            .testTag("portfolio_pdf_extract_close_icon")
+                        modifier = Modifier.testTag("portfolio_pdf_extract_close_icon")
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Close,
@@ -1610,7 +1615,7 @@ private fun PdfExtractedStocksDialog(
                             )
                         }
                     }
-                    previewState.extractedStocks.isEmpty() -> {
+                    !hasAnyRows -> {
                         Text(
                             text = previewState.errorMessage
                                 ?: "No verified NSE/BSE stocks were found in this PDF.",
@@ -1637,6 +1642,15 @@ private fun PdfExtractedStocksDialog(
                         }
                     }
                     else -> {
+                        val summaryParts = buildList {
+                            if (previewState.extractedStocks.isNotEmpty()) {
+                                add("${previewState.extractedStocks.size} verified")
+                            }
+                            if (previewState.unmatchedRows.isNotEmpty()) {
+                                add("${previewState.unmatchedRows.size} needs symbol")
+                            }
+                        }.joinToString(" • ")
+
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1644,10 +1658,10 @@ private fun PdfExtractedStocksDialog(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "${previewState.extractedStocks.size} verified stock(s) matched",
+                                    text = summaryParts,
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = marketColors.gain
+                                    color = if (previewState.unmatchedRows.isNotEmpty()) marketColors.signalAmber else marketColors.gain
                                 )
                                 if (previewState.unverifiedSkippedCount > 0) {
                                     Text(
@@ -1671,11 +1685,57 @@ private fun PdfExtractedStocksDialog(
                             }
                         }
 
+                        // Compact Import Preview Table header
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = "Symbol",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = marketColors.subtleText,
+                                    modifier = Modifier.weight(1.35f)
+                                )
+                                Text(
+                                    text = "Qty",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = marketColors.subtleText,
+                                    textAlign = TextAlign.End,
+                                    modifier = Modifier.weight(0.55f)
+                                )
+                                Text(
+                                    text = "Avg. Rate",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = marketColors.subtleText,
+                                    textAlign = TextAlign.End,
+                                    modifier = Modifier.weight(0.8f)
+                                )
+                                Text(
+                                    text = "Invested",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = marketColors.subtleText,
+                                    textAlign = TextAlign.End,
+                                    modifier = Modifier.weight(0.85f)
+                                )
+                            }
+                        }
+
                         LazyColumn(
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(5.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(max = 280.dp)
+                                .heightIn(max = 310.dp)
                                 .testTag("portfolio_pdf_extracted_list")
                         ) {
                             items(
@@ -1688,6 +1748,27 @@ private fun PdfExtractedStocksDialog(
                                         item.stock.metadata.symbol in previewState.selectedSymbols,
                                     onToggle = { onToggleStock(item.stock.metadata.symbol) }
                                 )
+                            }
+
+                            if (previewState.unmatchedRows.isNotEmpty()) {
+                                item(key = "unmatched_header") {
+                                    Text(
+                                        text = "Assign Symbol Manually",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = marketColors.signalAmber,
+                                        modifier = Modifier.padding(top = 6.dp, bottom = 2.dp, start = 2.dp)
+                                    )
+                                }
+                                items(
+                                    items = previewState.unmatchedRows,
+                                    key = { it.id }
+                                ) { row ->
+                                    UnmatchedPdfStockRow(
+                                        row = row,
+                                        onPickSymbol = { pickingSymbolForRow = row }
+                                    )
+                                }
                             }
                         }
 
@@ -1704,13 +1785,14 @@ private fun PdfExtractedStocksDialog(
                                 Text("Close")
                             }
                             Spacer(modifier = Modifier.weight(1f))
-                            OutlinedButton(
-                                onClick = onAddAll,
-                                enabled = availableStocks.isNotEmpty(),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                modifier = Modifier.testTag("portfolio_pdf_extract_add_all_button")
-                            ) {
-                                Text("Add All (${availableStocks.size})", maxLines = 1, fontSize = 11.sp)
+                            if (availableStocks.isNotEmpty()) {
+                                OutlinedButton(
+                                    onClick = onAddAll,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                    modifier = Modifier.testTag("portfolio_pdf_extract_add_all_button")
+                                ) {
+                                    Text("All (${availableStocks.size})", maxLines = 1, fontSize = 11.sp)
+                                }
                             }
                             Button(
                                 onClick = onAddSelected,
@@ -1718,13 +1800,33 @@ private fun PdfExtractedStocksDialog(
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                 modifier = Modifier.testTag("portfolio_pdf_extract_add_selected_button")
                             ) {
-                                Text("Add ($selectedAvailableCount)", maxLines = 1, fontSize = 11.sp)
+                                Text("Confirm Import ($selectedAvailableCount)", maxLines = 1, fontSize = 11.sp)
                             }
                         }
                     }
                 }
             }
         }
+    }
+
+    pickingSymbolForRow?.let { targetRow ->
+        PdfSymbolPickerDialog(
+            row = targetRow,
+            universe = previewState.availableUniverse,
+            onSelectStock = { selected ->
+                onAssignManualSymbol(targetRow.id, selected)
+                pickingSymbolForRow = null
+            },
+            onDismiss = { pickingSymbolForRow = null }
+        )
+    }
+}
+
+private fun formatPdfQty(qty: Double): String {
+    return if (qty % 1.0 == 0.0) {
+        qty.toLong().toString()
+    } else {
+        Formatters.formatNumber(qty, 2)
     }
 }
 
@@ -1736,6 +1838,8 @@ private fun ExtractedPdfStockRow(
 ) {
     val marketColors = LocalMarketColors.current
     val ticker = item.stock.metadata.ticker
+    val invested = item.investedValue ?: (item.suggestedQuantity * item.suggestedAvgBuyPrice)
+
     Surface(
         shape = RoundedCornerShape(10.dp),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (item.alreadyInPortfolio) 0.2f else 0.35f),
@@ -1750,82 +1854,330 @@ private fun ExtractedPdfStockRow(
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 6.dp, vertical = 6.dp)
         ) {
-            Checkbox(
-                checked = isSelected || item.alreadyInPortfolio,
-                onCheckedChange = { if (!item.alreadyInPortfolio) onToggle() },
-                enabled = !item.alreadyInPortfolio,
-                modifier = Modifier
-                    .size(32.dp)
-                    .testTag("portfolio_pdf_extract_checkbox_$ticker")
-            )
-            Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    Text(
-                        text = ticker,
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1
-                    )
-                    Surface(
-                        shape = RoundedCornerShape(4.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.weight(1.35f)
+            ) {
+                Checkbox(
+                    checked = isSelected || item.alreadyInPortfolio,
+                    onCheckedChange = null,
+                    enabled = !item.alreadyInPortfolio,
+                    modifier = Modifier
+                        .size(22.dp)
+                        .testTag("portfolio_pdf_extract_checkbox_$ticker")
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
                         Text(
-                            text = item.stock.metadata.exchange,
+                            text = ticker,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (item.alignmentVerified) {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = "Qty and Avg Rate cross-checked with Invested Value",
+                                tint = marketColors.gain,
+                                modifier = Modifier.size(12.dp)
+                            )
+                        }
+                    }
+                    val metaText = when {
+                        item.alreadyInPortfolio -> "In Portfolio"
+                        !item.isin.isNullOrBlank() -> item.isin
+                        else -> item.matchedBy
+                    }
+                    Text(
+                        text = metaText,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                        color = if (item.alreadyInPortfolio) marketColors.gain else marketColors.subtleText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            Text(
+                text = formatPdfQty(item.suggestedQuantity),
+                style = TabularPriceStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
+                textAlign = TextAlign.End,
+                maxLines = 1,
+                modifier = Modifier.weight(0.55f)
+            )
+            Text(
+                text = Formatters.formatInr(item.suggestedAvgBuyPrice),
+                style = TabularPriceStyle.copy(fontSize = 10.5.sp),
+                textAlign = TextAlign.End,
+                maxLines = 1,
+                modifier = Modifier.weight(0.8f)
+            )
+            Text(
+                text = Formatters.formatInr(invested),
+                style = TabularPriceStyle.copy(fontSize = 10.5.sp, fontWeight = FontWeight.Medium),
+                textAlign = TextAlign.End,
+                maxLines = 1,
+                modifier = Modifier.weight(0.85f)
+            )
+        }
+    }
+}
+
+@Composable
+private fun UnmatchedPdfStockRow(
+    row: UnmatchedPdfRow,
+    onPickSymbol: () -> Unit
+) {
+    val marketColors = LocalMarketColors.current
+    val subtitle = buildList {
+        row.sectorHint?.takeIf { it.isNotBlank() }?.let { add(it) }
+        row.rawScripName?.takeIf { it.isNotBlank() }?.let { add(it) }
+        row.isin?.takeIf { it.isNotBlank() }?.let { add(it) }
+    }.firstOrNull() ?: row.reason
+
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = marketColors.signalAmberContainer.copy(alpha = 0.25f),
+        border = BorderStroke(1.dp, marketColors.signalAmber.copy(alpha = 0.6f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("portfolio_pdf_unmatched_row_${row.id}")
+    ) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.weight(1.35f)) {
+                    Surface(
+                        shape = RoundedCornerShape(4.dp),
+                        color = marketColors.signalAmberContainer
+                    ) {
+                        Text(
+                            text = "Needs Symbol",
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
-                            color = marketColors.subtleText,
-                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                            color = marketColors.signalAmber,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
                         )
                     }
-                    if (item.alreadyInPortfolio) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                        color = marketColors.subtleText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 2.dp)
+                    )
+                }
+                Text(
+                    text = formatPdfQty(row.quantity),
+                    style = TabularPriceStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
+                    textAlign = TextAlign.End,
+                    maxLines = 1,
+                    modifier = Modifier.weight(0.55f)
+                )
+                Text(
+                    text = Formatters.formatInr(row.avgBuyPrice),
+                    style = TabularPriceStyle.copy(fontSize = 10.5.sp),
+                    textAlign = TextAlign.End,
+                    maxLines = 1,
+                    modifier = Modifier.weight(0.8f)
+                )
+                Text(
+                    text = Formatters.formatInr(row.investedValue),
+                    style = TabularPriceStyle.copy(fontSize = 10.5.sp, fontWeight = FontWeight.Medium),
+                    textAlign = TextAlign.End,
+                    maxLines = 1,
+                    modifier = Modifier.weight(0.85f)
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val ltpNote = row.ltp?.let { "LTP ${Formatters.formatInr(it)}" } ?: row.reason
+                Text(
+                    text = ltpNote,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                    color = marketColors.subtleText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                FilledTonalButton(
+                    onClick = onPickSymbol,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("portfolio_pdf_pick_symbol_${row.id}")
+                ) {
+                    Text("Pick Symbol", fontSize = 11.sp, maxLines = 1)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PdfSymbolPickerDialog(
+    row: UnmatchedPdfRow,
+    universe: List<IntradayStock>,
+    onSelectStock: (IntradayStock) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val marketColors = LocalMarketColors.current
+    var query by rememberSaveable { mutableStateOf("") }
+    val filtered = remember(query, universe) {
+        val q = query.trim().lowercase()
+        if (q.isEmpty()) {
+            universe.take(40)
+        } else {
+            universe.filter { stock ->
+                stock.metadata.ticker.lowercase().contains(q) ||
+                    stock.metadata.companyName.lowercase().contains(q) ||
+                    stock.metadata.symbol.lowercase().contains(q)
+            }.take(40)
+        }
+    }
+
+    ModalCardOverlay(onDismiss = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 8.dp,
+            border = BorderStroke(1.dp, marketColors.cardBorder),
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 460.dp)
+                .testTag("portfolio_pdf_symbol_picker_dialog")
+        ) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(16.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Pick NSE/BSE Symbol",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        val rowHint = buildString {
+                            append("Qty ${formatPdfQty(row.quantity)} • Avg ${Formatters.formatInr(row.avgBuyPrice)}")
+                            row.ltp?.let { append(" • LTP ${Formatters.formatInr(it)}") }
+                        }
+                        Text(
+                            text = rowHint,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = marketColors.subtleText
+                        )
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Close symbol picker",
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+
+                row.sectorHint?.takeIf { it.isNotBlank() }?.let { sector ->
+                    Text(
+                        text = "Sector: $sector",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = { Text("Search ticker or company...", fontSize = 12.sp) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("portfolio_pdf_symbol_picker_search")
+                )
+
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 260.dp)
+                ) {
+                    items(items = filtered, key = { it.metadata.symbol }) { stock ->
                         Surface(
-                            shape = RoundedCornerShape(4.dp),
-                            color = marketColors.gainContainer
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
+                            onClick = { onSelectStock(stock) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("portfolio_pdf_symbol_option_${stock.metadata.ticker}")
                         ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 8.dp)
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "${stock.metadata.ticker} (${stock.metadata.exchange})",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = stock.metadata.companyName,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = marketColors.subtleText,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Text(
+                                    text = Formatters.formatInr(stock.lastPrice),
+                                    style = TabularPriceStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                )
+                            }
+                        }
+                    }
+                    if (filtered.isEmpty()) {
+                        item(key = "empty_search") {
                             Text(
-                                text = "In Portfolio",
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
-                                color = marketColors.gain,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                text = "No matching NSE/BSE symbol found.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = marketColors.subtleText,
+                                modifier = Modifier.padding(vertical = 12.dp)
                             )
                         }
                     }
                 }
-                Text(
-                    text = item.stock.metadata.companyName,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = marketColors.subtleText,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                val qtyInfo = if (item.suggestedQuantity > 1.0) {
-                    val qtyText = if (item.suggestedQuantity % 1.0 == 0.0) {
-                        item.suggestedQuantity.toLong().toString()
-                    } else {
-                        Formatters.formatNumber(item.suggestedQuantity, 2)
-                    }
-                    " • Qty $qtyText"
-                } else {
-                    ""
-                }
-                Text(
-                    text = "${item.matchedBy}$qtyInfo",
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                    color = marketColors.subtleText,
-                    maxLines = 1
-                )
             }
-            Text(
-                text = Formatters.formatInr(item.stock.lastPrice),
-                style = TabularPriceStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-            )
         }
     }
 }

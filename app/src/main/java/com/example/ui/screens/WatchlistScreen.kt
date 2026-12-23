@@ -25,7 +25,13 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -59,6 +65,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -92,8 +99,11 @@ import com.example.ui.components.TradingViewDisplayMode
 import com.example.ui.components.TradingViewMultiModeContainer
 import com.example.ui.components.rememberPersistedTradingViewMode
 import com.example.ui.components.toMultiModeStockItem
+import com.example.data.repository.FeedFreshnessStatus
+import com.example.data.repository.FeedStatusSnapshot
 import com.example.ui.theme.LocalMarketColors
 import com.example.ui.theme.TabularPriceStyle
+import com.example.util.MarketHoursUtil
 import java.util.Locale
 
 @Composable
@@ -114,7 +124,8 @@ fun WatchlistScreen(
     onTogglePriceAlert: (String) -> Unit = {},
     onRearmPriceAlert: (String) -> Unit = {},
     onDeletePriceAlert: (String) -> Unit = {},
-    marketRepository: com.example.data.repository.MarketRepository? = null
+    marketRepository: com.example.data.repository.MarketRepository? = null,
+    feedStatus: FeedStatusSnapshot? = null
 ) {
     var sortState by remember { mutableStateOf(initialSortState) }
     var showAddSymbolDialog by remember { mutableStateOf(false) }
@@ -283,43 +294,80 @@ fun WatchlistScreen(
                         )
                     }
                 }
-                if (isOffline) {
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = marketColors.signalAmberContainer,
-                        modifier = Modifier.testTag("watchlist_offline_badge")
-                    ) {
-                        Text(
-                            text = "Offline Cache",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
-                            fontWeight = FontWeight.SemiBold,
-                            color = marketColors.signalAmber,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
-                        )
+                val resolvedFeed = feedStatus ?: run {
+                    val open = MarketHoursUtil.isIndianMarketOpen()
+                    val age = if (lastSyncedMillis > 0L) System.currentTimeMillis() - lastSyncedMillis else Long.MAX_VALUE
+                    val status = when {
+                        !open -> FeedFreshnessStatus.CLOSED
+                        isOffline || lastSyncedMillis <= 0L || age >= 15_000L -> FeedFreshnessStatus.DELAYED_STALE
+                        else -> FeedFreshnessStatus.LIVE
                     }
-                } else if (isCloudSynced) {
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = marketColors.gainContainer
+                    FeedStatusSnapshot(
+                        status = status,
+                        fetchedAtMillis = lastSyncedMillis,
+                        exchangeTimestampMillis = lastSyncedMillis,
+                        hasFetchFailed = isOffline
+                    )
+                }
+                val isLiveNow = !isOffline && resolvedFeed.status == FeedFreshnessStatus.LIVE
+                val isStaleNow = isOffline || resolvedFeed.status == FeedFreshnessStatus.DELAYED_STALE
+                val closeTs = resolvedFeed.exchangeTimestampMillis.takeIf { it > 0L } ?: lastSyncedMillis
+                val badgeBg = when {
+                    isLiveNow -> marketColors.gainContainer
+                    isStaleNow -> marketColors.signalAmberContainer
+                    else -> MaterialTheme.colorScheme.surfaceVariant
+                }
+                val badgeFg = when {
+                    isLiveNow -> marketColors.gain
+                    isStaleNow -> marketColors.signalAmber
+                    else -> marketColors.subtleText
+                }
+                val badgeText = when {
+                    isOffline -> "DELAYED / STALE"
+                    resolvedFeed.status == FeedFreshnessStatus.LIVE -> "LIVE"
+                    resolvedFeed.status == FeedFreshnessStatus.DELAYED_STALE -> "DELAYED / STALE"
+                    closeTs > 0L -> "CLOSED • ${Formatters.formatUpdatedTime(closeTs)}"
+                    else -> "CLOSED"
+                }
+                val pulseAlpha = if (isLiveNow) {
+                    val transition = rememberInfiniteTransition(label = "watchlist_live_pulse")
+                    val animated by transition.animateFloat(
+                        initialValue = 1f,
+                        targetValue = 0.25f,
+                        animationSpec = infiniteRepeatable(
+                            animation = tween(durationMillis = 750),
+                            repeatMode = RepeatMode.Reverse
+                        ),
+                        label = "watchlist_live_alpha"
+                    )
+                    animated
+                } else {
+                    1f
+                }
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = badgeBg,
+                    modifier = Modifier.testTag("watchlist_feed_status_badge")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp),
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.CloudDone,
-                                contentDescription = "Cloud synced",
-                                tint = marketColors.gain,
-                                modifier = Modifier.size(11.dp)
-                            )
-                            Text(
-                                text = "Synced",
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
-                                fontWeight = FontWeight.SemiBold,
-                                color = marketColors.gain
-                            )
-                        }
+                        Box(
+                            modifier = Modifier
+                                .size(5.dp)
+                                .alpha(pulseAlpha)
+                                .clip(CircleShape)
+                                .background(badgeFg)
+                        )
+                        Text(
+                            text = badgeText,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                            fontWeight = FontWeight.Bold,
+                            color = badgeFg,
+                            maxLines = 1
+                        )
                     }
                 }
             }

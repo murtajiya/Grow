@@ -67,6 +67,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -83,6 +84,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.text.input.KeyboardType
+import com.example.domain.indicator.SupportResistanceEngine
+import com.example.domain.indicator.SupportResistanceOverlay
 import com.example.domain.model.ChartCandleInterval
 import com.example.domain.model.ChartDrawingTool
 import com.example.domain.model.ChartPeriodTimeframe
@@ -90,6 +93,7 @@ import com.example.domain.model.ChartStyle
 import com.example.domain.model.IntradayStock
 import com.example.domain.model.PortfolioHolding
 import com.example.domain.model.PriceAlertType
+import com.example.domain.model.ScoreRating
 import com.example.notifications.PriceAlertNotifier
 import com.example.ui.components.AiFundamentalAnalysisCard
 import com.example.ui.components.CreatePriceAlertDialog
@@ -166,6 +170,9 @@ fun StockDetailScreen(
     var showAlertDialog by rememberSaveable { mutableStateOf(false) }
     var showAddPortfolioDialog by rememberSaveable { mutableStateOf(false) }
     var isChartFullScreen by rememberSaveable { mutableStateOf(false) }
+    var showSupportResistance by rememberSaveable("detail_chart_sr_enabled") { mutableStateOf(true) }
+    var showOscillatorsPanel by rememberSaveable("detail_chart_oscillators_expanded") { mutableStateOf(false) }
+    var showIndicatorsExpanded by rememberSaveable("detail_chart_indicators_expanded") { mutableStateOf(false) }
     var hasNotificationPermission by remember(context) {
         mutableStateOf(PriceAlertNotifier.hasNotificationPermission(context))
     }
@@ -352,6 +359,34 @@ fun StockDetailScreen(
         val trendColor = if (isPositive) marketColors.gain else marketColors.loss
         val trendBg = if (isPositive) marketColors.gainContainer else marketColors.lossContainer
 
+        val activeSymbol = stock?.metadata?.symbol ?: tickerLabel
+        val activeTfLabel = uiState.selectedInterval.label
+        val srOverlay by produceState(
+            initialValue = SupportResistanceOverlay(),
+            activeSymbol,
+            activeTfLabel,
+            uiState.candles,
+            priceVal
+        ) {
+            value = SupportResistanceEngine.getOrCompute(
+                symbol = activeSymbol,
+                timeframeLabel = activeTfLabel,
+                candles = uiState.candles,
+                referencePrice = priceVal.takeIf { it > 0.0 },
+                lookbackCount = 110
+            )
+        }
+        val centralizedTfTs = uiState.multiTimeframeTechnicals[activeTfLabel]
+            ?: uiState.multiTimeframeTechnicals.values.firstOrNull()
+        val tsPillScore = centralizedTfTs?.score ?: technicals?.technicalScore
+        val tsPillRating = centralizedTfTs?.rating ?: technicals?.technicalRating
+        val tsPillLabel = tsPillRating?.label
+        val tsPillTone = when (tsPillRating) {
+            ScoreRating.STRONG_BUY, ScoreRating.BUY -> 1
+            ScoreRating.STRONG_SELL, ScoreRating.SELL -> -1
+            else -> 0
+        }
+
         if (isChartFullScreen) {
             FullScreenCandlestickChartDialog(
                 tickerLabel = tickerLabel,
@@ -362,6 +397,12 @@ fun StockDetailScreen(
                 uiState = uiState,
                 technicals = technicals,
                 prevVal = prevVal,
+                supportResistance = srOverlay,
+                showSupportResistance = showSupportResistance,
+                onToggleSupportResistance = { showSupportResistance = !showSupportResistance },
+                technicalStatusLabel = tsPillLabel,
+                technicalStatusScore = tsPillScore,
+                technicalStatusTone = tsPillTone,
                 onSelectPeriod = onSelectPeriod,
                 onSelectInterval = onSelectInterval,
                 onDrawingTap = onDrawingTap,
@@ -593,12 +634,12 @@ fun StockDetailScreen(
                             thickness = 0.75.dp,
                             color = marketColors.cardBorder.copy(alpha = 0.65f)
                         )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        // Row 1: Timeframe Selector (1D, 1W, 1M, 3M, 6M, 1Y, 5Y)
+                        Spacer(modifier = Modifier.height(3.dp))
+                        // Row 1: Compact Timeframe Selector (1D..5Y) + S/R (default ON) + Indicators toggle
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 8.dp),
+                                .padding(horizontal = 4.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -606,121 +647,220 @@ fun StockDetailScreen(
                                 modifier = Modifier
                                     .weight(1f)
                                     .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
                                 ChartPeriodTimeframe.entries.forEach { period ->
                                     val selected = uiState.selectedPeriod == period
                                     Surface(
-                                        shape = RoundedCornerShape(7.dp),
+                                        shape = RoundedCornerShape(6.dp),
                                         color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
                                         onClick = { onSelectPeriod(period) },
                                         modifier = Modifier
-                                            .height(28.dp)
+                                            .height(25.dp)
                                             .testTag("tf_chip_${period.name.lowercase()}")
                                     ) {
                                         Box(
                                             contentAlignment = Alignment.Center,
-                                            modifier = Modifier.padding(horizontal = 10.dp)
+                                            modifier = Modifier.padding(horizontal = 8.dp)
                                         ) {
                                             Text(
                                                 text = period.label,
-                                                style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.5.sp),
+                                                style = MaterialTheme.typography.labelMedium.copy(fontSize = 10.5.sp),
                                                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                                 color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
                                             )
                                         }
                                     }
                                 }
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = if (showSupportResistance) marketColors.gainContainer.copy(alpha = 0.85f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                    border = BorderStroke(
+                                        0.75.dp,
+                                        if (showSupportResistance) marketColors.gain else marketColors.cardBorder
+                                    ),
+                                    onClick = { showSupportResistance = !showSupportResistance },
+                                    modifier = Modifier
+                                        .height(25.dp)
+                                        .testTag("detail_sr_toggle")
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier.padding(horizontal = 8.dp)
+                                    ) {
+                                        Text(
+                                            text = "S/R",
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontSize = 10.sp,
+                                                fontWeight = if (showSupportResistance) FontWeight.Bold else FontWeight.Medium
+                                            ),
+                                            color = if (showSupportResistance) marketColors.gain else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = if (showOscillatorsPanel) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                    border = BorderStroke(
+                                        0.75.dp,
+                                        if (showOscillatorsPanel) MaterialTheme.colorScheme.primary else marketColors.cardBorder
+                                    ),
+                                    onClick = { showOscillatorsPanel = !showOscillatorsPanel },
+                                    modifier = Modifier
+                                        .height(25.dp)
+                                        .testTag("detail_oscillators_toggle")
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                        modifier = Modifier.padding(horizontal = 7.dp)
+                                    ) {
+                                        Text(
+                                            text = "Oscillators",
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontSize = 10.sp,
+                                                fontWeight = if (showOscillatorsPanel) FontWeight.Bold else FontWeight.Medium
+                                            ),
+                                            color = if (showOscillatorsPanel) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                        Icon(
+                                            imageVector = if (showOscillatorsPanel) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                            contentDescription = if (showOscillatorsPanel) "Hide RSI and MACD sub-charts" else "Show RSI and MACD sub-charts",
+                                            tint = if (showOscillatorsPanel) MaterialTheme.colorScheme.onSecondaryContainer else marketColors.subtleText,
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                    }
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = if (showIndicatorsExpanded) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                    border = BorderStroke(
+                                        0.75.dp,
+                                        if (showIndicatorsExpanded) MaterialTheme.colorScheme.primary else marketColors.cardBorder
+                                    ),
+                                    onClick = { showIndicatorsExpanded = !showIndicatorsExpanded },
+                                    modifier = Modifier
+                                        .height(25.dp)
+                                        .testTag("detail_indicators_toggle")
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                        modifier = Modifier.padding(horizontal = 7.dp)
+                                    ) {
+                                        Text(
+                                            text = "Indicators",
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontSize = 10.sp,
+                                                fontWeight = if (showIndicatorsExpanded) FontWeight.Bold else FontWeight.Medium
+                                            ),
+                                            color = if (showIndicatorsExpanded) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                        Icon(
+                                            imageVector = if (showIndicatorsExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                            contentDescription = if (showIndicatorsExpanded) "Collapse indicators" else "Expand indicators",
+                                            tint = if (showIndicatorsExpanded) MaterialTheme.colorScheme.onSecondaryContainer else marketColors.subtleText,
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                    }
+                                }
                             }
                             if (uiState.isLoadingChart) {
                                 CircularProgressIndicator(
                                     modifier = Modifier
-                                        .padding(start = 6.dp)
-                                        .size(15.dp),
+                                        .padding(start = 4.dp)
+                                        .size(14.dp),
                                     strokeWidth = 2.dp
                                 )
                             }
                         }
 
-                        Spacer(modifier = Modifier.height(4.dp))
-
-                        // Row 2: Style & Technical Indicators (Candles/Area, VWAP, SMA20, SMA50, EMA20, EMA50, Vol, RSI, MACD)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 6.dp)
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            ChartStyle.entries.forEach { style ->
+                        // Collapsible Row 2: Optional Style & Technical Indicators (Candles/Area, VWAP, SMA/EMA, Vol, RSI, MACD)
+                        AnimatedVisibility(visible = showIndicatorsExpanded) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 4.dp, end = 4.dp, top = 4.dp)
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                ChartStyle.entries.forEach { style ->
+                                    FilterChip(
+                                        selected = uiState.chartStyle == style,
+                                        onClick = { onSetChartStyle(style) },
+                                        label = { Text(style.label, style = MaterialTheme.typography.labelSmall, maxLines = 1) },
+                                        modifier = Modifier
+                                            .height(26.dp)
+                                            .testTag("chart_style_${style.name.lowercase()}")
+                                    )
+                                }
                                 FilterChip(
-                                    selected = uiState.chartStyle == style,
-                                    onClick = { onSetChartStyle(style) },
-                                    label = { Text(style.label, style = MaterialTheme.typography.labelSmall, maxLines = 1) },
-                                    modifier = Modifier
-                                        .height(28.dp)
-                                        .testTag("chart_style_${style.name.lowercase()}")
+                                    selected = uiState.showVwap,
+                                    onClick = onToggleVwap,
+                                    label = { Text("VWAP", style = MaterialTheme.typography.labelSmall, maxLines = 1) },
+                                    modifier = Modifier.height(26.dp).testTag("ind_chip_vwap")
+                                )
+                                FilterChip(
+                                    selected = uiState.showPivots,
+                                    onClick = onTogglePivots,
+                                    label = { Text("Pivots", style = MaterialTheme.typography.labelSmall, maxLines = 1) },
+                                    modifier = Modifier.height(26.dp).testTag("ind_chip_pivots")
+                                )
+                                FilterChip(
+                                    selected = uiState.showSma20,
+                                    onClick = onToggleSma20,
+                                    label = { Text("SMA 20", style = MaterialTheme.typography.labelSmall, maxLines = 1) },
+                                    modifier = Modifier.height(26.dp).testTag("ind_chip_sma20")
+                                )
+                                FilterChip(
+                                    selected = uiState.showSma50,
+                                    onClick = onToggleSma50,
+                                    label = { Text("SMA 50", style = MaterialTheme.typography.labelSmall, maxLines = 1) },
+                                    modifier = Modifier.height(26.dp).testTag("ind_chip_sma50")
+                                )
+                                FilterChip(
+                                    selected = uiState.showEma20,
+                                    onClick = onToggleEma20,
+                                    label = { Text("EMA 20", style = MaterialTheme.typography.labelSmall, maxLines = 1) },
+                                    modifier = Modifier.height(26.dp).testTag("ind_chip_ema20")
+                                )
+                                FilterChip(
+                                    selected = uiState.showEma50,
+                                    onClick = onToggleEma50,
+                                    label = { Text("EMA 50", style = MaterialTheme.typography.labelSmall, maxLines = 1) },
+                                    modifier = Modifier.height(26.dp).testTag("ind_chip_ema50")
+                                )
+                                FilterChip(
+                                    selected = uiState.showVolume,
+                                    onClick = onToggleVolume,
+                                    label = { Text("Vol", style = MaterialTheme.typography.labelSmall, maxLines = 1) },
+                                    modifier = Modifier.height(26.dp).testTag("ind_chip_vol")
+                                )
+                                FilterChip(
+                                    selected = uiState.showRsi,
+                                    onClick = onToggleRsi,
+                                    label = { Text("RSI", style = MaterialTheme.typography.labelSmall, maxLines = 1) },
+                                    modifier = Modifier.height(26.dp).testTag("ind_chip_rsi")
+                                )
+                                FilterChip(
+                                    selected = uiState.showMacd,
+                                    onClick = onToggleMacd,
+                                    label = { Text("MACD", style = MaterialTheme.typography.labelSmall, maxLines = 1) },
+                                    modifier = Modifier.height(26.dp).testTag("ind_chip_macd")
                                 )
                             }
-                            FilterChip(
-                                selected = uiState.showVwap,
-                                onClick = onToggleVwap,
-                                label = { Text("VWAP", style = MaterialTheme.typography.labelSmall, maxLines = 1) },
-                                modifier = Modifier.height(28.dp).testTag("ind_chip_vwap")
-                            )
-                            FilterChip(
-                                selected = uiState.showPivots,
-                                onClick = onTogglePivots,
-                                label = { Text("Pivots", style = MaterialTheme.typography.labelSmall, maxLines = 1) },
-                                modifier = Modifier.height(28.dp).testTag("ind_chip_pivots")
-                            )
-                            FilterChip(
-                                selected = uiState.showSma20,
-                                onClick = onToggleSma20,
-                                label = { Text("SMA 20", style = MaterialTheme.typography.labelSmall, maxLines = 1) },
-                                modifier = Modifier.height(28.dp).testTag("ind_chip_sma20")
-                            )
-                            FilterChip(
-                                selected = uiState.showSma50,
-                                onClick = onToggleSma50,
-                                label = { Text("SMA 50", style = MaterialTheme.typography.labelSmall, maxLines = 1) },
-                                modifier = Modifier.height(28.dp).testTag("ind_chip_sma50")
-                            )
-                            FilterChip(
-                                selected = uiState.showEma20,
-                                onClick = onToggleEma20,
-                                label = { Text("EMA 20", style = MaterialTheme.typography.labelSmall, maxLines = 1) },
-                                modifier = Modifier.height(28.dp).testTag("ind_chip_ema20")
-                            )
-                            FilterChip(
-                                selected = uiState.showEma50,
-                                onClick = onToggleEma50,
-                                label = { Text("EMA 50", style = MaterialTheme.typography.labelSmall, maxLines = 1) },
-                                modifier = Modifier.height(28.dp).testTag("ind_chip_ema50")
-                            )
-                            FilterChip(
-                                selected = uiState.showVolume,
-                                onClick = onToggleVolume,
-                                label = { Text("Vol", style = MaterialTheme.typography.labelSmall, maxLines = 1) },
-                                modifier = Modifier.height(28.dp).testTag("ind_chip_vol")
-                            )
-                            FilterChip(
-                                selected = uiState.showRsi,
-                                onClick = onToggleRsi,
-                                label = { Text("RSI", style = MaterialTheme.typography.labelSmall, maxLines = 1) },
-                                modifier = Modifier.height(28.dp).testTag("ind_chip_rsi")
-                            )
-                            FilterChip(
-                                selected = uiState.showMacd,
-                                onClick = onToggleMacd,
-                                label = { Text("MACD", style = MaterialTheme.typography.labelSmall, maxLines = 1) },
-                                modifier = Modifier.height(28.dp).testTag("ind_chip_macd")
-                            )
                         }
 
-                        Spacer(modifier = Modifier.height(4.dp))
+                        Spacer(modifier = Modifier.height(3.dp))
 
-                        // Row 3: Drawing Tools Bar (Crosshair, Trendline, H-Line, Undo, Clear)
+                        // Row 3: Compact Drawing Tools Bar (Inspect, Trendline, H-Line, Undo, Clear)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -911,6 +1051,11 @@ fun StockDetailScreen(
                             showMacd = false,
                             pivotLevels = uiState.dailyPivots ?: technicals?.pivots,
                             showPivots = uiState.showPivots,
+                            supportResistance = srOverlay,
+                            showSupportResistance = showSupportResistance,
+                            technicalStatusLabel = tsPillLabel,
+                            technicalStatusScore = tsPillScore,
+                            technicalStatusTone = tsPillTone,
                             periodTimeframe = uiState.selectedPeriod,
                             selectedInterval = uiState.selectedInterval,
                             onSelectInterval = onSelectInterval,
@@ -922,26 +1067,26 @@ fun StockDetailScreen(
                             modifier = Modifier.fillMaxWidth()
                         )
 
-                        // Clean thin horizontal divider separating main chart from RSI & MACD sub-panes below
-                        if (uiState.showVwap || uiState.showRsi || uiState.showMacd) {
-                            HorizontalDivider(
-                                thickness = 0.75.dp,
-                                color = marketColors.cardBorder.copy(alpha = 0.75f)
-                            )
-                            VicoTechnicalIndicatorSuite(
-                                candles = uiState.candles,
-                                vwapSeries = technicals?.vwapSeries.orEmpty(),
-                                rsi14Series = uiState.rsi14Series,
-                                macdLineSeries = uiState.macdLineSeries,
-                                macdSignalSeries = uiState.macdSignalSeries,
-                                macdHistogramSeries = uiState.macdHistogramSeries,
-                                showVwap = uiState.showVwap,
-                                showRsi = uiState.showRsi,
-                                showMacd = uiState.showMacd,
-                                periodTimeframe = uiState.selectedPeriod,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)
-                            )
-                        }
+                        // Always display evenly spaced 3-column VWAP | RSI(14) | MACD badge row;
+                        // RSI(14) and MACD sub-charts expand only when Oscillators toggle is enabled.
+                        HorizontalDivider(
+                            thickness = 0.75.dp,
+                            color = marketColors.cardBorder.copy(alpha = 0.75f)
+                        )
+                        VicoTechnicalIndicatorSuite(
+                            candles = uiState.candles,
+                            vwapSeries = technicals?.vwapSeries.orEmpty(),
+                            rsi14Series = uiState.rsi14Series,
+                            macdLineSeries = uiState.macdLineSeries,
+                            macdSignalSeries = uiState.macdSignalSeries,
+                            macdHistogramSeries = uiState.macdHistogramSeries,
+                            showVwap = uiState.showVwap,
+                            showRsi = uiState.showRsi,
+                            showMacd = uiState.showMacd,
+                            periodTimeframe = uiState.selectedPeriod,
+                            showOscillators = showOscillatorsPanel,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                        )
 
                         HorizontalDivider(
                             thickness = 0.75.dp,
@@ -953,139 +1098,11 @@ fun StockDetailScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 10.dp)
+                        .padding(horizontal = 8.dp)
                 ) {
-                // Technical Chart Analysis Summary Card (Brief Verdict Header + Collapsible Dropdown)
-                uiState.chartAnalysis?.let { analysis ->
-                    Spacer(modifier = Modifier.height(8.dp))
-                    var chartAnalysisExpanded by rememberSaveable("chart_analysis_expanded_$tickerLabel") {
-                        mutableStateOf(false)
-                    }
-                    val (verdictColor, verdictBg) = if (analysis.isBullishBias) {
-                        marketColors.gain to marketColors.gainContainer
-                    } else {
-                        marketColors.loss to marketColors.lossContainer
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, marketColors.cardBorder),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("technical_chart_analysis_card")
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable { chartAnalysisExpanded = !chartAnalysisExpanded }
-                                    .padding(vertical = 2.dp)
-                                    .testTag("chart_analysis_expand_toggle"),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "Technical Chart Analysis",
-                                        style = MaterialTheme.typography.titleSmall.copy(
-                                            fontSize = 13.5.sp,
-                                            fontWeight = FontWeight.Bold
-                                        ),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = "S1 ${Formatters.formatInr(analysis.supportLevel)} • R1 ${Formatters.formatInr(analysis.resistanceLevel)}" +
-                                            if (!chartAnalysisExpanded) " • Tap to expand" else "",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
-                                        color = marketColors.subtleText,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Surface(shape = RoundedCornerShape(6.dp), color = verdictBg) {
-                                        Text(
-                                            text = analysis.trendVerdict,
-                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                fontSize = 10.sp,
-                                                fontWeight = FontWeight.Bold
-                                            ),
-                                            color = verdictColor,
-                                            maxLines = 1,
-                                            softWrap = false,
-                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                                        )
-                                    }
-                                    Icon(
-                                        imageVector = if (chartAnalysisExpanded) {
-                                            Icons.Rounded.ExpandLess
-                                        } else {
-                                            Icons.Rounded.ExpandMore
-                                        },
-                                        contentDescription = if (chartAnalysisExpanded) {
-                                            "Collapse Technical Chart Analysis"
-                                        } else {
-                                            "Expand Technical Chart Analysis"
-                                        },
-                                        tint = marketColors.subtleText,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                }
-                            }
-
-                            AnimatedVisibility(visible = chartAnalysisExpanded) {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(top = 6.dp)
-                                        .testTag("chart_analysis_expanded_body"),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Text(
-                                        text = "• ${analysis.maAlignment}",
-                                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    Text(
-                                        text = "• ${analysis.vwapNote}",
-                                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    Text(
-                                        text = "• ${analysis.rsiNote} | ${analysis.macdNote}",
-                                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    HorizontalDivider(
-                                        color = marketColors.cardBorder.copy(alpha = 0.5f),
-                                        modifier = Modifier.padding(vertical = 4.dp)
-                                    )
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        CompactPivotItem("Low", analysis.periodLow, marketColors.loss)
-                                        CompactPivotItem("S1", analysis.supportLevel, marketColors.loss)
-                                        CompactPivotItem("R1", analysis.resistanceLevel, marketColors.gain)
-                                        CompactPivotItem("High", analysis.periodHigh, marketColors.gain)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // 1. Technical Score (TS across 5m, 15m, 30m, 1h, 1D)
+                // 1. Merged Technical Score & Chart Analysis Card (single source of truth synced with chart pill)
                 technicals?.let { tech ->
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(6.dp))
                     com.example.ui.components.MultiTimeframeTechnicalScoreCard(
                         stock = stock,
                         technicals = tech,
@@ -1093,6 +1110,9 @@ fun StockDetailScreen(
                         multiTimeframeTechnicals = uiState.multiTimeframeTechnicals,
                         isLoadingMultiTimeframe = uiState.isLoadingMultiTimeframeTs,
                         livePrice = priceVal,
+                        chartAnalysis = uiState.chartAnalysis,
+                        supportResistance = srOverlay,
+                        syncedTimeframeLabel = activeTfLabel,
                         initiallyExpanded = true
                     )
                 }
@@ -1202,6 +1222,12 @@ private fun FullScreenCandlestickChartDialog(
     uiState: StockDetailUiState,
     technicals: com.example.domain.model.TechnicalSummary?,
     prevVal: Double,
+    supportResistance: SupportResistanceOverlay,
+    showSupportResistance: Boolean,
+    onToggleSupportResistance: () -> Unit,
+    technicalStatusLabel: String?,
+    technicalStatusScore: Int?,
+    technicalStatusTone: Int,
     onSelectPeriod: (ChartPeriodTimeframe) -> Unit,
     onSelectInterval: (ChartCandleInterval) -> Unit,
     onDrawingTap: (Int, Double) -> Unit,
@@ -1301,6 +1327,35 @@ private fun FullScreenCandlestickChartDialog(
                                 }
                             }
                         }
+                        val fsMarketColors = LocalMarketColors.current
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = if (showSupportResistance) fsMarketColors.gainContainer.copy(alpha = 0.85f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                            border = BorderStroke(
+                                0.75.dp,
+                                if (showSupportResistance) fsMarketColors.gain else fsMarketColors.cardBorder
+                            ),
+                            onClick = onToggleSupportResistance,
+                            modifier = Modifier
+                                .height(24.dp)
+                                .testTag("fullscreen_sr_toggle")
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 7.dp)
+                            ) {
+                                Text(
+                                    text = "S/R",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 10.sp,
+                                        fontWeight = if (showSupportResistance) FontWeight.Bold else FontWeight.Medium
+                                    ),
+                                    color = if (showSupportResistance) fsMarketColors.gain else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
                     }
                     IconButton(
                         onClick = { isLandscapeMode = !isLandscapeMode },
@@ -1358,6 +1413,11 @@ private fun FullScreenCandlestickChartDialog(
                     showMacd = uiState.showMacd,
                     pivotLevels = uiState.dailyPivots ?: technicals?.pivots,
                     showPivots = uiState.showPivots,
+                    supportResistance = supportResistance,
+                    showSupportResistance = showSupportResistance,
+                    technicalStatusLabel = technicalStatusLabel,
+                    technicalStatusScore = technicalStatusScore,
+                    technicalStatusTone = technicalStatusTone,
                     periodTimeframe = uiState.selectedPeriod,
                     selectedInterval = uiState.selectedInterval,
                     onSelectInterval = onSelectInterval,

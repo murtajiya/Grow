@@ -10,8 +10,6 @@ import com.example.data.model.ScreenerClause
 import com.example.data.model.Stock
 import com.example.data.network.ChartinkProNetworkClient
 import com.example.data.network.ChartinkScannedStockDto
-import com.example.data.network.DhanBrokerManager
-import com.example.data.network.DhanBrokerStatus
 import com.example.data.repository.StockRepository
 import com.example.data.firebase.FirebaseAuthManager
 import com.example.data.firebase.FirebaseTradingRepository
@@ -49,8 +47,7 @@ import java.util.Locale
 import kotlin.math.abs
 
 class ChartinkViewModel(
-  private val dhanBrokerManager: DhanBrokerManager = DhanBrokerManager(),
-  private val networkClient: ChartinkProNetworkClient = ChartinkProNetworkClient(dhanBrokerManager),
+  private val networkClient: ChartinkProNetworkClient = ChartinkProNetworkClient(),
   private val repository: StockRepository = StockRepository(networkClient),
   private val newsSentimentRepository: NewsSentimentService = NewsSentimentRepository(),
   private val aiService: PortfolioAiRepository = PortfolioAiRepository()
@@ -105,15 +102,6 @@ class ChartinkViewModel(
 
   private val _lastSelectedStockExchange = MutableStateFlow("NSE")
   val lastSelectedStockExchange: StateFlow<String> = _lastSelectedStockExchange.asStateFlow()
-
-  private val _dhanBrokerStatus = MutableStateFlow(dhanBrokerManager.currentStatus())
-  val dhanBrokerStatus: StateFlow<DhanBrokerStatus> = _dhanBrokerStatus.asStateFlow()
-
-  private val _dhanAuthErrorMessage = MutableStateFlow<String?>(null)
-  val dhanAuthErrorMessage: StateFlow<String?> = _dhanAuthErrorMessage.asStateFlow()
-
-  private val _isConnectingDhan = MutableStateFlow(false)
-  val isConnectingDhan: StateFlow<Boolean> = _isConnectingDhan.asStateFlow()
 
   private val _selectedTimeframe = MutableStateFlow("1D")
   val selectedTimeframe: StateFlow<String> = _selectedTimeframe.asStateFlow()
@@ -1805,7 +1793,6 @@ class ChartinkViewModel(
       networkClient.syncWebSessionCookies(savedChartinkCookies)
     }
 
-    _dhanBrokerStatus.value = dhanBrokerManager.loadSavedSession(context.applicationContext)
     val prefs = context.applicationContext.getSharedPreferences("chartink_last_symbol_prefs", android.content.Context.MODE_PRIVATE)
     val savedSym = prefs.getString("last_symbol", "RELIANCE").orEmpty().ifBlank { "RELIANCE" }
     val savedExch = prefs.getString("last_exchange", "NSE").orEmpty().ifBlank { "NSE" }
@@ -1837,53 +1824,6 @@ class ChartinkViewModel(
     val stock = repository.getStockBySymbol(sym)
       ?: repository.getOrUpdateStockFromChartink(symbol = sym)
     openTradingView(stock)
-  }
-
-  fun connectDhanBrokerApi(clientId: String, accessToken: String, onSuccess: () -> Unit = {}) {
-    _dhanAuthErrorMessage.value = null
-    _isConnectingDhan.value = true
-    viewModelScope.launch {
-      val result = dhanBrokerManager.connectWithApiCredentials(appContext, clientId, accessToken)
-      _isConnectingDhan.value = false
-      result.fold(
-        onSuccess = { status ->
-          _dhanBrokerStatus.value = status
-          _dhanAuthErrorMessage.value = null
-          _selectedStock.value?.let { refreshStockRealtimeQuote(it.symbol) }
-          onSuccess()
-        },
-        onFailure = { err ->
-          _dhanAuthErrorMessage.value = err.message ?: "Failed to authenticate Dhan account"
-        }
-      )
-    }
-  }
-
-  fun markDhanWebBrokerConnected(detectedClientId: String = "", capturedOAuthToken: String = "") {
-    _dhanBrokerStatus.value = dhanBrokerManager.markWebBrokerAuthenticated(
-      context = appContext,
-      detectedClientId = detectedClientId,
-      capturedOAuthToken = capturedOAuthToken
-    )
-    _dhanAuthErrorMessage.value = null
-    _selectedStock.value?.let { refreshStockRealtimeQuote(it.symbol) }
-  }
-
-  fun onDhanOAuthCallbackUrl(callbackUrl: String) {
-    dhanBrokerManager.extractAndPersistOAuthCallback(appContext, callbackUrl)?.let { updatedStatus ->
-      _dhanBrokerStatus.value = updatedStatus
-      _dhanAuthErrorMessage.value = null
-      _selectedStock.value?.let { refreshStockRealtimeQuote(it.symbol) }
-    }
-  }
-
-  fun disconnectDhanBroker() {
-    _dhanBrokerStatus.value = dhanBrokerManager.disconnect(appContext)
-    _dhanAuthErrorMessage.value = null
-  }
-
-  fun clearDhanAuthError() {
-    _dhanAuthErrorMessage.value = null
   }
 
   fun closeTradingView() {

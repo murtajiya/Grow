@@ -31,6 +31,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,16 +49,19 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.domain.indicator.IndicatorSignal
 import com.example.domain.indicator.MultiTimeframeTechnicalCalculator
+import com.example.domain.indicator.SupportResistanceOverlay
 import com.example.domain.indicator.TimeframeTechnicalSummary
 import com.example.domain.model.IntradayStock
 import com.example.domain.model.MarginScoreRating
 import com.example.domain.model.MarginScoreSummary
 import com.example.domain.model.ScoreRating
+import com.example.domain.model.TechnicalChartAnalysis
 import com.example.domain.model.TechnicalIndicatorBreakdown
 import com.example.domain.model.TechnicalSummary
 import com.example.ui.theme.LocalMarketColors
 import com.example.ui.theme.TabularPriceStyle
 import java.util.Locale
+import kotlin.math.roundToLong
 
 /**
  * Multi-Timeframe Technical Score (TS) Card displaying TradingView / Investing.com / Groww
@@ -72,6 +76,9 @@ fun MultiTimeframeTechnicalScoreCard(
     multiTimeframeTechnicals: Map<String, TimeframeTechnicalSummary>,
     isLoadingMultiTimeframe: Boolean,
     livePrice: Double,
+    chartAnalysis: TechnicalChartAnalysis? = null,
+    supportResistance: SupportResistanceOverlay? = null,
+    syncedTimeframeLabel: String? = null,
     initiallyExpanded: Boolean = true,
     modifier: Modifier = Modifier
 ) {
@@ -81,10 +88,16 @@ fun MultiTimeframeTechnicalScoreCard(
         mutableStateOf(initiallyExpanded)
     }
     var selectedTf by rememberSaveable("mtf_ts_selected_tf_$symKey") {
-        mutableStateOf("15m")
+        mutableStateOf(syncedTimeframeLabel?.takeIf { it in MultiTimeframeTechnicalCalculator.TIMEFRAME_ORDER } ?: "15m")
     }
     var showAllIndicators by rememberSaveable("mtf_ts_show_indicators_$symKey") {
         mutableStateOf(false)
+    }
+
+    LaunchedEffect(syncedTimeframeLabel) {
+        if (!syncedTimeframeLabel.isNullOrBlank() && syncedTimeframeLabel in MultiTimeframeTechnicalCalculator.TIMEFRAME_ORDER) {
+            selectedTf = syncedTimeframeLabel
+        }
     }
 
     val activeSummary = multiTimeframeTechnicals[selectedTf]
@@ -94,6 +107,10 @@ fun MultiTimeframeTechnicalScoreCard(
     val headerRating = activeSummary?.rating ?: technicals.technicalRating
     val (tsColor, tsBg) = mtfScoreColors(headerRating, marketColors)
 
+    val displayS1 = supportResistance?.supports?.firstOrNull()?.price ?: chartAnalysis?.supportLevel
+    val displayR1 = supportResistance?.resistances?.firstOrNull()?.price ?: chartAnalysis?.resistanceLevel
+    fun fmtLevel(p: Double): String = if (p >= 1000.0) "₹${p.roundToLong()}" else String.format(Locale.US, "₹%.1f", p)
+
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.surface,
@@ -102,7 +119,7 @@ fun MultiTimeframeTechnicalScoreCard(
             .fillMaxWidth()
             .testTag("multi_timeframe_ts_card")
     ) {
-        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp)) {
+        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -115,20 +132,33 @@ fun MultiTimeframeTechnicalScoreCard(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Technical Score (TS • Multi-Timeframe)",
+                        text = "Technical Score & Analysis",
                         style = MaterialTheme.typography.titleSmall.copy(
-                            fontSize = 13.5.sp,
+                            fontSize = 13.sp,
                             fontWeight = FontWeight.Bold
                         ),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    val subtitle = if (activeSummary != null) {
-                        "${activeSummary.timeframeLabel}: Buy ${activeSummary.totalBuy} • Neutral ${activeSummary.totalNeutral} • Sell ${activeSummary.totalSell}"
-                    } else if (isLoadingMultiTimeframe) {
-                        "Computing 1m–1W consensus…"
-                    } else {
-                        "RSI ${String.format(Locale.US, "%.1f", technicals.rsi14)} • MACD ${if (technicals.isMacdBullish) "Bull" else "Bear"}"
+                    val srSnippet = buildString {
+                        displayS1?.takeIf { it.isFinite() && it > 0.0 }?.let { append("S1 ${fmtLevel(it)}") }
+                        displayR1?.takeIf { it.isFinite() && it > 0.0 }?.let {
+                            if (isNotEmpty()) append(" • ")
+                            append("R1 ${fmtLevel(it)}")
+                        }
+                    }
+                    val subtitle = buildString {
+                        if (activeSummary != null) {
+                            append("${activeSummary.timeframeLabel}: B ${activeSummary.totalBuy} • N ${activeSummary.totalNeutral} • S ${activeSummary.totalSell}")
+                        } else if (isLoadingMultiTimeframe) {
+                            append("Computing 1m–1W consensus…")
+                        } else {
+                            append("RSI ${String.format(Locale.US, "%.1f", technicals.rsi14)} • MACD ${if (technicals.isMacdBullish) "Bull" else "Bear"}")
+                        }
+                        if (srSnippet.isNotEmpty()) {
+                            append(" • ")
+                            append(srSnippet)
+                        }
                     }
                     Text(
                         text = subtitle,
@@ -143,27 +173,28 @@ fun MultiTimeframeTechnicalScoreCard(
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Surface(
                         shape = RoundedCornerShape(6.dp),
-                        color = tsBg
+                        color = tsBg,
+                        modifier = Modifier.testTag("mtf_ts_header_badge")
                     ) {
                         Text(
                             text = "$headerScore • ${headerRating.label}",
-                            style = MaterialTheme.typography.labelSmall.copy(
+                            style = TabularPriceStyle.copy(
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold
                             ),
                             color = tsColor,
                             maxLines = 1,
                             softWrap = false,
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.5.dp)
                         )
                     }
                     Icon(
                         imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                        contentDescription = if (expanded) "Collapse Technical Score" else "Expand Technical Score",
+                        contentDescription = if (expanded) "Collapse Technical Score and Analysis" else "Expand Technical Score and Analysis",
                         tint = marketColors.subtleText,
                         modifier = Modifier.size(20.dp)
                     )
@@ -378,7 +409,77 @@ fun MultiTimeframeTechnicalScoreCard(
                         }
                     }
 
-                    if (livePrice.isFinite() && livePrice > 0.0 && technicals.vwap.isFinite() && technicals.vwap > 0.0) {
+                    if (chartAnalysis != null) {
+                        HorizontalDivider(
+                            color = marketColors.cardBorder.copy(alpha = 0.55f),
+                            modifier = Modifier.padding(vertical = 1.dp)
+                        )
+                        val (verdictFg, verdictBg) = if (chartAnalysis.isBullishBias) {
+                            marketColors.gain to marketColors.gainContainer
+                        } else {
+                            marketColors.loss to marketColors.lossContainer
+                        }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("chart_analysis_expanded_body"),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Trend Summary",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Surface(shape = RoundedCornerShape(5.dp), color = verdictBg) {
+                                    Text(
+                                        text = chartAnalysis.trendVerdict,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.Bold
+                                        ),
+                                        color = verdictFg,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.5.dp)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "• ${chartAnalysis.maAlignment}",
+                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.5.sp),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "• ${chartAnalysis.vwapNote}",
+                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.5.sp),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "• ${chartAnalysis.rsiNote} | ${chartAnalysis.macdNote}",
+                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.5.sp),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 2.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                MergedPivotMiniItem("Low", chartAnalysis.periodLow, marketColors.loss)
+                                MergedPivotMiniItem("S1", displayS1 ?: chartAnalysis.supportLevel, marketColors.gain)
+                                MergedPivotMiniItem("R1", displayR1 ?: chartAnalysis.resistanceLevel, marketColors.loss)
+                                MergedPivotMiniItem("High", chartAnalysis.periodHigh, marketColors.gain)
+                            }
+                        }
+                    } else if (livePrice.isFinite() && livePrice > 0.0 && technicals.vwap.isFinite() && technicals.vwap > 0.0) {
                         val aboveVwap = livePrice >= technicals.vwap
                         Text(
                             text = "Live LTP ₹${Formatters.formatNumber(livePrice)} is ${if (aboveVwap) "above" else "below"} VWAP ₹${Formatters.formatNumber(technicals.vwap)} • RSI(14) ${String.format(Locale.US, "%.1f", technicals.rsi14)}",
@@ -389,6 +490,27 @@ fun MultiTimeframeTechnicalScoreCard(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun MergedPivotMiniItem(
+    label: String,
+    value: Double,
+    color: Color
+) {
+    val marketColors = LocalMarketColors.current
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp, fontWeight = FontWeight.Medium),
+            color = marketColors.subtleText
+        )
+        Text(
+            text = if (value.isFinite() && value > 0.0) Formatters.formatInr(value) else "—",
+            style = TabularPriceStyle.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
+            color = color
+        )
     }
 }
 

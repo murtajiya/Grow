@@ -47,6 +47,7 @@ browser = "1.8.0"
 webkit = "1.12.1"
 workRuntimeKtx = "2.10.0"
 glance = "1.1.1"
+securityCrypto = "1.1.0"
 
 
 [libraries]
@@ -111,6 +112,7 @@ androidx-webkit = { group = "androidx.webkit", name = "webkit", version.ref = "w
 androidx-work-runtime-ktx = { group = "androidx.work", name = "work-runtime-ktx", version.ref = "workRuntimeKtx" }
 androidx-glance-appwidget = { group = "androidx.glance", name = "glance-appwidget", version.ref = "glance" }
 androidx-glance-material3 = { group = "androidx.glance", name = "glance-material3", version.ref = "glance" }
+androidx-security-crypto = { group = "androidx.security", name = "security-crypto", version.ref = "securityCrypto" }
 
 
 [plugins]

@@ -10,6 +10,8 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.util.Locale
 
+import kotlin.math.abs
+
 @Serializable
 data class PortfolioWidgetHoldingRow(
     val symbol: String,
@@ -18,7 +20,8 @@ data class PortfolioWidgetHoldingRow(
     val dayChangeInr: Double = 0.0,
     val dayChangePct: Double,
     val holdingPnlPct: Double,
-    val currentValue: Double
+    val currentValue: Double,
+    val holdingPnlInr: Double = 0.0
 )
 
 @Serializable
@@ -28,7 +31,9 @@ data class PortfolioWidgetSnapshot(
     val overallPnlPct: Double = 0.0,
     val dayChangePct: Double = 0.0,
     val updatedAtMillis: Long = 0L,
-    val holdings: List<PortfolioWidgetHoldingRow> = emptyList()
+    val holdings: List<PortfolioWidgetHoldingRow> = emptyList(),
+    val dayChangeInr: Double = 0.0,
+    val sparklinePoints: List<Double> = emptyList()
 )
 
 object PortfolioWidgetDataStore {
@@ -40,6 +45,53 @@ object PortfolioWidgetDataStore {
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
+    }
+
+    /**
+     * Formats an INR value compactly for the homescreen widget (`₹1.2Cr`, `₹2.4L`, `₹32.7k`, `₹159`, `₹0.93`).
+     * Returns `"—"` for `null`, `NaN`, or infinite inputs.
+     * When [showSign] is true, places `+` or Unicode minus `−` before the `₹` symbol.
+     */
+    fun formatCompactInr(amount: Double?, showSign: Boolean = false): String {
+        if (amount == null || amount.isNaN() || amount.isInfinite()) return "—"
+        val safe = if (abs(amount) > 1e-9) amount else 0.0
+        val a = abs(safe)
+        val body = when {
+            a >= 1_00_00_000.0 -> {
+                val formatted = String.format(Locale.US, "%.2f", a / 1_00_00_000.0)
+                    .let { if (it.endsWith("0")) it.dropLast(1) else it }
+                "₹${formatted}Cr"
+            }
+            a >= 1_00_000.0 -> String.format(Locale.US, "₹%.1fL", a / 1_00_000.0)
+            a >= 1_000.0 -> String.format(Locale.US, "₹%.1fk", a / 1_000.0)
+            a >= 10.0 -> String.format(Locale.US, "₹%.0f", a)
+            else -> String.format(Locale.US, "₹%.2f", a)
+        }
+        return if (showSign) {
+            val sign = if (safe >= 0.0) "+" else "−"
+            "$sign$body"
+        } else {
+            if (safe < 0.0) "−$body" else body
+        }
+    }
+
+    /**
+     * Formats signed compact INR paired with bracketed signed percentage, e.g. `−₹159 (−0.5%)` or `+₹1.2k (+3.4%)`.
+     * Uses a valid Java format pattern (never `%.*f`) and returns `"—"` for null or non-finite values.
+     */
+    fun formatSignedCompactInrWithPct(
+        amountInr: Double?,
+        pct: Double?,
+        pctDecimals: Int = 2
+    ): String {
+        val inrText = formatCompactInr(amountInr, showSign = true)
+        if (inrText == "—") return "—"
+        if (pct == null || pct.isNaN() || pct.isInfinite()) return inrText
+        val safePct = if (abs(pct) > 1e-9) pct else 0.0
+        val pctSign = if (safePct >= 0.0) "+" else "−"
+        val safeDecimals = pctDecimals.coerceIn(0, 4)
+        val pctFormatted = String.format(Locale.US, "%.${safeDecimals}f", abs(safePct))
+        return "$inrText ($pctSign$pctFormatted%)"
     }
 
     fun getLastWidgetSyncMillis(context: Context): Long {
@@ -127,6 +179,11 @@ object PortfolioWidgetDataStore {
                 }
             }
 
+            val currentVal = item.currentValue.takeIf { it.isFinite() } ?: 0.0
+            val investedVal = (item.holding.avgBuyPrice * item.holding.quantity)
+                .takeIf { it.isFinite() && it > 0.0 } ?: 0.0
+            val holdingPnlInr = if (investedVal > 0.0) (currentVal - investedVal) else 0.0
+
             rows.add(
                 PortfolioWidgetHoldingRow(
                     symbol = sym,
@@ -135,19 +192,29 @@ object PortfolioWidgetDataStore {
                     dayChangeInr = perShareDayInr,
                     dayChangePct = dayPct,
                     holdingPnlPct = pnlPct,
-                    currentValue = item.currentValue.takeIf { it.isFinite() } ?: 0.0
+                    currentValue = currentVal,
+                    holdingPnlInr = holdingPnlInr.takeIf { it.isFinite() } ?: 0.0
                 )
             )
         }
 
         val dayChangePct = if (dayBase > 0.0) (dayDelta / dayBase) * 100.0 else 0.0
+        val existing = loadSnapshot(context)
+        val totalVal = state.totalCurrentValue.takeIf { it.isFinite() } ?: 0.0
+        val sparkline = buildSparklineFromCandlesOrHistory(
+            pairs = state.holdings.map { it.holding to it.stock },
+            currentTotalValue = totalVal,
+            fallbackHistory = existing.sparklinePoints
+        )
         val snapshot = PortfolioWidgetSnapshot(
-            totalValue = state.totalCurrentValue.takeIf { it.isFinite() } ?: 0.0,
+            totalValue = totalVal,
             totalInvested = state.totalInvested.takeIf { it.isFinite() } ?: 0.0,
             overallPnlPct = state.totalPnlPercent.takeIf { it.isFinite() } ?: 0.0,
             dayChangePct = dayChangePct.takeIf { it.isFinite() } ?: 0.0,
             updatedAtMillis = System.currentTimeMillis(),
-            holdings = rows
+            holdings = rows,
+            dayChangeInr = dayDelta.takeIf { it.isFinite() } ?: 0.0,
+            sparklinePoints = sparkline
         )
         saveSnapshot(context, snapshot)
         PortfolioHoldingsWidgetProvider.updateAllWidgets(context)
@@ -208,6 +275,7 @@ object PortfolioWidgetDataStore {
                 }
             }
 
+            val holdingPnlInr = (current - invested).takeIf { it.isFinite() } ?: 0.0
             rows.add(
                 PortfolioWidgetHoldingRow(
                     symbol = resolvedSym,
@@ -216,7 +284,8 @@ object PortfolioWidgetDataStore {
                     dayChangeInr = perShareDayInr,
                     dayChangePct = dayPct,
                     holdingPnlPct = pnlPct.takeIf { it.isFinite() } ?: 0.0,
-                    currentValue = current.takeIf { it.isFinite() } ?: 0.0
+                    currentValue = current.takeIf { it.isFinite() } ?: 0.0,
+                    holdingPnlInr = holdingPnlInr
                 )
             )
         }
@@ -228,13 +297,74 @@ object PortfolioWidgetDataStore {
         }
         val dayChangePct = if (dayBase > 0.0) (dayDelta / dayBase) * 100.0 else 0.0
 
+        val holdingPairs = holdings.map { holding ->
+            val upper = holding.symbol.uppercase(Locale.US)
+            val normTicker = ExchangeDeduplicator.normalizeTicker(upper, upper)
+            holding to (bySymbol[upper] ?: byTicker[normTicker])
+        }
+        val sparkline = buildSparklineFromCandlesOrHistory(
+            pairs = holdingPairs,
+            currentTotalValue = totalCurrent.takeIf { it.isFinite() } ?: 0.0,
+            fallbackHistory = emptyList()
+        )
+
         return PortfolioWidgetSnapshot(
             totalValue = totalCurrent.takeIf { it.isFinite() } ?: 0.0,
             totalInvested = totalInvested.takeIf { it.isFinite() } ?: 0.0,
             overallPnlPct = overallPnlPct.takeIf { it.isFinite() } ?: 0.0,
             dayChangePct = dayChangePct.takeIf { it.isFinite() } ?: 0.0,
             updatedAtMillis = nowMillis,
-            holdings = rows
+            holdings = rows,
+            dayChangeInr = dayDelta.takeIf { it.isFinite() } ?: 0.0,
+            sparklinePoints = sparkline
         )
+    }
+
+    private fun buildSparklineFromCandlesOrHistory(
+        pairs: List<Pair<PortfolioHolding, IntradayStock?>>,
+        currentTotalValue: Double,
+        fallbackHistory: List<Double>,
+        maxPoints: Int = 24
+    ): List<Double> {
+        // Prefer aligned candle closes across holdings so the sparkline reflects intraday movement
+        val maxCandles = pairs.maxOfOrNull { it.second?.candles?.size ?: 0 } ?: 0
+        if (maxCandles >= 2) {
+            val sampleCount = minOf(maxCandles, maxPoints)
+            val series = DoubleArray(sampleCount)
+            for ((holding, stock) in pairs) {
+                val qty = holding.quantity
+                if (!qty.isFinite() || qty <= 0.0) continue
+                val candles = stock?.candles.orEmpty()
+                val fallbackPrice = stock?.lastPrice?.takeIf { it.isFinite() && it > 0.0 }
+                    ?: holding.avgBuyPrice.takeIf { it.isFinite() && it > 0.0 }
+                    ?: 0.0
+                if (candles.size >= 2) {
+                    val lastIdx = candles.lastIndex
+                    for (i in 0 until sampleCount) {
+                        val mappedIdx = if (sampleCount == 1) lastIdx else {
+                            ((i.toDouble() / (sampleCount - 1)) * lastIdx).toInt().coerceIn(0, lastIdx)
+                        }
+                        val close = candles[mappedIdx].close.takeIf { it.isFinite() && it > 0.0 } ?: fallbackPrice
+                        series[i] += close * qty
+                    }
+                } else if (fallbackPrice > 0.0) {
+                    val contrib = fallbackPrice * qty
+                    for (i in 0 until sampleCount) {
+                        series[i] += contrib
+                    }
+                }
+            }
+            val cleaned = series.filter { it.isFinite() && it > 0.0 }
+            if (cleaned.size >= 2) return cleaned
+        }
+
+        // Fall back to appending current value onto rolling persisted sparkline history
+        val history = fallbackHistory.filter { it.isFinite() && it > 0.0 }.toMutableList()
+        if (currentTotalValue.isFinite() && currentTotalValue > 0.0) {
+            if (history.isEmpty() || abs(history.last() - currentTotalValue) > 0.01) {
+                history.add(currentTotalValue)
+            }
+        }
+        return if (history.size > maxPoints) history.takeLast(maxPoints) else history
     }
 }

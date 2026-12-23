@@ -29,6 +29,7 @@ import com.example.data.repository.SwotAnalysisRepository
 import com.example.notifications.PriceAlertNotifier
 import com.example.notifications.ScreenerAlertNotifier
 import com.example.ui.navigation.GrowAppRoot
+import com.example.ui.theme.AppThemeMode
 import com.example.ui.theme.IntradayPulseTheme
 import com.google.firebase.FirebaseApp
 import kotlinx.coroutines.Dispatchers
@@ -92,12 +93,13 @@ class MainActivity : ComponentActivity() {
                     cacheStore = SwotCacheStore(applicationContext)
                 )
             }
-            val initialDarkTheme = remember(prefsRepository) { prefsRepository.getCachedDarkThemeSync() }
-            val isDarkTheme by prefsRepository.isDarkTheme.collectAsStateWithLifecycle(initialValue = initialDarkTheme)
+            val initialThemeMode = remember(prefsRepository) { prefsRepository.getCachedThemeModeSync() }
+            val themeMode by prefsRepository.themeMode.collectAsStateWithLifecycle(initialValue = initialThemeMode)
+            val isDarkTheme = themeMode.isDark
             val scope = rememberCoroutineScope()
             var pendingAlertSymbol by remember { pendingAlertSymbolState }
 
-            IntradayPulseTheme(darkTheme = isDarkTheme) {
+            IntradayPulseTheme(themeMode = themeMode) {
                 GrowAppRoot(
                     marketRepository = marketRepository,
                     prefsRepository = prefsRepository,
@@ -109,9 +111,19 @@ class MainActivity : ComponentActivity() {
                     pendingAlertSymbol = pendingAlertSymbol,
                     onConsumeAlertSymbol = { pendingAlertSymbol = null },
                     isDarkTheme = isDarkTheme,
+                    themeMode = themeMode,
+                    onSelectThemeMode = { nextMode ->
+                        scope.launch {
+                            prefsRepository.setThemeMode(nextMode)
+                        }
+                    },
                     onToggleTheme = {
                         scope.launch {
-                            prefsRepository.setDarkTheme(!isDarkTheme)
+                            val next = when (themeMode) {
+                                AppThemeMode.LIGHT -> AppThemeMode.DARK
+                                AppThemeMode.DARK, AppThemeMode.AMOLED -> AppThemeMode.LIGHT
+                            }
+                            prefsRepository.setThemeMode(next)
                         }
                     }
                 )

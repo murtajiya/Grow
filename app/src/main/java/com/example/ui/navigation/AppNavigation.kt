@@ -78,8 +78,6 @@ import com.example.GrowApplication
 import com.example.R
 import com.example.data.local.MarketDataCacheStore
 import com.example.data.local.UserPreferencesRepository
-import com.example.data.remote.broker.BrokerFeedConfig
-import com.example.data.remote.broker.BrokerFeedStatus
 import com.example.data.repository.CloudSyncRepository
 import com.example.data.repository.MarketRepository
 import com.example.data.repository.PortfolioPdfRepository
@@ -122,6 +120,7 @@ import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -170,6 +169,8 @@ fun GrowAppRoot(
     prefsRepository: UserPreferencesRepository,
     cloudSyncRepository: CloudSyncRepository,
     isDarkTheme: Boolean,
+    themeMode: com.example.ui.theme.AppThemeMode = if (isDarkTheme) com.example.ui.theme.AppThemeMode.DARK else com.example.ui.theme.AppThemeMode.LIGHT,
+    onSelectThemeMode: (com.example.ui.theme.AppThemeMode) -> Unit = {},
     onToggleTheme: () -> Unit,
     portfolioPdfRepository: PortfolioPdfRepository? = null,
     searchHistoryRepository: SearchHistoryRepository? = null,
@@ -201,6 +202,8 @@ fun GrowAppRoot(
             currentUserId = null,
             userEmail = null,
             isDarkTheme = isDarkTheme,
+            themeMode = themeMode,
+            onSelectThemeMode = onSelectThemeMode,
             onToggleTheme = onToggleTheme,
             onSignOut = null
         )
@@ -257,6 +260,8 @@ fun GrowAppRoot(
                     currentUserId = user.uid,
                     userEmail = user.email,
                     isDarkTheme = isDarkTheme,
+                    themeMode = themeMode,
+                    onSelectThemeMode = onSelectThemeMode,
                     onToggleTheme = onToggleTheme,
                     onSignOut = {
                         signOutFromGoogle(
@@ -278,6 +283,8 @@ fun IntradayPulseApp(
     currentUserId: String? = null,
     userEmail: String? = null,
     isDarkTheme: Boolean,
+    themeMode: com.example.ui.theme.AppThemeMode = if (isDarkTheme) com.example.ui.theme.AppThemeMode.DARK else com.example.ui.theme.AppThemeMode.LIGHT,
+    onSelectThemeMode: (com.example.ui.theme.AppThemeMode) -> Unit = {},
     onToggleTheme: () -> Unit,
     onSignOut: (() -> Unit)? = null,
     portfolioPdfRepository: PortfolioPdfRepository? = null,
@@ -309,25 +316,37 @@ fun IntradayPulseApp(
         }
     }
 
-    // Monitor live market quotes against active user price alerts and dispatch local push notifications
-    LaunchedEffect(currentUserId, prefsRepository, marketRepository) {
+    val appInstance = remember(context) { GrowApplication.from(context) }
+    val appViewModelStoreOwner = appInstance ?: checkNotNull(LocalViewModelStoreOwner.current)
+    val marketDataCacheStore = remember(context, appInstance) {
+        appInstance?.marketDataCacheStore ?: MarketDataCacheStore(context.applicationContext)
+    }
+    val quoteHub = remember(appInstance) { appInstance?.quoteHub }
+    val feedStatus by (quoteHub?.feedStatus
+        ?: kotlinx.coroutines.flow.flowOf(com.example.data.repository.FeedStatusSnapshot()))
+        .collectAsStateWithLifecycle(initialValue = com.example.data.repository.FeedStatusSnapshot())
+    val liveBackgroundSyncEnabled by prefsRepository.liveBackgroundSyncEnabled
+        .collectAsStateWithLifecycle(initialValue = prefsRepository.getCachedLiveBackgroundSyncEnabledSync())
+
+    // Monitor live MarketDataHub quotes against active user price alerts with cooldown protection
+    val alertCooldownMap = remember { java.util.concurrent.ConcurrentHashMap<String, Long>() }
+    LaunchedEffect(currentUserId, prefsRepository, quoteHub, marketRepository) {
+        val quotesSource = quoteHub?.quotes
+            ?: marketRepository.observeStocks().map { list ->
+                list.associateBy { it.metadata.symbol.uppercase() }
+            }
         combine(
-            marketRepository.observeStocks(),
+            quotesSource,
             prefsRepository.priceAlerts
-        ) { stocks, alerts ->
+        ) { quotesBySymbol, alerts ->
             val activeAlerts = alerts.filter { it.isEnabled && !it.isTriggered }
-            if (activeAlerts.isEmpty() || stocks.isEmpty()) {
+            if (activeAlerts.isEmpty() || quotesBySymbol.isEmpty()) {
                 emptyList()
             } else {
-                val neededSymbols = activeAlerts.mapTo(HashSet(activeAlerts.size * 2)) {
-                    it.symbol.uppercase()
-                }
-                val relevantStocks = HashMap<String, IntradayStock>(neededSymbols.size * 2)
-                for (stock in stocks) {
-                    val sym = stock.metadata.symbol
-                    if (sym.uppercase() in neededSymbols) {
-                        relevantStocks[sym] = stock
-                    }
+                val relevantStocks = HashMap<String, IntradayStock>(activeAlerts.size * 2)
+                for (alert in activeAlerts) {
+                    val stock = quotesBySymbol[alert.symbol.uppercase()] ?: continue
+                    relevantStocks[stock.metadata.symbol] = stock
                 }
                 FinancialAnalysisCalculator.evaluateTriggeredAlerts(
                     alerts = activeAlerts,
@@ -340,41 +359,31 @@ fun IntradayPulseApp(
             .collect { triggered ->
                 if (triggered.isNotEmpty()) {
                     val now = System.currentTimeMillis()
-                    runCatching {
-                        prefsRepository.markAlertsTriggered(
-                            triggered = triggered,
-                            triggeredAtMillis = now
-                        )
-                    }.onFailure { if (it is CancellationException) throw it }
-                    triggered.forEach { (alert, livePrice) ->
+                    val eligible = triggered.filter { (alert, _) ->
+                        val lastSent = alertCooldownMap[alert.id] ?: 0L
+                        (now - lastSent) >= 60_000L
+                    }
+                    if (eligible.isNotEmpty()) {
+                        eligible.forEach { (alert, _) -> alertCooldownMap[alert.id] = now }
                         runCatching {
-                            PriceAlertNotifier.showAlertTriggeredNotification(
-                                context = context,
-                                alert = alert,
-                                livePrice = livePrice
+                            prefsRepository.markAlertsTriggered(
+                                triggered = eligible,
+                                triggeredAtMillis = now
                             )
+                        }.onFailure { if (it is CancellationException) throw it }
+                        eligible.forEach { (alert, livePrice) ->
+                            runCatching {
+                                PriceAlertNotifier.showAlertTriggeredNotification(
+                                    context = context,
+                                    alert = alert,
+                                    livePrice = livePrice
+                                )
+                            }
                         }
                     }
                 }
             }
     }
-
-    val appInstance = remember(context) { GrowApplication.from(context) }
-    val appViewModelStoreOwner = appInstance ?: checkNotNull(LocalViewModelStoreOwner.current)
-    val marketDataCacheStore = remember(context, appInstance) {
-        appInstance?.marketDataCacheStore ?: MarketDataCacheStore(context.applicationContext)
-    }
-    val brokerCredentialStore = remember(appInstance) { appInstance?.brokerCredentialStore }
-    val brokerLiveWebSocketManager = remember(appInstance) { appInstance?.brokerLiveWebSocketManager }
-    val quoteHub = remember(appInstance) { appInstance?.quoteHub }
-    val brokerConfig by (brokerCredentialStore?.configFlow
-        ?: kotlinx.coroutines.flow.flowOf(BrokerFeedConfig()))
-        .collectAsStateWithLifecycle(initialValue = BrokerFeedConfig())
-    val brokerStatus by (brokerLiveWebSocketManager?.status
-        ?: kotlinx.coroutines.flow.flowOf(BrokerFeedStatus()))
-        .collectAsStateWithLifecycle(initialValue = BrokerFeedStatus())
-    val liveBackgroundSyncEnabled by prefsRepository.liveBackgroundSyncEnabled
-        .collectAsStateWithLifecycle(initialValue = prefsRepository.getCachedLiveBackgroundSyncEnabledSync())
 
     val screenerViewModel: ScreenerViewModel = viewModel(
         viewModelStoreOwner = appViewModelStoreOwner,
@@ -387,7 +396,6 @@ fun IntradayPulseApp(
             marketDataCacheStore = marketDataCacheStore,
             searchHistoryRepository = searchHistoryRepository,
             enrichmentRepository = sharedEnrichmentRepo,
-            brokerLiveWebSocketManager = brokerLiveWebSocketManager,
             quoteHub = quoteHub
         )
     )
@@ -757,7 +765,8 @@ fun IntradayPulseApp(
                             onRefreshPrioritySymbols = { symbols ->
                                 screenerViewModel.refreshPrioritySymbols(symbols, forceRefresh = true)
                             },
-                            marketRepository = marketRepository
+                            marketRepository = marketRepository,
+                            feedStatus = feedStatus
                         )
                     }
 
@@ -792,6 +801,7 @@ fun IntradayPulseApp(
                             onToggleExtractedPdfStock = portfolioViewModel::toggleExtractedPdfStock,
                             onSelectAllExtractedPdfStocks = portfolioViewModel::selectAllExtractedPdfStocks,
                             onAddExtractedPdfStocks = portfolioViewModel::addExtractedPdfStocks,
+                            onAssignManualPdfSymbol = portfolioViewModel::assignManualSymbolToUnmatchedRow,
                             onDismissPdfExtractionPreview = portfolioViewModel::dismissPdfExtractionPreview,
                             onAnalyzeStockSwot = portfolioViewModel::analyzeStockSwot,
                             onOpenSettingsSync = { showSettingsDialog = true },
@@ -801,10 +811,12 @@ fun IntradayPulseApp(
 
                     composable<WatchlistRoute> {
                         LaunchedEffect(screenerState.watchlistSymbols) {
-                            if (screenerState.watchlistSymbols.isNotEmpty()) {
+                            if (screenerState.watchlistSymbols.isNotEmpty() &&
+                                (quoteHub == null || quoteHub.isStaleForRefresh(QuoteHub.TAB_RESUME_REFRESH_THRESHOLD_MS))
+                            ) {
                                 screenerViewModel.refreshPrioritySymbols(
                                     symbols = screenerState.watchlistSymbols,
-                                    forceRefresh = true
+                                    forceRefresh = false
                                 )
                             }
                         }
@@ -849,7 +861,8 @@ fun IntradayPulseApp(
                             onDeletePriceAlert = { alertId ->
                                 appScope.launch { prefsRepository.deletePriceAlert(alertId) }
                             },
-                            marketRepository = marketRepository
+                            marketRepository = marketRepository,
+                            feedStatus = feedStatus
                         )
                     }
 
@@ -874,10 +887,12 @@ fun IntradayPulseApp(
 
                     composable<NewStocksWatchlistRoute> {
                         LaunchedEffect(screenerState.newStocksWatchlist) {
-                            if (screenerState.newStocksWatchlist.isNotEmpty()) {
+                            if (screenerState.newStocksWatchlist.isNotEmpty() &&
+                                (quoteHub == null || quoteHub.isStaleForRefresh(QuoteHub.TAB_RESUME_REFRESH_THRESHOLD_MS))
+                            ) {
                                 screenerViewModel.refreshPrioritySymbols(
                                     symbols = screenerState.newStocksWatchlist.map { it.symbol },
-                                    forceRefresh = true
+                                    forceRefresh = false
                                 )
                             }
                         }
@@ -898,12 +913,21 @@ fun IntradayPulseApp(
                         val args = entry.toRoute<StockDetailRoute>()
                         DisposableEffect(args.symbol) {
                             marketRepository.setActiveOpenChartSymbol(args.symbol)
-                            appScope.launch(Dispatchers.IO) {
-                                runCatching {
-                                    marketRepository.pollFastLaneQuotes(
-                                        visibleSymbols = setOf(args.symbol),
-                                        forceRefresh = true
+                            if (quoteHub != null) {
+                                if (quoteHub.isStaleForRefresh(QuoteHub.TAB_RESUME_REFRESH_THRESHOLD_MS)) {
+                                    quoteHub.triggerImmediatePoll(
+                                        extraSymbols = setOf(args.symbol),
+                                        forceRefresh = false
                                     )
+                                }
+                            } else {
+                                appScope.launch(Dispatchers.IO) {
+                                    runCatching {
+                                        marketRepository.pollFastLaneQuotes(
+                                            visibleSymbols = setOf(args.symbol),
+                                            forceRefresh = true
+                                        )
+                                    }
                                 }
                             }
                             onDispose {
@@ -1049,20 +1073,11 @@ fun IntradayPulseApp(
             isCloudSynced = screenerState.isCloudSynced || portfolioState.isCloudSynced,
             cloudSyncError = screenerState.cloudSyncError ?: portfolioState.cloudSyncError,
             isDarkTheme = isDarkTheme,
+            themeMode = themeMode,
+            onSelectThemeMode = onSelectThemeMode,
             onToggleTheme = onToggleTheme,
             onSignOut = onSignOut,
             onDismiss = { showSettingsDialog = false },
-            brokerConfig = brokerConfig,
-            brokerStatus = brokerStatus,
-            onSaveBrokerConfig = { updatedConfig ->
-                brokerCredentialStore?.saveConfig(updatedConfig)
-                if (updatedConfig.isReadyToConnect) {
-                    brokerLiveWebSocketManager?.forceReconnect()
-                }
-            },
-            onClearBrokerConfig = {
-                brokerCredentialStore?.clearCredentials()
-            },
             liveBackgroundSyncEnabled = liveBackgroundSyncEnabled,
             onToggleLiveBackgroundSync = { enabled ->
                 appScope.launch(Dispatchers.IO) {

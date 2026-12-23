@@ -21,7 +21,6 @@ import com.example.data.remote.TradingViewScanRow
 import com.example.data.remote.TradingViewScannerApi
 import com.example.data.remote.TradingViewSymbols
 import com.example.data.remote.YahooFinanceApi
-import com.example.data.remote.broker.LiveMarketTick
 import com.example.domain.indicator.ExchangeDeduplicator
 import com.example.domain.indicator.FundamentalScorer
 import com.example.domain.indicator.MovingAverageBitmask
@@ -113,7 +112,8 @@ class MarketRepository(
     private data class CachedDomainEntry(
         val entity: StockSnapshotEntity,
         val isFromCache: Boolean,
-        val domain: IntradayStock
+        val domain: IntradayStock,
+        val beta: Double? = null
     )
 
     private val cacheLock = Any()
@@ -146,7 +146,8 @@ class MarketRepository(
         val week52Low: Double?,
         val vwap: Double?,
         val fetchedAtMillis: Long,
-        val source: String
+        val source: String,
+        val exchangeTimestampMillis: Long = 0L
     )
     private val indexFeedMetaBySymbol = ConcurrentHashMap<String, IndexFeedMeta>()
     private val realTimeQuotesBySymbol = ConcurrentHashMap<String, RealTimeEquityQuote>()
@@ -213,6 +214,36 @@ class MarketRepository(
             realTimeQuotesBySymbol["$base.NS"]?.fetchedAtMillis ?: 0L,
             realTimeQuotesBySymbol["$base.BO"]?.fetchedAtMillis ?: 0L
         )
+    }
+
+    fun getQuoteExchangeTimestamp(symbol: String): Long {
+        val clean = symbol.trim().uppercase(Locale.US)
+        if (clean.isEmpty()) return 0L
+        val base = clean.substringBefore('.')
+        return maxOf(
+            realTimeQuotesBySymbol[clean]?.exchangeTimestampMillis ?: 0L,
+            realTimeQuotesBySymbol["$base.NS"]?.exchangeTimestampMillis ?: 0L,
+            realTimeQuotesBySymbol["$base.BO"]?.exchangeTimestampMillis ?: 0L
+        )
+    }
+
+    fun getLatestExchangeTimestampMillis(): Long {
+        var latest = 0L
+        for (q in realTimeQuotesBySymbol.values) {
+            if (q.exchangeTimestampMillis > latest) latest = q.exchangeTimestampMillis
+        }
+        return latest
+    }
+
+    fun getLatestFetchedAtMillis(): Long {
+        var latest = 0L
+        for (ts in verifiedQuotePollMillisBySymbol.values) {
+            if (ts > latest) latest = ts
+        }
+        for (q in realTimeQuotesBySymbol.values) {
+            if (q.fetchedAtMillis > latest) latest = q.fetchedAtMillis
+        }
+        return latest
     }
 
     private fun recordVerifiedQuoteTimestamp(symbol: String, timestampMillis: Long) {
@@ -298,7 +329,8 @@ class MarketRepository(
                 val entity = dedupedEntities[i]
                 seenSymbols.add(entity.symbol)
                 val cached = domainCache[entity.symbol]
-                if (cached != null && cached.isFromCache == isFromCache && cached.entity == entity) {
+                val currentBeta = MultiTimeframeTechnicalCalculator.getCachedBeta(entity.symbol)
+                if (cached != null && cached.isFromCache == isFromCache && cached.entity == entity && cached.beta == currentBeta) {
                     result.add(cached.domain)
                 } else {
                     pendingDomainBuilds.add(entity to resolveMetadata(entity))
@@ -315,7 +347,7 @@ class MarketRepository(
             }
             synchronized(cacheLock) {
                 for ((entity, built) in newlyBuilt) {
-                    domainCache[entity.symbol] = CachedDomainEntry(entity, isFromCache, built)
+                    domainCache[entity.symbol] = CachedDomainEntry(entity, isFromCache, built, built.technicals.beta)
                 }
             }
         }
@@ -391,7 +423,8 @@ class MarketRepository(
         val snapshotFlow = dao.observeStock(symbol).map { entity ->
             if (entity == null) return@map null
             val cached = synchronized(cacheLock) { domainCache[entity.symbol] }
-            if (cached != null && cached.isFromCache == isOfflineSnapshot && cached.entity == entity) {
+            val currentBeta = MultiTimeframeTechnicalCalculator.getCachedBeta(entity.symbol)
+            if (cached != null && cached.isFromCache == isOfflineSnapshot && cached.entity == entity && cached.beta == currentBeta) {
                 cached.domain
             } else {
                 val rawBuilt = entity.toDomain(resolveMetadata(entity), isOfflineSnapshot)
@@ -405,7 +438,7 @@ class MarketRepository(
                     )
                 }
                 synchronized(cacheLock) {
-                    domainCache[entity.symbol] = CachedDomainEntry(entity, isOfflineSnapshot, built)
+                    domainCache[entity.symbol] = CachedDomainEntry(entity, isOfflineSnapshot, built, built.technicals.beta)
                 }
                 built
             }
@@ -1208,7 +1241,7 @@ class MarketRepository(
                 }
                 synchronized(cacheLock) {
                     for ((entity, stock) in built) {
-                        domainCache[entity.symbol] = CachedDomainEntry(entity, false, stock)
+                        domainCache[entity.symbol] = CachedDomainEntry(entity, false, stock, stock.technicals.beta)
                     }
                 }
                 // Persist changed rows differentially in background without blocking UI updates
@@ -2016,10 +2049,11 @@ class MarketRepository(
      * (open Chart symbol, top 25 visible Screener results, newly promoted Slow-Lane matches,
      * Portfolio holdings, and Watchlist items).
      *
-     * Executes a single batched Yahoo Finance `v7/finance/quote?symbols=...` request (~150ms)
-     * using the shared [NetworkModule.sharedHttpClient] + persistent CookieJar, with automatic
-     * NSE Direct `NIFTY 500` batch and per-symbol deduplicated 0-delay fallback for any missed symbol.
-     * Runs independently of the 30–45s Slow Lane universe scan lock.
+     * Free multi-source Fast Lane priority cascade (run exclusively on Dispatchers.IO):
+     * 1. NSE Direct Session-Cookie Batch Feed (`NIFTY 500` via shared OkHttpClient + persistent CookieJar)
+     * 2. TradingView India Scanner Batch API (`POST https://scanner.tradingview.com/india/scan`)
+     * 3. Yahoo Finance v7 Fast Lane Fallback (`v7/finance/quote?symbols=...` + `query2` mirror)
+     * Every quote merges per symbol preferring whichever source carries the newest `exchangeTimestampMillis`.
      */
     suspend fun pollFastLaneQuotes(
         visibleSymbols: Set<String>,
@@ -2094,64 +2128,91 @@ class MarketRepository(
                 }
                 if (resolvedTargets.isEmpty()) return@withLock 0
 
-                // 1. Primary Fast Lane: chunked batched gzipped Yahoo v7/finance/quote?symbols=...
-                val v7Quotes = fetchYahooV7BatchQuotes(
-                    symbols = resolvedTargets,
-                    existingBySymbol = existingBySymbol,
-                    nowMillis = now
-                )
-
                 val updatedBySymbol = HashMap<String, StockSnapshotEntity>(resolvedTargets.size * 2)
-                for ((sym, quote) in v7Quotes) {
-                    val base = existingBySymbol[sym] ?: continue
-                    val existingRt = realTimeQuotesBySymbol[sym]
-                    val keepFresherBrokerWs = existingRt != null &&
-                        existingRt.source.startsWith("Broker", ignoreCase = true) &&
-                        (now - existingRt.fetchedAtMillis) in 0L..4_000L
-                    val effectiveQuote = if (keepFresherBrokerWs && existingRt != null) {
-                        recordVerifiedQuoteTimestamp(sym, max(now, existingRt.fetchedAtMillis))
-                        existingRt
+
+                // 1. Primary: NSE Direct Session-Cookie Batch Feed (NIFTY 500)
+                val nseBatch = fetchDirectNseLiveQuotesIfDue(
+                    existingBySymbol = existingBySymbol,
+                    timeframe = timeframe,
+                    nowMillis = now,
+                    force = forceRefresh
+                )
+                for ((sym, rtEntity) in nseBatch) {
+                    if (sym !in resolvedTargets) continue
+                    val rtQuote = realTimeQuotesBySymbol[sym]
+                    recordVerifiedQuoteTimestamp(sym, now)
+                    val enriched = if (rtQuote != null) {
+                        applyFastLaneQuoteAndCandleTail(
+                            entity = existingBySymbol[sym] ?: rtEntity,
+                            quote = rtQuote,
+                            timeframe = timeframe,
+                            preserveExistingTimeframe = false
+                        )
                     } else {
-                        realTimeQuotesBySymbol[sym] = quote
-                        recordVerifiedQuoteTimestamp(sym, now)
-                        quote
+                        rtEntity
                     }
-                    updatedBySymbol[sym] = applyFastLaneQuoteAndCandleTail(
-                        entity = base,
-                        quote = effectiveQuote,
-                        timeframe = timeframe,
-                        preserveExistingTimeframe = false
-                    )
+                    updatedBySymbol[sym] = enriched
                 }
 
-                // 2. Fallback for any symbol missed or delayed by v7 (e.g., BSE .BO or temporary v7 crumb miss):
-                //    Try NSE Direct session-cookie batch (NIFTY 500) first, then deduplicated per-symbol 0-delay quotes.
-                val missingTargets = resolvedTargets.filterTo(LinkedHashSet()) { it !in updatedBySymbol }
-                if (missingTargets.isNotEmpty()) {
-                    val nseBatch = fetchDirectNseLiveQuotesIfDue(
-                        existingBySymbol = existingBySymbol,
-                        timeframe = timeframe,
-                        nowMillis = now,
-                        force = v7Quotes.isEmpty()
-                    )
-                    for ((sym, rtEntity) in nseBatch) {
-                        val rtQuote = realTimeQuotesBySymbol[sym]
-                        recordVerifiedQuoteTimestamp(sym, now)
-                        val enriched = if (rtQuote != null) {
-                            applyFastLaneQuoteAndCandleTail(
-                                entity = existingBySymbol[sym] ?: rtEntity,
-                                quote = rtQuote,
+                // 2. Secondary: TradingView India Scanner Batch API (for missing symbols / technicals)
+                var missingTargets = resolvedTargets.filterTo(LinkedHashSet()) { it !in updatedBySymbol }
+                val tvDue = missingTargets.isNotEmpty() &&
+                    System.currentTimeMillis() >= scannerRateLimitUntilMillis &&
+                    (forceRefresh || (now - lastScannerFastFallbackMillis) >= 15_000L)
+                if (tvDue) {
+                    lastScannerFastFallbackMillis = now
+                    val tvEntities = runCatching {
+                        withTimeoutOrNull(4_500L) {
+                            scanPriorityLiveQuoteUpdates(
                                 timeframe = timeframe,
-                                preserveExistingTimeframe = false
+                                existingBySymbol = existingBySymbol,
+                                prioritySymbols = missingTargets,
+                                nowMillis = now
                             )
-                        } else {
-                            rtEntity
+                        }.orEmpty()
+                    }.getOrDefault(emptyList())
+                    for (tvEntity in tvEntities) {
+                        val sym = tvEntity.symbol
+                        if (sym !in resolvedTargets) continue
+                        val base = existingBySymbol[sym] ?: continue
+                        val existingRt = realTimeQuotesBySymbol[sym]
+                        // Prefer fresher real-time quote if already newer than TradingView scan
+                        if (existingRt != null && (now - existingRt.fetchedAtMillis) < REALTIME_QUOTE_PROTECT_MS) {
+                            continue
                         }
-                        updatedBySymbol[sym] = enriched
+                        updatedBySymbol[sym] = tvEntity
                         missingTargets.remove(sym)
                     }
                 }
 
+                // 3. Fast Lane Fallback: Yahoo Finance v7 batch (query1/query2 + crumb) for any symbol missed or delayed
+                val yahooTargets = resolvedTargets.filterTo(LinkedHashSet()) { sym ->
+                    val current = updatedBySymbol[sym]
+                    val rt = realTimeQuotesBySymbol[sym]
+                    current == null || rt == null || !rt.source.equals("NSE Live Batch", ignoreCase = true)
+                }
+                if (yahooTargets.isNotEmpty()) {
+                    val v7Quotes = fetchYahooV7BatchQuotes(
+                        symbols = yahooTargets,
+                        existingBySymbol = existingBySymbol,
+                        nowMillis = now
+                    )
+                    for ((sym, quote) in v7Quotes) {
+                        val base = existingBySymbol[sym] ?: continue
+                        val effectiveQuote = storeRealTimeQuoteIfNewer(sym, quote)
+                        recordVerifiedQuoteTimestamp(sym, max(now, effectiveQuote.exchangeTimestampMillis))
+                        updatedBySymbol[sym] = applyFastLaneQuoteAndCandleTail(
+                            entity = base,
+                            quote = effectiveQuote,
+                            timeframe = timeframe,
+                            preserveExistingTimeframe = false
+                        )
+                        missingTargets.remove(sym)
+                    }
+                }
+
+                // 4. Per-symbol 0-delay fallback for any still-missing/BSE `.BO` symbol
+                missingTargets = resolvedTargets.filterTo(LinkedHashSet()) { it !in updatedBySymbol }
                 if (missingTargets.isNotEmpty()) {
                     val perSymbolCap = if (forceRefresh) 16 else 10
                     val perSymbolFallback = withTimeoutOrNull(3_200L) {
@@ -2229,9 +2290,8 @@ class MarketRepository(
     }
 
     /**
-     * Ingests sub-second live ticks pushed from either:
-     * - Chartink WebView DOM `MutationObserver` (`window.AndroidBridge.onLiveTick(...)`)
-     * - Optional Broker Live WebSocket Feed (Dhan / Angel One / Zerodha)
+     * Ingests live ticks pushed from Chartink WebView DOM `MutationObserver`
+     * (`window.AndroidBridge.onLiveTick(...)`) directly via [MarketDataHub].
      *
      * Runs strictly on [Dispatchers.IO], updates in-memory real-time caches immediately, promotes
      * ticked symbols into the Fast Lane, and persists changed snapshots differentially to Room.
@@ -2267,7 +2327,8 @@ class MarketRepository(
                 else -> existing.previousClose
             }
             val effVol = tick.volume?.takeIf { it > 0L }?.let { max(it, existing.volume) } ?: existing.volume
-            val tickTs = max(now, tick.timestampMillis)
+            val exchangeTs = tick.timestampMillis.takeIf { it > 0L } ?: now
+            val tickTs = max(now, exchangeTs)
             val rtQuote = RealTimeEquityQuote(
                 lastPrice = ltp,
                 previousClose = prevClose,
@@ -2278,15 +2339,16 @@ class MarketRepository(
                 week52High = max(existing.week52High, ltp),
                 week52Low = min(existing.week52Low, ltp).coerceAtLeast(0.01),
                 vwap = null,
-                fetchedAtMillis = tickTs,
-                source = tick.source
+                fetchedAtMillis = now,
+                source = tick.source,
+                exchangeTimestampMillis = exchangeTs
             )
-            realTimeQuotesBySymbol[resolvedSym] = rtQuote
-            recordVerifiedQuoteTimestamp(resolvedSym, tickTs)
+            val effectiveQuote = storeRealTimeQuoteIfNewer(resolvedSym, rtQuote)
+            recordVerifiedQuoteTimestamp(resolvedSym, max(now, effectiveQuote.exchangeTimestampMillis))
             promoted.add(resolvedSym)
             val updatedEntity = applyFastLaneQuoteAndCandleTail(
                 entity = existing,
-                quote = rtQuote,
+                quote = effectiveQuote,
                 timeframe = timeframe,
                 preserveExistingTimeframe = true
             )
@@ -2367,91 +2429,199 @@ class MarketRepository(
     }
 
     /**
-     * Fetches real-time quotes for the 12 official NSE sectoral indices using TradingView Global
-     * Scanner (`global/scan`) with Yahoo Finance (`1m/1d`) fallback for any missing index.
-     * Never injects dummy values; indices without live exchange quotes are omitted from the map.
+     * Fetches real-time quotes for all NSE sectoral indices (19) and broad/market-cap/thematic
+     * indices (20) in a single batched request from `https://www.nseindia.com/api/allIndices`
+     * using the shared [NetworkModule.sharedHttpClient] + persistent CookieJar.
+     * Any missing symbol (e.g., BSE `SENSEX` or if NSE rate-limits) falls back cleanly to
+     * TradingView Global Scanner and Yahoo Finance (`1m/1d`).
      */
     suspend fun fetchNseSectoralIndices(): Map<String, MarketIndex> = withContext(Dispatchers.IO) {
-        data class SectorSpec(
+        data class IndexSpec(
             val displayName: String,
+            val nseAliases: List<String>,
             val tvTickers: List<String>,
             val yahooSymbol: String
         )
         val specs = listOf(
-            SectorSpec("NIFTY BANK", listOf("NSE:BANKNIFTY"), "^NSEBANK"),
-            SectorSpec("NIFTY IT", listOf("NSE:CNXIT"), "^CNXIT"),
-            SectorSpec("NIFTY AUTO", listOf("NSE:CNXAUTO"), "^CNXAUTO"),
-            SectorSpec("NIFTY FMCG", listOf("NSE:CNXFMCG"), "^CNXFMCG"),
-            SectorSpec("NIFTY PHARMA", listOf("NSE:CNXPHARMA"), "^CNXPHARMA"),
-            SectorSpec("NIFTY METAL", listOf("NSE:CNXMETAL"), "^CNXMETAL"),
-            SectorSpec("NIFTY REALTY", listOf("NSE:CNXREALTY"), "^CNXREALTY"),
-            SectorSpec("NIFTY ENERGY", listOf("NSE:CNXENERGY"), "^CNXENERGY"),
-            SectorSpec("NIFTY PSU BANK", listOf("NSE:CNXPSUBANK"), "^CNXPSUBANK"),
-            SectorSpec("NIFTY FIN SERVICE", listOf("NSE:CNXFINANCE", "NSE:FINNIFTY"), "^CNXFIN"),
-            SectorSpec("NIFTY MEDIA", listOf("NSE:CNXMEDIA"), "^CNXMEDIA"),
-            SectorSpec("NIFTY OIL & GAS", listOf("NSE:NIFTY_OIL_AND_GAS", "NSE:CNXOILGAS"), "^CNXOILGAS")
+            // 19 Sectoral indices (original 12 + 7 added)
+            IndexSpec("NIFTY BANK", listOf("NIFTY BANK"), listOf("NSE:BANKNIFTY"), "^NSEBANK"),
+            IndexSpec("NIFTY IT", listOf("NIFTY IT"), listOf("NSE:CNXIT"), "^CNXIT"),
+            IndexSpec("NIFTY AUTO", listOf("NIFTY AUTO"), listOf("NSE:CNXAUTO"), "^CNXAUTO"),
+            IndexSpec("NIFTY FMCG", listOf("NIFTY FMCG"), listOf("NSE:CNXFMCG"), "^CNXFMCG"),
+            IndexSpec("NIFTY PHARMA", listOf("NIFTY PHARMA"), listOf("NSE:CNXPHARMA"), "^CNXPHARMA"),
+            IndexSpec("NIFTY METAL", listOf("NIFTY METAL"), listOf("NSE:CNXMETAL"), "^CNXMETAL"),
+            IndexSpec("NIFTY REALTY", listOf("NIFTY REALTY"), listOf("NSE:CNXREALTY"), "^CNXREALTY"),
+            IndexSpec("NIFTY ENERGY", listOf("NIFTY ENERGY"), listOf("NSE:CNXENERGY"), "^CNXENERGY"),
+            IndexSpec("NIFTY PSU BANK", listOf("NIFTY PSU BANK"), listOf("NSE:CNXPSUBANK"), "^CNXPSUBANK"),
+            IndexSpec("NIFTY FIN SERVICE", listOf("NIFTY FINANCIAL SERVICES", "NIFTY FIN SERVICE"), listOf("NSE:CNXFINANCE", "NSE:FINNIFTY"), "^CNXFIN"),
+            IndexSpec("NIFTY MEDIA", listOf("NIFTY MEDIA"), listOf("NSE:CNXMEDIA"), "^CNXMEDIA"),
+            IndexSpec("NIFTY OIL & GAS", listOf("NIFTY OIL & GAS"), listOf("NSE:NIFTY_OIL_AND_GAS", "NSE:CNXOILGAS"), "^CNXOILGAS"),
+            IndexSpec("NIFTY PRIVATE BANK", listOf("NIFTY PRIVATE BANK", "NIFTY PVT BANK"), listOf("NSE:NIFTY_PVT_BANK", "NSE:NIFTYPVTBANK"), "^NIFTYPVTBANK"),
+            IndexSpec("NIFTY HEALTHCARE INDEX", listOf("NIFTY HEALTHCARE INDEX", "NIFTY HEALTHCARE"), listOf("NSE:NIFTY_HEALTHCARE"), "^CNXHEALTHCARE"),
+            IndexSpec("NIFTY CONSUMER DURABLES", listOf("NIFTY CONSUMER DURABLES", "NIFTY CONS DURABLES"), listOf("NSE:NIFTY_CONSR_DURBL"), "^CNXCONSRDURBL"),
+            IndexSpec("NIFTY INDIA CONSUMPTION", listOf("NIFTY INDIA CONSUMPTION", "NIFTY CONSUMPTION"), listOf("NSE:CNXCONSUMPTION"), "^CNXCONSUM"),
+            IndexSpec("NIFTY FINANCIAL SERVICES 25/50", listOf("NIFTY FINANCIAL SERVICES 25/50", "NIFTY FIN SERVICE 25/50", "NIFTY FINSRV25 50"), listOf("NSE:FINNIFTY"), "^CNXFIN"),
+            IndexSpec("NIFTY COMMODITIES", listOf("NIFTY COMMODITIES"), listOf("NSE:CNXCOMMODITIES"), "^CNXCMDT"),
+            IndexSpec("NIFTY INDIA DEFENCE", listOf("NIFTY INDIA DEFENCE", "NIFTY IND DEFENCE"), listOf("NSE:NIFTY_IND_DEFENCE"), "^CNXDEFENCE"),
+
+            // Benchmark indices
+            IndexSpec("NIFTY 50", listOf("NIFTY 50"), listOf("NSE:NIFTY"), "^NSEI"),
+            IndexSpec("SENSEX", listOf("SENSEX", "BSE SENSEX"), listOf("BSE:SENSEX"), "^BSESN"),
+            IndexSpec("NIFTY NEXT 50", listOf("NIFTY NEXT 50"), listOf("NSE:NIFTYJR"), "^NSMIDCP"),
+            IndexSpec("NIFTY 100", listOf("NIFTY 100"), listOf("NSE:CNX100"), "^CNX100"),
+            IndexSpec("NIFTY 200", listOf("NIFTY 200"), listOf("NSE:CNX200"), "^CNX200"),
+            IndexSpec("NIFTY 500", listOf("NIFTY 500"), listOf("NSE:CNX500"), "^CRSLDX"),
+            IndexSpec("INDIA VIX", listOf("INDIA VIX"), listOf("NSE:INDIAVIX"), "^INDIAVIX"),
+
+            // Market Cap indices
+            IndexSpec("NIFTY MIDCAP 50", listOf("NIFTY MIDCAP 50"), listOf("NSE:NIFTYMIDCAP50", "NSE:NIFTY_MIDCAP_50"), "^NSEMDCP50"),
+            IndexSpec("NIFTY MIDCAP 100", listOf("NIFTY MIDCAP 100", "NIFTY MIDCAP 100 "), listOf("NSE:CNXMIDCAP", "NSE:NIFTY_MIDCAP_100"), "^CNXMIDCAP"),
+            IndexSpec("NIFTY MIDCAP 150", listOf("NIFTY MIDCAP 150"), listOf("NSE:NIFTY_MIDCAP_150", "NSE:NIFTYMIDCAP150"), "MID150BEES.NS"),
+            IndexSpec("NIFTY SMALLCAP 50", listOf("NIFTY SMALLCAP 50"), listOf("NSE:NIFTY_SMALLCAP_50"), "^CNXSC"),
+            IndexSpec("NIFTY SMALLCAP 100", listOf("NIFTY SMALLCAP 100"), listOf("NSE:CNXSMALLCAP", "NSE:NIFTY_SMALLCAP_100"), "^CNXSMALLCAP"),
+            IndexSpec("NIFTY SMALLCAP 250", listOf("NIFTY SMALLCAP 250"), listOf("NSE:NIFTY_SMALLCAP_250", "NSE:NIFTYSMALLCAP250"), "^CNXSC"),
+            IndexSpec("NIFTY MICROCAP 250", listOf("NIFTY MICROCAP 250"), listOf("NSE:NIFTY_MICROCAP250"), ""),
+
+            // Thematic / Strategy indices
+            IndexSpec("NIFTY CPSE", listOf("NIFTY CPSE"), listOf("NSE:NIFTY_CPSE"), "CPSEETF.NS"),
+            IndexSpec("NIFTY PSE", listOf("NIFTY PSE"), listOf("NSE:CNXPSE"), "^CNXPSE"),
+            IndexSpec("NIFTY MNC", listOf("NIFTY MNC"), listOf("NSE:CNXMNC"), "^CNXMNC"),
+            IndexSpec("NIFTY INFRA", listOf("NIFTY INFRASTRUCTURE", "NIFTY INFRA"), listOf("NSE:CNXINFRA"), "^CNXINFRA")
         )
+
         val now = System.currentTimeMillis()
-        val tickerToSpec = LinkedHashMap<String, SectorSpec>()
+        val resolved = LinkedHashMap<String, MarketIndex>(specs.size)
+
+        // 1. Primary: Single batched request to NSE India `allIndices` API
+        val nseAliasToSpecs = LinkedHashMap<String, MutableList<IndexSpec>>()
         for (spec in specs) {
-            for (t in spec.tvTickers) {
-                tickerToSpec[t] = spec
+            for (alias in spec.nseAliases) {
+                nseAliasToSpecs.getOrPut(alias.trim().uppercase(Locale.US)) { mutableListOf() }.add(spec)
             }
         }
-
-        val resolved = LinkedHashMap<String, MarketIndex>()
         withTimeoutOrNull(4_500L) {
             runCatching {
-                val req = TradingViewScanRequest(
-                    filter = emptyList(),
-                    markets = listOf("global"),
-                    symbols = TradingViewSymbols(tickers = tickerToSpec.keys.toList()),
-                    columns = listOf("name", "close", "change", "change_abs", "update_mode"),
-                    range = listOf(0, tickerToSpec.size)
-                )
-                val resp = globalScannerApi.scanGlobalSymbols(req)
-                for (row in resp.data.orEmpty()) {
-                    val tvSym = row.s?.trim()?.uppercase() ?: continue
-                    val spec = tickerToSpec[tvSym] ?: continue
-                    if (spec.displayName in resolved) continue
-                    val cols = row.d ?: continue
-                    val close = cols.num(1)?.takeIf { it.isFinite() && it > 0.0 } ?: continue
-                    val pctCol = cols.num(2)?.takeIf { it.isFinite() }
-                    val absCol = cols.num(3)?.takeIf { it.isFinite() }
-                    val updateMode = cols.str(4)?.trim()?.lowercase().orEmpty()
-                    val (isDelayed, delayMins) = parseTradingViewDelay(updateMode)
-                    val change = when {
-                        absCol != null -> absCol
-                        pctCol != null && pctCol > -99.9 -> close - (close / (1.0 + pctCol / 100.0))
-                        else -> 0.0
+                ensureNseCookieSession(now)
+                val req = Request.Builder()
+                    .url("https://www.nseindia.com/api/allIndices")
+                    .header("Accept", "application/json")
+                    .header("Referer", "https://www.nseindia.com/market-data/live-market-indices")
+                    .build()
+                NetworkModule.sharedHttpClient.newCall(req).execute().use { resp ->
+                    if (resp.code == 401 || resp.code == 403) {
+                        NetworkModule.clearSessionCookiesForHost("nseindia.com")
+                        return@use
                     }
-                    val prevClose = (close - change).takeIf { it > 0.0 } ?: close
-                    val pct = when {
-                        pctCol != null -> pctCol
-                        prevClose > 0.0 -> (change / prevClose) * 100.0
-                        else -> 0.0
+                    if (!resp.isSuccessful) return@use
+                    val body = resp.body?.string() ?: return@use
+                    val root = JSONObject(body)
+                    val data = root.optJSONArray("data") ?: return@use
+                    for (i in 0 until data.length()) {
+                        val obj = data.optJSONObject(i) ?: continue
+                        val rawIdxName = obj.optString("index").trim().uppercase(Locale.US)
+                        val rawIdxSym = obj.optString("indexSymbol").trim().uppercase(Locale.US)
+                        val matchedSpecs = nseAliasToSpecs[rawIdxName]
+                            ?: nseAliasToSpecs[rawIdxSym]
+                            ?: continue
+                        val last = obj.optDouble("last", Double.NaN).takeIf { it.isFinite() && it > 0.0 } ?: continue
+                        val prevClose = obj.optDouble("previousClose", Double.NaN)
+                            .takeIf { it.isFinite() && it > 0.0 }
+                            ?: last
+                        val pctRaw = obj.optDouble("percentChange", Double.NaN)
+                        val variationRaw = obj.optDouble("variation", Double.NaN)
+                        val change = if (variationRaw.isFinite()) variationRaw else (last - prevClose)
+                        val pct = when {
+                            pctRaw.isFinite() -> pctRaw
+                            prevClose > 0.0 -> (change / prevClose) * 100.0
+                            else -> 0.0
+                        }
+                        for (spec in matchedSpecs) {
+                            if (spec.displayName in resolved) continue
+                            resolved[spec.displayName] = MarketIndex(
+                                symbol = spec.yahooSymbol.ifBlank { spec.displayName },
+                                displayName = spec.displayName,
+                                price = last,
+                                previousClose = prevClose,
+                                change = change,
+                                changePercent = pct,
+                                lastUpdatedMillis = now,
+                                isDelayed = false,
+                                delayMinutes = 0,
+                                dataSource = "NSE Live"
+                            )
+                        }
                     }
-                    resolved[spec.displayName] = MarketIndex(
-                        symbol = spec.yahooSymbol,
-                        displayName = spec.displayName,
-                        price = close,
-                        previousClose = prevClose,
-                        change = change,
-                        changePercent = pct,
-                        lastUpdatedMillis = now,
-                        isDelayed = isDelayed,
-                        delayMinutes = delayMins,
-                        dataSource = "NSE / TradingView"
-                    )
                 }
             }
         }
 
-        val missing = specs.filter { it.displayName !in resolved }
-        if (missing.isNotEmpty()) {
+        // 2. Fallback: TradingView Global Scanner for any missing symbol (e.g., SENSEX or if NSE rate-limited)
+        val missingAfterNse = specs.filter { it.displayName !in resolved }
+        if (missingAfterNse.isNotEmpty()) {
+            val tickerToSpecs = LinkedHashMap<String, MutableList<IndexSpec>>()
+            for (spec in missingAfterNse) {
+                for (t in spec.tvTickers) {
+                    tickerToSpecs.getOrPut(t) { mutableListOf() }.add(spec)
+                }
+            }
+            if (tickerToSpecs.isNotEmpty()) {
+                withTimeoutOrNull(4_500L) {
+                    runCatching {
+                        val req = TradingViewScanRequest(
+                            filter = emptyList(),
+                            markets = listOf("global"),
+                            symbols = TradingViewSymbols(tickers = tickerToSpecs.keys.toList()),
+                            columns = listOf("name", "close", "change", "change_abs", "update_mode"),
+                            range = listOf(0, tickerToSpecs.size)
+                        )
+                        val resp = globalScannerApi.scanGlobalSymbols(req)
+                        for (row in resp.data.orEmpty()) {
+                            val tvSym = row.s?.trim()?.uppercase() ?: continue
+                            val matchedSpecs = tickerToSpecs[tvSym] ?: continue
+                            val cols = row.d ?: continue
+                            val close = cols.num(1)?.takeIf { it.isFinite() && it > 0.0 } ?: continue
+                            val pctCol = cols.num(2)?.takeIf { it.isFinite() }
+                            val absCol = cols.num(3)?.takeIf { it.isFinite() }
+                            val updateMode = cols.str(4)?.trim()?.lowercase().orEmpty()
+                            val (isDelayed, delayMins) = parseTradingViewDelay(updateMode)
+                            val change = when {
+                                absCol != null -> absCol
+                                pctCol != null && pctCol > -99.9 -> close - (close / (1.0 + pctCol / 100.0))
+                                else -> 0.0
+                            }
+                            val prevClose = (close - change).takeIf { it > 0.0 } ?: close
+                            val pct = when {
+                                pctCol != null -> pctCol
+                                prevClose > 0.0 -> (change / prevClose) * 100.0
+                                else -> 0.0
+                            }
+                            for (spec in matchedSpecs) {
+                                if (spec.displayName in resolved) continue
+                                resolved[spec.displayName] = MarketIndex(
+                                    symbol = spec.yahooSymbol.ifBlank { spec.displayName },
+                                    displayName = spec.displayName,
+                                    price = close,
+                                    previousClose = prevClose,
+                                    change = change,
+                                    changePercent = pct,
+                                    lastUpdatedMillis = now,
+                                    isDelayed = isDelayed,
+                                    delayMinutes = delayMins,
+                                    dataSource = "NSE / TradingView"
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Final fallback: Yahoo Finance chart API for any remaining missing indices
+        val missingFinal = specs.filter { it.displayName !in resolved && it.yahooSymbol.isNotBlank() }
+        if (missingFinal.isNotEmpty()) {
             val semaphore = Semaphore(4)
             coroutineScope {
-                missing.map { spec ->
+                missingFinal.map { spec ->
                     async {
                         semaphore.withPermit {
                             val result = withTimeoutOrNull(3_000L) {
@@ -3320,6 +3490,39 @@ class MarketRepository(
         )
     }
 
+    @Volatile
+    private var lastScannerFastFallbackMillis: Long = 0L
+
+    /**
+     * Merges quotes per symbol preferring whichever source carries the newest
+     * `exchangeTimestampMillis` (falling back to `fetchedAtMillis` when timestamps are equal or absent).
+     */
+    private fun storeRealTimeQuoteIfNewer(
+        symbol: String,
+        incoming: RealTimeEquityQuote
+    ): RealTimeEquityQuote {
+        val key = symbol.trim().uppercase(Locale.US)
+        val existing = realTimeQuotesBySymbol[key]
+        if (existing == null) {
+            realTimeQuotesBySymbol[key] = incoming
+            return incoming
+        }
+        val inExTs = incoming.exchangeTimestampMillis
+        val exExTs = existing.exchangeTimestampMillis
+        val shouldReplace = when {
+            inExTs > 0L && exExTs > 0L && inExTs != exExTs -> inExTs > exExTs
+            inExTs > 0L && exExTs <= 0L -> true
+            inExTs <= 0L && exExTs > 0L -> incoming.fetchedAtMillis > existing.fetchedAtMillis + REALTIME_PRIORITY_CACHE_TTL_MS
+            else -> incoming.fetchedAtMillis >= existing.fetchedAtMillis
+        }
+        return if (shouldReplace) {
+            realTimeQuotesBySymbol[key] = incoming
+            incoming
+        } else {
+            existing
+        }
+    }
+
     /**
      * Protects fresher 0-delay real-time quotes from being overwritten backward by TradingView's
      * 15-minute-delayed public India scanner (`delayed_streaming_900`).
@@ -3451,6 +3654,11 @@ class MarketRepository(
                         val w52Low = item.optDouble("yearLow", Double.NaN)
                             .takeIf { it.isFinite() && it > 0.0 }
                             ?.let { min(it, min(low, ltp)).coerceAtLeast(0.01) }
+                        val exchangeTs = item.optString("lastUpdateTime", "").trim().takeIf { it.isNotEmpty() }?.let { rawTime ->
+                            runCatching {
+                                com.example.util.MarketHoursUtil.istDateFormat("dd-MMM-yyyy HH:mm:ss", Locale.US).parse(rawTime)?.time ?: 0L
+                            }.getOrDefault(0L)
+                        } ?: 0L
                         val rtQuote = RealTimeEquityQuote(
                             lastPrice = ltp,
                             previousClose = prevClose,
@@ -3462,10 +3670,11 @@ class MarketRepository(
                             week52Low = w52Low,
                             vwap = null,
                             fetchedAtMillis = nowMillis,
-                            source = "NSE Live Batch"
+                            source = "NSE Live Batch",
+                            exchangeTimestampMillis = exchangeTs
                         )
-                        realTimeQuotesBySymbol[symbol] = rtQuote
-                        out[symbol] = applyRealTimeQuote(existing, rtQuote, timeframe)
+                        val mergedQuote = storeRealTimeQuoteIfNewer(symbol, rtQuote)
+                        out[symbol] = applyRealTimeQuote(existing, mergedQuote, timeframe)
                     }
                     out
                 }
@@ -3533,7 +3742,7 @@ class MarketRepository(
         if (nseAndBse.isEmpty()) return emptyMap()
 
         val client = NetworkModule.sharedHttpClient
-        val fields = "symbol,regularMarketPrice,regularMarketChange,regularMarketChangePercent,regularMarketPreviousClose,regularMarketDayHigh,regularMarketDayLow,regularMarketVolume,exchangeDataDelayedBy"
+        val fields = "symbol,regularMarketPrice,regularMarketChange,regularMarketChangePercent,regularMarketPreviousClose,regularMarketDayHigh,regularMarketDayLow,regularMarketVolume,regularMarketTime,exchangeDataDelayedBy"
         val crumb = ensureYahooCrumb(nowMillis)
         val crumbParam = if (crumb.isNotBlank()) "&crumb=${java.net.URLEncoder.encode(crumb, "UTF-8")}" else ""
         val hosts = listOf("query1.finance.yahoo.com", "query2.finance.yahoo.com")
@@ -3591,6 +3800,8 @@ class MarketRepository(
                                 ?.let { max(it, max(high, ltp)) }
                             val w52Low = existing.week52Low.takeIf { it > 0.0 }
                                 ?.let { min(it, min(low, ltp)).coerceAtLeast(0.01) }
+                            val exchangeTs = item.optLong("regularMarketTime", 0L)
+                                .takeIf { it > 0L }?.times(1000L) ?: 0L
                             out[sym] = RealTimeEquityQuote(
                                 lastPrice = ltp,
                                 previousClose = prevClose,
@@ -3602,7 +3813,8 @@ class MarketRepository(
                                 week52Low = w52Low,
                                 vwap = null,
                                 fetchedAtMillis = nowMillis,
-                                source = "Yahoo v7 Batch"
+                                source = "Yahoo v7 Batch",
+                                exchangeTimestampMillis = exchangeTs
                             )
                         }
                         out
@@ -3667,8 +3879,8 @@ class MarketRepository(
             )
             for ((sym, quote) in v7Quotes) {
                 val existing = baseBySymbol[sym] ?: continue
-                realTimeQuotesBySymbol[sym] = quote
-                out[sym] = applyRealTimeQuote(existing, quote, timeframe)
+                val mergedQuote = storeRealTimeQuoteIfNewer(sym, quote)
+                out[sym] = applyRealTimeQuote(existing, mergedQuote, timeframe)
                 orderedTargets.remove(sym)
             }
         }
@@ -3684,8 +3896,8 @@ class MarketRepository(
                         existing = existing,
                         nowMillis = nowMillis
                     ) ?: return@withPermit null
-                    realTimeQuotesBySymbol[sym] = quote
-                    sym to applyRealTimeQuote(existing, quote, timeframe)
+                    val mergedQuote = storeRealTimeQuoteIfNewer(sym, quote)
+                    sym to applyRealTimeQuote(existing, mergedQuote, timeframe)
                 }
             }
         }.awaitAll().filterNotNull()
@@ -3790,6 +4002,7 @@ class MarketRepository(
             }
             val liveVwap = if (volSum > 0.0) (pvSum / volSum).takeIf { it.isFinite() && it > 0.0 } else null
 
+            val exchangeTs = meta.regularMarketTime?.takeIf { it > 0L }?.times(1000L) ?: 0L
             return RealTimeEquityQuote(
                 lastPrice = ltp,
                 previousClose = prevClose,
@@ -3801,7 +4014,8 @@ class MarketRepository(
                 week52Low = min(existing.week52Low, min(low, ltp)).coerceAtLeast(0.01),
                 vwap = liveVwap,
                 fetchedAtMillis = nowMillis,
-                source = "Yahoo NSE Live"
+                source = "Yahoo NSE Live",
+                exchangeTimestampMillis = exchangeTs
             )
         }
 
@@ -4104,6 +4318,10 @@ class MarketRepository(
         val netMarginPct = cols.num(ScannerColumns.NET_MARGIN_TTM)
         val ebitdaRaw = cols.num(ScannerColumns.EBITDA)
         val totalRevenue = cols.num(ScannerColumns.TOTAL_REVENUE)
+        val beta1y = cols.num(ScannerColumns.BETA_1Y)?.takeIf { it.isFinite() }
+        if (beta1y != null) {
+            MultiTimeframeTechnicalCalculator.putCachedBeta(symbol, beta1y)
+        }
         val ebitdaMarginPct = com.example.domain.indicator.FinancialAnalysisCalculator.computeEbitdaMarginPct(
             ebitda = ebitdaRaw,
             revenue = totalRevenue
@@ -4114,18 +4332,16 @@ class MarketRepository(
 
         val ttmGrowthPct = meanOf(revYoyTtm, profitYoyTtm, epsYoyTtm, ebitdaYoyTtm)
             ?: curatedMeta?.fundamentals?.ttmGrowthPct
-            ?: 8.0
+            ?: 0.0
         val yoyGrowthPct = meanOf(salesYoyFy, profitYoyFy, epsYoyFy, ebitdaYoyFy)
-            ?: revYoyTtm
-            ?: epsYoyTtm
             ?: curatedMeta?.fundamentals?.yoyGrowthPct
-            ?: 8.0
+            ?: 0.0
         val qoqYoyGrowthPct = meanOf(salesYoyFq, profitYoyFq, epsYoyFq, ebitdaYoyFq)
             ?: curatedMeta?.fundamentals?.qoqYoyGrowthPct
-            ?: ttmGrowthPct
+            ?: 0.0
         val qoqGrowthPct = meanOf(salesQoqFq, profitQoqFq, epsQoqFq, ebitdaQoqFq)
             ?: curatedMeta?.fundamentals?.qoqGrowthPct
-            ?: (qoqYoyGrowthPct * 0.4)
+            ?: 0.0
 
         return StockSnapshotEntity(
             symbol = symbol,
@@ -5751,6 +5967,7 @@ class MarketRepository(
             candles = mainCandles.ifEmpty { cMap[ChartTimeframe.M5] ?: cMap[ChartTimeframe.D1].orEmpty() }
             val activeTfForCompute = runCatching { ChartTimeframe.valueOf(activeTimeframeName) }
                 .getOrDefault(ChartTimeframe.M5)
+            val stockBeta = MultiTimeframeTechnicalCalculator.getCachedBeta(symbol)
 
             if (hasMainCandles) {
                 technicals = TechnicalIndicators.compute(
@@ -5761,7 +5978,8 @@ class MarketRepository(
                     previousClose = previousClose,
                     volumeVsWeekAvgPercent = volumeVsWeekAvgPct,
                     symbol = symbol,
-                    timeframe = activeTfForCompute
+                    timeframe = activeTfForCompute,
+                    beta = stockBeta
                 )
                 val tMap = EnumMap<ChartTimeframe, TechnicalSummary>(ChartTimeframe::class.java)
                 val maMap = EnumMap<ChartTimeframe, Long>(ChartTimeframe::class.java)
@@ -5775,7 +5993,8 @@ class MarketRepository(
                         previousClose = if (tf.isIntraday) previousClose else tfPrevClose,
                         volumeVsWeekAvgPercent = volumeVsWeekAvgPct,
                         symbol = symbol,
-                        timeframe = tf
+                        timeframe = tf,
+                        beta = stockBeta
                     )
                     maMap[tf] = TechnicalIndicators.computeMaBitmaskFromCandles(tfBars, lastPrice)
                 }
@@ -5803,7 +6022,8 @@ class MarketRepository(
                         macdSignal = macdSignal,
                         vwap = vwap,
                         ema20 = ema20,
-                        ema50 = ema50
+                        ema50 = ema50,
+                        beta = stockBeta
                     )
                 )
                 if (!cached1mBars.isNullOrEmpty() && cached1mBars.size >= 15) {
@@ -5815,7 +6035,8 @@ class MarketRepository(
                         previousClose = previousClose,
                         volumeVsWeekAvgPercent = volumeVsWeekAvgPct,
                         symbol = symbol,
-                        timeframe = ChartTimeframe.M1
+                        timeframe = ChartTimeframe.M1,
+                        beta = stockBeta
                     )
                 }
                 technicalsMap = baseTechMap
@@ -5838,11 +6059,13 @@ class MarketRepository(
                         previousClose = previousClose,
                         volumeVsWeekAvgPercent = volumeVsWeekAvgPct,
                         symbol = symbol,
-                        timeframe = activeTfForCompute
+                        timeframe = activeTfForCompute,
+                        beta = stockBeta
                     )
             }
         } else {
             val cached1mBars = candles1mCache[symbol]?.second
+            val stockBeta = MultiTimeframeTechnicalCalculator.getCachedBeta(symbol)
             candles = emptyList()
             candlesMap = if (!cached1mBars.isNullOrEmpty()) {
                 mapOf(ChartTimeframe.M1 to cached1mBars.takeLast(240))
@@ -5875,7 +6098,8 @@ class MarketRepository(
                     macdSignal = macdSignal,
                     vwap = vwap,
                     ema20 = ema20,
-                    ema50 = ema50
+                    ema50 = ema50,
+                    beta = stockBeta
                 )
             )
             if (!cached1mBars.isNullOrEmpty() && cached1mBars.size >= 15) {
@@ -5887,7 +6111,8 @@ class MarketRepository(
                     previousClose = previousClose,
                     volumeVsWeekAvgPercent = volumeVsWeekAvgPct,
                     symbol = symbol,
-                    timeframe = ChartTimeframe.M1
+                    timeframe = ChartTimeframe.M1,
+                    beta = stockBeta
                 )
             }
             technicalsMap = baseTechMap
@@ -5912,7 +6137,8 @@ class MarketRepository(
                     previousClose = previousClose,
                     volumeVsWeekAvgPercent = volumeVsWeekAvgPct,
                     symbol = symbol,
-                    timeframe = activeTf
+                    timeframe = activeTf,
+                    beta = stockBeta
                 )
         }
 
@@ -5945,6 +6171,13 @@ class MarketRepository(
             baseReturnSummary
         }
 
+        val rtQuote = realTimeQuotesBySymbol[symbol.uppercase(Locale.US)]
+        val resolvedExchangeTs = rtQuote?.exchangeTimestampMillis?.takeIf { it > 0L } ?: lastUpdatedMillis
+        val resolvedFetchedTs = maxOf(
+            rtQuote?.fetchedAtMillis ?: 0L,
+            verifiedQuotePollMillisBySymbol[symbol.uppercase(Locale.US)] ?: 0L,
+            lastUpdatedMillis
+        )
         return IntradayStock(
             metadata = meta,
             lastPrice = lastPrice,
@@ -5966,6 +6199,8 @@ class MarketRepository(
             fundamentalSummary = fundamentalSummary,
             lastUpdatedMillis = lastUpdatedMillis,
             isFromCache = isFromCache,
+            exchangeTimestampMillis = resolvedExchangeTs,
+            fetchedAtMillis = resolvedFetchedTs,
             oneDayAgoVolume = oneDayAgoVol,
             dailyWeekAvgVolume = dailyWeekAvgVol,
             fifteenDayAvgVolume = fifteenDayAvgVol,

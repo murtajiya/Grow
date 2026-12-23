@@ -192,14 +192,15 @@ fun IntradayStockCard(
                 }
 
                 if (stock.candles.size >= 2) {
-                    Spacer(modifier = Modifier.width(if (compact) 4.dp else 6.dp))
+                    Spacer(modifier = Modifier.width(if (compact) 5.dp else 8.dp))
                     SparklineChart(
-                        candles = stock.candles.takeLast(36),
+                        candles = stock.candles.takeLast(40),
                         previousClose = stock.previousClose,
                         isPositive = isPositive,
+                        strokeWidth = if (compact) 1.4.dp else 1.8.dp,
                         modifier = Modifier
-                            .width(if (compact) 34.dp else 44.dp)
-                            .height(if (compact) 18.dp else 24.dp)
+                            .width(if (compact) 44.dp else 56.dp)
+                            .height(if (compact) 20.dp else 26.dp)
                     )
                 }
 

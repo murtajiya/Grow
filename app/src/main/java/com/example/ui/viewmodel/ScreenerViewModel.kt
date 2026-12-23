@@ -14,7 +14,6 @@ import com.example.data.local.RecentSearchEntity
 import com.example.data.local.SearchHistoryEntryType
 import com.example.data.local.UserPreferencesRepository
 import com.example.data.remote.OperationType
-import com.example.data.remote.broker.BrokerLiveWebSocketManager
 import com.example.data.remote.handleFirestoreError
 import com.example.data.remote.unwrapFirestoreError
 import com.example.data.repository.CloudSyncRepository
@@ -206,7 +205,6 @@ class ScreenerViewModel(
     private val marketDataCacheStore: MarketDataCacheStore? = null,
     private val searchHistoryRepository: SearchHistoryRepository? = null,
     private val enrichmentRepository: StockEnrichmentRepository? = null,
-    private val brokerLiveWebSocketManager: BrokerLiveWebSocketManager? = null,
     private val quoteHub: QuoteHub? = null
 ) : ViewModel() {
 
@@ -1141,7 +1139,6 @@ class ScreenerViewModel(
                         )
                     } else {
                         val combinedFastSet = buildFastLaneVisibleSymbols(extraVisible = visibleSymbols)
-                        brokerLiveWebSocketManager?.updateTrackedSymbols(combinedFastSet)
                         runCatching {
                             marketRepository.pollFastLaneQuotes(
                                 visibleSymbols = combinedFastSet,
@@ -3110,7 +3107,6 @@ class ScreenerViewModel(
         private val marketDataCacheStore: MarketDataCacheStore? = null,
         private val searchHistoryRepository: SearchHistoryRepository? = null,
         private val enrichmentRepository: StockEnrichmentRepository? = null,
-        private val brokerLiveWebSocketManager: BrokerLiveWebSocketManager? = null,
         private val quoteHub: QuoteHub? = null
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
@@ -3123,7 +3119,6 @@ class ScreenerViewModel(
                 marketDataCacheStore = marketDataCacheStore,
                 searchHistoryRepository = searchHistoryRepository,
                 enrichmentRepository = enrichmentRepository,
-                brokerLiveWebSocketManager = brokerLiveWebSocketManager,
                 quoteHub = quoteHub
             ) as T
         }

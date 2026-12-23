@@ -169,7 +169,8 @@ object ScannerColumns {
     )
 
     val extendedFundamentalColumns: List<String> = extendedBaseFundamentalColumns + listOf(
-        "total_revenue"
+        "total_revenue",
+        "beta_1_year"
     )
 
     val coreWithBaseExtended: List<String> = coreAll + extendedBaseFundamentalColumns
@@ -200,6 +201,7 @@ object ScannerColumns {
     val PERF_5Y = extBase + 21
     val EBITDA = extBase + 22
     val TOTAL_REVENUE = extBase + 23
+    val BETA_1Y = extBase + 24
 
     fun maBlockStart(tfOrderIndex: Int): Int = baseColumns.size + tfOrderIndex * MA_BLOCK_SIZE
 
@@ -311,6 +313,11 @@ object ScannerColumns {
         const val OPM_FY = 27
         const val NPM_FY = 28
         const val EBITDA_MARGIN_TTM = 29
+        const val BETA_1Y = 30
+        const val REV_YOY_FY = 31
+        const val EBITDA_YOY_FY = 32
+        const val PAT_YOY_FY = 33
+        const val EPS_YOY_FY = 34
 
         val coreColumns: List<String> = listOf(
             "name",
@@ -345,7 +352,12 @@ object ScannerColumns {
             "total_revenue",
             "operating_margin",
             "net_margin",
-            "ebitda_margin_ttm"
+            "ebitda_margin_ttm",
+            "beta_1_year",
+            "total_revenue_yoy_growth_fy",
+            "ebitda_yoy_growth_fy",
+            "net_income_yoy_growth_fy",
+            "earnings_per_share_diluted_yoy_growth_fy"
         )
     }
 }

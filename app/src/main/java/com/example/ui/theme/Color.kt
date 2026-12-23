@@ -51,3 +51,12 @@ val LightSurfaceElevated = Color(0xFFE2E8F0)
 val LightOutline = Color(0xFFD8E0EA)
 val LightTextPrimary = Color(0xFF0F172A)
 val LightTextSecondary = Color(0xFF64748B)
+
+// AMOLED Pure-Black OLED Palette
+val AmoledBackground = Color(0xFF000000)
+val AmoledSurface = Color(0xFF000000)
+val AmoledSurfaceVariant = Color(0xFF0B0D10)
+val AmoledSurfaceElevated = Color(0xFF0E1116)
+val AmoledOutline = Color(0xFF1F242D)
+val AmoledTextPrimary = Color(0xFFF5F7FA)
+val AmoledTextSecondary = Color(0xFF9AA4B2)

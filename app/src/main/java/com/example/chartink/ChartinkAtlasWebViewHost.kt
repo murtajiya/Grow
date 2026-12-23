@@ -45,9 +45,12 @@ import androidx.webkit.UserAgentMetadata
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewFeature
 import com.example.R
-import com.example.data.remote.broker.LiveMarketTick
+import com.example.GrowApplication
+import com.example.data.repository.LiveMarketTick
 import com.example.data.repository.MarketRepository
+import com.example.util.WebViewRecoveryAction
 import com.example.util.WebViewStabilityHelper
+import com.example.util.WebViewSurface
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -193,22 +196,34 @@ class ChartinkAtlasWebViewHost(
     init {
         network.start()
         val initialUrl = prefs.getString(KEY_LAST_DASHBOARD, null) ?: Config.HOME_URL
-        try {
-            webView = createWebView(popup = false).also { wv ->
-                if (!prefs.getBoolean(KEY_CACHE_CLEARED_V4, false)) {
-                    runCatching { wv.clearCache(true) }
-                    prefs.edit().putBoolean(KEY_CACHE_CLEARED_V4, true).apply()
-                }
-                container.addView(wv, 0)
-                wv.setNetworkAvailable(network.online)
-                loadChartinkUrl(wv, initialUrl)
-            }
-        } catch (t: Throwable) {
+        if (WebViewStabilityHelper.shouldUseNativeComposeEngine(WebViewSurface.CHARTINK_SCREENER)) {
             webView = null
             showError(
-                "Chartink WebView failed to initialize (${t.localizedMessage ?: "system WebView error"}). Tap Retry to reload.",
+                if (WebViewStabilityHelper.shouldAvoidHeavyExternalWebView()) {
+                    "Embedded Chartink WebView is paused in emulator safe mode to prevent Chromium renderer crashes. Open Chartink in your browser or run on a physical device."
+                } else {
+                    "Chartink WebView renderer stopped unexpectedly. Tap Retry or open Chartink in your browser."
+                },
                 initialUrl
             )
+        } else {
+            try {
+                webView = createWebView(popup = false).also { wv ->
+                    if (!prefs.getBoolean(KEY_CACHE_CLEARED_V4, false)) {
+                        runCatching { wv.clearCache(true) }
+                        prefs.edit().putBoolean(KEY_CACHE_CLEARED_V4, true).apply()
+                    }
+                    container.addView(wv, 0)
+                    wv.setNetworkAvailable(network.online)
+                    loadChartinkUrl(wv, initialUrl)
+                }
+            } catch (t: Throwable) {
+                webView = null
+                showError(
+                    "Chartink WebView failed to initialize (${t.localizedMessage ?: "system WebView error"}). Tap Retry to reload.",
+                    initialUrl
+                )
+            }
         }
         AtlasLiveAlertStore.initIfNeeded(context)
         controller.configureAutoRefresh(
@@ -617,12 +632,17 @@ class ChartinkAtlasWebViewHost(
                         if (!isVerifiedChartinkOrigin(webView?.url)) return@runCatching
                         bridgeIoScope.launch {
                             runCatching {
+                                val hub = GrowApplication.from(appContext)?.marketDataHub
                                 val repo = MarketRepository.getSharedInstance(appContext)
                                 if (promotedSymbols.isNotEmpty()) {
                                     repo.promoteToFastLane(promotedSymbols)
                                 }
                                 if (parsedTicks.isNotEmpty()) {
-                                    repo.ingestExternalLiveTicks(parsedTicks)
+                                    if (hub != null) {
+                                        hub.ingestExternalLiveTicks(parsedTicks)
+                                    } else {
+                                        repo.ingestExternalLiveTicks(parsedTicks)
+                                    }
                                 }
                             }
                         }
@@ -667,10 +687,15 @@ class ChartinkAtlasWebViewHost(
                         if (!isVerifiedChartinkOrigin(webView?.url)) return@runCatching
                         bridgeIoScope.launch {
                             runCatching {
+                                val hub = GrowApplication.from(appContext)?.marketDataHub
                                 val repo = MarketRepository.getSharedInstance(appContext)
                                 repo.promoteToFastLane(listOf("$cleanTicker.NS"))
                                 if (tick != null) {
-                                    repo.ingestExternalLiveTicks(listOf(tick))
+                                    if (hub != null) {
+                                        hub.ingestExternalLiveTicks(listOf(tick))
+                                    } else {
+                                        repo.ingestExternalLiveTicks(listOf(tick))
+                                    }
                                 }
                             }
                         }
@@ -687,6 +712,14 @@ class ChartinkAtlasWebViewHost(
         val wv = webView
         if (wv == null) {
             val target = failedUrl ?: prefs.getString(KEY_LAST_DASHBOARD, null) ?: Config.HOME_URL
+            if (WebViewStabilityHelper.shouldAvoidHeavyExternalWebView()) {
+                showError(
+                    "Embedded Chartink WebView is paused in emulator safe mode to prevent Chromium renderer crashes. Open Chartink in your browser or run on a physical device.",
+                    target
+                )
+                return
+            }
+            WebViewStabilityHelper.resetSurfaceCrashState(WebViewSurface.CHARTINK_SCREENER)
             renderRecoveryCount = 0
             hideError()
             try {
@@ -1007,11 +1040,23 @@ class ChartinkAtlasWebViewHost(
             showError("A secure connection to Chartink could not be established, so the page was not loaded.", url)
 
         override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
-            if (destroyed) return true
-            val last = view.url ?: prefs.getString(KEY_LAST_DASHBOARD, null) ?: Config.HOME_URL
+            if (destroyed) {
+                WebViewStabilityHelper.destroyWebViewSafely(view, isRendererAlreadyDead = true)
+                return true
+            }
+            val last = runCatching { view.url }.getOrNull()
+                ?: prefs.getString(KEY_LAST_DASHBOARD, null)
+                ?: Config.HOME_URL
             WebViewStabilityHelper.destroyWebViewSafely(view, isRendererAlreadyDead = true)
-            webView = null
+            if (webView === view) {
+                webView = null
+            }
+            val recoveryAction = WebViewStabilityHelper.recordSurfaceCrash(
+                surface = WebViewSurface.CHARTINK_SCREENER,
+                isAppInForeground = activityResumed && screenInteractive
+            )
             val allowAutoRespawn = !WebViewStabilityHelper.shouldAvoidHeavyExternalWebView() &&
+                recoveryAction == WebViewRecoveryAction.RECREATE_WITH_LIGHTWEIGHT_FALLBACK &&
                 renderRecoveryCount < MAX_RENDER_RECOVERIES
             if (allowAutoRespawn) {
                 renderRecoveryCount++
@@ -1027,7 +1072,7 @@ class ChartinkAtlasWebViewHost(
                     showError("Chartink renderer stopped unexpectedly. Tap Retry to reload.", last)
                 }
             } else {
-                showError("Chartink renderer stopped unexpectedly. Tap Retry to reload.", last)
+                showError("Chartink renderer stopped unexpectedly. Tap Retry or open Chartink in your browser.", last)
             }
             return true
         }
@@ -1135,7 +1180,7 @@ class ChartinkAtlasWebViewHost(
             isUserGesture: Boolean,
             resultMsg: Message
         ): Boolean {
-            if (!isUserGesture || isActivityFinishing()) return false
+            if (!isUserGesture || isActivityFinishing() || WebViewStabilityHelper.shouldAvoidHeavyExternalWebView()) return false
             val popupView = createWebView(popup = true)
             val dlg = Dialog(context, android.R.style.Theme_DeviceDefault_Light_NoActionBar)
             dlg.setContentView(FrameLayout(context).apply { addView(popupView) })

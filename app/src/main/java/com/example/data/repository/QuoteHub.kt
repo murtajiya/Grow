@@ -5,9 +5,9 @@ import android.util.Log
 import com.example.GrowApplication
 import com.example.chartink.AtlasLiveAlertStore
 import com.example.data.local.UserPreferencesRepository
-import com.example.data.remote.broker.BrokerLiveWebSocketManager
 import com.example.domain.model.ChartTimeframe
 import com.example.domain.model.IntradayStock
+import com.example.domain.model.MarketIndex
 import com.example.domain.model.PortfolioHolding
 import com.example.util.MarketHoursUtil
 import com.example.widget.PortfolioHoldingsWidgetProvider
@@ -34,32 +34,56 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Single app-wide real-time quote hub owned by [GrowApplication].
+ * Single app-wide 100% free real-time quote & index hub ([MarketDataHub]) owned by [GrowApplication].
  *
- * Replaces duplicate per-screen polling loops across Screener, Portfolio, and Watchlist with
- * ONE foreground-gated loop that polls the UNION of:
+ * Replaces duplicate per-screen polling loops across Screener, Portfolio, Watchlist, Market Sectors,
+ * Indices, Charts, Alerts, and the Homescreen Widget with ONE foreground-gated loop polling the
+ * UNION of:
  * - visible Screener symbols (top 25)
  * - Portfolio holdings
  * - Watchlist symbols
  * - active Price-Alert symbols
- * - open Chart symbol + Notification Watchlist + Atlas live symbols
+ * - open Chart symbol + Notification Watchlist + Chartink Atlas live symbols
  *
  * Cadence:
  * - Polls immediately FIRST, then delays (zero initial delay-before-poll).
- * - Foreground & market open (HTTP): every 3s.
- * - Foreground & Broker WebSocket streaming: WebSocket ticks are primary (350ms batch flush);
- *   HTTP polls every 15s as a safety net.
+ * - Foreground & IST market open (09:00–15:30 IST, Mon–Fri): every 1.8s (Fast Lane cascade:
+ *   NSE Direct batch -> TradingView India scanner -> Yahoo Finance v7 fallback + Chartink push).
+ * - Sector & broad index `allIndices` heatmap refresh: every 6s while market open, 60s when closed.
  * - Foreground & market closed: every 30s.
  * - Background / screen off (`!GrowApplication.isActivePollingAllowedFlow`): paused completely.
  *
- * Also pushes throttled (at most once every 5s) home-screen widget updates while the app UI
+ * Also pushes cleanly throttled (at most once every 4s) home-screen widget updates while the app UI
  * is in the foreground whenever portfolio prices change.
  */
+typealias MarketDataHub = QuoteHub
+
+data class LiveMarketTick(
+    val symbol: String,
+    val lastPrice: Double,
+    val changePercent: Double? = null,
+    val volume: Long? = null,
+    val timestampMillis: Long = System.currentTimeMillis(),
+    val source: String
+)
+
+enum class FeedFreshnessStatus(val label: String) {
+    LIVE("LIVE"),
+    DELAYED_STALE("DELAYED / STALE"),
+    CLOSED("CLOSED")
+}
+
+data class FeedStatusSnapshot(
+    val status: FeedFreshnessStatus = FeedFreshnessStatus.CLOSED,
+    val fetchedAtMillis: Long = 0L,
+    val exchangeTimestampMillis: Long = 0L,
+    val hasFetchFailed: Boolean = false
+)
+
 class QuoteHub(
     private val appContext: Context,
     private val marketRepository: MarketRepository,
     private val prefsRepository: UserPreferencesRepository,
-    private val brokerLiveWebSocketManager: BrokerLiveWebSocketManager? = null,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 ) {
     enum class ActiveTab {
@@ -77,6 +101,63 @@ class QuoteHub(
 
     private val _lastPollMillis = MutableStateFlow(0L)
     val lastPollMillis: StateFlow<Long> = _lastPollMillis.asStateFlow()
+
+    private val _lastFetchedAtMillis = MutableStateFlow(0L)
+    val lastFetchedAtMillis: StateFlow<Long> = _lastFetchedAtMillis.asStateFlow()
+
+    private val _lastExchangeTimestampMillis = MutableStateFlow(0L)
+    val lastExchangeTimestampMillis: StateFlow<Long> = _lastExchangeTimestampMillis.asStateFlow()
+
+    private val _lastFetchFailed = MutableStateFlow(false)
+    val lastFetchFailed: StateFlow<Boolean> = _lastFetchFailed.asStateFlow()
+
+    private val _feedStatus = MutableStateFlow(FeedStatusSnapshot())
+    val feedStatus: StateFlow<FeedStatusSnapshot> = _feedStatus.asStateFlow()
+
+    private val _indices = MutableStateFlow<Map<String, MarketIndex>>(emptyMap())
+    val indices: StateFlow<Map<String, MarketIndex>> = _indices.asStateFlow()
+
+    fun updateIndices(updates: Map<String, MarketIndex>) {
+        if (updates.isEmpty()) return
+        val merged = LinkedHashMap<String, MarketIndex>(_indices.value.size + updates.size)
+        merged.putAll(_indices.value)
+        merged.putAll(updates)
+        _indices.value = merged
+    }
+
+    private val lastIndicesPollMillis = AtomicLong(0L)
+
+    suspend fun refreshAllIndices(): Map<String, MarketIndex> {
+        val fetched = runCatching { marketRepository.fetchNseSectoralIndices() }
+            .getOrDefault(emptyMap())
+        if (fetched.isNotEmpty()) {
+            lastIndicesPollMillis.set(System.currentTimeMillis())
+            updateIndices(fetched)
+        }
+        return _indices.value
+    }
+
+    /**
+     * Single entry point for Chartink Atlas WebView DOM `MutationObserver` pushes so live ticks
+     * flow exclusively through [MarketDataHub].
+     */
+    suspend fun ingestExternalLiveTicks(
+        ticks: List<LiveMarketTick>,
+        timeframe: ChartTimeframe = activeTimeframe
+    ): Int {
+        if (ticks.isEmpty()) return 0
+        val updated = marketRepository.ingestExternalLiveTicks(ticks, timeframe)
+        if (updated > 0) {
+            val now = System.currentTimeMillis()
+            val maxTickTs = ticks.maxOfOrNull { it.timestampMillis } ?: now
+            notifyExternalPollResult(
+                updatedCount = updated,
+                exchangeTimestampMillis = maxTickTs,
+                fetchedAtMillis = now
+            )
+        }
+        return updated
+    }
 
     @Volatile
     private var activeTab: ActiveTab = ActiveTab.SCREENER
@@ -139,10 +220,28 @@ class QuoteHub(
                 .collect { stocks ->
                     if (stocks.isEmpty()) return@collect
                     val map = LinkedHashMap<String, IntradayStock>(stocks.size * 2)
+                    var maxExchangeTs = 0L
+                    var maxFetchedTs = 0L
                     for (stock in stocks) {
                         map[stock.metadata.symbol.uppercase(Locale.US)] = stock
+                        if (stock.exchangeTimestampMillis > maxExchangeTs) {
+                            maxExchangeTs = stock.exchangeTimestampMillis
+                        }
+                        if (stock.fetchedAtMillis > maxFetchedTs) {
+                            maxFetchedTs = stock.fetchedAtMillis
+                        }
                     }
                     _quotes.value = map
+                    if (maxExchangeTs > _lastExchangeTimestampMillis.value) {
+                        _lastExchangeTimestampMillis.value = maxExchangeTs
+                    }
+                    if (maxFetchedTs > _lastFetchedAtMillis.value && stocks.any { !it.isFromCache }) {
+                        // Only seed initial fetchedAt from cache if we haven't completed a live poll yet
+                        if (_lastFetchedAtMillis.value == 0L) {
+                            _lastFetchedAtMillis.value = maxFetchedTs
+                        }
+                    }
+                    refreshFeedStatus()
                     if (wasEmpty) {
                         wasEmpty = false
                         if (_lastPollMillis.value == 0L) {
@@ -151,6 +250,21 @@ class QuoteHub(
                     }
                     maybePushForegroundWidgetUpdate(map)
                 }
+        }
+
+        // Periodic 1s freshness ticker while foregrounded so LIVE flips to DELAYED / STALE accurately
+        scope.launch {
+            GrowApplication.isActivePollingAllowedFlow.collectLatest { allowed ->
+                if (!allowed) {
+                    refreshFeedStatus()
+                    return@collectLatest
+                }
+                while (isActive) {
+                    refreshFeedStatus()
+                    val tickDelay = if (MarketHoursUtil.isIndianMarketOpen()) 1_000L else 30_000L
+                    delay(tickDelay)
+                }
+            }
         }
 
         // Observe portfolio holdings, watchlist, price alerts, and notification watchlist to keep
@@ -163,7 +277,6 @@ class QuoteHub(
                     latestPortfolioSymbols = holdings.mapTo(LinkedHashSet(holdings.size * 2)) {
                         it.symbol.trim().uppercase(Locale.US)
                     }
-                    syncBrokerTrackedSymbols()
                 }
         }
 
@@ -174,7 +287,6 @@ class QuoteHub(
                     latestWatchlistSymbols = symbols.mapTo(LinkedHashSet(symbols.size * 2)) {
                         it.trim().uppercase(Locale.US)
                     }
-                    syncBrokerTrackedSymbols()
                 }
         }
 
@@ -187,7 +299,6 @@ class QuoteHub(
                         .map { it.symbol.trim().uppercase(Locale.US) }
                         .filter { it.isNotEmpty() }
                         .toSet()
-                    syncBrokerTrackedSymbols()
                 }
         }
 
@@ -217,21 +328,24 @@ class QuoteHub(
                 }
         }
 
-        // ONE unified foreground-gated polling loop.
+        // ONE unified foreground-gated polling loop (Fast Lane: 2s during market hours).
         // Pauses completely whenever app is not STARTED or screen is off.
         pollingJob = scope.launch {
             GrowApplication.isActivePollingAllowedFlow
                 .collectLatest { pollingAllowed ->
                     if (!pollingAllowed) return@collectLatest
-                    // Poll FIRST, then delay (fixes delay-before-poll latency).
-                    while (isActive) {
-                        val marketOpen = MarketHoursUtil.isIndianMarketOpen()
-                        val brokerStreaming = brokerLiveWebSocketManager?.isConnectedAndStreaming == true
-                        val unionSymbols = buildTrackedSymbolUnion()
-
-                        if (unionSymbols.isNotEmpty()) {
-                            brokerLiveWebSocketManager?.updateTrackedSymbols(unionSymbols)
+                    // On resume: emit cached StateFlow immediately and only fire an immediate
+                    // silent refresh when fetchedAt > 10s old (or never fetched yet).
+                    val resumeAge = System.currentTimeMillis() - _lastFetchedAtMillis.value
+                    if (_lastFetchedAtMillis.value > 0L && resumeAge in 0L..TAB_RESUME_REFRESH_THRESHOLD_MS) {
+                        withTimeoutOrNull(TAB_RESUME_REFRESH_THRESHOLD_MS - resumeAge) {
+                            wakeSignal.receive()
                         }
+                    }
+                    while (isActive) {
+                        val now = System.currentTimeMillis()
+                        val marketOpen = MarketHoursUtil.isIndianMarketOpen(now)
+                        val unionSymbols = buildTrackedSymbolUnion()
 
                         val shouldPollNow = autoLiveEnabled &&
                             !offlineFlag &&
@@ -247,20 +361,94 @@ class QuoteHub(
                                 )
                             }.onFailure { err ->
                                 if (err is CancellationException) throw err
-                                Log.w(TAG, "QuoteHub poll error: ${err.message}")
+                                _lastFetchFailed.value = true
+                                refreshFeedStatus()
+                                Log.w(TAG, "MarketDataHub poll error: ${err.message}")
+                            }
+                        }
+
+                        // Keep Sectors & Broad Indices heatmap live via batched NSE allIndices
+                        val minIndicesInterval = if (marketOpen) INDICES_OPEN_POLL_MS else INDICES_CLOSED_POLL_MS
+                        val shouldPollIndices = autoLiveEnabled &&
+                            !offlineFlag &&
+                            (lastIndicesPollMillis.get() == 0L ||
+                                (now - lastIndicesPollMillis.get()) >= minIndicesInterval)
+                        if (shouldPollIndices) {
+                            lastIndicesPollMillis.set(now)
+                            scope.launch {
+                                runCatching { refreshAllIndices() }
                             }
                         }
 
                         val nextDelayMs = computeNextDelayMillis(
                             marketOpen = MarketHoursUtil.isIndianMarketOpen(),
-                            afterHoursEnabled = afterHoursAutoEnabled,
-                            brokerStreaming = brokerLiveWebSocketManager?.isConnectedAndStreaming == true
+                            afterHoursEnabled = afterHoursAutoEnabled
                         )
                         withTimeoutOrNull(nextDelayMs) {
                             wakeSignal.receive()
                         }
                     }
                 }
+        }
+    }
+
+    fun isStaleForRefresh(maxAgeMillis: Long = TAB_RESUME_REFRESH_THRESHOLD_MS): Boolean {
+        val last = _lastFetchedAtMillis.value
+        return last <= 0L || (System.currentTimeMillis() - last) > maxAgeMillis
+    }
+
+    fun onAppResumed() {
+        refreshFeedStatus()
+        if (!offlineFlag && isStaleForRefresh(TAB_RESUME_REFRESH_THRESHOLD_MS)) {
+            wakeSignal.trySend(Unit)
+        }
+    }
+
+    fun notifyExternalPollResult(
+        updatedCount: Int,
+        exchangeTimestampMillis: Long = 0L,
+        fetchedAtMillis: Long = System.currentTimeMillis()
+    ) {
+        if (updatedCount > 0) {
+            _lastPollMillis.value = fetchedAtMillis
+            _lastFetchedAtMillis.value = fetchedAtMillis
+            _lastFetchFailed.value = false
+            val resolvedExchange = exchangeTimestampMillis.takeIf { it > 0L }
+                ?: marketRepository.getLatestExchangeTimestampMillis()
+            if (resolvedExchange > _lastExchangeTimestampMillis.value) {
+                _lastExchangeTimestampMillis.value = resolvedExchange
+            }
+        } else if (MarketHoursUtil.isIndianMarketOpen(fetchedAtMillis)) {
+            _lastFetchFailed.value = true
+        }
+        refreshFeedStatus(fetchedAtMillis)
+    }
+
+    fun computeFeedStatus(nowMillis: Long = System.currentTimeMillis()): FeedStatusSnapshot {
+        val marketOpen = MarketHoursUtil.isIndianMarketOpen(nowMillis)
+        val fetchedAt = _lastFetchedAtMillis.value
+        val exchangeTs = _lastExchangeTimestampMillis.value.takeIf { it > 0L }
+            ?: marketRepository.getLatestExchangeTimestampMillis()
+        val failed = offlineFlag || _lastFetchFailed.value
+        val ageMs = if (fetchedAt > 0L) (nowMillis - fetchedAt).coerceAtLeast(0L) else Long.MAX_VALUE
+        val status = when {
+            !marketOpen -> FeedFreshnessStatus.CLOSED
+            failed || fetchedAt <= 0L || ageMs > STALE_THRESHOLD_MS -> FeedFreshnessStatus.DELAYED_STALE
+            ageMs < LIVE_THRESHOLD_MS -> FeedFreshnessStatus.LIVE
+            else -> FeedFreshnessStatus.DELAYED_STALE
+        }
+        return FeedStatusSnapshot(
+            status = status,
+            fetchedAtMillis = fetchedAt,
+            exchangeTimestampMillis = exchangeTs,
+            hasFetchFailed = failed
+        )
+    }
+
+    private fun refreshFeedStatus(nowMillis: Long = System.currentTimeMillis()) {
+        val next = computeFeedStatus(nowMillis)
+        if (_feedStatus.value != next) {
+            _feedStatus.value = next
         }
     }
 
@@ -277,8 +465,7 @@ class QuoteHub(
         } else if (tabChanged) {
             activeTabSymbols = emptySet()
         }
-        syncBrokerTrackedSymbols()
-        if (tabChanged && !offlineFlag) {
+        if (tabChanged && !offlineFlag && isStaleForRefresh(TAB_RESUME_REFRESH_THRESHOLD_MS)) {
             wakeSignal.trySend(Unit)
         }
     }
@@ -291,7 +478,6 @@ class QuoteHub(
             if (clean.size >= VISIBLE_SCREENER_LIMIT) break
         }
         visibleScreenerSymbols = clean
-        syncBrokerTrackedSymbols()
     }
 
     fun updateActiveTimeframe(timeframe: ChartTimeframe) {
@@ -322,7 +508,6 @@ class QuoteHub(
         scope.launch {
             val targets = buildTrackedSymbolUnion(extraSymbols)
             if (targets.isEmpty()) return@launch
-            brokerLiveWebSocketManager?.updateTrackedSymbols(targets)
             runCatching {
                 pollDeduplicated(
                     symbols = targets,
@@ -373,15 +558,29 @@ class QuoteHub(
                 timeframe = timeframe,
                 forceRefresh = forceRefresh
             )
-            if (updated > 0 || marketRepository.hasCachedUniverse()) {
-                _lastPollMillis.value = System.currentTimeMillis()
+            val now = System.currentTimeMillis()
+            if (updated > 0) {
+                _lastPollMillis.value = now
+                _lastFetchedAtMillis.value = now
+                _lastFetchFailed.value = false
+                val latestExchangeTs = marketRepository.getLatestExchangeTimestampMillis()
+                if (latestExchangeTs > _lastExchangeTimestampMillis.value) {
+                    _lastExchangeTimestampMillis.value = latestExchangeTs
+                }
+            } else if (MarketHoursUtil.isIndianMarketOpen(now)) {
+                _lastFetchFailed.value = true
+            } else if (marketRepository.hasCachedUniverse()) {
+                _lastPollMillis.value = now
             }
+            refreshFeedStatus(now)
             deferred.complete(updated)
             updated
         } catch (e: CancellationException) {
             deferred.cancel(e)
             throw e
         } catch (t: Throwable) {
+            _lastFetchFailed.value = true
+            refreshFeedStatus()
             deferred.complete(0)
             0
         } finally {
@@ -451,14 +650,6 @@ class QuoteHub(
         return union
     }
 
-    private fun syncBrokerTrackedSymbols() {
-        val manager = brokerLiveWebSocketManager ?: return
-        val union = buildTrackedSymbolUnion()
-        if (union.isNotEmpty()) {
-            manager.updateTrackedSymbols(union)
-        }
-    }
-
     private fun maybePushForegroundWidgetUpdate(stocksBySymbol: Map<String, IntradayStock>) {
         if (!GrowApplication.isActivePollingAllowed()) return
         val holdings = latestPortfolioHoldings
@@ -467,8 +658,6 @@ class QuoteHub(
 
         val now = System.currentTimeMillis()
         val lastPush = lastWidgetPushMillis.get()
-        if ((now - lastPush) < FOREGROUND_WIDGET_PUSH_MIN_INTERVAL_MS) return
-
         val snapshot = PortfolioWidgetDataStore.buildSnapshotFromLiveQuotes(
             holdings = holdings,
             stocks = stocksBySymbol.values.toList(),
@@ -484,14 +673,31 @@ class QuoteHub(
                 append(';')
             }
         }
-        if (priceSig == lastWidgetPriceSignature && (now - lastPush) < 60_000L) {
+        // Throttle widget pushes to protect battery while keeping prices & Synced timestamp fresh
+        val elapsedSincePush = now - lastPush
+        if (priceSig == lastWidgetPriceSignature && elapsedSincePush < 60_000L) {
+            return
+        }
+        if (elapsedSincePush < WIDGET_PUSH_MIN_INTERVAL_MS && lastPush > 0L) {
             return
         }
         if (!lastWidgetPushMillis.compareAndSet(lastPush, now)) return
         lastWidgetPriceSignature = priceSig
 
         runCatching {
-            PortfolioWidgetDataStore.saveSnapshot(appContext, snapshot)
+            val finalSnapshot = if (snapshot.sparklinePoints.size >= 2) {
+                snapshot
+            } else {
+                val prev = PortfolioWidgetDataStore.loadSnapshot(appContext)
+                val hist = prev.sparklinePoints.filter { it.isFinite() && it > 0.0 }.toMutableList()
+                if (snapshot.totalValue.isFinite() && snapshot.totalValue > 0.0) {
+                    if (hist.isEmpty() || kotlin.math.abs(hist.last() - snapshot.totalValue) > 0.01) {
+                        hist.add(snapshot.totalValue)
+                    }
+                }
+                snapshot.copy(sparklinePoints = if (hist.size > 24) hist.takeLast(24) else hist)
+            }
+            PortfolioWidgetDataStore.saveSnapshot(appContext, finalSnapshot)
             PortfolioHoldingsWidgetProvider.updateAllWidgets(appContext, isSyncing = false)
         }.onFailure { err ->
             Log.w(TAG, "Foreground widget push failed: ${err.message}")
@@ -499,19 +705,21 @@ class QuoteHub(
     }
 
     companion object {
-        private const val TAG = "QuoteHub"
-        const val FOREGROUND_OPEN_POLL_MS = 3_000L
-        const val BROKER_WS_SAFETY_POLL_MS = 15_000L
+        private const val TAG = "MarketDataHub"
+        const val FOREGROUND_OPEN_POLL_MS = 1_800L
         const val CLOSED_MARKET_POLL_MS = 30_000L
-        const val FOREGROUND_WIDGET_PUSH_MIN_INTERVAL_MS = 5_000L
+        const val INDICES_OPEN_POLL_MS = 6_000L
+        const val INDICES_CLOSED_POLL_MS = 60_000L
+        const val WIDGET_PUSH_MIN_INTERVAL_MS = 4_000L
+        const val LIVE_THRESHOLD_MS = 15_000L
+        const val STALE_THRESHOLD_MS = 30_000L
+        const val TAB_RESUME_REFRESH_THRESHOLD_MS = 10_000L
         const val VISIBLE_SCREENER_LIMIT = 25
 
         internal fun computeNextDelayMillis(
             marketOpen: Boolean,
-            afterHoursEnabled: Boolean,
-            brokerStreaming: Boolean
+            afterHoursEnabled: Boolean
         ): Long = when {
-            brokerStreaming && (marketOpen || afterHoursEnabled) -> BROKER_WS_SAFETY_POLL_MS
             marketOpen || afterHoursEnabled -> FOREGROUND_OPEN_POLL_MS
             else -> CLOSED_MARKET_POLL_MS
         }

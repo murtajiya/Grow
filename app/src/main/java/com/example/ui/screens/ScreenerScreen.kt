@@ -6,6 +6,11 @@ import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -219,7 +224,8 @@ fun ScreenerScreen(
     onOpenSettingsSync: (() -> Unit)? = null,
     onSelectAtlasLive: () -> Unit = {},
     onRefreshPrioritySymbols: (Collection<String>) -> Unit = {},
-    marketRepository: com.example.data.repository.MarketRepository? = null
+    marketRepository: com.example.data.repository.MarketRepository? = null,
+    feedStatus: com.example.data.repository.FeedStatusSnapshot? = null
 ) {
     val marketColors = LocalMarketColors.current
     val context = LocalContext.current
@@ -1043,28 +1049,59 @@ fun ScreenerScreen(
                         )
                     }
                 }
-                val dotColor = if (uiState.isLiveFeed && !uiState.isOffline && uiState.isMarketOpen) {
-                    marketColors.gain
-                } else {
-                    marketColors.signalAmber
+                val resolvedStatus = feedStatus?.status ?: when {
+                    !uiState.isMarketOpen -> com.example.data.repository.FeedFreshnessStatus.CLOSED
+                    uiState.isOffline || !uiState.isLiveFeed -> com.example.data.repository.FeedFreshnessStatus.DELAYED_STALE
+                    uiState.lastSyncedMillis > 0L && (System.currentTimeMillis() - uiState.lastSyncedMillis) < 15_000L ->
+                        com.example.data.repository.FeedFreshnessStatus.LIVE
+                    else -> com.example.data.repository.FeedFreshnessStatus.DELAYED_STALE
                 }
+                val isScreenerLive = !uiState.isOffline && resolvedStatus == com.example.data.repository.FeedFreshnessStatus.LIVE
+                val isScreenerStale = uiState.isOffline || resolvedStatus == com.example.data.repository.FeedFreshnessStatus.DELAYED_STALE
+                val dotColor = when {
+                    isScreenerLive -> marketColors.gain
+                    isScreenerStale -> marketColors.signalAmber
+                    else -> marketColors.subtleText
+                }
+                val dotAlpha = if (isScreenerLive) {
+                    val pulse = rememberInfiniteTransition(label = "screener_live_pulse")
+                    val animated by pulse.animateFloat(
+                        initialValue = 1f,
+                        targetValue = 0.25f,
+                        animationSpec = infiniteRepeatable(
+                            animation = tween(durationMillis = 750),
+                            repeatMode = RepeatMode.Reverse
+                        ),
+                        label = "screener_live_alpha"
+                    )
+                    animated
+                } else {
+                    1f
+                }
+                val exchangeCloseTs = feedStatus?.exchangeTimestampMillis?.takeIf { it > 0L }
+                    ?: uiState.lastSyncedMillis
                 Box(
                     modifier = Modifier
                         .size(5.dp)
                         .clip(CircleShape)
-                        .background(dotColor)
+                        .background(dotColor.copy(alpha = dotAlpha))
                 )
                 Text(
                     text = when {
-                        uiState.isOffline -> "OFFLINE • ${uiState.filters.timeframe.label}"
-                        !uiState.isMarketOpen && uiState.lastSyncedMillis > 0L ->
-                            "CLOSED • ${uiState.filters.timeframe.label} • ${Formatters.formatUpdatedTime(uiState.lastSyncedMillis)}"
-                        uiState.isLiveFeed ->
-                            "SYNCED • ${uiState.filters.timeframe.label} • ${Formatters.formatUpdatedTime(uiState.lastSyncedMillis)}"
-                        else -> "CACHE • ${uiState.filters.timeframe.label}"
+                        uiState.isOffline -> "DELAYED / STALE • ${uiState.filters.timeframe.label}"
+                        resolvedStatus == com.example.data.repository.FeedFreshnessStatus.CLOSED ->
+                            if (exchangeCloseTs > 0L) {
+                                "CLOSED • ${uiState.filters.timeframe.label} • ${Formatters.formatUpdatedTime(exchangeCloseTs)}"
+                            } else {
+                                "CLOSED • ${uiState.filters.timeframe.label}"
+                            }
+                        resolvedStatus == com.example.data.repository.FeedFreshnessStatus.LIVE ->
+                            "LIVE • ${uiState.filters.timeframe.label} • ${Formatters.formatUpdatedTime(feedStatus?.fetchedAtMillis?.takeIf { it > 0L } ?: uiState.lastSyncedMillis)}"
+                        else ->
+                            "DELAYED / STALE • ${uiState.filters.timeframe.label}"
                     },
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
-                    color = if (uiState.isOffline) marketColors.signalAmber else marketColors.subtleText,
+                    color = if (isScreenerStale) marketColors.signalAmber else marketColors.subtleText,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )

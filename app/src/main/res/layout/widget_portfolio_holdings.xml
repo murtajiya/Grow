@@ -37,6 +37,15 @@
             android:textColor="#90A4AE"
             android:textSize="10sp" />
 
+        <ProgressBar
+            android:id="@+id/widget_refresh_progress"
+            style="?android:attr/progressBarStyleSmall"
+            android:layout_width="24dp"
+            android:layout_height="24dp"
+            android:layout_marginEnd="4dp"
+            android:indeterminate="true"
+            android:visibility="gone" />
+
         <ImageButton
             android:id="@+id/widget_refresh_btn"
             android:layout_width="32dp"
@@ -55,13 +64,13 @@
         android:layout_marginTop="4dp"
         android:background="@drawable/widget_row_bg"
         android:orientation="horizontal"
-        android:paddingHorizontal="8dp"
+        android:paddingHorizontal="6dp"
         android:paddingVertical="6dp">
 
         <LinearLayout
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_weight="1.25"
+            android:layout_weight="0.78"
             android:orientation="vertical">
 
             <TextView
@@ -80,14 +89,14 @@
                 android:maxLines="1"
                 android:text="—"
                 android:textColor="#FFFFFF"
-                android:textSize="12.5sp"
+                android:textSize="11.5sp"
                 android:textStyle="bold" />
         </LinearLayout>
 
         <LinearLayout
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_weight="1"
+            android:layout_weight="1.16"
             android:gravity="end"
             android:orientation="vertical">
 
@@ -103,17 +112,18 @@
                 android:id="@+id/widget_overall_pnl_pct"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:ellipsize="end"
                 android:maxLines="1"
                 android:text="—"
                 android:textColor="#26D07C"
-                android:textSize="12sp"
+                android:textSize="10sp"
                 android:textStyle="bold" />
         </LinearLayout>
 
         <LinearLayout
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_weight="0.95"
+            android:layout_weight="1.16"
             android:gravity="end"
             android:orientation="vertical">
 
@@ -129,15 +139,16 @@
                 android:id="@+id/widget_day_chg_pct"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:ellipsize="end"
                 android:maxLines="1"
                 android:text="—"
                 android:textColor="#26D07C"
-                android:textSize="12sp"
+                android:textSize="10sp"
                 android:textStyle="bold" />
         </LinearLayout>
     </LinearLayout>
 
-    <!-- Table Column Header: 4 columns (Symbol, 1D ₹, 1D %, Overall %) -->
+    <!-- Table Column Header: 3 columns (Symbol, 1D ₹ (%), Overall ₹ (%)) -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -149,7 +160,9 @@
         <TextView
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_weight="1.20"
+            android:layout_weight="0.90"
+            android:ellipsize="end"
+            android:maxLines="1"
             android:text="SYMBOL"
             android:textColor="#78909C"
             android:textSize="9sp"
@@ -158,9 +171,11 @@
         <TextView
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_weight="0.95"
+            android:layout_weight="1.15"
+            android:ellipsize="end"
             android:gravity="end"
-            android:text="1D ₹"
+            android:maxLines="1"
+            android:text="1D ₹ (%)"
             android:textColor="#78909C"
             android:textSize="9sp"
             android:textStyle="bold" />
@@ -168,19 +183,12 @@
         <TextView
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_weight="0.85"
+            android:layout_weight="1.20"
+            android:layout_marginStart="4dp"
+            android:ellipsize="end"
             android:gravity="end"
-            android:text="1D %"
-            android:textColor="#78909C"
-            android:textSize="9sp"
-            android:textStyle="bold" />
-
-        <TextView
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1.00"
-            android:gravity="end"
-            android:text="OVERALL %"
+            android:maxLines="1"
+            android:text="OVERALL ₹ (%)"
             android:textColor="#78909C"
             android:textSize="9sp"
             android:textStyle="bold" />

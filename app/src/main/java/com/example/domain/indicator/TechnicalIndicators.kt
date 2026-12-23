@@ -28,9 +28,12 @@ object TechnicalIndicators {
         previousClose: Double,
         volumeVsWeekAvgPercent: Double = 0.0,
         symbol: String? = null,
-        timeframe: ChartTimeframe? = null
+        timeframe: ChartTimeframe? = null,
+        beta: Double? = null
     ): TechnicalSummary {
+        val effBeta = beta?.takeIf { it.isFinite() }
         if (candles.isEmpty()) {
+            val fallbackScore = adjustScoreForBeta(50, effBeta)
             return TechnicalSummary(
                 rsi14 = 50.0,
                 macdLine = 0.0,
@@ -44,8 +47,9 @@ object TechnicalIndicators {
                 volumeRatio = 1.0,
                 pivots = computePivots(dayHigh, dayLow, previousClose),
                 primarySignal = IntradaySignal.CONSOLIDATING,
-                technicalScore = 50,
-                technicalRating = ScoreRating.NEUTRAL
+                technicalScore = fallbackScore,
+                technicalRating = ratingForScore(fallbackScore),
+                beta = effBeta
             )
         }
 
@@ -101,7 +105,8 @@ object TechnicalIndicators {
             lastPrice = lastPrice,
             includeVwap = timeframe?.isIntraday ?: true,
             symbol = symbol,
-            timeframeLabel = timeframe?.label ?: "5m"
+            timeframeLabel = timeframe?.label ?: "5m",
+            beta = effBeta
         )
         val technicalScore = scoreFromRecommendAll(tradingViewRecAll)
 
@@ -119,7 +124,8 @@ object TechnicalIndicators {
             pivots = pivots,
             primarySignal = primarySignal,
             technicalScore = technicalScore,
-            technicalRating = ratingForScore(technicalScore)
+            technicalRating = ratingForScore(technicalScore),
+            beta = effBeta
         )
     }
 
@@ -134,14 +140,32 @@ object TechnicalIndicators {
         lastPrice: Double = candles.lastOrNull()?.close ?: 0.0,
         includeVwap: Boolean = true,
         symbol: String? = null,
-        timeframeLabel: String = "5m"
+        timeframeLabel: String = "5m",
+        beta: Double? = null
     ): Double = MultiTimeframeTechnicalCalculator.evaluateRecommendAllFast(
         rawCandles = candles,
         lastPrice = lastPrice,
         includeVwap = includeVwap,
         symbol = symbol,
-        timeframeLabel = timeframeLabel
+        timeframeLabel = timeframeLabel,
+        beta = beta
     )
+
+    /**
+     * Neutrally folds Beta into a pre-computed TradingView `Recommend.All` consensus value
+     * as the 11th oscillator (weighted within the 50% oscillator half). Returns [recAll]
+     * untouched when [beta] is null or non-finite.
+     */
+    fun adjustRecommendAllForBeta(recAll: Double, beta: Double?): Double {
+        val betaVote = MultiTimeframeTechnicalCalculator.voteBeta(beta)
+            ?: return recAll.coerceIn(-1.0, 1.0)
+        return (recAll + (betaVote.toDouble() - recAll) * (0.5 / 11.0)).coerceIn(-1.0, 1.0)
+    }
+
+    private fun adjustScoreForBeta(baseScore: Int, beta: Double?): Int {
+        val betaVote = MultiTimeframeTechnicalCalculator.voteBeta(beta) ?: return baseScore.coerceIn(0, 100)
+        return (baseScore + betaVote * 4).coerceIn(0, 100)
+    }
 
     private fun computeCciAt(tp: List<Double>, index: Int, period: Int): Double {
         val start = (index - period + 1).coerceAtLeast(0)
@@ -246,7 +270,8 @@ object TechnicalIndicators {
         ema50: Double,
         pivots: PivotLevels,
         volumeRatio: Double,
-        volumeVsWeekAvgPercent: Double
+        volumeVsWeekAvgPercent: Double,
+        beta: Double? = null
     ): Int {
         var score = 50.0
 
@@ -290,6 +315,12 @@ object TechnicalIndicators {
             score += if (priceUp) 8.0 else -6.0
         }
 
+        // 7. Beta risk-adjusted volatility nudge (omitted neutrally when unavailable)
+        val betaVote = MultiTimeframeTechnicalCalculator.voteBeta(beta)
+        if (betaVote != null) {
+            score += betaVote * 4.0
+        }
+
         return score.roundToInt().coerceIn(0, 100)
     }
 
@@ -325,8 +356,10 @@ object TechnicalIndicators {
         macdSignal: Double? = null,
         vwap: Double? = null,
         ema20: Double? = null,
-        ema50: Double? = null
+        ema50: Double? = null,
+        beta: Double? = null
     ): TechnicalSummary {
+        val effBeta = beta?.takeIf { it.isFinite() }
         val effRsi = (rsi14 ?: 50.0).coerceIn(5.0, 95.0)
         val effMacd = macdLine ?: 0.0
         val effSignal = macdSignal ?: 0.0
@@ -341,7 +374,7 @@ object TechnicalIndicators {
         val volumeRatio = (1.0 + (volumeVsWeekAvgPercent / 100.0)).coerceAtLeast(0.1)
 
         val technicalScore = if (recAll != null) {
-            scoreFromRecommendAll(recAll)
+            scoreFromRecommendAll(adjustRecommendAllForBeta(recAll, effBeta))
         } else {
             computeTechnicalScore(
                 lastPrice = lastPrice,
@@ -354,7 +387,8 @@ object TechnicalIndicators {
                 ema50 = ema50?.takeIf { it > 0.0 } ?: lastPrice,
                 pivots = pivots,
                 volumeRatio = volumeRatio,
-                volumeVsWeekAvgPercent = volumeVsWeekAvgPercent
+                volumeVsWeekAvgPercent = volumeVsWeekAvgPercent,
+                beta = effBeta
             )
         }
 
@@ -384,7 +418,8 @@ object TechnicalIndicators {
             pivots = pivots,
             primarySignal = primarySignal,
             technicalScore = technicalScore,
-            technicalRating = ratingForScore(technicalScore)
+            technicalRating = ratingForScore(technicalScore),
+            beta = effBeta
         )
     }
 
@@ -704,8 +739,10 @@ object TechnicalIndicators {
         macdSignal: Double?,
         vwap: Double?,
         ema20: Double?,
-        ema50: Double?
+        ema50: Double?,
+        beta: Double? = null
     ): Map<ChartTimeframe, TechnicalSummary> {
+        val effBeta = beta?.takeIf { it.isFinite() }
         val effRsi = (rsi14 ?: 50.0).coerceIn(5.0, 95.0)
         val effMacd = macdLine ?: 0.0
         val effSignal = macdSignal ?: 0.0
@@ -731,7 +768,8 @@ object TechnicalIndicators {
                 ema50 = ema50?.takeIf { it > 0.0 } ?: lastPrice,
                 pivots = pivots,
                 volumeRatio = volumeRatio,
-                volumeVsWeekAvgPercent = volumeVsWeekAvgPercent
+                volumeVsWeekAvgPercent = volumeVsWeekAvgPercent,
+                beta = effBeta
             )
         }
 
@@ -755,7 +793,11 @@ object TechnicalIndicators {
 
         fun summaryFor(rec: Double?): TechnicalSummary {
             val effRec = rec ?: recDaily
-            val score = if (effRec != null) scoreFromRecommendAll(effRec) else fallbackScore
+            val score = if (effRec != null) {
+                scoreFromRecommendAll(adjustRecommendAllForBeta(effRec, effBeta))
+            } else {
+                fallbackScore
+            }
             if (score == cachedScore1 && cachedSummary1 != null) return cachedSummary1!!
             if (score == cachedScore2 && cachedSummary2 != null) return cachedSummary2!!
             val created = TechnicalSummary(
@@ -772,7 +814,8 @@ object TechnicalIndicators {
                 pivots = pivots,
                 primarySignal = primarySignal,
                 technicalScore = score,
-                technicalRating = ratingForScore(score)
+                technicalRating = ratingForScore(score),
+                beta = effBeta
             )
             if (cachedSummary1 == null) {
                 cachedScore1 = score
@@ -956,7 +999,8 @@ object TechnicalIndicators {
         scannerFallbackScore: Int? = null,
         includeVwap: Boolean = true,
         symbol: String? = null,
-        timeframeLabel: String = "5m"
+        timeframeLabel: String = "5m",
+        beta: Double? = null
     ): TechnicalIndicatorBreakdown? {
         if (candles.size < 2 || lastPrice <= 0.0) return null
         val summary = MultiTimeframeTechnicalCalculator.evaluate(
@@ -964,7 +1008,8 @@ object TechnicalIndicators {
             rawCandles = candles,
             includeVwap = includeVwap,
             symbol = symbol,
-            livePriceOverride = lastPrice
+            livePriceOverride = lastPrice,
+            beta = beta
         ) ?: return null
 
         val oscRows = ArrayList<IndicatorSignalRow>(12)

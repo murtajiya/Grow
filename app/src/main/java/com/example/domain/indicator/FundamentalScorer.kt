@@ -15,48 +15,73 @@ import kotlin.math.roundToInt
  */
 object FundamentalScorer {
 
+    private const val WEIGHT_QOQ = 0.25
+    private const val WEIGHT_QOY = 0.30
+    private const val WEIGHT_TTM = 0.20
+    private const val WEIGHT_YOY = 0.25
+
     fun evaluate(metrics: FundamentalMetrics): FundamentalSummary {
-        // Compute composite QoQ, Q(YoY), TTM, and Y(YoY) blending Sales, Profit, EPS, EBITDA
-        val effSales = horizonScore(
-            qoq = metrics.salesQoqGrowthPct ?: metrics.qoqGrowthPct,
-            qoy = metrics.salesQoqYoyGrowthPct ?: metrics.qoqYoyGrowthPct,
-            ttm = metrics.salesTtmGrowthPct ?: metrics.ttmGrowthPct,
-            yoy = metrics.salesYoyGrowthPct ?: metrics.yoyGrowthPct
-        )
-        val effProfit = horizonScore(
-            qoq = metrics.profitQoqGrowthPct ?: metrics.qoqGrowthPct,
-            qoy = metrics.profitQoqYoyGrowthPct ?: metrics.qoqYoyGrowthPct,
-            ttm = metrics.profitTtmGrowthPct ?: metrics.ttmGrowthPct,
-            yoy = metrics.profitYoyGrowthPct ?: metrics.yoyGrowthPct
-        )
-        val effEps = horizonScore(
-            qoq = metrics.epsQoqGrowthPct ?: metrics.qoqGrowthPct,
-            qoy = metrics.epsQoqYoyGrowthPct ?: metrics.qoqYoyGrowthPct,
-            ttm = metrics.epsTtmGrowthPct ?: metrics.ttmGrowthPct,
-            yoy = metrics.epsYoyGrowthPct ?: metrics.yoyGrowthPct
-        )
-        val effEbitda = horizonScore(
-            qoq = metrics.ebitdaQoqGrowthPct ?: metrics.qoqGrowthPct,
-            qoy = metrics.ebitdaQoqYoyGrowthPct ?: metrics.qoqYoyGrowthPct,
-            ttm = metrics.ebitdaTtmGrowthPct ?: metrics.ttmGrowthPct,
-            yoy = metrics.ebitdaYoyGrowthPct ?: metrics.yoyGrowthPct
-        )
+        val hasPerMetricData = listOf(
+            metrics.salesQoqGrowthPct, metrics.salesQoqYoyGrowthPct, metrics.salesTtmGrowthPct, metrics.salesYoyGrowthPct,
+            metrics.profitQoqGrowthPct, metrics.profitQoqYoyGrowthPct, metrics.profitTtmGrowthPct, metrics.profitYoyGrowthPct,
+            metrics.epsQoqGrowthPct, metrics.epsQoqYoyGrowthPct, metrics.epsTtmGrowthPct, metrics.epsYoyGrowthPct,
+            metrics.ebitdaQoqGrowthPct, metrics.ebitdaQoqYoyGrowthPct, metrics.ebitdaTtmGrowthPct, metrics.ebitdaYoyGrowthPct
+        ).any { it != null && it.isFinite() }
 
-        // Base neutral midpoint + equal-weighted 4-pillar growth matrix (-42 to +50)
-        var score = 45.0 + (effSales * 0.25 + effProfit * 0.25 + effEps * 0.25 + effEbitda * 0.25)
+        // Never substitute one column (e.g., TTM) for another (e.g., YOY) when individual series exist.
+        val pillarScores = if (hasPerMetricData) {
+            listOfNotNull(
+                weightedHorizonScore(
+                    qoq = metrics.salesQoqGrowthPct,
+                    qoy = metrics.salesQoqYoyGrowthPct,
+                    ttm = metrics.salesTtmGrowthPct,
+                    yoy = metrics.salesYoyGrowthPct
+                ),
+                weightedHorizonScore(
+                    qoq = metrics.profitQoqGrowthPct,
+                    qoy = metrics.profitQoqYoyGrowthPct,
+                    ttm = metrics.profitTtmGrowthPct,
+                    yoy = metrics.profitYoyGrowthPct
+                ),
+                weightedHorizonScore(
+                    qoq = metrics.epsQoqGrowthPct,
+                    qoy = metrics.epsQoqYoyGrowthPct,
+                    ttm = metrics.epsTtmGrowthPct,
+                    yoy = metrics.epsYoyGrowthPct
+                ),
+                weightedHorizonScore(
+                    qoq = metrics.ebitdaQoqGrowthPct,
+                    qoy = metrics.ebitdaQoqYoyGrowthPct,
+                    ttm = metrics.ebitdaTtmGrowthPct,
+                    yoy = metrics.ebitdaYoyGrowthPct
+                )
+            )
+        } else {
+            val agg = weightedHorizonScore(
+                qoq = metrics.qoqGrowthPct.takeIf { it.isFinite() && it != 0.0 },
+                qoy = metrics.qoqYoyGrowthPct.takeIf { it.isFinite() && it != 0.0 },
+                ttm = metrics.ttmGrowthPct.takeIf { it.isFinite() && it != 0.0 },
+                yoy = metrics.yoyGrowthPct.takeIf { it.isFinite() && it != 0.0 }
+            )
+            listOfNotNull(agg)
+        }
 
-        // Capital Efficiency: ROE % & ROIC %
+        // Growth matrix normalized in [-1.0 .. +1.0] mapped to [-38 .. +38] around neutral midpoint 50
+        val growthNormalized = if (pillarScores.isNotEmpty()) pillarScores.average() else 0.0
+        var score = 50.0 + (growthNormalized * 38.0)
+
+        // Capital Efficiency: ROE % & ROIC % (-5 to +6)
         val roic = metrics.roicPct
         val efficiencyPct = if (roic != null) (metrics.roePct * 0.55 + roic * 0.45) else metrics.roePct
         score += when {
-            efficiencyPct >= 22.0 -> 8.0
-            efficiencyPct >= 15.0 -> 5.0
+            efficiencyPct >= 22.0 -> 6.0
+            efficiencyPct >= 15.0 -> 3.5
             efficiencyPct >= 10.0 -> 1.0
-            efficiencyPct < 6.0 -> -6.0
-            else -> -2.0
+            efficiencyPct < 6.0 -> -5.0
+            else -> -1.5
         }
 
-        // Operating & Net Profit Margins (when available from live scanner)
+        // Operating & Net Profit Margins (-3 to +3)
         val opm = metrics.operatingMarginPct
         val npm = metrics.netMarginPct
         if (opm != null || npm != null) {
@@ -66,33 +91,48 @@ object FundamentalScorer {
                 else -> npm!! * 1.4
             }
             score += when {
-                marginComposite >= 20.0 -> 4.0
-                marginComposite >= 12.0 -> 2.0
-                marginComposite < 3.0 -> -4.0
+                marginComposite >= 20.0 -> 3.0
+                marginComposite >= 12.0 -> 1.5
+                marginComposite < 3.0 -> -3.0
                 else -> 0.0
             }
         }
 
-        // Balance Sheet Leverage: Debt-to-Equity
+        // Balance Sheet Leverage: Debt-to-Equity (-4 to +2)
         metrics.debtToEquity?.let { de ->
             score += when {
-                de <= 0.3 -> 4.0
-                de <= 0.8 -> 1.5
-                de > 2.0 -> -6.0
-                de > 1.2 -> -3.0
+                de <= 0.3 -> 2.0
+                de <= 0.8 -> 1.0
+                de > 2.0 -> -4.0
+                de > 1.2 -> -2.0
                 else -> 0.0
             }
         }
 
-        // Valuation discipline: P/E ratio
+        // Valuation discipline: P/E ratio (-3 to +2)
         score += when {
-            metrics.peRatio in 8.0..28.0 -> 4.0
-            metrics.peRatio in 28.0..45.0 -> 1.0
-            metrics.peRatio > 75.0 -> -5.0
+            metrics.peRatio in 8.0..28.0 -> 2.0
+            metrics.peRatio in 28.0..45.0 -> 0.5
+            metrics.peRatio > 75.0 -> -3.0
             else -> 0.0
         }
 
-        val clamped = score.roundToInt().coerceIn(8, 98)
+        // Integrity guard: do not overstate a stock as Buy/Strong Buy solely on old TTM/ROE
+        // when recent quarterly profit & EPS growth (QOQ / QOY) are mostly negative.
+        val recentProfitEps = listOfNotNull(
+            metrics.profitQoqGrowthPct?.takeIf { it.isFinite() },
+            metrics.profitQoqYoyGrowthPct?.takeIf { it.isFinite() },
+            metrics.epsQoqGrowthPct?.takeIf { it.isFinite() },
+            metrics.epsQoqYoyGrowthPct?.takeIf { it.isFinite() }
+        )
+        val negativeRecentCount = recentProfitEps.count { it < 0.0 }
+        val cappedScore = if (recentProfitEps.size >= 2 && negativeRecentCount * 2 > recentProfitEps.size) {
+            score.coerceAtMost(58.0)
+        } else {
+            score
+        }
+
+        val clamped = cappedScore.roundToInt().coerceIn(8, 98)
         return FundamentalSummary(
             metrics = metrics,
             fundamentalScore = clamped,
@@ -101,45 +141,69 @@ object FundamentalScorer {
     }
 
     /**
-     * Scores a fundamental metric across all four required reporting horizons:
-     * QoQ (-10..+12), Q(YoY) (-12..+14), TTM (-10..+12), and Y(YoY) (-10..+12).
-     * Combined range: [-42.0 .. +50.0].
+     * Evaluates a single metric across QOQ (25%), QOY (30%), TTM (20%), and YOY (25%).
+     * Missing horizons are omitted neutrally (excluded from denominator). Returns null if all 4 are missing.
      */
-    private fun horizonScore(
-        qoq: Double,
-        qoy: Double,
-        ttm: Double,
-        yoy: Double
-    ): Double {
-        val qoqPts = when {
-            qoq >= 10.0 -> 12.0
-            qoq >= 4.0 -> 8.0
-            qoq >= 0.0 -> 3.0
-            qoq >= -5.0 -> -5.0
-            else -> -10.0
+    private fun weightedHorizonScore(
+        qoq: Double?,
+        qoy: Double?,
+        ttm: Double?,
+        yoy: Double?
+    ): Double? {
+        var weightedSum = 0.0
+        var weightTotal = 0.0
+
+        qoq?.takeIf { it.isFinite() }?.let {
+            weightedSum += scoreQoq(it) * WEIGHT_QOQ
+            weightTotal += WEIGHT_QOQ
         }
-        val qoyPts = when {
-            qoy >= 20.0 -> 14.0
-            qoy >= 10.0 -> 9.0
-            qoy >= 2.0 -> 4.0
-            qoy >= -5.0 -> -6.0
-            else -> -12.0
+        qoy?.takeIf { it.isFinite() }?.let {
+            weightedSum += scoreQoy(it) * WEIGHT_QOY
+            weightTotal += WEIGHT_QOY
         }
-        val ttmPts = when {
-            ttm >= 20.0 -> 12.0
-            ttm >= 10.0 -> 8.0
-            ttm >= 3.0 -> 4.0
-            ttm >= -3.0 -> -3.0
-            else -> -10.0
+        ttm?.takeIf { it.isFinite() }?.let {
+            weightedSum += scoreTtm(it) * WEIGHT_TTM
+            weightTotal += WEIGHT_TTM
         }
-        val yoyPts = when {
-            yoy >= 18.0 -> 12.0
-            yoy >= 8.0 -> 7.0
-            yoy >= 0.0 -> 3.0
-            yoy >= -5.0 -> -4.0
-            else -> -10.0
+        yoy?.takeIf { it.isFinite() }?.let {
+            weightedSum += scoreYoy(it) * WEIGHT_YOY
+            weightTotal += WEIGHT_YOY
         }
-        return qoqPts + qoyPts + ttmPts + yoyPts
+
+        if (weightTotal <= 0.0) return null
+        return (weightedSum / weightTotal).coerceIn(-1.0, 1.0)
+    }
+
+    private fun scoreQoq(v: Double): Double = when {
+        v >= 10.0 -> 1.0
+        v >= 4.0 -> 0.65
+        v >= 0.0 -> 0.25
+        v >= -5.0 -> -0.5
+        else -> -1.0
+    }
+
+    private fun scoreQoy(v: Double): Double = when {
+        v >= 20.0 -> 1.0
+        v >= 10.0 -> 0.65
+        v >= 2.0 -> 0.30
+        v >= -5.0 -> -0.55
+        else -> -1.0
+    }
+
+    private fun scoreTtm(v: Double): Double = when {
+        v >= 20.0 -> 1.0
+        v >= 10.0 -> 0.65
+        v >= 3.0 -> 0.30
+        v >= -3.0 -> -0.30
+        else -> -1.0
+    }
+
+    private fun scoreYoy(v: Double): Double = when {
+        v >= 18.0 -> 1.0
+        v >= 8.0 -> 0.60
+        v >= 0.0 -> 0.25
+        v >= -5.0 -> -0.45
+        else -> -1.0
     }
 
     fun ratingForScore(score: Int): ScoreRating = when {

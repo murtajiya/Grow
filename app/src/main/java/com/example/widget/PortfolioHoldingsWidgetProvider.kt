@@ -10,13 +10,13 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.util.Log
+import android.view.View
 import android.widget.RemoteViews
 import com.example.GrowApplication
 import com.example.MainActivity
 import com.example.R
 import com.example.data.local.UserPreferencesRepository
 import com.example.data.repository.MarketRepository
-import com.example.ui.components.Formatters
 import com.example.util.MarketHoursUtil
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -61,42 +61,55 @@ class PortfolioHoldingsWidgetProvider : AppWidgetProvider() {
         appWidgetManager: AppWidgetManager,
         appWidgetIds: IntArray
     ) {
-        super.onUpdate(context, appWidgetManager, appWidgetIds)
-        val appContext = context.applicationContext
-        pushUpdateForIds(appContext, appWidgetManager, appWidgetIds, isSyncing = false)
-        PortfolioWidgetWorkScheduler.schedulePeriodic(appContext)
+        try {
+            super.onUpdate(context, appWidgetManager, appWidgetIds)
+            val appContext = context.applicationContext
+            // Immediately render last saved Portfolio snapshot even if market is closed or offline
+            pushUpdateForIds(appContext, appWidgetManager, appWidgetIds, isSyncing = false)
+            PortfolioWidgetWorkScheduler.schedulePeriodic(appContext)
 
-        val snapshot = PortfolioWidgetDataStore.loadSnapshot(appContext)
-        if (snapshot.updatedAtMillis == 0L || MarketHoursUtil.isIndianMarketOpen()) {
-            if (MarketHoursUtil.isIndianMarketOpen()) {
-                WidgetAlarmScheduler.scheduleNextTick(appContext)
-            }
-            val pendingResult = goAsync()
-            widgetScope.launch {
-                try {
-                    fetchAndPushLivePortfolio(appContext)
-                } finally {
-                    runCatching { pendingResult.finish() }
+            val snapshot = PortfolioWidgetDataStore.loadSnapshot(appContext)
+            if (snapshot.updatedAtMillis == 0L || MarketHoursUtil.isIndianMarketOpen()) {
+                if (MarketHoursUtil.isIndianMarketOpen()) {
+                    WidgetAlarmScheduler.scheduleNextTick(appContext)
+                }
+                val pendingResult = goAsync()
+                widgetScope.launch {
+                    try {
+                        fetchAndPushLivePortfolio(appContext)
+                    } catch (e: Exception) {
+                        Log.w(TAG, "onUpdate async refresh failed: ${e.message}", e)
+                    } finally {
+                        runCatching { pendingResult.finish() }
+                    }
                 }
             }
+        } catch (e: Exception) {
+            Log.e(TAG, "onUpdate failed: ${e.message}", e)
         }
     }
 
     override fun onReceive(context: Context, intent: Intent) {
-        super.onReceive(context, intent)
-        if (intent.action == ACTION_MANUAL_REFRESH) {
-            val appContext = context.applicationContext
-            // Immediately show "Syncing…" visual feedback on the widget header
-            updateAllWidgets(appContext, isSyncing = true)
+        try {
+            super.onReceive(context, intent)
+            if (intent.action == ACTION_MANUAL_REFRESH) {
+                val appContext = context.applicationContext
+                // Immediately show "Syncing…" visual feedback on the widget header
+                updateAllWidgets(appContext, isSyncing = true)
 
-            val pendingResult = goAsync()
-            widgetScope.launch {
-                try {
-                    fetchAndPushLivePortfolio(appContext)
-                } finally {
-                    runCatching { pendingResult.finish() }
+                val pendingResult = goAsync()
+                widgetScope.launch {
+                    try {
+                        fetchAndPushLivePortfolio(appContext)
+                    } catch (e: Exception) {
+                        Log.w(TAG, "onReceive manual refresh failed: ${e.message}", e)
+                    } finally {
+                        runCatching { pendingResult.finish() }
+                    }
                 }
             }
+        } catch (e: Exception) {
+            Log.e(TAG, "onReceive failed: ${e.message}", e)
         }
     }
 
@@ -147,12 +160,20 @@ class PortfolioHoldingsWidgetProvider : AppWidgetProvider() {
             isSyncing: Boolean
         ) {
             if (appWidgetIds.isEmpty()) return
-            val snapshot = PortfolioWidgetDataStore.loadSnapshot(context)
-            for (appWidgetId in appWidgetIds) {
-                val views = buildWidgetRemoteViews(context, appWidgetId, snapshot, isSyncing)
-                appWidgetManager.updateAppWidget(appWidgetId, views)
+            try {
+                val snapshot = PortfolioWidgetDataStore.loadSnapshot(context)
+                for (appWidgetId in appWidgetIds) {
+                    try {
+                        val views = buildWidgetRemoteViews(context, appWidgetId, snapshot, isSyncing)
+                        appWidgetManager.updateAppWidget(appWidgetId, views)
+                    } catch (e: Exception) {
+                        Log.e(TAG, "updateAppWidget failed for id=$appWidgetId: ${e.message}", e)
+                    }
+                }
+                appWidgetManager.notifyAppWidgetViewDataChanged(appWidgetIds, R.id.widget_holdings_list)
+            } catch (e: Exception) {
+                Log.e(TAG, "pushUpdateForIds failed: ${e.message}", e)
             }
-            appWidgetManager.notifyAppWidgetViewDataChanged(appWidgetIds, R.id.widget_holdings_list)
         }
 
         private fun buildWidgetRemoteViews(
@@ -165,7 +186,6 @@ class PortfolioHoldingsWidgetProvider : AppWidgetProvider() {
             val hasHoldings = snapshot.holdings.isNotEmpty()
             val overallPnlInr = snapshot.totalValue - snapshot.totalInvested
             val pnlPositive = overallPnlInr >= 0.0
-            val dayPositive = snapshot.dayChangePct >= 0.0
             val nowMillis = System.currentTimeMillis()
             val marketOpen = MarketHoursUtil.isIndianMarketOpen(nowMillis)
             val isStale = snapshot.updatedAtMillis <= 0L ||
@@ -176,14 +196,30 @@ class PortfolioHoldingsWidgetProvider : AppWidgetProvider() {
                 R.id.widget_title,
                 if (hasHoldings) "Grow Portfolio (${snapshot.holdings.size})" else "Grow Portfolio"
             )
+            // Tap-to-refresh spinner feedback
+            views.setViewVisibility(R.id.widget_refresh_btn, if (isSyncing) View.GONE else View.VISIBLE)
+            views.setViewVisibility(R.id.widget_refresh_progress, if (isSyncing) View.VISIBLE else View.GONE)
+
+            val justSynced = !isSyncing && snapshot.updatedAtMillis > 0L && (nowMillis - snapshot.updatedAtMillis) in 0L..10_000L
             val updatedLabel = when {
                 isSyncing -> "Syncing…"
-                !marketOpen -> "Market closed"
+                !marketOpen -> {
+                    if (snapshot.updatedAtMillis > 0L) {
+                        val fmt = SimpleDateFormat("HH:mm:ss", Locale.US).apply {
+                            timeZone = MarketHoursUtil.IST_TIME_ZONE
+                        }
+                        if (justSynced) "Synced ${fmt.format(Date(snapshot.updatedAtMillis))}"
+                        else "Closed ${fmt.format(Date(snapshot.updatedAtMillis))}"
+                    } else {
+                        "Market closed"
+                    }
+                }
                 snapshot.updatedAtMillis > 0L -> {
                     val fmt = SimpleDateFormat("HH:mm:ss", Locale.US).apply {
                         timeZone = MarketHoursUtil.IST_TIME_ZONE
                     }
-                    "Updated ${fmt.format(Date(snapshot.updatedAtMillis))}"
+                    if (justSynced) "Synced ${fmt.format(Date(snapshot.updatedAtMillis))}"
+                    else "Updated ${fmt.format(Date(snapshot.updatedAtMillis))}"
                 }
                 else -> ""
             }
@@ -191,28 +227,23 @@ class PortfolioHoldingsWidgetProvider : AppWidgetProvider() {
             views.setTextColor(
                 R.id.widget_updated_time,
                 when {
-                    isSyncing -> COLOR_FRESH_TIME
+                    isSyncing || justSynced -> COLOR_GAIN
                     !marketOpen || isStale -> COLOR_MUTED
                     else -> COLOR_FRESH_TIME
                 }
             )
 
-            // Summary strip: Total Value, Overall P&L (₹ & %), Today 1D %
+            // Summary strip: Compact Value, Overall P&L ₹ (%), Today 1D ₹ (%)
             views.setTextViewText(
                 R.id.widget_total_value,
-                if (hasHoldings) Formatters.formatInr(snapshot.totalValue, decimals = 0) else "—"
+                if (hasHoldings) PortfolioWidgetDataStore.formatCompactInr(snapshot.totalValue) else "—"
             )
 
             val pnlText = if (hasHoldings) {
-                val sign = if (pnlPositive) "+" else "-"
-                val pctSign = if (snapshot.overallPnlPct >= 0.0) "+" else ""
-                String.format(
-                    Locale.US,
-                    "%s₹%s (%s%.1f%%)",
-                    sign,
-                    Formatters.formatNumber(abs(overallPnlInr), 0),
-                    pctSign,
-                    snapshot.overallPnlPct
+                PortfolioWidgetDataStore.formatSignedCompactInrWithPct(
+                    amountInr = overallPnlInr,
+                    pct = snapshot.overallPnlPct,
+                    pctDecimals = 1
                 )
             } else {
                 "—"
@@ -227,9 +258,24 @@ class PortfolioHoldingsWidgetProvider : AppWidgetProvider() {
                 }
             )
 
+            val dayPnlInr = if (
+                snapshot.dayChangeInr != 0.0 ||
+                abs(snapshot.dayChangePct) <= 0.0001 ||
+                snapshot.totalValue <= 0.0 ||
+                snapshot.dayChangePct <= -99.9
+            ) {
+                snapshot.dayChangeInr
+            } else {
+                val prevTotal = snapshot.totalValue / (1.0 + snapshot.dayChangePct / 100.0)
+                if (prevTotal.isFinite()) snapshot.totalValue - prevTotal else 0.0
+            }
+            val dayInrPositive = dayPnlInr >= 0.0
             val dayText = if (hasHoldings) {
-                val daySign = if (dayPositive) "+" else ""
-                String.format(Locale.US, "%s%.2f%%", daySign, snapshot.dayChangePct)
+                PortfolioWidgetDataStore.formatSignedCompactInrWithPct(
+                    amountInr = dayPnlInr,
+                    pct = snapshot.dayChangePct,
+                    pctDecimals = 2
+                )
             } else {
                 "—"
             }
@@ -238,12 +284,12 @@ class PortfolioHoldingsWidgetProvider : AppWidgetProvider() {
                 R.id.widget_day_chg_pct,
                 when {
                     !hasHoldings -> COLOR_MUTED
-                    dayPositive -> COLOR_GAIN
+                    dayInrPositive -> COLOR_GAIN
                     else -> COLOR_LOSS
                 }
             )
 
-            // Bind RemoteViewsService adapter for scrollable 4-column holdings ListView
+            // Bind RemoteViewsService adapter for scrollable 3-column holdings ListView
             val serviceIntent = Intent(context, PortfolioWidgetRemoteViewsService::class.java).apply {
                 putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
                 data = Uri.parse(toUri(Intent.URI_INTENT_SCHEME))

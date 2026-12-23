@@ -2013,7 +2013,8 @@ data class TechnicalSummary(
     val pivots: PivotLevels,
     val primarySignal: IntradaySignal,
     val technicalScore: Int,
-    val technicalRating: ScoreRating
+    val technicalRating: ScoreRating,
+    val beta: Double? = null
 )
 
 @Immutable
@@ -2133,6 +2134,8 @@ data class IntradayStock(
     val fundamentalSummary: FundamentalSummary,
     val lastUpdatedMillis: Long,
     val isFromCache: Boolean = false,
+    val exchangeTimestampMillis: Long = lastUpdatedMillis,
+    val fetchedAtMillis: Long = lastUpdatedMillis,
     val oneDayAgoVolume: Long = 0L,
     val dailyWeekAvgVolume: Long = weekAvgVolume,
     val fifteenDayAvgVolume: Long = weekAvgVolume,

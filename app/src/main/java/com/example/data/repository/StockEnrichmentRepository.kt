@@ -12,6 +12,7 @@ import com.example.data.remote.TradingViewSymbols
 import com.example.data.remote.YahooFinanceApi
 import com.example.data.remote.YahooNewsItem
 import com.example.domain.indicator.FinancialAnalysisCalculator
+import com.example.domain.indicator.MultiTimeframeTechnicalCalculator
 import com.example.domain.indicator.NewsSentimentAnalyzer
 import com.example.domain.model.CorporateAnnouncement
 import com.example.domain.model.FinancialPeriodPoint
@@ -79,7 +80,9 @@ internal data class ParsedYahooQuoteStats(
     val epsTtm: Double? = null,
     val dividendYieldPct: Double? = null,
     val insidersHeldPct: Double? = null,
-    val institutionsHeldPct: Double? = null
+    val institutionsHeldPct: Double? = null,
+    val beta: Double? = null,
+    val supplementalSeries: Map<String, List<FinancialPeriodPoint>> = emptyMap()
 )
 
 private class InMemoryCookieJar : CookieJar {
@@ -318,6 +321,7 @@ class StockEnrichmentRepository(
         val now = System.currentTimeMillis()
         val cached = deepCache[symbol]
         if (!forceRefresh && cached != null && (now - cached.fetchedAtMillis) < FINANCIAL_CACHE_TTL_MS) {
+            MultiTimeframeTechnicalCalculator.putCachedBeta(symbol, cached.metrics.beta)
             return@withContext cached
         }
 
@@ -340,16 +344,39 @@ class StockEnrichmentRepository(
         val qStats = qSummaryDeferred.await()
         val nseShareholding = nseShareholdingDeferred.await()
 
-        val map = ts?.seriesByType.orEmpty()
+        val baseMap = ts?.seriesByType.orEmpty()
+        val supplemental = qStats?.supplementalSeries.orEmpty()
+        val map = if (supplemental.isEmpty()) {
+            baseMap
+        } else {
+            val merged = LinkedHashMap<String, List<FinancialPeriodPoint>>(baseMap.size + supplemental.size)
+            merged.putAll(baseMap)
+            for ((key, extraPoints) in supplemental) {
+                val existing = merged[key].orEmpty()
+                if (existing.isEmpty()) {
+                    merged[key] = extraPoints
+                } else {
+                    val existingEpochs = existing.mapTo(HashSet()) { it.epochSeconds / 86_400L }
+                    val missing = extraPoints.filter { (it.epochSeconds / 86_400L) !in existingEpochs }
+                    if (missing.isNotEmpty()) {
+                        merged[key] = (existing + missing).sortedByDescending { it.epochSeconds }
+                    }
+                }
+            }
+            merged
+        }
         val fm = baseStock?.fundamentalSummary?.metrics
 
+        val revAnnual = map["annualTotalRevenue"].orEmpty()
+        val revQuarterly = map["quarterlyTotalRevenue"].orEmpty()
         val revenueRow = FinancialAnalysisCalculator.buildPnlGrowthRow(
             metricName = "Revenue",
-            annualSeries = map["annualTotalRevenue"].orEmpty(),
-            quarterlySeries = map["quarterlyTotalRevenue"].orEmpty(),
+            annualSeries = revAnnual,
+            quarterlySeries = revQuarterly,
             fallbackQoqPct = tv?.revQoqPct ?: fm?.salesQoqGrowthPct,
             fallbackQoyPct = tv?.revQoyPct ?: fm?.salesQoqYoyGrowthPct,
-            fallbackTtmYoyPct = tv?.revTtmPct ?: fm?.salesTtmGrowthPct
+            fallbackTtmYoyPct = if (revQuarterly.isEmpty()) (tv?.revTtmPct ?: fm?.salesTtmGrowthPct) else null,
+            fallbackYoyPct = tv?.revYoyFyPct ?: fm?.salesYoyGrowthPct
         )
 
         val opProfitAnnual = map["annualOperatingIncome"].orEmpty().ifEmpty { map["annualEBIT"].orEmpty() }
@@ -358,27 +385,34 @@ class StockEnrichmentRepository(
             metricName = "Operating Profit",
             annualSeries = opProfitAnnual,
             quarterlySeries = opProfitQuarterly,
-            fallbackQoqPct = tv?.ebitdaQoqPct ?: fm?.ebitdaQoqGrowthPct,
-            fallbackQoyPct = tv?.ebitdaQoyPct ?: fm?.ebitdaQoqYoyGrowthPct,
-            fallbackTtmYoyPct = tv?.ebitdaTtmPct ?: fm?.ebitdaTtmGrowthPct
+            fallbackQoqPct = if (opProfitQuarterly.isEmpty()) (tv?.ebitdaQoqPct ?: fm?.ebitdaQoqGrowthPct) else null,
+            fallbackQoyPct = if (opProfitQuarterly.isEmpty()) (tv?.ebitdaQoyPct ?: fm?.ebitdaQoqYoyGrowthPct) else null,
+            fallbackTtmYoyPct = if (opProfitQuarterly.isEmpty()) (tv?.ebitdaTtmPct ?: fm?.ebitdaTtmGrowthPct) else null,
+            fallbackYoyPct = if (opProfitAnnual.isEmpty()) (tv?.ebitdaYoyFyPct ?: fm?.ebitdaYoyGrowthPct) else null
         )
 
+        val patAnnual = map["annualNetIncome"].orEmpty()
+        val patQuarterly = map["quarterlyNetIncome"].orEmpty()
         val patRow = FinancialAnalysisCalculator.buildPnlGrowthRow(
             metricName = "PAT",
-            annualSeries = map["annualNetIncome"].orEmpty(),
-            quarterlySeries = map["quarterlyNetIncome"].orEmpty(),
+            annualSeries = patAnnual,
+            quarterlySeries = patQuarterly,
             fallbackQoqPct = tv?.patQoqPct ?: fm?.profitQoqGrowthPct,
             fallbackQoyPct = tv?.patQoyPct ?: fm?.profitQoqYoyGrowthPct,
-            fallbackTtmYoyPct = tv?.patTtmPct ?: fm?.profitTtmGrowthPct
+            fallbackTtmYoyPct = if (patQuarterly.isEmpty()) (tv?.patTtmPct ?: fm?.profitTtmGrowthPct) else null,
+            fallbackYoyPct = tv?.patYoyFyPct ?: fm?.profitYoyGrowthPct
         )
 
+        val epsAnnual = map["annualDilutedEPS"].orEmpty()
+        val epsQuarterly = map["quarterlyDilutedEPS"].orEmpty()
         val epsRow = FinancialAnalysisCalculator.buildPnlGrowthRow(
             metricName = "Diluted EPS",
-            annualSeries = map["annualDilutedEPS"].orEmpty(),
-            quarterlySeries = map["quarterlyDilutedEPS"].orEmpty(),
+            annualSeries = epsAnnual,
+            quarterlySeries = epsQuarterly,
             fallbackQoqPct = tv?.epsQoqPct ?: fm?.epsQoqGrowthPct,
             fallbackQoyPct = tv?.epsQoyPct ?: fm?.epsQoqYoyGrowthPct,
-            fallbackTtmYoyPct = tv?.epsTtmPct ?: fm?.epsTtmGrowthPct
+            fallbackTtmYoyPct = if (epsQuarterly.isEmpty()) (tv?.epsTtmPct ?: fm?.epsTtmGrowthPct) else null,
+            fallbackYoyPct = tv?.epsYoyFyPct ?: fm?.epsYoyGrowthPct
         )
 
         val quarterlyRevSeries = map["quarterlyTotalRevenue"].orEmpty()
@@ -523,6 +557,12 @@ class StockEnrichmentRepository(
         val effectiveEvEbitda = tv?.evToEbitda ?: qStats?.evToEbitda
         val effectiveCurrentRatio = tv?.currentRatio ?: qStats?.currentRatio
         val effectiveDivYield = tv?.divYieldPct ?: qStats?.dividendYieldPct
+        val effectiveBeta = tv?.beta
+            ?: qStats?.beta
+            ?: MultiTimeframeTechnicalCalculator.getCachedBeta(symbol)
+        if (effectiveBeta != null && effectiveBeta.isFinite()) {
+            MultiTimeframeTechnicalCalculator.putCachedBeta(symbol, effectiveBeta)
+        }
 
         val metrics = OtherFinancialMetrics(
             opmPct = effectiveOpm,
@@ -539,7 +579,8 @@ class StockEnrichmentRepository(
             evToEbitda = effectiveEvEbitda,
             currentRatio = effectiveCurrentRatio,
             dividendYieldPct = effectiveDivYield,
-            opmTrendDeltaPct = computedOpmTrendDeltaPct
+            opmTrendDeltaPct = computedOpmTrendDeltaPct,
+            beta = effectiveBeta
         )
 
         val shareholding = resolveShareholding(nseShareholding, qStats)
@@ -998,7 +1039,12 @@ class StockEnrichmentRepository(
         val epsTtmPct: Double?,
         val ebitdaQoqPct: Double?,
         val ebitdaQoyPct: Double?,
-        val ebitdaTtmPct: Double?
+        val ebitdaTtmPct: Double?,
+        val revYoyFyPct: Double? = null,
+        val ebitdaYoyFyPct: Double? = null,
+        val patYoyFyPct: Double? = null,
+        val epsYoyFyPct: Double? = null,
+        val beta: Double? = null
     )
 
     private val peerOpmCache = ConcurrentHashMap<String, Pair<Long, Double>>()
@@ -1067,7 +1113,12 @@ class StockEnrichmentRepository(
             epsTtmPct = num(d.EPS_YOY_TTM),
             ebitdaQoqPct = num(d.EBITDA_QOQ_FQ),
             ebitdaQoyPct = num(d.EBITDA_YOY_FQ),
-            ebitdaTtmPct = num(d.EBITDA_YOY_TTM)
+            ebitdaTtmPct = num(d.EBITDA_YOY_TTM),
+            revYoyFyPct = num(d.REV_YOY_FY),
+            ebitdaYoyFyPct = num(d.EBITDA_YOY_FY),
+            patYoyFyPct = num(d.PAT_YOY_FY),
+            epsYoyFyPct = num(d.EPS_YOY_FY),
+            beta = num(d.BETA_1Y)?.takeIf { it.isFinite() }
         )
     }
 
@@ -1290,7 +1341,7 @@ class StockEnrichmentRepository(
 
     private suspend fun fetchYahooQuoteSummaryStats(symbol: String): ParsedYahooQuoteStats? {
         val encodedSymbol = URLEncoder.encode(symbol, "UTF-8")
-        val modules = "defaultKeyStatistics,financialData,summaryDetail,majorHoldersBreakdown"
+        val modules = "defaultKeyStatistics,financialData,summaryDetail,majorHoldersBreakdown,incomeStatementHistory,incomeStatementHistoryQuarterly"
         val urlWithoutCrumb = "https://query2.finance.yahoo.com/v10/finance/quoteSummary/$encodedSymbol?modules=$modules"
 
         val directBody = executeSimpleGet(urlWithoutCrumb)
@@ -1671,6 +1722,33 @@ class StockEnrichmentRepository(
                 directEbitdaMarginPct = asPct(rawNum(fin, "ebitdaMargins"))
             )
 
+            val supplemental = LinkedHashMap<String, List<FinancialPeriodPoint>>()
+            fun extractStatementSeries(moduleKey: String, prefix: String) {
+                val mod = first.optJSONObject(moduleKey) ?: return
+                val arr = mod.optJSONArray("incomeStatementHistory") ?: return
+                val revPts = mutableListOf<FinancialPeriodPoint>()
+                val opPts = mutableListOf<FinancialPeriodPoint>()
+                val patPts = mutableListOf<FinancialPeriodPoint>()
+                val epsPts = mutableListOf<FinancialPeriodPoint>()
+                for (i in 0 until arr.length()) {
+                    val stmt = arr.optJSONObject(i) ?: continue
+                    val endDateObj = stmt.optJSONObject("endDate")
+                    val epoch = endDateObj?.optLong("raw", -1L)?.takeIf { it > 0L }
+                        ?: parseIsoDateEpochSec(endDateObj?.optString("fmt", "").orEmpty())
+                        ?: continue
+                    rawNum(stmt, "totalRevenue")?.let { revPts.add(FinancialPeriodPoint(epoch, it)) }
+                    (rawNum(stmt, "operatingIncome") ?: rawNum(stmt, "ebit"))?.let { opPts.add(FinancialPeriodPoint(epoch, it)) }
+                    rawNum(stmt, "netIncome")?.let { patPts.add(FinancialPeriodPoint(epoch, it)) }
+                    rawNum(stmt, "dilutedEps")?.let { epsPts.add(FinancialPeriodPoint(epoch, it)) }
+                }
+                if (revPts.isNotEmpty()) supplemental["${prefix}TotalRevenue"] = revPts.sortedByDescending { it.epochSeconds }
+                if (opPts.isNotEmpty()) supplemental["${prefix}OperatingIncome"] = opPts.sortedByDescending { it.epochSeconds }
+                if (patPts.isNotEmpty()) supplemental["${prefix}NetIncome"] = patPts.sortedByDescending { it.epochSeconds }
+                if (epsPts.isNotEmpty()) supplemental["${prefix}DilutedEPS"] = epsPts.sortedByDescending { it.epochSeconds }
+            }
+            extractStatementSeries("incomeStatementHistory", "annual")
+            extractStatementSeries("incomeStatementHistoryQuarterly", "quarterly")
+
             return ParsedYahooQuoteStats(
                 peRatio = rawNum(summary, "trailingPE"),
                 pbRatio = rawNum(stats, "priceToBook"),
@@ -1686,7 +1764,9 @@ class StockEnrichmentRepository(
                 epsTtm = rawNum(stats, "trailingEps"),
                 dividendYieldPct = asPct(rawNum(summary, "dividendYield")),
                 insidersHeldPct = asPct(rawNum(holders, "insidersPercentHeld")),
-                institutionsHeldPct = asPct(rawNum(holders, "institutionsPercentHeld"))
+                institutionsHeldPct = asPct(rawNum(holders, "institutionsPercentHeld")),
+                beta = rawNum(stats, "beta") ?: rawNum(summary, "beta"),
+                supplementalSeries = supplemental
             )
         }
 

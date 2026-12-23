@@ -7,12 +7,11 @@ import android.widget.RemoteViews
 import android.widget.RemoteViewsService
 import com.example.R
 import com.example.notifications.PriceAlertNotifier
-import java.util.Locale
 import kotlin.math.abs
 
 /**
- * RemoteViewsService feeding the live 4-column scrollable holdings list on the
- * Android homescreen Portfolio Widget (`Symbol`, `1D ₹ Change`, `1D % Change`, `Overall % Change`).
+ * RemoteViewsService feeding the live 3-column scrollable holdings list on the
+ * Android homescreen Portfolio Widget (`Symbol`, `1D ₹ (%)`, `Overall ₹ (%)`).
  */
 class PortfolioWidgetRemoteViewsService : RemoteViewsService() {
 
@@ -29,11 +28,19 @@ private class PortfolioHoldingsRemoteViewsFactory(
     private var rows: List<PortfolioWidgetHoldingRow> = emptyList()
 
     override fun onCreate() {
-        rows = PortfolioWidgetDataStore.loadSnapshot(context).holdings
+        rows = try {
+            PortfolioWidgetDataStore.loadSnapshot(context).holdings
+        } catch (e: Exception) {
+            emptyList()
+        }
     }
 
     override fun onDataSetChanged() {
-        rows = PortfolioWidgetDataStore.loadSnapshot(context).holdings
+        rows = try {
+            PortfolioWidgetDataStore.loadSnapshot(context).holdings
+        } catch (e: Exception) {
+            emptyList()
+        }
     }
 
     override fun onDestroy() {
@@ -43,66 +50,76 @@ private class PortfolioHoldingsRemoteViewsFactory(
     override fun getCount(): Int = rows.size
 
     override fun getViewAt(position: Int): RemoteViews {
-        val row = rows.getOrNull(position)
-            ?: return RemoteViews(context.packageName, R.layout.widget_portfolio_row)
+        val fallback = RemoteViews(context.packageName, R.layout.widget_portfolio_row)
+        return try {
+            val row = rows.getOrNull(position) ?: return fallback
+            val views = RemoteViews(context.packageName, R.layout.widget_portfolio_row)
+            val safeDayInr = row.dayChangeInr.takeIf { it.isFinite() } ?: 0.0
+            val safeDayPct = row.dayChangePct.takeIf { it.isFinite() } ?: 0.0
+            val safePnlPct = row.holdingPnlPct.takeIf { it.isFinite() } ?: 0.0
+            val safeCurrentValue = row.currentValue.takeIf { it.isFinite() } ?: 0.0
+            val safePnlInr = if (
+                row.holdingPnlInr != 0.0 ||
+                abs(safePnlPct) <= 0.0001 ||
+                safePnlPct <= -99.9 ||
+                safeCurrentValue <= 0.0
+            ) {
+                row.holdingPnlInr.takeIf { it.isFinite() } ?: 0.0
+            } else {
+                val invested = safeCurrentValue / (1.0 + safePnlPct / 100.0)
+                if (invested.isFinite()) safeCurrentValue - invested else 0.0
+            }
 
-        val views = RemoteViews(context.packageName, R.layout.widget_portfolio_row)
-        val safeDayInr = row.dayChangeInr.takeIf { it.isFinite() } ?: 0.0
-        val safeDayPct = row.dayChangePct.takeIf { it.isFinite() } ?: 0.0
-        val safePnlPct = row.holdingPnlPct.takeIf { it.isFinite() } ?: 0.0
+            val dayPos = safeDayInr >= 0.0
+            val pnlPos = safePnlInr >= 0.0
 
-        val dayInrPos = safeDayInr >= 0.0
-        val dayPctPos = safeDayPct >= 0.0
-        val pnlPos = safePnlPct >= 0.0
+            // 1. Symbol
+            views.setTextViewText(R.id.widget_row_symbol, row.ticker.ifBlank { row.symbol })
 
-        // 1. Symbol
-        views.setTextViewText(R.id.widget_row_symbol, row.ticker)
+            // 2. 1D ₹ (%)
+            views.setTextViewText(
+                R.id.widget_row_day_inr_pct,
+                PortfolioWidgetDataStore.formatSignedCompactInrWithPct(
+                    amountInr = safeDayInr,
+                    pct = safeDayPct,
+                    pctDecimals = 2
+                )
+            )
+            views.setTextColor(
+                R.id.widget_row_day_inr_pct,
+                if (dayPos) COLOR_GAIN else COLOR_LOSS
+            )
 
-        // 2. 1D ₹ Change
-        val inrSign = if (dayInrPos) "+" else "-"
-        views.setTextViewText(
-            R.id.widget_row_day_inr,
-            String.format(Locale.US, "%s₹%.2f", inrSign, abs(safeDayInr))
-        )
-        views.setTextColor(
-            R.id.widget_row_day_inr,
-            if (dayInrPos) COLOR_GAIN else COLOR_LOSS
-        )
+            // 3. Overall ₹ (%) pill badge
+            views.setTextViewText(
+                R.id.widget_row_pnl_pct,
+                PortfolioWidgetDataStore.formatSignedCompactInrWithPct(
+                    amountInr = safePnlInr,
+                    pct = safePnlPct,
+                    pctDecimals = 2
+                )
+            )
+            views.setTextColor(
+                R.id.widget_row_pnl_pct,
+                if (pnlPos) COLOR_GAIN else COLOR_LOSS
+            )
+            views.setInt(
+                R.id.widget_row_pnl_pct,
+                "setBackgroundResource",
+                if (pnlPos) R.drawable.widget_pill_gain else R.drawable.widget_pill_loss
+            )
 
-        // 3. 1D % Change
-        val daySign = if (dayPctPos) "+" else ""
-        views.setTextViewText(
-            R.id.widget_row_day_pct,
-            String.format(Locale.US, "%s%.2f%%", daySign, safeDayPct)
-        )
-        views.setTextColor(
-            R.id.widget_row_day_pct,
-            if (dayPctPos) COLOR_GAIN else COLOR_LOSS
-        )
+            // Fill-in intent opens the tapped stock's detail screen directly inside MainActivity
+            val fillInIntent = Intent().apply {
+                putExtra(PriceAlertNotifier.EXTRA_ALERT_SYMBOL, row.symbol)
+            }
+            views.setOnClickFillInIntent(R.id.widget_row_root, fillInIntent)
 
-        // 4. Overall % Change
-        val pnlSign = if (pnlPos) "+" else ""
-        views.setTextViewText(
-            R.id.widget_row_pnl_pct,
-            String.format(Locale.US, "%s%.2f%%", pnlSign, safePnlPct)
-        )
-        views.setTextColor(
-            R.id.widget_row_pnl_pct,
-            if (pnlPos) COLOR_GAIN else COLOR_LOSS
-        )
-        views.setInt(
-            R.id.widget_row_pnl_pct,
-            "setBackgroundResource",
-            if (pnlPos) R.drawable.widget_pill_gain else R.drawable.widget_pill_loss
-        )
-
-        // Fill-in intent opens the tapped stock's detail screen directly inside MainActivity
-        val fillInIntent = Intent().apply {
-            putExtra(PriceAlertNotifier.EXTRA_ALERT_SYMBOL, row.symbol)
+            views
+        } catch (e: Exception) {
+            android.util.Log.e("PortfolioWidgetFactory", "getViewAt($position) failed: ${e.message}", e)
+            fallback
         }
-        views.setOnClickFillInIntent(R.id.widget_row_root, fillInIntent)
-
-        return views
     }
 
     override fun getLoadingView(): RemoteViews? = null

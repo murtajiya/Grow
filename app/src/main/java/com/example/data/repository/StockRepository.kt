@@ -3090,7 +3090,7 @@ class StockRepository(
   }
 
   /**
-   * Queries live NSE/BSE exchange quote (Yahoo Finance / Google Finance / DhanHQ) and verified
+   * Queries live NSE/BSE exchange quote (NSE / TradingView / Yahoo Finance / Google Finance) and verified
    * historical P&L fundamentals (Screener.in / Yahoo Fundamentals Timeseries) and updates the stock.
    */
   suspend fun fetchAndApplyRealtimeQuote(

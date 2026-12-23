@@ -828,19 +828,44 @@ fun FundamentalScore16PointCard(
     modifier: Modifier = Modifier
 ) {
     val marketColors = LocalMarketColors.current
-    val fs = stock.fundamentalSummary
-    val fm = fs.metrics
+    val fm = stock.fundamentalSummary.metrics
+    val mergedRows = remember(pnlRows, fm) {
+        buildUnifiedFsGrowthRows(pnlRows = pnlRows, fm = fm)
+    }
+    val fs = remember(stock.fundamentalSummary, pnlRows, mergedRows) {
+        if (pnlRows.isEmpty()) {
+            stock.fundamentalSummary
+        } else {
+            val revRow = mergedRows.getOrNull(0)
+            val opRow = mergedRows.getOrNull(1)
+            val patRow = mergedRows.getOrNull(2)
+            val epsRow = mergedRows.getOrNull(3)
+            FundamentalScorer.evaluate(
+                fm.copy(
+                    salesQoqGrowthPct = revRow?.qoqPct,
+                    salesQoqYoyGrowthPct = revRow?.qoyPct,
+                    salesTtmGrowthPct = revRow?.ttmYoyPct,
+                    salesYoyGrowthPct = revRow?.yoyPct,
+                    ebitdaQoqGrowthPct = opRow?.qoqPct,
+                    ebitdaQoqYoyGrowthPct = opRow?.qoyPct,
+                    ebitdaTtmGrowthPct = opRow?.ttmYoyPct,
+                    ebitdaYoyGrowthPct = opRow?.yoyPct,
+                    profitQoqGrowthPct = patRow?.qoqPct,
+                    profitQoqYoyGrowthPct = patRow?.qoyPct,
+                    profitTtmGrowthPct = patRow?.ttmYoyPct,
+                    profitYoyGrowthPct = patRow?.yoyPct,
+                    epsQoqGrowthPct = epsRow?.qoqPct,
+                    epsQoqYoyGrowthPct = epsRow?.qoyPct,
+                    epsTtmGrowthPct = epsRow?.ttmYoyPct,
+                    epsYoyGrowthPct = epsRow?.yoyPct
+                )
+            )
+        }
+    }
     val (fsColor, fsBg) = scoreColors(fs.fundamentalRating, marketColors)
     val tier = FundamentalScorer.tierForScore(fs.fundamentalScore)
     var expanded by rememberSaveable("fs_expanded_${stock.metadata.symbol}") {
         mutableStateOf(initiallyExpanded)
-    }
-
-    val mergedRows = remember(pnlRows, fm) {
-        buildUnifiedFsGrowthRows(pnlRows = pnlRows, fm = fm)
-    }
-    val show3YCagr = remember(mergedRows) {
-        mergedRows.any { it.cagr3YPct != null }
     }
     val aiVerdict = (aiFundamentalState as? AiFundamentalUiState.Success)
         ?.analysis?.overallVerdict?.takeIf { it.isNotBlank() }
@@ -941,7 +966,7 @@ fun FundamentalScore16PointCard(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp)) {
-                            // One compact box: Metric | QOQ | QOY | TTM YOY | [3Y CAGR if available]
+                            // Exact 4-column growth layout: Metric | QOQ | QOY | TTM | YOY
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -956,7 +981,7 @@ fun FundamentalScore16PointCard(
                                     text = "Metric",
                                     style = TableHeaderStyle(),
                                     color = marketColors.subtleText,
-                                    modifier = Modifier.weight(1.15f),
+                                    modifier = Modifier.weight(1.25f),
                                     maxLines = 1
                                 )
                                 Text(
@@ -980,27 +1005,25 @@ fun FundamentalScore16PointCard(
                                     maxLines = 1
                                 )
                                 Text(
-                                    text = "TTM YOY",
+                                    text = "TTM",
                                     style = TableHeaderStyle(),
                                     color = marketColors.subtleText,
                                     textAlign = TextAlign.End,
                                     modifier = Modifier
-                                        .weight(1.05f)
-                                        .testTag("fs_col_ttm_yoy"),
+                                        .weight(1f)
+                                        .testTag("fs_col_ttm"),
                                     maxLines = 1
                                 )
-                                if (show3YCagr) {
-                                    Text(
-                                        text = "3Y CAGR",
-                                        style = TableHeaderStyle(),
-                                        color = marketColors.subtleText,
-                                        textAlign = TextAlign.End,
-                                        modifier = Modifier
-                                            .weight(1.05f)
-                                            .testTag("fs_col_3y_cagr"),
-                                        maxLines = 1
-                                    )
-                                }
+                                Text(
+                                    text = "YOY",
+                                    style = TableHeaderStyle(),
+                                    color = marketColors.subtleText,
+                                    textAlign = TextAlign.End,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("fs_col_yoy"),
+                                    maxLines = 1
+                                )
                             }
 
                             mergedRows.forEachIndexed { idx, row ->
@@ -1019,14 +1042,12 @@ fun FundamentalScore16PointCard(
                                         ),
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1.15f)
+                                        modifier = Modifier.weight(1.25f)
                                     )
-                                    SignedPctCell(value = row.qoqPct, modifier = Modifier.weight(1f))
-                                    SignedPctCell(value = row.qoyPct, modifier = Modifier.weight(1f))
-                                    SignedPctCell(value = row.ttmYoyPct, modifier = Modifier.weight(1.05f))
-                                    if (show3YCagr) {
-                                        SignedPctCell(value = row.cagr3YPct, modifier = Modifier.weight(1.05f))
-                                    }
+                                    SignedPctCell(value = row.qoqPct, missingText = "—", modifier = Modifier.weight(1f))
+                                    SignedPctCell(value = row.qoyPct, missingText = "—", modifier = Modifier.weight(1f))
+                                    SignedPctCell(value = row.ttmYoyPct, missingText = "—", modifier = Modifier.weight(1f))
+                                    SignedPctCell(value = row.yoyPct, missingText = "—", modifier = Modifier.weight(1f))
                                 }
                                 if (idx < mergedRows.lastIndex) {
                                     HorizontalDivider(color = marketColors.cardBorder.copy(alpha = 0.3f))
@@ -1057,7 +1078,7 @@ private data class CompactFsGrowthRow(
     val qoqPct: Double?,
     val qoyPct: Double?,
     val ttmYoyPct: Double?,
-    val cagr3YPct: Double?
+    val yoyPct: Double?
 )
 
 private fun buildUnifiedFsGrowthRows(
@@ -1067,6 +1088,7 @@ private fun buildUnifiedFsGrowthRows(
     fun findRow(vararg names: String): PnlGrowthRow? =
         pnlRows.firstOrNull { r -> names.any { r.metricName.equals(it, ignoreCase = true) } }
 
+    val hasVerifiedPnl = pnlRows.isNotEmpty()
     val rev = findRow("Revenue", "Sales")
     val op = findRow("Operating Profit", "EBITDA")
     val pat = findRow("PAT", "Net Profit")
@@ -1076,34 +1098,34 @@ private fun buildUnifiedFsGrowthRows(
         CompactFsGrowthRow(
             shortLabel = "Revenue",
             rowTestTag = "pnl_row_revenue",
-            qoqPct = rev?.qoqPct ?: fm.salesQoqGrowthPct,
-            qoyPct = rev?.qoyPct ?: fm.salesQoqYoyGrowthPct,
-            ttmYoyPct = rev?.ttmYoyPct ?: fm.salesTtmGrowthPct,
-            cagr3YPct = rev?.cagr3YPct
+            qoqPct = if (hasVerifiedPnl) rev?.qoqPct else fm.salesQoqGrowthPct,
+            qoyPct = if (hasVerifiedPnl) rev?.qoyPct else fm.salesQoqYoyGrowthPct,
+            ttmYoyPct = if (hasVerifiedPnl) rev?.ttmYoyPct else fm.salesTtmGrowthPct,
+            yoyPct = if (hasVerifiedPnl) rev?.yoyPct else fm.salesYoyGrowthPct
         ),
         CompactFsGrowthRow(
             shortLabel = "Op. Profit",
             rowTestTag = "pnl_row_operating_profit",
-            qoqPct = op?.qoqPct ?: fm.ebitdaQoqGrowthPct,
-            qoyPct = op?.qoyPct ?: fm.ebitdaQoqYoyGrowthPct,
-            ttmYoyPct = op?.ttmYoyPct ?: fm.ebitdaTtmGrowthPct,
-            cagr3YPct = op?.cagr3YPct
+            qoqPct = if (hasVerifiedPnl) op?.qoqPct else fm.ebitdaQoqGrowthPct,
+            qoyPct = if (hasVerifiedPnl) op?.qoyPct else fm.ebitdaQoqYoyGrowthPct,
+            ttmYoyPct = if (hasVerifiedPnl) op?.ttmYoyPct else fm.ebitdaTtmGrowthPct,
+            yoyPct = if (hasVerifiedPnl) op?.yoyPct else fm.ebitdaYoyGrowthPct
         ),
         CompactFsGrowthRow(
             shortLabel = "PAT",
             rowTestTag = "pnl_row_pat",
-            qoqPct = pat?.qoqPct ?: fm.profitQoqGrowthPct,
-            qoyPct = pat?.qoyPct ?: fm.profitQoqYoyGrowthPct,
-            ttmYoyPct = pat?.ttmYoyPct ?: fm.profitTtmGrowthPct,
-            cagr3YPct = pat?.cagr3YPct
+            qoqPct = if (hasVerifiedPnl) pat?.qoqPct else fm.profitQoqGrowthPct,
+            qoyPct = if (hasVerifiedPnl) pat?.qoyPct else fm.profitQoqYoyGrowthPct,
+            ttmYoyPct = if (hasVerifiedPnl) pat?.ttmYoyPct else fm.profitTtmGrowthPct,
+            yoyPct = if (hasVerifiedPnl) pat?.yoyPct else fm.profitYoyGrowthPct
         ),
         CompactFsGrowthRow(
             shortLabel = "Dil. EPS",
             rowTestTag = "pnl_row_diluted_eps",
-            qoqPct = eps?.qoqPct ?: fm.epsQoqGrowthPct,
-            qoyPct = eps?.qoyPct ?: fm.epsQoqYoyGrowthPct,
-            ttmYoyPct = eps?.ttmYoyPct ?: fm.epsTtmGrowthPct,
-            cagr3YPct = eps?.cagr3YPct
+            qoqPct = if (hasVerifiedPnl) eps?.qoqPct else fm.epsQoqGrowthPct,
+            qoyPct = if (hasVerifiedPnl) eps?.qoyPct else fm.epsQoqYoyGrowthPct,
+            ttmYoyPct = if (hasVerifiedPnl) eps?.ttmYoyPct else fm.epsTtmGrowthPct,
+            yoyPct = if (hasVerifiedPnl) eps?.yoyPct else fm.epsYoyGrowthPct
         )
     )
 }
@@ -2501,10 +2523,14 @@ private fun TableHeaderStyle() = MaterialTheme.typography.labelSmall.copy(
 )
 
 @Composable
-private fun SignedPctCell(value: Double?, modifier: Modifier = Modifier) {
+private fun SignedPctCell(
+    value: Double?,
+    modifier: Modifier = Modifier,
+    missingText: String = "N/A"
+) {
     val marketColors = LocalMarketColors.current
     val text = when {
-        value == null -> "N/A"
+        value == null -> missingText
         kotlin.math.abs(value) >= 100.0 -> String.format(Locale.US, "%+.1f%%", value)
         else -> Formatters.formatSignedPercent(value)
     }

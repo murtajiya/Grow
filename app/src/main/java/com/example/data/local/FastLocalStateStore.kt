@@ -50,6 +50,13 @@ class FastLocalStateStore(context: Context) {
         themePrefs.edit().putBoolean(KEY_DARK_THEME, enabled).apply()
     }
 
+    fun getThemeMode(defaultKey: String? = null): String? =
+        themePrefs.getString(KEY_THEME_MODE, defaultKey)
+
+    fun saveThemeMode(modeKey: String) {
+        themePrefs.edit().putString(KEY_THEME_MODE, modeKey).apply()
+    }
+
     fun hasWatchlistSymbols(): Boolean = prefs.getBoolean(KEY_HAS_WATCHLIST, false)
 
     fun getWatchlistSymbols(): Set<String>? {
@@ -180,6 +187,7 @@ class FastLocalStateStore(context: Context) {
         private const val SNAPSHOT_PREFS_NAME = "grow_last_market_snapshot_v1"
         private const val PREFS_NAME = "grow_fast_local_state_v1"
         private const val KEY_DARK_THEME = "dark_theme"
+        private const val KEY_THEME_MODE = "theme_mode"
         private const val KEY_HAS_WATCHLIST = "has_watchlist"
         private const val KEY_WATCHLIST_JSON = "watchlist_symbols_json"
         private const val KEY_HAS_NEW_STOCKS_WATCHLIST = "has_new_stocks_watchlist"

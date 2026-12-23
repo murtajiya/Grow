@@ -23,6 +23,7 @@ import com.example.domain.indicator.ExtractedPdfStock
 import com.example.domain.indicator.PortfolioCsvCodec
 import com.example.domain.indicator.PortfolioPdfStockExtractor
 import com.example.domain.indicator.ShareholdingScoreCalculator
+import com.example.domain.indicator.UnmatchedPdfRow
 import com.example.domain.model.AiPortfolioReview
 import com.example.domain.model.AiStockAnalysis
 import com.example.domain.model.ChartTimeframe
@@ -142,6 +143,8 @@ data class PdfExtractionPreviewState(
     val isExtracting: Boolean = false,
     val extractedStocks: List<ExtractedPdfStock> = emptyList(),
     val selectedSymbols: Set<String> = emptySet(),
+    val unmatchedRows: List<UnmatchedPdfRow> = emptyList(),
+    val availableUniverse: List<IntradayStock> = emptyList(),
     val unverifiedSkippedCount: Int = 0,
     val errorMessage: String? = null
 )
@@ -587,7 +590,9 @@ class PortfolioViewModel(
         if (currentSymbols.isEmpty()) return
         if (quoteHub != null) {
             quoteHub.setActiveTab(QuoteHub.ActiveTab.PORTFOLIO, currentSymbols)
-            quoteHub.triggerImmediatePoll(extraSymbols = currentSymbols, forceRefresh = true)
+            if (quoteHub.isStaleForRefresh(QuoteHub.TAB_RESUME_REFRESH_THRESHOLD_MS)) {
+                quoteHub.triggerImmediatePoll(extraSymbols = currentSymbols, forceRefresh = false)
+            }
         } else {
             viewModelScope.launch(Dispatchers.IO) {
                 revalidatePortfolioSymbols(currentSymbols, forceRefresh = true)
@@ -1170,13 +1175,18 @@ class PortfolioViewModel(
                 .map { it.stock.metadata.symbol }
                 .toSet()
 
+            val dedupedUniverse = withContext(Dispatchers.Default) {
+                ExchangeDeduplicator.deduplicateDomainStocks(universe)
+            }
             pdfExtractionPreviewFlow.value = PdfExtractionPreviewState(
                 document = document,
                 isExtracting = false,
                 extractedStocks = extraction.extractedStocks,
                 selectedSymbols = preselected,
+                unmatchedRows = extraction.unmatchedRows,
+                availableUniverse = dedupedUniverse,
                 unverifiedSkippedCount = extraction.unverifiedTokensSkipped,
-                errorMessage = if (extraction.extractedStocks.isEmpty()) {
+                errorMessage = if (extraction.extractedStocks.isEmpty() && extraction.unmatchedRows.isEmpty()) {
                     "No verified NSE/BSE stocks matched in ${document.fileName}."
                 } else {
                     null
@@ -1215,6 +1225,56 @@ class PortfolioViewModel(
                 emptySet()
             }
             preview.copy(selectedSymbols = updated)
+        }
+    }
+
+    fun assignManualSymbolToUnmatchedRow(rowId: String, stock: IntradayStock) {
+        pdfExtractionPreviewFlow.update { current ->
+            val preview = current ?: return@update null
+            val targetRow = preview.unmatchedRows.firstOrNull { it.id == rowId }
+                ?: return@update preview
+
+            val universe = preview.availableUniverse.ifEmpty {
+                ExchangeDeduplicator.deduplicateDomainStocks(latestStocks)
+            }
+            val existingCanonical = buildCanonicalHoldingMap(latestHoldings, universe)
+            val canonicalKey = canonicalKeyForSymbol(
+                stock.metadata.symbol,
+                stock.metadata.companyName
+            )
+            val alreadyIn = canonicalKey in existingCanonical
+            val remainingUnmatched = preview.unmatchedRows.filterNot { it.id == rowId }
+            val duplicateInPreview = preview.extractedStocks.any {
+                it.stock.metadata.symbol.equals(stock.metadata.symbol, ignoreCase = true)
+            }
+            val updatedExtracted = if (duplicateInPreview) {
+                preview.extractedStocks
+            } else {
+                preview.extractedStocks + ExtractedPdfStock(
+                    stock = stock,
+                    matchedBy = "Manual",
+                    suggestedQuantity = targetRow.quantity,
+                    suggestedAvgBuyPrice = targetRow.avgBuyPrice
+                        .takeIf { it > 0.0 }
+                        ?: stock.lastPrice.coerceAtLeast(0.01),
+                    alreadyInPortfolio = alreadyIn,
+                    isin = targetRow.isin,
+                    investedValue = targetRow.investedValue,
+                    alignmentVerified = targetRow.alignmentVerified,
+                    rawScripName = targetRow.rawScripName
+                )
+            }
+            val updatedSelected = if (!alreadyIn && !duplicateInPreview) {
+                preview.selectedSymbols + stock.metadata.symbol
+            } else {
+                preview.selectedSymbols
+            }
+            preview.copy(
+                extractedStocks = updatedExtracted,
+                selectedSymbols = updatedSelected,
+                unmatchedRows = remainingUnmatched,
+                errorMessage = null
+            )
         }
     }
 
@@ -1257,7 +1317,7 @@ class PortfolioViewModel(
                 newHoldings.add(
                     PortfolioHolding(
                         symbol = verifiedStock.metadata.symbol,
-                        quantity = candidate.suggestedQuantity.coerceAtLeast(1.0),
+                        quantity = candidate.suggestedQuantity.takeIf { it > 0.0 } ?: 1.0,
                         avgBuyPrice = candidate.suggestedAvgBuyPrice
                             .takeIf { it > 0.0 }
                             ?: verifiedStock.lastPrice.coerceAtLeast(0.01),

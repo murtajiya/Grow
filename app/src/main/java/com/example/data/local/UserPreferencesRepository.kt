@@ -44,7 +44,13 @@ class UserPreferencesRepository(private val context: Context) {
     val appContext: Context
         get() = context.applicationContext
 
-    fun getCachedDarkThemeSync(): Boolean = fastStore.getDarkTheme(defaultValue = true)
+    fun getCachedDarkThemeSync(): Boolean = getCachedThemeModeSync().isDark
+
+    fun getCachedThemeModeSync(): com.example.ui.theme.AppThemeMode =
+        com.example.ui.theme.AppThemeMode.fromStorageKey(
+            raw = fastStore.getThemeMode(),
+            fallbackDark = fastStore.getDarkTheme(defaultValue = true)
+        )
 
     fun getCachedWatchlistSymbolsSync(): Set<String> =
         fastStore.getWatchlistSymbols() ?: DEFAULT_WATCHLIST_SYMBOLS
@@ -83,6 +89,7 @@ class UserPreferencesRepository(private val context: Context) {
     private object Keys {
         val WATCHLIST_SYMBOLS = stringSetPreferencesKey("watchlist_symbols")
         val DARK_THEME = booleanPreferencesKey("dark_theme")
+        val THEME_MODE = stringPreferencesKey("theme_mode")
         val CHART_STYLE = stringPreferencesKey("chart_style")
         val CHART_INDICATOR_SETTINGS_JSON = stringPreferencesKey("chart_indicator_settings_json")
         val SAVED_SCREENERS_JSON = stringPreferencesKey("saved_screeners_json")
@@ -119,11 +126,16 @@ class UserPreferencesRepository(private val context: Context) {
         }
     }
 
-    val isDarkTheme: Flow<Boolean> = safePrefsData.map { prefs ->
-        val value = prefs[Keys.DARK_THEME] ?: fastStore.getDarkTheme(defaultValue = true)
-        fastStore.saveDarkTheme(value)
-        value
+    val themeMode: Flow<com.example.ui.theme.AppThemeMode> = safePrefsData.map { prefs ->
+        val raw = prefs[Keys.THEME_MODE] ?: fastStore.getThemeMode()
+        val fallbackDark = prefs[Keys.DARK_THEME] ?: fastStore.getDarkTheme(defaultValue = true)
+        val resolved = com.example.ui.theme.AppThemeMode.fromStorageKey(raw, fallbackDark)
+        fastStore.saveThemeMode(resolved.storageKey)
+        fastStore.saveDarkTheme(resolved.isDark)
+        resolved
     }
+
+    val isDarkTheme: Flow<Boolean> = themeMode.map { it.isDark }
 
     /**
      * Opt-in foreground service toggle for continuous background market sync (default OFF).
@@ -272,11 +284,27 @@ class UserPreferencesRepository(private val context: Context) {
         }
     }
 
-    suspend fun setDarkTheme(enabled: Boolean) {
-        fastStore.saveDarkTheme(enabled)
+    suspend fun setThemeMode(mode: com.example.ui.theme.AppThemeMode) {
+        fastStore.saveThemeMode(mode.storageKey)
+        fastStore.saveDarkTheme(mode.isDark)
         context.dataStore.edit { prefs ->
-            prefs[Keys.DARK_THEME] = enabled
+            prefs[Keys.THEME_MODE] = mode.storageKey
+            prefs[Keys.DARK_THEME] = mode.isDark
         }
+    }
+
+    suspend fun setDarkTheme(enabled: Boolean) {
+        val nextMode = if (enabled) {
+            val cached = getCachedThemeModeSync()
+            if (cached == com.example.ui.theme.AppThemeMode.AMOLED) {
+                com.example.ui.theme.AppThemeMode.AMOLED
+            } else {
+                com.example.ui.theme.AppThemeMode.DARK
+            }
+        } else {
+            com.example.ui.theme.AppThemeMode.LIGHT
+        }
+        setThemeMode(nextMode)
     }
 
     suspend fun setLiveBackgroundSyncEnabled(enabled: Boolean) {

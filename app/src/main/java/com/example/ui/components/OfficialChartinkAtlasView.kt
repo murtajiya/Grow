@@ -592,11 +592,32 @@ fun OfficialChartinkAtlasView(
                             textAlign = TextAlign.Center
                         )
                         Spacer(modifier = Modifier.height(4.dp))
-                        Button(
-                            onClick = { host.retry() },
-                            modifier = Modifier.testTag("chartink_retry_btn")
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("Retry")
+                            Button(
+                                onClick = { host.retry() },
+                                modifier = Modifier.testTag("chartink_retry_btn")
+                            ) {
+                                Text("Retry")
+                            }
+                            androidx.compose.material3.OutlinedButton(
+                                onClick = {
+                                    runCatching {
+                                        val targetUrl = uiState.currentUrl.ifBlank { OFFICIAL_CHARTINK_ATLAS_URL }
+                                        context.startActivity(
+                                            android.content.Intent(
+                                                android.content.Intent.ACTION_VIEW,
+                                                Uri.parse(targetUrl)
+                                            )
+                                        )
+                                    }
+                                },
+                                modifier = Modifier.testTag("chartink_open_browser_btn")
+                            ) {
+                                Text("Open in Browser")
+                            }
                         }
                     }
                 }
