@@ -74,6 +74,7 @@ import com.example.domain.model.PriceIndicatorOperand
 import com.example.domain.model.PriceIndicatorRangeMode
 import com.example.domain.model.PriceIndicatorSource
 import com.example.domain.model.PriceIndicatorTimeframe
+import com.example.domain.model.PriceMaComparisonOperator
 import com.example.domain.model.PriceMaOperand
 import com.example.domain.model.PriceVsMaConditionRule
 import com.example.domain.model.RuleComparisonOperator
@@ -2046,9 +2047,75 @@ internal fun PriceVsMaSectionEditor(
             testTagPrefix = "pma_group"
         )
 
+        val marketColors = LocalMarketColors.current
+        val activeTimeframe = rules.firstOrNull { it.enabled }?.timeframe
+            ?: rules.firstOrNull()?.timeframe
+            ?: ChartTimeframe.D1
+        val emaQuickPeriods = remember { listOf(5, 10, 20, 30, 50, 100, 200) }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Quick Presets:",
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                fontWeight = FontWeight.SemiBold,
+                color = marketColors.subtleText,
+                maxLines = 1,
+                softWrap = false
+            )
+            emaQuickPeriods.forEach { period ->
+                Surface(
+                    shape = RoundedCornerShape(7.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                    onClick = {
+                        val newRule = PriceVsMaConditionRule(
+                            id = nextRuleId("pma"),
+                            timeframe = activeTimeframe,
+                            maType = MovingAverageType.EMA,
+                            period = period,
+                            leftOperand = PriceMaOperand.CURRENT_CLOSE,
+                            rightOperand = PriceMaOperand.CURRENT_MA,
+                            operator = RuleComparisonOperator.GREATER_THAN,
+                            comparisonOp = PriceMaComparisonOperator.GT,
+                            multiplier = 1.0
+                        )
+                        onUpdate { c ->
+                            c.copy(
+                                priceVsMaEnabled = true,
+                                priceVsMaRules = c.priceVsMaRules.appendRuleCapped(newRule)
+                            )
+                        }
+                    },
+                    modifier = Modifier
+                        .height(26.dp)
+                        .testTag("pma_ema_preset_$period")
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.padding(horizontal = 8.dp)
+                    ) {
+                        Text(
+                            text = "EMA $period",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+            }
+        }
+
         rules.forEach { rule ->
             key(rule.id) {
-                val opSym = if (rule.operator == RuleComparisonOperator.LESS_THAN) "<" else ">"
+                val effOp = rule.effectiveComparisonOp()
+                val opSym = effOp.symbol
                 val multSuffix = if (kotlin.math.abs(rule.multiplier - 1.0) > 1e-6) {
                     " * ${formatCompactNumber(rule.multiplier)}"
                 } else {
@@ -2153,17 +2220,20 @@ internal fun PriceVsMaSectionEditor(
                             testTag = "pma_left_${rule.id}"
                         )
                         CompactDropdownPill(
-                            selectedLabel = opSym,
-                            options = listOf(
-                                RuleComparisonOperator.GREATER_THAN to ">",
-                                RuleComparisonOperator.LESS_THAN to "<"
-                            ),
+                            selectedLabel = effOp.label,
+                            options = PriceMaComparisonOperator.entries.map { it to it.label },
                             onSelect = { op ->
                                 onUpdate { c ->
                                     c.copy(
                                         priceVsMaEnabled = true,
                                         priceVsMaRules = c.priceVsMaRules.updateRuleById(rule.id, { it.id }) {
-                                            it.copy(operator = op)
+                                            val legacyOp = when (op) {
+                                                PriceMaComparisonOperator.LT, PriceMaComparisonOperator.LTE ->
+                                                    RuleComparisonOperator.LESS_THAN
+                                                PriceMaComparisonOperator.GT, PriceMaComparisonOperator.GTE ->
+                                                    RuleComparisonOperator.GREATER_THAN
+                                            }
+                                            it.copy(operator = legacyOp, comparisonOp = op)
                                         }
                                     )
                                 }

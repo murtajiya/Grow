@@ -655,6 +655,14 @@ enum class PriceMaOperand(val shortLabel: String) {
 }
 
 @Serializable
+enum class PriceMaComparisonOperator(val symbol: String, val label: String) {
+    GT(">", ">"),
+    GTE(">=", ">="),
+    LT("<", "<"),
+    LTE("<=", "<=")
+}
+
+@Serializable
 data class PriceVsMaConditionRule(
     val id: String,
     val timeframe: ChartTimeframe = ChartTimeframe.D1,
@@ -665,8 +673,14 @@ data class PriceVsMaConditionRule(
     val joinOperator: ConditionLogic = ConditionLogic.AND,
     val enabled: Boolean = true,
     val operator: RuleComparisonOperator = RuleComparisonOperator.GREATER_THAN,
-    val multiplier: Double = 1.0
-)
+    val multiplier: Double = 1.0,
+    val comparisonOp: PriceMaComparisonOperator? = null
+) {
+    fun effectiveComparisonOp(): PriceMaComparisonOperator = comparisonOp ?: when (operator) {
+        RuleComparisonOperator.LESS_THAN -> PriceMaComparisonOperator.LT
+        else -> PriceMaComparisonOperator.GT
+    }
+}
 
 @Serializable
 data class MaCrossConditionRule(

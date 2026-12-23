@@ -887,6 +887,45 @@ object MultiTimeframeTechnicalCalculator {
         return ema
     }
 
+    /**
+     * Exact latest EMA value computed using the same candle extraction and EMA primitive
+     * used by [TechnicalScoreHub] and [evaluate]. Returns `null` when fewer than [period]
+     * bars are available.
+     */
+    fun computeLatestEmaValue(
+        rawCandles: List<OhlcCandle>,
+        period: Int,
+        livePrice: Double = rawCandles.lastOrNull()?.close ?: 0.0
+    ): Double? {
+        if (period <= 0 || rawCandles.size < period) return null
+        val arrays = extractPrimitiveArrays(rawCandles, livePrice) ?: return null
+        val ema = computeEmaLastPrimitive(arrays.closes, period)
+        return ema.takeIf { it.isFinite() && it > 0.0 }
+    }
+
+    /**
+     * Computes exact latest EMA values for all requested [periods] in a single candle extraction pass.
+     * Periods with fewer than `period` candles are omitted cleanly.
+     */
+    fun computeLatestEmaMap(
+        rawCandles: List<OhlcCandle>,
+        periods: IntArray,
+        livePrice: Double = rawCandles.lastOrNull()?.close ?: 0.0
+    ): Map<Int, Double> {
+        if (rawCandles.isEmpty() || periods.isEmpty()) return emptyMap()
+        val arrays = extractPrimitiveArrays(rawCandles, livePrice) ?: return emptyMap()
+        val closes = arrays.closes
+        val out = LinkedHashMap<Int, Double>(periods.size)
+        for (period in periods) {
+            if (period <= 0 || closes.size < period) continue
+            val ema = computeEmaLastPrimitive(closes, period)
+            if (ema.isFinite() && ema > 0.0) {
+                out[period] = ema
+            }
+        }
+        return out
+    }
+
     private fun computeWmaSeriesPrimitive(values: DoubleArray, period: Int): DoubleArray {
         val n = values.size
         if (n < period || period <= 0) return DoubleArray(0)

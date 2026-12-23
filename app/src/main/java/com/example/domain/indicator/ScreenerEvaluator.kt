@@ -22,7 +22,9 @@ import com.example.domain.model.MovingAveragePeriod
 import com.example.domain.model.MovingAverageType
 import com.example.domain.model.OhlcCandle
 import com.example.domain.model.PdfComparisonOperator
+import com.example.data.repository.TechnicalScoreHub
 import com.example.domain.model.PriceIndicatorTimeframe
+import com.example.domain.model.PriceMaComparisonOperator
 import com.example.domain.model.PriceMaOperand
 import com.example.domain.model.PriceRangeFilter
 import com.example.domain.model.PriceVsMaConditionRule
@@ -1667,19 +1669,52 @@ object ScreenerEvaluator {
      * Uses exact OHLCV candles when hydrated; falls back to real TradingView multi-timeframe
      * MA bitmasks & live EMA20/EMA50/previousClose across all 5,400+ stocks when unhydrated.
      */
+    private fun comparePriceMa(
+        leftVal: Double,
+        rightVal: Double,
+        rule: PriceVsMaConditionRule
+    ): Boolean = when (rule.effectiveComparisonOp()) {
+        PriceMaComparisonOperator.GT -> leftVal > rightVal
+        PriceMaComparisonOperator.GTE -> leftVal >= rightVal
+        PriceMaComparisonOperator.LT -> leftVal < rightVal
+        PriceMaComparisonOperator.LTE -> leftVal <= rightVal
+    }
+
     fun evaluatePriceVsMaRule(stock: IntradayStock, rule: PriceVsMaConditionRule): Boolean {
         val multiplier = rule.multiplier.takeIf { it.isFinite() && it > 0.0 } ?: 1.0
         val period = rule.period.coerceAtLeast(1)
         val candles = resolveOhlcCandles(stock, rule.timeframe)
+
+        // Single Source of Truth for Close vs EMA N: read the exact value from TechnicalScoreHub
+        // (computed via MultiTimeframeTechnicalCalculator) so Screener, Charts, and TS cards agree.
+        if (rule.maType == MovingAverageType.EMA &&
+            rule.leftOperand == PriceMaOperand.CURRENT_CLOSE &&
+            rule.rightOperand == PriceMaOperand.CURRENT_MA
+        ) {
+            val liveClose = stock.lastPrice.takeIf { it.isFinite() && it > 0.0 }
+                ?: candles.lastOrNull()?.close?.takeIf { it.isFinite() && it > 0.0 }
+            val hubEma = TechnicalScoreHub.getEmaValue(stock.metadata.symbol, rule.timeframe, period)
+            if (hubEma != null && liveClose != null && hubEma.isFinite() && hubEma > 0.0) {
+                return comparePriceMa(liveClose, hubEma * multiplier, rule)
+            }
+            if (candles.isNotEmpty()) {
+                val calcClose = liveClose ?: candles.last().close
+                val calcEma = MultiTimeframeTechnicalCalculator.computeLatestEmaValue(
+                    rawCandles = candles,
+                    period = period,
+                    livePrice = calcClose
+                ) ?: return false
+                return comparePriceMa(calcClose, calcEma * multiplier, rule)
+            }
+            // Explicit Quick Preset rules require real candle-backed EMA history; return false cleanly when missing
+            if (rule.comparisonOp != null) return false
+        }
+
         if (candles.isNotEmpty()) {
             val leftVal = resolvePriceMaOperandValue(candles, rule.leftOperand, rule.maType, period) ?: return false
             val rightVal = resolvePriceMaOperandValue(candles, rule.rightOperand, rule.maType, period) ?: return false
             if (!leftVal.isFinite() || !rightVal.isFinite()) return false
-            val scaledRight = rightVal * multiplier
-            return when (rule.operator) {
-                RuleComparisonOperator.LESS_THAN -> leftVal < scaledRight
-                else -> leftVal > scaledRight
-            }
+            return comparePriceMa(leftVal, rightVal * multiplier, rule)
         }
 
         // Real live TradingView scanner fallback for unhydrated stocks across all timeframes
@@ -1693,11 +1728,7 @@ object ScreenerEvaluator {
                     else -> null
                 }
                 if (exactEma != null && stock.lastPrice > 0.0) {
-                    val scaled = exactEma * multiplier
-                    return when (rule.operator) {
-                        RuleComparisonOperator.LESS_THAN -> stock.lastPrice < scaled
-                        else -> stock.lastPrice > scaled
-                    }
+                    return comparePriceMa(stock.lastPrice, exactEma * multiplier, rule)
                 }
             }
             if (abs(multiplier - 1.0) < 1e-6) {
@@ -1705,9 +1736,9 @@ object ScreenerEvaluator {
                 val mask = stock.maSignalsByTimeframe[rule.timeframe] ?: 0L
                 if (stdPeriod != null && MovingAverageBitmask.hasData(mask)) {
                     val closeAbove = MovingAverageBitmask.isCloseAbove(mask, rule.maType, stdPeriod)
-                    return when (rule.operator) {
-                        RuleComparisonOperator.LESS_THAN -> !closeAbove
-                        else -> closeAbove
+                    return when (rule.effectiveComparisonOp()) {
+                        PriceMaComparisonOperator.LT, PriceMaComparisonOperator.LTE -> !closeAbove
+                        PriceMaComparisonOperator.GT, PriceMaComparisonOperator.GTE -> closeAbove
                     }
                 }
             }
@@ -1716,11 +1747,7 @@ object ScreenerEvaluator {
             rule.timeframe == ChartTimeframe.D1 &&
             stock.lastPrice > 0.0 && stock.previousClose > 0.0
         ) {
-            val scaled = stock.previousClose * multiplier
-            return when (rule.operator) {
-                RuleComparisonOperator.LESS_THAN -> stock.lastPrice < scaled
-                else -> stock.lastPrice > scaled
-            }
+            return comparePriceMa(stock.lastPrice, stock.previousClose * multiplier, rule)
         }
         return false
     }

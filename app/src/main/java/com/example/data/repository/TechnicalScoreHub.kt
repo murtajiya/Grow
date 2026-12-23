@@ -57,10 +57,14 @@ data class TechnicalScoreResult(
 object TechnicalScoreHub {
 
     val TIMEFRAME_ORDER: List<String> = MultiTimeframeTechnicalCalculator.TIMEFRAME_ORDER
+    val EMA_QUICK_PERIODS: IntArray = intArrayOf(5, 10, 20, 30, 50, 100, 200)
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val _scores = MutableStateFlow<Map<String, TechnicalScoreResult>>(emptyMap())
     val scores: StateFlow<Map<String, TechnicalScoreResult>> = _scores.asStateFlow()
+
+    /** Exact cached EMA values per `symbol|timeframe` keyed by period (5,10,20,30,50,100,200). */
+    private val emaValuesCache = ConcurrentHashMap<String, Map<Int, Double>>(512)
 
     /** Fast lookup index of last stock signature per symbol to avoid redundant recomputes. */
     private val lastStockSignature = ConcurrentHashMap<String, String>(512)
@@ -136,6 +140,38 @@ object TechnicalScoreHub {
 
     fun getSummary(symbol: String, timeframeLabel: String): TimeframeTechnicalSummary? {
         return getScore(symbol, timeframeLabel)?.summary
+    }
+
+    /**
+     * Returns the exact EMA value computed by [TechnicalScoreHub] for [symbol], [timeframe],
+     * and [period] (`5, 10, 20, 30, 50, 100, 200`), or `null` if unavailable.
+     */
+    fun getEmaValue(
+        symbol: String,
+        timeframe: ChartTimeframe,
+        period: Int
+    ): Double? = getEmaValue(symbol, normalizeTimeframe(timeframe), period)
+
+    fun getEmaValue(
+        symbol: String,
+        timeframeLabel: String,
+        period: Int
+    ): Double? {
+        val normSym = normalizeSymbol(symbol)
+        if (normSym.isEmpty() || period <= 0) return null
+        val normTf = normalizeTimeframe(timeframeLabel)
+        val cached = emaValuesCache["$normSym|$normTf"]?.get(period)
+        if (cached != null && cached.isFinite() && cached > 0.0) return cached
+        val readingVal = resolve(_scores.value, normSym, normTf)
+            ?.summary
+            ?.readings
+            ?.firstOrNull { !it.isOscillator && it.name.equals("EMA ($period)", ignoreCase = true) }
+            ?.formattedValue
+            ?.replace(",", "")
+            ?.replace("₹", "")
+            ?.trim()
+            ?.toDoubleOrNull()
+        return readingVal?.takeIf { it.isFinite() && it > 0.0 }
     }
 
     fun getAllTimeframeResults(
@@ -233,6 +269,17 @@ object TechnicalScoreHub {
                     beta = beta
                 )
             }.getOrNull() ?: return@launch
+            val effPrice = livePrice?.takeIf { it.isFinite() && it > 0.0 } ?: candles.last().close
+            val emaMap = MultiTimeframeTechnicalCalculator.computeLatestEmaMap(
+                rawCandles = candles,
+                periods = EMA_QUICK_PERIODS,
+                livePrice = effPrice
+            )
+            if (emaMap.isNotEmpty()) {
+                emaValuesCache["$normSym|$normTf"] = emaMap
+            } else {
+                emaValuesCache.remove("$normSym|$normTf")
+            }
             publishSummaries(
                 symbol = normSym,
                 summaries = mapOf(normTf to summary),
@@ -338,6 +385,17 @@ object TechnicalScoreHub {
                         )
                     }.getOrNull()
                     if (summary != null) {
+                        val effPrice = livePrice ?: rawCandles.last().close
+                        val emaMap = MultiTimeframeTechnicalCalculator.computeLatestEmaMap(
+                            rawCandles = rawCandles,
+                            periods = EMA_QUICK_PERIODS,
+                            livePrice = effPrice
+                        )
+                        if (emaMap.isNotEmpty()) {
+                            emaValuesCache["$normSym|$normTf"] = emaMap
+                        } else {
+                            emaValuesCache.remove("$normSym|$normTf")
+                        }
                         updates["$normSym|$normTf"] = buildResultFromSummary(
                             summary = summary,
                             fallbackRsi = (stock.technicalsByTimeframe[tf] ?: baseTech).rsi14,
@@ -474,5 +532,16 @@ object TechnicalScoreHub {
     private fun isIntradayLabel(rawLabel: String): Boolean {
         val norm = normalizeTimeframe(rawLabel)
         return norm != "1D" && norm != "1W"
+    }
+
+    internal fun putEmaValuesForTest(symbol: String, timeframe: ChartTimeframe, values: Map<Int, Double>) {
+        val normSym = normalizeSymbol(symbol)
+        if (normSym.isEmpty()) return
+        emaValuesCache["$normSym|${normalizeTimeframe(timeframe)}"] = values
+    }
+
+    internal fun clearEmaCacheForTest() {
+        emaValuesCache.clear()
+        lastStockSignature.clear()
     }
 }
