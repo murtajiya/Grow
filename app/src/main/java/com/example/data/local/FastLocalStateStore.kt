@@ -189,6 +189,13 @@ class FastLocalStateStore(context: Context) {
         themePrefs.edit().putBoolean(KEY_LIVE_BACKGROUND_SYNC_ENABLED, enabled).apply()
     }
 
+    fun getDataSaverEnabled(defaultValue: Boolean = true): Boolean =
+        themePrefs.getBoolean(KEY_DATA_SAVER_ENABLED, defaultValue)
+
+    fun saveDataSaverEnabled(enabled: Boolean) {
+        themePrefs.edit().putBoolean(KEY_DATA_SAVER_ENABLED, enabled).apply()
+    }
+
     companion object {
         private const val THEME_PREFS_NAME = "grow_theme_pref_v1"
         private const val SNAPSHOT_PREFS_NAME = "grow_last_market_snapshot_v1"
@@ -211,6 +218,7 @@ class FastLocalStateStore(context: Context) {
         private const val KEY_TABLE_TS_TIMEFRAME_PREFIX = "table_ts_timeframe_"
         private const val KEY_TABLE_VG_METRIC_PREFIX = "table_vg_metric_"
         private const val KEY_LIVE_BACKGROUND_SYNC_ENABLED = "live_background_sync_enabled"
+        private const val KEY_DATA_SAVER_ENABLED = "data_saver_enabled"
 
         /**
          * Cleans up any legacy GitHub Gist SharedPreferences file left over from earlier versions.

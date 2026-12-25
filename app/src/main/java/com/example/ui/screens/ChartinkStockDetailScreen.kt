@@ -47,7 +47,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -98,20 +98,20 @@ fun ChartinkStockDetailScreen(
 ) {
     BackHandler(onBack = onBack)
 
-    val candles by viewModel.candles.collectAsState()
-    val selectedTimeframe by viewModel.selectedTimeframe.collectAsState()
-    val activeOverlays by viewModel.activeOverlays.collectAsState()
-    val activeDrawingTool by viewModel.activeDrawingTool.collectAsState()
-    val annotationsMap by viewModel.chartAnnotations.collectAsState()
-    val isLoadingCandles by viewModel.isLoadingCandles.collectAsState()
-    val candlesError by viewModel.candlesError.collectAsState()
-    val watchlistSymbols by viewModel.watchlistSymbols.collectAsState()
-    val allAlerts by viewModel.alerts.collectAsState()
-    val newsSentimentState by viewModel.newsSentimentState.collectAsState()
-    val selectedStockAiState by viewModel.selectedStockAiState.collectAsState()
-    val isRefreshingDetail by viewModel.isRefreshingStockDetail.collectAsState()
-    val detailLastUpdatedMillis by viewModel.stockDetailLastUpdatedMillis.collectAsState()
-    val telemetry by viewModel.marketDataTelemetry.collectAsState()
+    val candles by viewModel.candles.collectAsStateWithLifecycle()
+    val selectedTimeframe by viewModel.selectedTimeframe.collectAsStateWithLifecycle()
+    val activeOverlays by viewModel.activeOverlays.collectAsStateWithLifecycle()
+    val activeDrawingTool by viewModel.activeDrawingTool.collectAsStateWithLifecycle()
+    val annotationsMap by viewModel.chartAnnotations.collectAsStateWithLifecycle()
+    val isLoadingCandles by viewModel.isLoadingCandles.collectAsStateWithLifecycle()
+    val candlesError by viewModel.candlesError.collectAsStateWithLifecycle()
+    val watchlistSymbols by viewModel.watchlistSymbols.collectAsStateWithLifecycle()
+    val allAlerts by viewModel.alerts.collectAsStateWithLifecycle()
+    val newsSentimentState by viewModel.newsSentimentState.collectAsStateWithLifecycle()
+    val selectedStockAiState by viewModel.selectedStockAiState.collectAsStateWithLifecycle()
+    val isRefreshingDetail by viewModel.isRefreshingStockDetail.collectAsStateWithLifecycle()
+    val detailLastUpdatedMillis by viewModel.stockDetailLastUpdatedMillis.collectAsStateWithLifecycle()
+    val telemetry by viewModel.marketDataTelemetry.collectAsStateWithLifecycle()
 
     val isWatchlisted = isPinnedOverride ?: watchlistSymbols.contains(stock.symbol.uppercase())
     val stockAlerts = remember(allAlerts, stock.symbol) {

@@ -3,6 +3,8 @@ package com.example.data.repository
 import android.content.Context
 import android.util.Log
 import android.util.Xml
+import com.example.data.remote.DataFreshnessPolicy
+import com.example.data.remote.DataTier
 import com.example.data.remote.NetworkModule
 import com.example.data.remote.NewsSentimentRepository
 import com.example.data.remote.ScannerColumns
@@ -255,7 +257,11 @@ class StockEnrichmentRepository(
         val now = System.currentTimeMillis()
         val cached = _shareholdingPdfBySymbol.value[key]
         val hasPerHolderQoq = cached?.promoterQoqPct != null
-        if (!forceRefresh && cached != null && hasPerHolderQoq && (now - cached.fetchedAtMillis) < PDF_CACHE_TTL_MS) {
+        val shareholdingTtl = DataFreshnessPolicy.ttlMillisFor(DataTier.TIER_5_SHAREHOLDING, now)
+        if (!forceRefresh && cached != null && hasPerHolderQoq &&
+            (now - cached.fetchedAtMillis) < shareholdingTtl &&
+            !DataFreshnessPolicy.shouldFetch(key, DataTier.TIER_5_SHAREHOLDING, now, lastFetchedOverride = cached.fetchedAtMillis)
+        ) {
             return@withContext cached
         }
         val lastAttempt = pdfAttemptedAtByTicker[key]
@@ -268,7 +274,11 @@ class StockEnrichmentRepository(
         try {
             pdfAttemptedAtByTicker[key] = now
             val data = withTimeoutOrNull(10_500L) { fetchNseShareholding(key) }
-            publishShareholdingPdf(key, data, System.currentTimeMillis()) ?: cached
+            val published = publishShareholdingPdf(key, data, System.currentTimeMillis())
+            if (published != null) {
+                DataFreshnessPolicy.markFetched(key, DataTier.TIER_5_SHAREHOLDING, published.fetchedAtMillis)
+            }
+            published ?: cached
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
@@ -281,27 +291,32 @@ class StockEnrichmentRepository(
 
     suspend fun hydrateShareholdingPdfBatch(
         symbols: List<String>,
-        maxConcurrency: Int = 5
+        maxConcurrency: Int = 5,
+        maxBatchSize: Int = MAX_PDF_BATCH_SIZE
     ) = withContext(Dispatchers.IO) {
         if (symbols.isEmpty()) return@withContext
         val now = System.currentTimeMillis()
         val currentMap = _shareholdingPdfBySymbol.value
+        val shareholdingTtl = DataFreshnessPolicy.ttlMillisFor(DataTier.TIER_5_SHAREHOLDING, now)
         val toFetch = symbols.asSequence()
             .map { tickerKey(it) }
             .filter { it.isNotEmpty() }
             .distinct()
             .filter { key ->
                 val cached = currentMap[key]
-                val freshCached = cached != null && (now - cached.fetchedAtMillis) < PDF_CACHE_TTL_MS
+                val freshCached = cached != null &&
+                    (now - cached.fetchedAtMillis) < shareholdingTtl &&
+                    !DataFreshnessPolicy.shouldFetch(key, DataTier.TIER_5_SHAREHOLDING, now, lastFetchedOverride = cached.fetchedAtMillis)
                 val recentMiss = cached == null &&
                     (pdfAttemptedAtByTicker[key]?.let { (now - it) < PDF_NEGATIVE_CACHE_TTL_MS } == true)
                 !freshCached && !recentMiss && key !in pdfInFlightTickers
             }
+            .take(maxBatchSize.coerceIn(1, MAX_PDF_BATCH_SIZE))
             .toList()
         if (toFetch.isEmpty()) return@withContext
 
         ensureNseSessionWarmed()
-        val semaphore = Semaphore(maxConcurrency.coerceIn(1, 8))
+        val semaphore = Semaphore(maxConcurrency.coerceIn(1, 5))
         coroutineScope {
             toFetch.map { key ->
                 async {
@@ -320,7 +335,14 @@ class StockEnrichmentRepository(
     ): StockDeepFinancialData = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
         val cached = deepCache[symbol]
-        if (!forceRefresh && cached != null && (now - cached.fetchedAtMillis) < FINANCIAL_CACHE_TTL_MS) {
+        if (!forceRefresh && cached != null &&
+            !DataFreshnessPolicy.shouldFetch(
+                symbol = symbol,
+                tier = DataTier.TIER_4_QUARTERLY,
+                nowMillis = now,
+                lastFetchedOverride = cached.fetchedAtMillis
+            )
+        ) {
             MultiTimeframeTechnicalCalculator.putCachedBeta(symbol, cached.metrics.beta)
             return@withContext cached
         }
@@ -600,6 +622,10 @@ class StockEnrichmentRepository(
             fetchedAtMillis = now
         )
         deepCache[symbol] = data
+        DataFreshnessPolicy.markFetched(symbol, DataTier.TIER_4_QUARTERLY, now)
+        if (nseShareholding != null) {
+            DataFreshnessPolicy.markFetched(ticker, DataTier.TIER_5_SHAREHOLDING, now)
+        }
         data
     }
 
@@ -611,8 +637,12 @@ class StockEnrichmentRepository(
         val now = System.currentTimeMillis()
         val cached = newsCache[symbol]
         if (!forceRefresh && cached != null) {
-            val ttl = if (cached.second.articles.isNotEmpty()) NEWS_CACHE_TTL_MS else EMPTY_NEWS_CACHE_TTL_MS
-            if ((now - cached.first) < ttl) {
+            val fresh = if (cached.second.articles.isNotEmpty()) {
+                !DataFreshnessPolicy.shouldFetch(symbol, DataTier.TIER_5_NEWS, now, lastFetchedOverride = cached.first)
+            } else {
+                (now - cached.first) < EMPTY_NEWS_CACHE_TTL_MS
+            }
+            if (fresh) {
                 return@withContext cached.second
             }
         }
@@ -750,6 +780,9 @@ class StockEnrichmentRepository(
             companyName = effectiveCompany
         )
         newsCache[symbol] = now to summary
+        if (merged.isNotEmpty()) {
+            DataFreshnessPolicy.markFetched(symbol, DataTier.TIER_5_NEWS, now)
+        }
         summary
     }
 
@@ -957,8 +990,12 @@ class StockEnrichmentRepository(
         val now = System.currentTimeMillis()
         val cached = announcementsCache[ticker]
         if (!forceRefresh && cached != null) {
-            val ttl = if (cached.second.isNotEmpty()) ANNOUNCEMENTS_CACHE_TTL_MS else EMPTY_NEWS_CACHE_TTL_MS
-            if ((now - cached.first) < ttl) {
+            val fresh = if (cached.second.isNotEmpty()) {
+                !DataFreshnessPolicy.shouldFetch(ticker, DataTier.TIER_5_ANNOUNCEMENTS, now, lastFetchedOverride = cached.first)
+            } else {
+                (now - cached.first) < EMPTY_NEWS_CACHE_TTL_MS
+            }
+            if (fresh) {
                 return@withContext cached.second
             }
         }
@@ -978,6 +1015,9 @@ class StockEnrichmentRepository(
         }.orEmpty()
 
         announcementsCache[ticker] = now to fetched
+        if (fetched.isNotEmpty()) {
+            DataFreshnessPolicy.markFetched(ticker, DataTier.TIER_5_ANNOUNCEMENTS, now)
+        }
         fetched
     }
 
@@ -1585,15 +1625,16 @@ class StockEnrichmentRepository(
 
     companion object {
         private const val TAG = "StockEnrichmentRepo"
-        private const val FINANCIAL_CACHE_TTL_MS = 5L * 60L * 1000L
-        private const val NEWS_CACHE_TTL_MS = 3L * 60L * 1000L
-        private const val EMPTY_NEWS_CACHE_TTL_MS = 20L * 1000L
-        private const val ANNOUNCEMENTS_CACHE_TTL_MS = 15L * 60L * 1000L
-        private const val PEER_CACHE_TTL_MS = 15L * 60L * 1000L
+        private const val FINANCIAL_CACHE_TTL_MS = DataFreshnessPolicy.TIER_4_QUARTERLY_TTL_MS
+        private const val NEWS_CACHE_TTL_MS = DataFreshnessPolicy.TIER_5_NEWS_TTL_MS
+        private const val EMPTY_NEWS_CACHE_TTL_MS = 2L * 60L * 1000L
+        private const val ANNOUNCEMENTS_CACHE_TTL_MS = DataFreshnessPolicy.TIER_5_ANNOUNCEMENTS_TTL_MS
+        private const val PEER_CACHE_TTL_MS = DataFreshnessPolicy.TIER_5_PEERS_TTL_MS
         private const val CRUMB_TTL_MS = 30L * 60L * 1000L
         private const val NSE_WARM_TTL_MS = 10L * 60L * 1000L
-        private const val PDF_CACHE_TTL_MS = 12L * 60L * 60L * 1000L
-        private const val PDF_NEGATIVE_CACHE_TTL_MS = 15L * 60L * 1000L
+        private const val PDF_CACHE_TTL_MS = DataFreshnessPolicy.TIER_5_SHAREHOLDING_TTL_MS
+        private const val PDF_NEGATIVE_CACHE_TTL_MS = 60L * 60L * 1000L
+        private const val MAX_PDF_BATCH_SIZE = 10
         private const val PDF_PREFS_NAME = "shareholding_pdf_cache"
         private const val PDF_CACHE_KEY = "pdf_metrics_v1"
         private const val MAX_PERSISTED_PDF_ENTRIES = 600

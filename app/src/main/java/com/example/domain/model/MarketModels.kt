@@ -2153,7 +2153,9 @@ data class SavedScreener(
     val createdAtMillis: Long = 0L,
     val conditionMatchMode: ConditionMatchMode = ConditionMatchMode.ALL,
     val minMatchCount: Int = 1,
-    val selectedPriceRanges: List<PriceRangeFilter> = emptyList()
+    val selectedPriceRanges: List<PriceRangeFilter> = emptyList(),
+    val sortOrder: Int = 0,
+    val isDeleted: Boolean = false
 )
 
 @Immutable

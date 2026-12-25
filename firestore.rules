@@ -65,6 +65,14 @@ service cloud.firestore {
              (!('updatedAt' in data) || (data.updatedAt is timestamp && data.updatedAt <= request.time));
     }
 
+    function isValidDeletedTabsDoc(data, userId) {
+      return data.userId == userId &&
+             data.deletedIds is list &&
+             data.deletedIds.size() <= 200 &&
+             (!('createdAt' in data) || (data.createdAt is timestamp && data.createdAt <= request.time)) &&
+             (!('updatedAt' in data) || (data.updatedAt is timestamp && data.updatedAt <= request.time));
+    }
+
     function isValidWatchlistItem(data, userId) {
       return data.userId == userId &&
              data.symbol is string &&
@@ -288,6 +296,8 @@ service cloud.firestore {
              isValidConditionConfigMap(data.conditionConfig) &&
              data.createdAtMillis is int &&
              data.createdAtMillis >= 0 &&
+             (!('sortOrder' in data) || (data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 10000)) &&
+             (!('isDeleted' in data) || data.isDeleted is bool) &&
              data.createdAt is timestamp &&
              (!('updatedAt' in data) || (data.updatedAt is timestamp && data.updatedAt <= request.time));
     }
@@ -485,7 +495,7 @@ service cloud.firestore {
         'selectedSectors', 'selectedPriceRanges', 'selectedRsiZones', 'selectedMacdFilters',
         'selectedChanges', 'selectedVolWeekAvgs', 'selected52WHighs',
         'selected52WLows', 'selectedTsRatings', 'selectedFsRatings',
-        'sortOption', 'conditionConfig', 'createdAtMillis', 'createdAt', 'updatedAt'
+        'sortOption', 'conditionConfig', 'sortOrder', 'isDeleted', 'createdAtMillis', 'createdAt', 'updatedAt'
       ]);
     }
 
@@ -560,18 +570,41 @@ service cloud.firestore {
 
       allow create: if isOwner(userId) &&
                        isValidId(docId) &&
-                       incoming().keys().hasAll(['userId', 'seededFromLocal', 'createdAt']) &&
-                       incoming().keys().hasOnly(['userId', 'seededFromLocal', 'createdAt', 'updatedAt']) &&
-                       incoming().createdAt <= request.time &&
-                       isValidSyncProfile(incoming(), userId);
+                       (
+                         (
+                           docId == 'deletedTabs' &&
+                           incoming().keys().hasAll(['userId', 'deletedIds']) &&
+                           incoming().keys().hasOnly(['userId', 'deletedIds', 'createdAt', 'updatedAt']) &&
+                           isValidDeletedTabsDoc(incoming(), userId)
+                         ) ||
+                         (
+                           docId != 'deletedTabs' &&
+                           incoming().keys().hasAll(['userId', 'seededFromLocal', 'createdAt']) &&
+                           incoming().keys().hasOnly(['userId', 'seededFromLocal', 'createdAt', 'updatedAt']) &&
+                           incoming().createdAt <= request.time &&
+                           isValidSyncProfile(incoming(), userId)
+                         )
+                       );
 
       allow update: if isOwner(userId) &&
                        isValidId(docId) &&
-                       incoming().keys().hasOnly(['userId', 'seededFromLocal', 'createdAt', 'updatedAt']) &&
-                       isValidSyncProfile(incoming(), userId) &&
-                       incoming().userId == existing().userId &&
-                       incoming().createdAt == existing().createdAt &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['seededFromLocal', 'updatedAt']);
+                       (
+                         (
+                           docId == 'deletedTabs' &&
+                           incoming().keys().hasOnly(['userId', 'deletedIds', 'createdAt', 'updatedAt']) &&
+                           isValidDeletedTabsDoc(incoming(), userId) &&
+                           incoming().userId == existing().userId &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['deletedIds', 'updatedAt'])
+                         ) ||
+                         (
+                           docId != 'deletedTabs' &&
+                           incoming().keys().hasOnly(['userId', 'seededFromLocal', 'createdAt', 'updatedAt']) &&
+                           isValidSyncProfile(incoming(), userId) &&
+                           incoming().userId == existing().userId &&
+                           incoming().createdAt == existing().createdAt &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['seededFromLocal', 'updatedAt'])
+                         )
+                       );
 
       allow delete: if isOwner(userId) && isValidId(docId);
     }

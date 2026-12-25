@@ -15,9 +15,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         CachedScreenerResultEntity::class,
         CachedChartCandlesEntity::class,
         PortfolioPdfEntity::class,
-        RecentSearchEntity::class
+        RecentSearchEntity::class,
+        TierFreshnessEntity::class
     ],
-    version = 11,
+    version = 12,
     exportSchema = false
 )
 abstract class MarketDatabase : RoomDatabase() {
@@ -25,6 +26,7 @@ abstract class MarketDatabase : RoomDatabase() {
     abstract fun offlineCacheDao(): OfflineCacheDao
     abstract fun portfolioPdfDao(): PortfolioPdfDao
     abstract fun searchHistoryDao(): SearchHistoryDao
+    abstract fun tierFreshnessDao(): TierFreshnessDao
 
     companion object {
         @Volatile
@@ -65,6 +67,23 @@ abstract class MarketDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_11_12 = object : Migration(11, 12) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `stock_snapshots` ADD COLUMN `eps` REAL")
+                db.execSQL("ALTER TABLE `stock_snapshots` ADD COLUMN `sharesOutstanding` REAL")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `tier_freshness` (
+                        `symbol` TEXT NOT NULL,
+                        `tier` TEXT NOT NULL,
+                        `fetchedAtMillis` INTEGER NOT NULL,
+                        PRIMARY KEY(`symbol`, `tier`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): MarketDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -72,7 +91,7 @@ abstract class MarketDatabase : RoomDatabase() {
                     MarketDatabase::class.java,
                     "intraday_pulse_cache.db"
                 )
-                    .addMigrations(MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11)
+                    .addMigrations(MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12)
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()
                     .also { INSTANCE = it }

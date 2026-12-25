@@ -185,13 +185,7 @@ class ChartinkAtlasWebViewHost(
      * completely while keeping strict TLS verification, redirects, sessions, and cookies intact.
      */
     private val chartinkHttpClient: OkHttpClient =
-        com.example.data.remote.NetworkModule.newSharedClientBuilder()
-            .followRedirects(false)
-            .followSslRedirects(false)
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(20, TimeUnit.SECONDS)
-            .writeTimeout(15, TimeUnit.SECONDS)
-            .build()
+        com.example.data.remote.NetworkModule.newChartinkHttpClient()
 
     init {
         network.start()
@@ -240,9 +234,7 @@ class ChartinkAtlasWebViewHost(
 
     // ---- lifecycle hooks ---------------------------------------------------------------------
 
-    private fun shouldStayActiveInBackground(): Boolean =
-        !destroyed && activityResumed && screenInteractive && liveAlertsEnabled &&
-            (controller.runOutsideMarketHours || calendar.isOpen())
+    private fun shouldStayActiveInBackground(): Boolean = false
 
     fun onScreenInteractiveChanged(interactive: Boolean) {
         screenInteractive = interactive
@@ -372,6 +364,7 @@ class ChartinkAtlasWebViewHost(
         runCatching { bridgeIoScope.cancel() }
         runCatching { webView?.removeJavascriptInterface(JS_BRIDGE_NAME) }
         runCatching { webView?.removeJavascriptInterface(ANDROID_BRIDGE_NAME) }
+        WebViewStabilityHelper.setPausedSafe(webView, paused = false)
         WebViewStabilityHelper.destroyWebViewSafely(webView)
         webView = null
         container.removeAllViews()
@@ -428,7 +421,13 @@ class ChartinkAtlasWebViewHost(
     }
 
     fun setAutoRefreshIntervalSec(seconds: Int) {
-        val cleanSec = seconds.coerceIn(5, 60)
+        val cleanSec = seconds.coerceIn(15, 60).let { s ->
+            when {
+                s <= 22 -> 15
+                s <= 45 -> 30
+                else -> 60
+            }
+        }
         prefs.edit()
             .putBoolean(KEY_AUTO_REFRESH_ENABLED, true)
             .putInt(KEY_AUTO_REFRESH_INTERVAL_SEC, cleanSec)

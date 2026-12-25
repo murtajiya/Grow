@@ -45,7 +45,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -96,36 +96,36 @@ fun DashboardScreen(
   onToggleTheme: (() -> Unit)? = null,
   modifier: Modifier = Modifier
 ) {
-  val currentDashboard by viewModel.currentDashboard.collectAsState()
-  val dashboards by viewModel.dashboards.collectAsState()
-  val stocks by viewModel.stocks.collectAsState()
-  val watchlistSymbols by viewModel.watchlistSymbols.collectAsState()
-  val filteredScanners by viewModel.filteredScanners.collectAsState()
-  val selectedCategory by viewModel.selectedCategory.collectAsState()
-  val searchQuery by viewModel.searchQuery.collectAsState()
-  val isAutoRefresh by viewModel.isAutoRefresh.collectAsState()
-  val refreshIntervalSec by viewModel.refreshIntervalSec.collectAsState()
-  val refreshCountdown by viewModel.refreshCountdown.collectAsState()
-  val isLiveWebViewMode by viewModel.isLiveWebViewMode.collectAsState()
-  val lastUpdated by viewModel.lastUpdatedTime.collectAsState()
-  val liveSyncStatus by viewModel.liveSyncStatus.collectAsState()
-  val isRefreshUpdating by viewModel.isRefreshUpdating.collectAsState()
+  val currentDashboard by viewModel.currentDashboard.collectAsStateWithLifecycle()
+  val dashboards by viewModel.dashboards.collectAsStateWithLifecycle()
+  val stocks by viewModel.stocks.collectAsStateWithLifecycle()
+  val watchlistSymbols by viewModel.watchlistSymbols.collectAsStateWithLifecycle()
+  val filteredScanners by viewModel.filteredScanners.collectAsStateWithLifecycle()
+  val selectedCategory by viewModel.selectedCategory.collectAsStateWithLifecycle()
+  val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
+  val isAutoRefresh by viewModel.isAutoRefresh.collectAsStateWithLifecycle()
+  val refreshIntervalSec by viewModel.refreshIntervalSec.collectAsStateWithLifecycle()
+  val refreshCountdown by viewModel.refreshCountdown.collectAsStateWithLifecycle()
+  val isLiveWebViewMode by viewModel.isLiveWebViewMode.collectAsStateWithLifecycle()
+  val lastUpdated by viewModel.lastUpdatedTime.collectAsStateWithLifecycle()
+  val liveSyncStatus by viewModel.liveSyncStatus.collectAsStateWithLifecycle()
+  val isRefreshUpdating by viewModel.isRefreshUpdating.collectAsStateWithLifecycle()
 
-  val mpCandleStock by viewModel.showMpCandleChartForStock.collectAsState()
-  val candles by viewModel.candles.collectAsState()
-  val isLoadingCandles by viewModel.isLoadingCandles.collectAsState()
-  val candlesError by viewModel.candlesError.collectAsState()
-  val marketIndices by viewModel.marketIndices.collectAsState()
-  val selectedTimeframe by viewModel.selectedTimeframe.collectAsState()
-  val editingScanner by viewModel.editingScanner.collectAsState()
-  val defaultScreenerId by viewModel.defaultScreenerId.collectAsState()
+  val mpCandleStock by viewModel.showMpCandleChartForStock.collectAsStateWithLifecycle()
+  val candles by viewModel.candles.collectAsStateWithLifecycle()
+  val isLoadingCandles by viewModel.isLoadingCandles.collectAsStateWithLifecycle()
+  val candlesError by viewModel.candlesError.collectAsStateWithLifecycle()
+  val marketIndices by viewModel.marketIndices.collectAsStateWithLifecycle()
+  val selectedTimeframe by viewModel.selectedTimeframe.collectAsStateWithLifecycle()
+  val editingScanner by viewModel.editingScanner.collectAsStateWithLifecycle()
+  val defaultScreenerId by viewModel.defaultScreenerId.collectAsStateWithLifecycle()
 
   var showSwitchDialog by remember { mutableStateOf(false) }
   var showProBuilderDialog by remember { mutableStateOf(false) }
-  val screenerClauses by viewModel.screenerClauses.collectAsState()
-  val customScanResults by viewModel.customScanResults.collectAsState()
-  val matchAllClauses by viewModel.matchAllClauses.collectAsState()
-  val isScanningNetwork by viewModel.isScanningNetwork.collectAsState()
+  val screenerClauses by viewModel.screenerClauses.collectAsStateWithLifecycle()
+  val customScanResults by viewModel.customScanResults.collectAsStateWithLifecycle()
+  val matchAllClauses by viewModel.matchAllClauses.collectAsStateWithLifecycle()
+  val isScanningNetwork by viewModel.isScanningNetwork.collectAsStateWithLifecycle()
 
   val stocksMap = remember(stocks) {
     stocks.associateBy { it.symbol }
@@ -884,8 +884,8 @@ fun DashboardScreen(
  */
 @Composable
 private fun AutoRefreshCountdownBadge(viewModel: ChartinkViewModel) {
-  val isAutoRefresh by viewModel.isAutoRefresh.collectAsState()
-  val countdown by viewModel.refreshCountdown.collectAsState()
+  val isAutoRefresh by viewModel.isAutoRefresh.collectAsStateWithLifecycle()
+  val countdown by viewModel.refreshCountdown.collectAsStateWithLifecycle()
 
   Box(
     modifier = Modifier
@@ -920,11 +920,11 @@ private fun AutoRefreshCountdownBadge(viewModel: ChartinkViewModel) {
  */
 @Composable
 private fun AtlasPremiumRealtimeBanner(viewModel: ChartinkViewModel) {
-  val currentDashboard by viewModel.currentDashboard.collectAsState()
-  val isAutoRefresh by viewModel.isAutoRefresh.collectAsState()
-  val refreshIntervalSec by viewModel.refreshIntervalSec.collectAsState()
-  val isRefreshUpdating by viewModel.isRefreshUpdating.collectAsState()
-  val lastUpdated by viewModel.lastUpdatedTime.collectAsState()
+  val currentDashboard by viewModel.currentDashboard.collectAsStateWithLifecycle()
+  val isAutoRefresh by viewModel.isAutoRefresh.collectAsStateWithLifecycle()
+  val refreshIntervalSec by viewModel.refreshIntervalSec.collectAsStateWithLifecycle()
+  val isRefreshUpdating by viewModel.isRefreshUpdating.collectAsStateWithLifecycle()
+  val lastUpdated by viewModel.lastUpdatedTime.collectAsStateWithLifecycle()
   val proIntervals = listOf(5, 10, 15, 30, 60)
 
   Card(

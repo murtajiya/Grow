@@ -13,13 +13,16 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import java.util.Collections
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -138,6 +141,7 @@ object VolumeGainerEngine {
 
     private val _results = MutableStateFlow<Map<String, VolumeGainerResult>>(emptyMap())
     val results: StateFlow<Map<String, VolumeGainerResult>> = _results.asStateFlow()
+    val resultsFlow: StateFlow<Map<String, VolumeGainerResult>> get() = results
 
     /** In-memory store of daily volume bars (hydrated from disk cache + 1Y network fetches). */
     private val dailyBarsCache = ConcurrentHashMap<String, CachedDailyVolumeSeries>(256)
@@ -152,12 +156,32 @@ object VolumeGainerEngine {
     private val lastFailedFetchMillis = ConcurrentHashMap<String, Long>(128)
     private val batchRunning = AtomicBoolean(false)
     private val initialized = AtomicBoolean(false)
+    private val quotesBindingStarted = AtomicBoolean(false)
 
     @Volatile
     private var cachePrefs: SharedPreferences? = null
 
     @Volatile
     private var pendingStockBatch: List<IntradayStock>? = null
+
+    private const val QUOTE_REACT_THROTTLE_MS = 350L
+
+    /**
+     * Subscribes directly to [MarketDataHub.quotesFlow] on [Dispatchers.Default] using
+     * `conflate()` + a lightweight `350ms` throttle so live volume changes immediately recompute
+     * `VG %` (`Prev`, `SMA 5`–`SMA 200`, `VG Score`) and push a new immutable map to UI collectors.
+     */
+    fun bindToQuotesFlow(quotesFlow: StateFlow<Map<String, IntradayStock>>) {
+        if (!quotesBindingStarted.compareAndSet(false, true)) return
+        computeScope.launch {
+            quotesFlow
+                .collect { quotesMap ->
+                    if (quotesMap.isEmpty()) return@collect
+                    processStockBatch(quotesMap.values.toList())
+                    delay(QUOTE_REACT_THROTTLE_MS)
+                }
+        }
+    }
 
     /**
      * Injectable daily fetcher for unit testing; defaults to Yahoo Finance
@@ -313,6 +337,70 @@ object VolumeGainerEngine {
                 } finally {
                     inFlightFetches.remove(norm)
                 }
+            }
+        }
+    }
+
+    /**
+     * Suspend entry point used by [com.example.service.DailyMaintenanceWorker] so daily 1-year
+     * volume history caching completes inside WorkManager's battery/network-constrained execution.
+     */
+    suspend fun refreshDailyHistoryNow(
+        symbols: Collection<String>,
+        referenceTimeMillis: Long = System.currentTimeMillis()
+    ) {
+        if (symbols.isEmpty()) return
+        val todayIst = istDay(referenceTimeMillis / 1000L)
+        val seenNorm = HashSet<String>(symbols.size * 2)
+
+        for (raw in symbols) {
+            val cleanedRaw = raw.trim().uppercase(Locale.US)
+            val norm = normalizeSymbol(cleanedRaw)
+            if (norm.isEmpty() || !seenNorm.add(norm)) continue
+            if (!needsRemoteRefresh(norm, todayIst, referenceTimeMillis)) continue
+            if (!inFlightFetches.add(norm)) continue
+            try {
+                fetchSemaphore.withPermit {
+                    if (!needsRemoteRefresh(norm, todayIst, System.currentTimeMillis())) {
+                        return@withPermit
+                    }
+                    val fetchedBars = dailyVolumeFetcher(cleanedRaw)
+                    val normalized = normalizeDailyVolumeBars(fetchedBars)
+                        .takeLast(MAX_STORED_DAILY_BARS)
+                    if (normalized.isNotEmpty()) {
+                        val nowMillis = System.currentTimeMillis()
+                        val nowIst = istDay(nowMillis / 1000L)
+                        val existing = dailyBarsCache[norm]
+                        val merged = if (existing != null && existing.bars.size > normalized.size) {
+                            mergeDailyVolumeBars(existing.bars, normalized).takeLast(MAX_STORED_DAILY_BARS)
+                        } else {
+                            normalized
+                        }
+                        val entry = CachedDailyVolumeSeries(
+                            istDay = nowIst,
+                            fetchedAtMillis = nowMillis,
+                            bars = merged
+                        )
+                        dailyBarsCache[norm] = entry
+                        lastFailedFetchMillis.remove(norm)
+                        lastStockSignature.remove(norm)
+                        persistToDiskCache(norm, entry)
+                        publishComputedResult(
+                            norm = norm,
+                            bars = merged,
+                            referenceTimeMillis = maxOf(latestUpdatedMillis[norm] ?: 0L, nowMillis)
+                        )
+                    } else {
+                        lastFailedFetchMillis[norm] = System.currentTimeMillis()
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                lastFailedFetchMillis[norm] = System.currentTimeMillis()
+                Log.w(TAG, "Daily worker 1y volume fetch failed for $norm: ${t.message}")
+            } finally {
+                inFlightFetches.remove(norm)
             }
         }
     }
@@ -757,7 +845,7 @@ object VolumeGainerEngine {
                     changed = true
                 }
             }
-            if (changed) merged else current
+            if (changed) Collections.unmodifiableMap(merged) else current
         }
     }
 

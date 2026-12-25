@@ -311,7 +311,7 @@ fun ChartinkScreenerWebView(
         }
         Lifecycle.Event.ON_PAUSE -> {
           isAppInForeground = false
-          WebViewStabilityHelper.setPausedSafe(webViewRef, paused = true)
+          WebViewStabilityHelper.setPausedSafe(webViewRef, paused = true, pauseJsTimers = true)
           CookieManager.getInstance().flush()
         }
         else -> {}
@@ -320,6 +320,7 @@ fun ChartinkScreenerWebView(
     lifecycleOwner.lifecycle.addObserver(observer)
     onDispose {
       lifecycleOwner.lifecycle.removeObserver(observer)
+      WebViewStabilityHelper.setPausedSafe(webViewRef, paused = false)
       WebViewStabilityHelper.destroyWebViewSafely(webViewRef)
       webViewRef = null
     }
@@ -359,9 +360,11 @@ fun ChartinkScreenerWebView(
 
   // Pause hidden Chartink WebView while Grow/Portfolio tab, native engine, or error screen is displayed
   LaunchedEffect(isNonAtlasTab, hasLoadError, useNativeEngine, isAppInForeground) {
+    val shouldPause = isNonAtlasTab || hasLoadError || useNativeEngine || !isAppInForeground
     WebViewStabilityHelper.setPausedSafe(
       webViewRef,
-      paused = isNonAtlasTab || hasLoadError || useNativeEngine || !isAppInForeground
+      paused = shouldPause,
+      pauseJsTimers = shouldPause
     )
   }
 

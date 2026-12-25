@@ -187,7 +187,9 @@ class RefreshController(
                 }
                 "NONE" -> {
                     mode = Mode.FALLBACK
-                    if (manual || !userInteracted) startReload(wv, gen) else finishCycle(gen, success = false)
+                    // Never auto-reload the whole page (saves massive mobile data);
+                    // only manual refresh triggers a full reload.
+                    if (manual) startReload(wv, gen) else finishCycle(gen, success = false)
                 }
                 else -> finishCycle(gen, success = false) // BUSY, ERROR or page not ready: skip this cycle
             }
@@ -269,8 +271,7 @@ class RefreshController(
             !autoRefreshEnabled -> "Auto off"
             !isSessionEligible() -> "Market closed"
             !host.canAutoRefresh() -> "Auto paused"
-            mode == Mode.FALLBACK && userInteracted -> "Auto paused"
-            mode == Mode.FALLBACK -> "Auto $label (reload)"
+            mode == Mode.FALLBACK -> "Auto paused"
             else -> "Auto $label"
         }
     }

@@ -4,18 +4,18 @@ package com.example.chartink
 object Config {
     const val HOME_URL = "https://chartink.com/dashboard/488230"
 
-    /** Supported real-time auto-refresh intervals in seconds (5s, 10s, 15s, 30s, 1m). */
-    val AUTO_REFRESH_INTERVALS_SEC = listOf(5, 10, 15, 30, 60)
+    /** Supported real-time auto-refresh intervals in seconds (15s, 30s, 1m). */
+    val AUTO_REFRESH_INTERVALS_SEC = listOf(15, 30, 60)
 
     /** Formats an interval in seconds cleanly as 15s, 30s, 1m, etc. */
     fun formatIntervalLabel(seconds: Int): String =
         if (seconds >= 60 && seconds % 60 == 0) "${seconds / 60}m" else "${seconds}s"
 
-    /** Default fast auto-refresh cadence in seconds while the NSE session is open. */
-    const val DEFAULT_REFRESH_INTERVAL_SEC = 10
+    /** Default auto-refresh cadence in seconds while the NSE session is open. */
+    const val DEFAULT_REFRESH_INTERVAL_SEC = 30
 
-    /** Minimum allowed auto-refresh cadence to keep Chartink responsive and safe. */
-    const val MIN_REFRESH_INTERVAL_MS = 5_000L
+    /** Minimum allowed auto-refresh cadence to keep mobile data low. */
+    const val MIN_REFRESH_INTERVAL_MS = 15_000L
 
     /** Default auto refresh cadence while the NSE session is open. */
     const val REFRESH_INTERVAL_MS = DEFAULT_REFRESH_INTERVAL_SEC * 1_000L

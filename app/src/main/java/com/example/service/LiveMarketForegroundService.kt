@@ -1,5 +1,6 @@
 package com.example.service
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -8,6 +9,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
@@ -17,6 +19,7 @@ import android.os.IBinder
 import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.example.GrowApplication
@@ -56,6 +59,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Opt-in Android ForegroundService (`foregroundServiceType="dataSync"`) controlled by the user
@@ -83,6 +87,9 @@ class LiveMarketForegroundService : Service() {
     private var lastNotifiedSubtitle: String = ""
     @Volatile
     private var lastNotificationUpdateMillis: Long = 0L
+    private val lastWidgetPushMillis = AtomicLong(0L)
+    @Volatile
+    private var lastWidgetPriceSignature: String = ""
     private val alertCooldownMap = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     override fun onCreate() {
@@ -104,6 +111,15 @@ class LiveMarketForegroundService : Service() {
         val prefs = GrowApplication.from(applicationContext)?.prefsRepository
             ?: UserPreferencesRepository(applicationContext)
         if (!prefs.getCachedLiveBackgroundSyncEnabledSync()) {
+            stopServiceCleanly()
+            return START_NOT_STICKY
+        }
+
+        // Android 13+/14+ notification permission check: fall back gracefully to WorkManager if denied.
+        if (!hasNotificationPermission(applicationContext)) {
+            Log.i(TAG, "Notification permission not granted; falling back to WorkManager")
+            PortfolioWidgetWorkScheduler.schedulePeriodic(applicationContext)
+            ScreenerAlertScheduler.enqueueExpeditedCheckIfMarketOpen(applicationContext)
             stopServiceCleanly()
             return START_NOT_STICKY
         }
@@ -144,6 +160,7 @@ class LiveMarketForegroundService : Service() {
 
     override fun onDestroy() {
         isRunningFlag.set(false)
+        GrowApplication.from(applicationContext)?.marketDataHub?.setBackgroundServiceActive(false)
         pollingJob?.cancel()
         pollingJob = null
         serviceScope.cancel()
@@ -159,6 +176,7 @@ class LiveMarketForegroundService : Service() {
             }
             ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, fgsType)
             isRunningFlag.set(true)
+            GrowApplication.from(applicationContext)?.marketDataHub?.setBackgroundServiceActive(true)
         } catch (t: Throwable) {
             Log.w(TAG, "Unable to enter foreground state: ${t.message}")
             stopSelf()
@@ -167,6 +185,7 @@ class LiveMarketForegroundService : Service() {
 
     private fun stopServiceCleanly() {
         isRunningFlag.set(false)
+        GrowApplication.from(applicationContext)?.marketDataHub?.setBackgroundServiceActive(false)
         pollingJob?.cancel()
         pollingJob = null
         runCatching {
@@ -299,20 +318,36 @@ class LiveMarketForegroundService : Service() {
         val holdings = prefs.portfolioHoldings.first()
         val portfolioSymbols = holdings.mapTo(LinkedHashSet(holdings.size * 2)) { it.symbol.uppercase(Locale.US) }
 
-        // Foreground de-duplication: when the app UI is active in the foreground, ScreenerViewModel
-        // already polls live Fast Lane & Slow Lane quotes in-process. Avoid duplicate network traffic
-        // and simply push the latest cached Portfolio snapshot to the Homescreen Widget.
-        if (GrowApplication.isAppInForeground() && !isOneShot) {
-            if (holdings.isNotEmpty()) {
-                val cachedPortfolioQuotes = marketRepository.getCachedStocksForSymbols(portfolioSymbols)
-                if (cachedPortfolioQuotes.isNotEmpty()) {
-                    val snapshot = PortfolioWidgetDataStore.buildSnapshotFromLiveQuotes(
-                        holdings = holdings,
-                        stocks = cachedPortfolioQuotes,
-                        nowMillis = nowMillis
-                    )
-                    PortfolioWidgetDataStore.saveSnapshot(applicationContext, snapshot)
-                    PortfolioHoldingsWidgetProvider.updateAllWidgets(applicationContext)
+        // When MarketDataHub is running in-process (kept alive by this foreground service),
+        // MarketDataHub already executes both the Fast Lane and Universe Sweep Lane plus instant
+        // screener/price alert evaluation. Avoid duplicate HTTP calls and only sync Widget + silent notification.
+        val hub = app?.marketDataHub
+        if ((GrowApplication.isAppInForeground() || hub != null) && !isOneShot) {
+            val cachedPortfolioQuotes = if (holdings.isNotEmpty()) {
+                marketRepository.getCachedStocksForSymbols(portfolioSymbols)
+            } else emptyList()
+            if (holdings.isNotEmpty() && cachedPortfolioQuotes.isNotEmpty()) {
+                pushWidgetIfChanged(
+                    holdings = holdings,
+                    stocks = cachedPortfolioQuotes,
+                    nowMillis = nowMillis,
+                    force = false
+                )
+            }
+            if (hub != null) {
+                val activeAlertIds = prefs.screenerAlertIds.first()
+                val timeFmt = SimpleDateFormat("HH:mm", Locale.US).apply {
+                    timeZone = MarketHoursUtil.IST_TIME_ZONE
+                }
+                val subtitle = "Updated ${timeFmt.format(Date(nowMillis))} IST • ${holdings.size} holdings • ${activeAlertIds.size} alerts"
+                val elapsedSinceNotify = nowMillis - lastNotificationUpdateMillis
+                if (subtitle != lastNotifiedSubtitle && elapsedSinceNotify >= NOTIFICATION_MIN_UPDATE_INTERVAL_MS) {
+                    lastNotifiedSubtitle = subtitle
+                    lastNotificationUpdateMillis = nowMillis
+                    runCatching {
+                        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                        nm?.notify(NOTIFICATION_ID, buildNotification(subtitle))
+                    }
                 }
             }
             return
@@ -351,11 +386,16 @@ class LiveMarketForegroundService : Service() {
             }
         }
 
+        // Data saver / background guard: no background network work when no alerts are armed
+        // unless this is an explicit user one-shot sync.
+        if (!isOneShot && monitoredTargets.isEmpty() && activePriceAlerts.isEmpty()) {
+            return
+        }
+
         val watchlistUpper = watchlist.mapTo(LinkedHashSet(watchlist.size * 2)) { it.uppercase(Locale.US) }
         val priceAlertSymbols = activePriceAlerts.mapTo(LinkedHashSet(activePriceAlerts.size * 2)) { it.symbol.uppercase(Locale.US) }
 
-        // Screen-off battery saving: poll ONLY symbols required for price alerts & armed screeners
-        // (skip portfolio, watchlist, and notification history when screen is off).
+        // Background battery & data saving: poll ONLY symbols required for price alerts & armed screeners
         val trackedSymbols = if (!screenInteractive && !isOneShot) {
             LinkedHashSet<String>(priceAlertSymbols.size + 4).apply {
                 addAll(priceAlertSymbols)
@@ -452,13 +492,12 @@ class LiveMarketForegroundService : Service() {
                     marketRepository.getCachedStocksForSymbols(portfolioSymbols)
                 }
                 if (combinedPortfolioQuotes.isNotEmpty()) {
-                    val snapshot = PortfolioWidgetDataStore.buildSnapshotFromLiveQuotes(
+                    pushWidgetIfChanged(
                         holdings = holdings,
                         stocks = combinedPortfolioQuotes,
-                        nowMillis = nowMillis
+                        nowMillis = nowMillis,
+                        force = isOneShot
                     )
-                    PortfolioWidgetDataStore.saveSnapshot(applicationContext, snapshot)
-                    PortfolioHoldingsWidgetProvider.updateAllWidgets(applicationContext)
                 }
             } else {
                 PortfolioWidgetDataStore.saveSnapshot(
@@ -592,6 +631,40 @@ class LiveMarketForegroundService : Service() {
         }
     }
 
+    private fun pushWidgetIfChanged(
+        holdings: List<com.example.domain.model.PortfolioHolding>,
+        stocks: List<IntradayStock>,
+        nowMillis: Long,
+        force: Boolean
+    ) {
+        if (!PortfolioHoldingsWidgetProvider.hasPinnedWidgets(applicationContext)) return
+        val snapshot = PortfolioWidgetDataStore.buildSnapshotFromLiveQuotes(
+            holdings = holdings,
+            stocks = stocks,
+            nowMillis = nowMillis
+        )
+        val priceSig = buildString(snapshot.holdings.size * 18) {
+            for (h in snapshot.holdings) {
+                append(h.symbol)
+                append(':')
+                append(Math.round(h.ltp * 100.0))
+                append(':')
+                append(Math.round(h.dayChangePct * 100.0))
+                append(';')
+            }
+        }
+        val lastPush = lastWidgetPushMillis.get()
+        val elapsed = nowMillis - lastPush
+        if (!force && lastPush > 0L) {
+            if (priceSig == lastWidgetPriceSignature && elapsed < WIDGET_UNCHANGED_SKIP_MS) return
+            if (elapsed < WIDGET_PUSH_MIN_INTERVAL_MS) return
+        }
+        lastWidgetPushMillis.set(nowMillis)
+        lastWidgetPriceSignature = priceSig
+        PortfolioWidgetDataStore.saveSnapshot(applicationContext, snapshot)
+        PortfolioHoldingsWidgetProvider.updateAllWidgets(applicationContext)
+    }
+
     private fun PortfolioWidgetSnapshotEmpty(nowMillis: Long) =
         com.example.widget.PortfolioWidgetSnapshot(updatedAtMillis = nowMillis)
 
@@ -627,17 +700,34 @@ class LiveMarketForegroundService : Service() {
         const val ACTION_START = "com.example.service.ACTION_START_LIVE_MARKET_SYNC"
         const val ACTION_SYNC_NOW = "com.example.service.ACTION_SYNC_NOW"
         const val ACTION_STOP = "com.example.service.ACTION_STOP_LIVE_MARKET_SYNC"
-        private const val POLL_INTERVAL_MS = 30_000L
-        private const val SCREEN_OFF_POLL_INTERVAL_MS = 120_000L
+        private const val POLL_INTERVAL_MS = 300_000L // <= 1 req / 5 min when backgrounded with armed alerts
+        private const val SCREEN_OFF_POLL_INTERVAL_MS = 300_000L
         private const val POWER_SAVE_POLL_INTERVAL_MS = 300_000L
-        private const val UNIVERSE_SCAN_MIN_INTERVAL_MS = 60_000L
+        private const val UNIVERSE_SCAN_MIN_INTERVAL_MS = 300_000L
         private const val SCREEN_OFF_UNIVERSE_SCAN_INTERVAL_MS = 300_000L
         private const val NOTIFICATION_MIN_UPDATE_INTERVAL_MS = 5L * 60L * 1000L
+        private const val WIDGET_PUSH_MIN_INTERVAL_MS = 20_000L
+        private const val WIDGET_UNCHANGED_SKIP_MS = 60_000L
         private const val ALERT_COOLDOWN_MS = 60_000L
 
         private val isRunningFlag = AtomicBoolean(false)
 
         fun isRunning(): Boolean = isRunningFlag.get()
+
+        fun hasNotificationPermission(context: Context): Boolean {
+            val appContext = context.applicationContext
+            if (!NotificationManagerCompat.from(appContext).areNotificationsEnabled()) {
+                return false
+            }
+            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                ContextCompat.checkSelfPermission(
+                    appContext,
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) == PackageManager.PERMISSION_GRANTED
+            } else {
+                true
+            }
+        }
 
         fun ensureChannel(context: Context) {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -696,6 +786,16 @@ object LiveMarketServiceController {
             return
         }
 
+        // Android 13+/14+ compliance: if notifications are denied, fall back to WorkManager cleanly.
+        if (!LiveMarketForegroundService.hasNotificationPermission(appContext)) {
+            if (LiveMarketForegroundService.isRunning()) {
+                stop(appContext)
+            }
+            PortfolioWidgetWorkScheduler.schedulePeriodic(appContext)
+            ScreenerAlertScheduler.enqueueExpeditedCheckIfMarketOpen(appContext)
+            return
+        }
+
         if (LiveMarketForegroundService.isRunning()) return
 
         val intent = Intent(appContext, LiveMarketForegroundService::class.java).apply {
@@ -714,7 +814,9 @@ object LiveMarketServiceController {
         val appContext = context.applicationContext
         val prefs = GrowApplication.from(appContext)?.prefsRepository
             ?: UserPreferencesRepository(appContext)
-        if (!prefs.getCachedLiveBackgroundSyncEnabledSync()) {
+        if (!prefs.getCachedLiveBackgroundSyncEnabledSync() ||
+            !LiveMarketForegroundService.hasNotificationPermission(appContext)
+        ) {
             PortfolioWidgetWorkScheduler.enqueueImmediateRefresh(appContext, forceRefresh = true)
             return
         }

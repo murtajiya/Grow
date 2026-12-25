@@ -11,7 +11,10 @@ import com.example.data.local.OfflineCacheDao
 import com.example.data.local.SerializableCandle
 import com.example.data.local.StockSnapshotDao
 import com.example.data.local.StockSnapshotEntity
+import com.example.data.remote.CandleMergeUtil
 import com.example.data.remote.ChartResult
+import com.example.data.remote.DataFreshnessPolicy
+import com.example.data.remote.DataTier
 import com.example.data.remote.NetworkModule
 import com.example.data.remote.ScannerColumns
 import com.example.data.remote.TradingViewFilter
@@ -183,6 +186,10 @@ class MarketRepository(
     private var scannerRateLimitUntilMillis: Long = 0L
     @Volatile
     private var workingFullScanTierIndex: Int = 0
+    @Volatile
+    private var lastUniverseHash: String = ""
+    @Volatile
+    private var lastUniverseVersion: Int = SCREENER_UNIVERSE_VERSION
     @Volatile
     private var nseSessionCookieFetchedMillis: Long = 0L
     @Volatile
@@ -368,7 +375,18 @@ class MarketRepository(
                 }
             }
         }
-        result.sortByDescending { it.metadata.marketCapCr }
+        result.sortWith(compareByDescending<IntradayStock> { it.metadata.marketCapCr }.thenBy { it.metadata.symbol })
+        val universeHash = computeUniverseHash(result)
+        if (universeHash.isNotEmpty() && universeHash != lastUniverseHash) {
+            if (lastUniverseHash.isNotEmpty()) {
+                android.util.Log.d(
+                    "MarketRepository",
+                    "Screener universe v$SCREENER_UNIVERSE_VERSION hash updated: $lastUniverseHash -> $universeHash"
+                )
+            }
+            lastUniverseHash = universeHash
+            lastUniverseVersion = SCREENER_UNIVERSE_VERSION
+        }
         return com.example.domain.indicator.MarginScoreCalculator.enrichStocksWithMarginScores(result)
     }
 
@@ -3197,6 +3215,26 @@ class MarketRepository(
         val pageSize = FULL_SCAN_CHUNK_SIZE
         val maxRowsToScan = 6000
 
+        // Tier 4 once-a-day bulk universe snapshot gate:
+        // Never download 144 columns (ScannerColumns.all) repeatedly for list/universe scans.
+        // Only run ScannerColumns.all when cache is empty or >24h old; otherwise use LiveFast.
+        val allowFullColumnScan = entitiesBySymbolCache.isEmpty() ||
+            DataFreshnessPolicy.shouldFetch(
+                symbol = DataFreshnessPolicy.UNIVERSE_KEY,
+                tier = DataTier.TIER_4_QUARTERLY,
+                nowMillis = nowMillis
+            )
+        if (!allowFullColumnScan && entitiesBySymbolCache.isNotEmpty()) {
+            val fastEntities = scanFastLiveQuoteUpdates(
+                timeframe = timeframe,
+                existingBySymbol = entitiesBySymbolCache,
+                nowMillis = nowMillis
+            )
+            if (fastEntities.isNotEmpty()) {
+                return fastEntities
+            }
+        }
+
         // Progressive fallback tiers: full columns with server-side MCap range -> reduced columns -> base filters + client MCap filter
         val primaryFilters = defaultUniverseFilters()
         val fallbackFilters = baseUniverseFilters()
@@ -3309,7 +3347,44 @@ class MarketRepository(
             }.awaitAll().flatten()
         }
 
-        return ExchangeDeduplicator.deduplicateEntities(firstEntities + remainingEntities)
+        val combined = ExchangeDeduplicator.deduplicateEntities(firstEntities + remainingEntities)
+        if (combined.isNotEmpty() && activeColumns == ScannerColumns.all) {
+            DataFreshnessPolicy.markFetched(
+                symbol = DataFreshnessPolicy.UNIVERSE_KEY,
+                tier = DataTier.TIER_4_QUARTERLY,
+                fetchedAtMillis = nowMillis
+            )
+        }
+        return combined
+    }
+
+    /**
+     * Server-side filtered screener scan paged with `range (offset, offset + pageSize)` (default 0..100)
+     * using lightweight [ScannerColumns.LiveFast] columns to avoid pulling the entire universe.
+     */
+    suspend fun scanFilteredServerSide(
+        extraFilters: List<TradingViewFilter>,
+        timeframe: ChartTimeframe,
+        pageOffset: Int = 0,
+        pageSize: Int = 100
+    ): List<StockSnapshotEntity> = withContext(Dispatchers.IO) {
+        val safeOffset = pageOffset.coerceAtLeast(0)
+        val safeSize = pageSize.coerceIn(1, 100)
+        val resp = executeScannerRequestWithRetry(
+            request = TradingViewScanRequest(
+                filter = defaultUniverseFilters() + extraFilters,
+                columns = ScannerColumns.LiveFast.columns,
+                range = listOf(safeOffset, safeOffset + safeSize)
+            ),
+            label = "serverFilter_$safeOffset",
+            maxAttempts = 1
+        ) ?: return@withContext emptyList()
+        val now = System.currentTimeMillis()
+        val existingBySymbol = entitiesBySymbolCache.ifEmpty { loadExistingBySymbol() }
+        val merged = resp.data.orEmpty().mapNotNull { row ->
+            mergeFastLiveRow(row, existingBySymbol, timeframe, now, preserveExistingTimeframe = true)
+        }
+        ExchangeDeduplicator.deduplicateEntities(merged)
     }
 
     private suspend fun scanPriorityLiveQuoteUpdates(
@@ -4154,12 +4229,22 @@ class MarketRepository(
         val dayHigh = cols.num(ScannerColumns.LiveFast.HIGH)?.takeIf { it > 0.0 } ?: max(lastPrice, existing.dayHigh)
         val dayLow = cols.num(ScannerColumns.LiveFast.LOW)?.takeIf { it > 0.0 } ?: min(lastPrice, existing.dayLow)
         val volume = cols.num(ScannerColumns.LiveFast.VOLUME)?.toLong()?.coerceAtLeast(0L) ?: existing.volume
+        if (CandleMergeUtil.isQuoteUnchanged(existing.lastPrice, existing.volume, lastPrice, volume)) {
+            // Skip Room write and state emission when price + volume are unchanged
+            return null
+        }
         val relVol10d = cols.num(ScannerColumns.LiveFast.REL_VOL_10D)?.takeIf { it > 0.0 }
         val weekAvgVol = when {
             relVol10d != null && relVol10d > 0.02 && volume > 0L ->
                 (volume.toDouble() / relVol10d).roundToLong().coerceAtLeast(1L)
             else -> existing.weekAvgVolume
         }
+        val localPe = CandleMergeUtil.computeLocalPe(lastPrice, existing.eps, existing.peRatio)
+        val localMarketCapCr = CandleMergeUtil.computeLocalMarketCapCr(
+            price = lastPrice,
+            sharesOutstanding = existing.sharesOutstanding,
+            fallbackMarketCapCr = existing.marketCapCr
+        )
 
         val merged = existing.copy(
             lastPrice = lastPrice,
@@ -4171,6 +4256,8 @@ class MarketRepository(
             week52Low = min(existing.week52Low, min(dayLow, lastPrice)).coerceAtLeast(0.01),
             volume = volume,
             weekAvgVolume = weekAvgVol,
+            marketCapCr = localMarketCapCr,
+            peRatio = localPe,
             lastUpdatedMillis = nowMillis,
             rsi14 = cols.num(ScannerColumns.LiveFast.RSI) ?: existing.rsi14,
             macdLine = cols.num(ScannerColumns.LiveFast.MACD_LINE) ?: existing.macdLine,
@@ -4420,7 +4507,9 @@ class MarketRepository(
             perf3mPct = cols.num(ScannerColumns.PERF_3M),
             perf6mPct = cols.num(ScannerColumns.PERF_6M),
             perf1yPct = cols.num(ScannerColumns.PERF_1Y),
-            perf5yPct = cols.num(ScannerColumns.PERF_5Y)
+            perf5yPct = cols.num(ScannerColumns.PERF_5Y),
+            eps = peRatio.takeIf { it.isFinite() && it > 0.0 && it < 1000.0 }?.let { lastPrice / it },
+            sharesOutstanding = marketCapBasic?.takeIf { it.isFinite() && it > 0.0 && lastPrice > 0.0 }?.let { it / lastPrice }
         )
     }
 
@@ -4531,12 +4620,12 @@ class MarketRepository(
     suspend fun hydratePriceIndicatorCandles(
         symbols: List<String>,
         needsIntraday: Boolean,
-        needsDailyOrHigher: Boolean
+        needsDailyOrHigher: Boolean,
+        needsDeepHistory: Boolean = false
     ) = withContext(Dispatchers.IO) {
         if (symbols.isEmpty() || (!needsIntraday && !needsDailyOrHigher)) return@withContext
         val nowMillis = System.currentTimeMillis()
-        val intradayStaleMillis = 5L * 60L * 1000L
-        val dailyStaleMillis = 15L * 60L * 1000L
+        val nowSec = nowMillis / 1000L
         val existingBySymbol = try {
             loadExistingBySymbol()
         } catch (e: CancellationException) {
@@ -4546,32 +4635,34 @@ class MarketRepository(
             return@withContext
         }
 
-        val workList = symbols.distinct().take(48).mapNotNull { sym ->
+        // Max 20 symbols per pass, at most once per symbol per tier TTL/trading day
+        val workList = symbols.distinct().take(20).mapNotNull { sym ->
             val entity = existingBySymbol[sym] ?: return@mapNotNull null
             val need5m = needsIntraday && (
                 entity.intradayCandlesJson.length <= 4 ||
-                    (nowMillis - entity.dailySyncedMillis) > intradayStaleMillis
+                    DataFreshnessPolicy.shouldFetch(
+                        symbol = entity.symbol,
+                        tier = DataTier.TIER_2_INTRADAY,
+                        nowMillis = nowMillis,
+                        lastFetchedOverride = entity.dailySyncedMillis
+                    )
                 )
             val need1d = needsDailyOrHigher && (
                 entity.dailyCandlesJson.length <= 4 ||
-                    (nowMillis - entity.dailySyncedMillis) > dailyStaleMillis ||
-                    !hasAtLeastCandles(entity.dailyCandlesJson, 240)
+                    !hasAtLeastCandles(entity.dailyCandlesJson, 200) ||
+                    DataFreshnessPolicy.shouldFetch(
+                        symbol = entity.symbol,
+                        tier = DataTier.TIER_3_DAILY,
+                        nowMillis = nowMillis,
+                        lastFetchedOverride = entity.dailySyncedMillis
+                    )
                 )
             if (!need5m && !need1d) null else Triple(entity, need5m, need1d)
         }
         if (workList.isEmpty()) return@withContext
 
         val semaphore = Semaphore(6)
-        // Hydrate a fast first wave of 12 stocks so matching symbols appear in UI immediately,
-        // then process remaining candidates in larger parallel waves of 24.
-        val waves = buildList {
-            if (workList.size <= 12) {
-                add(workList)
-            } else {
-                add(workList.subList(0, 12))
-                addAll(workList.subList(12, workList.size).chunked(24))
-            }
-        }
+        val waves = workList.chunked(6)
         for (chunk in waves) {
             val updatedBatch = try {
                 coroutineScope {
@@ -4580,38 +4671,40 @@ class MarketRepository(
                             semaphore.withPermit {
                                 try {
                                     val reqNow = System.currentTimeMillis()
+                                    val existing5m = if (fetch5m && entity.intradayCandlesJson.length > 4) {
+                                        runCatching { decodeCandles(entity.intradayCandlesJson) }.getOrDefault(emptyList())
+                                    } else emptyList()
+                                    val existing1d = if (fetch1d && entity.dailyCandlesJson.length > 4) {
+                                        runCatching { decodeCandles(entity.dailyCandlesJson) }.getOrDefault(emptyList())
+                                    } else emptyList()
+
                                     val d5m = if (fetch5m) {
+                                        val range5m = CandleMergeUtil.selectIntradayRange(
+                                            existingCount = existing5m.size,
+                                            lastTimestampSec = existing5m.lastOrNull()?.timestampSec ?: 0L,
+                                            nowSec = nowSec
+                                        )
                                         async {
                                             fetchChartWithFallback(
                                                 symbol = entity.symbol,
                                                 interval = "5m",
-                                                range = "1mo",
-                                                cacheBuster = reqNow
-                                            )?.let(::extractCandles).orEmpty().ifEmpty {
-                                                fetchChartWithFallback(
-                                                    symbol = entity.symbol,
-                                                    interval = "5m",
-                                                    range = "5d",
-                                                    cacheBuster = reqNow + 2L
-                                                )?.let(::extractCandles).orEmpty()
-                                            }
+                                                range = range5m
+                                            )?.let(::extractCandles).orEmpty()
                                         }
                                     } else null
                                     val d1d = if (fetch1d) {
+                                        val range1d = CandleMergeUtil.selectDailyRange(
+                                            existingCount = existing1d.size,
+                                            lastTimestampSec = existing1d.lastOrNull()?.timestampSec ?: 0L,
+                                            needsDeepHistory = needsDeepHistory,
+                                            nowSec = nowSec
+                                        )
                                         async {
                                             fetchChartWithFallback(
                                                 symbol = entity.symbol,
                                                 interval = "1d",
-                                                range = "2y",
-                                                cacheBuster = reqNow + 1L
-                                            )?.let(::extractCandles).orEmpty().ifEmpty {
-                                                fetchChartWithFallback(
-                                                    symbol = entity.symbol,
-                                                    interval = "1d",
-                                                    range = "1y",
-                                                    cacheBuster = reqNow + 3L
-                                                )?.let(::extractCandles).orEmpty()
-                                            }
+                                                range = range1d
+                                            )?.let(::extractCandles).orEmpty()
                                         }
                                     } else null
 
@@ -4619,14 +4712,28 @@ class MarketRepository(
                                     val bars1d = d1d?.await().orEmpty()
                                     if (bars5m.isEmpty() && bars1d.isEmpty()) return@withPermit null
 
+                                    val merged5m = if (bars5m.isNotEmpty()) {
+                                        CandleMergeUtil.mergeIncremental(existing5m, bars5m, maxBars = 240)
+                                    } else existing5m
+                                    val merged1d = if (bars1d.isNotEmpty()) {
+                                        CandleMergeUtil.mergeIncremental(existing1d, bars1d, maxBars = 260)
+                                    } else existing1d
+
+                                    if (bars5m.isNotEmpty()) {
+                                        DataFreshnessPolicy.markFetched(entity.symbol, DataTier.TIER_2_INTRADAY, reqNow)
+                                    }
+                                    if (bars1d.isNotEmpty()) {
+                                        DataFreshnessPolicy.markFetched(entity.symbol, DataTier.TIER_3_DAILY, reqNow)
+                                    }
+
                                     entity.copy(
                                         intradayCandlesJson = if (bars5m.isNotEmpty()) {
-                                            encodeCompactCandles(bars5m.takeLast(240))
+                                            encodeCompactCandles(merged5m)
                                         } else {
                                             entity.intradayCandlesJson
                                         },
                                         dailyCandlesJson = if (bars1d.isNotEmpty()) {
-                                            encodeCompactCandles(bars1d.takeLast(260))
+                                            encodeCompactCandles(merged1d)
                                         } else {
                                             entity.dailyCandlesJson
                                         },
@@ -4663,9 +4770,8 @@ class MarketRepository(
     }
 
     /**
-     * Batched, bounded-concurrency (max 6) 1m intraday OHLCV fetcher used when Screener `#3 Technical Score`
-     * filters on `1m` or when live `1m` bars are requested. Shares the in-memory `candles1mCache` and
-     * computes consensus `1m` Technical Score on `Dispatchers.Default` via zero-allocation primitive arrays.
+     * Batched, bounded-concurrency (max 6) 1m intraday OHLCV fetcher for stock detail or explicit
+     * on-demand requests. Caps at 20 symbols per pass in waves of 6 and merges incrementally.
      */
     suspend fun hydrate1mCandlesBatch(symbols: List<String>) = withContext(Dispatchers.IO) {
         if (symbols.isEmpty()) return@withContext
@@ -4680,7 +4786,7 @@ class MarketRepository(
             return@withContext
         }
 
-        val workList = symbols.distinct().take(48).mapNotNull { sym ->
+        val workList = symbols.distinct().take(20).mapNotNull { sym ->
             val entity = existingBySymbol[sym] ?: return@mapNotNull null
             val cached = candles1mCache[sym]
             if (cached != null && cached.second.isNotEmpty() && (nowMillis - cached.first) <= staleMillis) {
@@ -4692,14 +4798,7 @@ class MarketRepository(
         if (workList.isEmpty()) return@withContext
 
         val semaphore = Semaphore(6)
-        val waves = buildList {
-            if (workList.size <= 12) {
-                add(workList)
-            } else {
-                add(workList.subList(0, 12))
-                addAll(workList.subList(12, workList.size).chunked(24))
-            }
-        }
+        val waves = workList.chunked(6)
 
         for (chunk in waves) {
             val updatedBatch = try {
@@ -4709,21 +4808,14 @@ class MarketRepository(
                             semaphore.withPermit {
                                 try {
                                     val reqNow = System.currentTimeMillis()
+                                    val existingBars = candles1mCache[entity.symbol]?.second.orEmpty()
                                     val bars1m = fetchChartWithFallback(
                                         symbol = entity.symbol,
                                         interval = "1m",
-                                        range = "1d",
-                                        cacheBuster = reqNow
-                                    )?.let(::extractCandles).orEmpty().ifEmpty {
-                                        fetchChartWithFallback(
-                                            symbol = entity.symbol,
-                                            interval = "1m",
-                                            range = "5d",
-                                            cacheBuster = reqNow + 2L
-                                        )?.let(::extractCandles).orEmpty()
-                                    }
+                                        range = "1d"
+                                    )?.let(::extractCandles).orEmpty()
                                     if (bars1m.isEmpty()) return@withPermit null
-                                    val trimmed = bars1m.takeLast(390)
+                                    val trimmed = CandleMergeUtil.mergeIncremental(existingBars, bars1m, maxBars = 390)
                                     if (candles1mCache.size > 200) {
                                         val oldestKey = candles1mCache.entries.minByOrNull { it.value.first }?.key
                                         if (oldestKey != null) candles1mCache.remove(oldestKey)
@@ -5277,15 +5369,14 @@ class MarketRepository(
         symbol: String,
         interval: String,
         range: String,
-        cacheBuster: Long
+        @Suppress("UNUSED_PARAMETER") cacheBuster: Long = 0L
     ): ChartResult? {
         val primary = runCatching {
             api.getChart(
                 symbol = symbol,
                 interval = interval,
                 range = range,
-                includePrePost = false,
-                cacheBuster = cacheBuster
+                includePrePost = false
             ).chart?.result?.firstOrNull()
         }.getOrNull()
         if (primary != null) return primary
@@ -5295,8 +5386,7 @@ class MarketRepository(
                 symbol = symbol,
                 interval = interval,
                 range = range,
-                includePrePost = false,
-                cacheBuster = cacheBuster + 1L
+                includePrePost = false
             ).chart?.result?.firstOrNull()
         }.getOrNull()
     }
@@ -6383,9 +6473,41 @@ class MarketRepository(
         private const val FAST_LIVE_PAGE_SIZE = 2200
         private const val PRIORITY_TOP_LIMIT = 350
         // Default NSE/BSE scan universe: Market Cap ₹1,000 Cr – ₹2,50,000 Cr (₹2.5 Lakh Cr)
-        private const val DEFAULT_SCAN_MIN_MARKET_CAP_CR = 1_000L
-        private const val DEFAULT_SCAN_MAX_MARKET_CAP_CR = 250_000L
+        const val SCREENER_UNIVERSE_VERSION = 2
+        const val DEFAULT_SCAN_MIN_MARKET_CAP_CR = 1_000L
+        const val DEFAULT_SCAN_MAX_MARKET_CAP_CR = 250_000L
         private const val DEFAULT_SCAN_MIN_MARKET_CAP_INR = 10_000_000_000L
         private const val DEFAULT_SCAN_MAX_MARKET_CAP_INR = 2_500_000_000_000L
+
+        fun isInScreenerUniverse(marketCapCr: Long): Boolean =
+            marketCapCr in DEFAULT_SCAN_MIN_MARKET_CAP_CR..DEFAULT_SCAN_MAX_MARKET_CAP_CR
+
+        fun isInScreenerUniverse(stock: IntradayStock): Boolean =
+            isInScreenerUniverse(stock.metadata.marketCapCr)
+
+        fun computeUniverseHash(stocks: List<IntradayStock>): String {
+            if (stocks.isEmpty()) return ""
+            val normalized = stocks.asSequence()
+                .filter(::isInScreenerUniverse)
+                .map { com.example.domain.indicator.ExchangeDeduplicator.normalizeTicker(it.metadata.ticker, it.metadata.symbol) }
+                .filter { it.isNotEmpty() }
+                .distinct()
+                .sorted()
+                .toList()
+            if (normalized.isEmpty()) return ""
+            return runCatching {
+                val digest = java.security.MessageDigest.getInstance("SHA-256")
+                val bytes = digest.digest(
+                    ("v$SCREENER_UNIVERSE_VERSION|" + normalized.joinToString(",")).toByteArray(Charsets.UTF_8)
+                )
+                val sb = StringBuilder(8)
+                for (i in 0 until 4) {
+                    val v = bytes[i].toInt() and 0xFF
+                    sb.append("0123456789abcdef"[v ushr 4])
+                    sb.append("0123456789abcdef"[v and 0x0F])
+                }
+                sb.toString()
+            }.getOrDefault("")
+        }
     }
 }

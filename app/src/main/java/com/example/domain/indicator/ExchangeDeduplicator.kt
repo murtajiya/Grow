@@ -43,7 +43,13 @@ object ExchangeDeduplicator {
     fun deduplicateEntities(entities: Iterable<StockSnapshotEntity>): List<StockSnapshotEntity> {
         val list = entities as? List<StockSnapshotEntity> ?: entities.toList()
         if (list.size <= 1) return list
-        val ordered = list.sortedBy { preferExchangeRank(it.exchange, it.symbol) }
+        val ordered = list.sortedWith(
+            compareBy<StockSnapshotEntity>(
+                { preferExchangeRank(it.exchange, it.symbol) },
+                { it.symbol.trim().uppercase() },
+                { normalizeTicker(it.ticker, it.symbol) }
+            )
+        )
         val result = ArrayList<StockSnapshotEntity>(list.size)
         val seenSymbols = HashSet<String>(list.size * 2)
         val seenTickers = HashSet<String>(list.size * 2)
@@ -85,7 +91,13 @@ object ExchangeDeduplicator {
     fun deduplicateDomainStocks(stocks: Iterable<IntradayStock>): List<IntradayStock> {
         val list = stocks as? List<IntradayStock> ?: stocks.toList()
         if (list.size <= 1) return list
-        val ordered = list.sortedBy { preferExchangeRank(it.metadata.exchange, it.metadata.symbol) }
+        val ordered = list.sortedWith(
+            compareBy<IntradayStock>(
+                { preferExchangeRank(it.metadata.exchange, it.metadata.symbol) },
+                { it.metadata.symbol.trim().uppercase() },
+                { normalizeTicker(it.metadata.ticker, it.metadata.symbol) }
+            )
+        )
         val result = ArrayList<IntradayStock>(list.size)
         val seenSymbols = HashSet<String>(list.size * 2)
         val seenTickers = HashSet<String>(list.size * 2)

@@ -97,6 +97,7 @@ const val OFFICIAL_CHARTINK_ATLAS_URL = Config.HOME_URL
 fun OfficialChartinkAtlasView(
     isVisible: Boolean,
     onOpenStockChart: (String) -> Unit = {},
+    dataSaverEnabled: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -146,6 +147,14 @@ fun OfficialChartinkAtlasView(
 
     LaunchedEffect(isVisible) {
         host.setTabVisible(isVisible)
+    }
+
+    LaunchedEffect(host, dataSaverEnabled) {
+        if (dataSaverEnabled) {
+            host.setAutoRefreshIntervalSec(60)
+        } else {
+            host.setAutoRefreshIntervalSec(Config.DEFAULT_REFRESH_INTERVAL_SEC)
+        }
     }
 
     DisposableEffect(lifecycleOwner, host, appInstance) {

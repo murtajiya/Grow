@@ -13,8 +13,7 @@ interface YahooFinanceApi {
         @Path("symbol") symbol: String,
         @Query("interval") interval: String = "5m",
         @Query("range") range: String = "1d",
-        @Query("includePrePost") includePrePost: Boolean = false,
-        @Query("_") cacheBuster: Long = System.currentTimeMillis()
+        @Query("includePrePost") includePrePost: Boolean = false
     ): YahooChartResponse
 
     @GET("v1/finance/search")

@@ -767,11 +767,17 @@ class StockDetailViewModel(
                 }
             }
             val peerShareholdingDeferred = async {
+                if (forceRefresh) {
+                    runCatching {
+                        enrichmentRepository.fetchShareholdingPdf(symbol, forceRefresh = true)
+                    }
+                }
                 if (peerCandidates.isNotEmpty()) {
                     runCatching {
                         enrichmentRepository.hydrateShareholdingPdfBatch(
                             symbols = peerCandidates.map { it.metadata.symbol },
-                            maxConcurrency = 5
+                            maxConcurrency = 3,
+                            maxBatchSize = 10
                         )
                     }
                 }

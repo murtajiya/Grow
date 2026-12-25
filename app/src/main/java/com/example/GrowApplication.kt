@@ -18,7 +18,6 @@ import com.example.chartink.AtlasLiveAlertStore
 import com.example.chartink.ChartinkAtlasWebViewHost
 import com.example.data.local.AiStockCacheStore
 import com.example.data.local.FastLocalStateStore
-import com.example.data.local.LocalCachePruner
 import com.example.data.local.MarketDataCacheStore
 import com.example.data.local.MarketDatabase
 import com.example.data.local.SwotCacheStore
@@ -154,10 +153,13 @@ class GrowApplication : Application(), ViewModelStoreOwner {
     override fun onCreate() {
         MarketHoursUtil.ensureIstDefaultTimeZone()
         super.onCreate()
+        com.example.data.remote.NetworkModule.init(applicationContext)
+        com.example.data.remote.DataFreshnessPolicy.attachDao(database.tierFreshnessDao())
         setScreenInteractive(queryPowerManagerInteractive())
         registerLifecycleAndScreenObservers()
         quoteHub.start()
         appInitScope.launch {
+            runCatching { com.example.data.remote.DataFreshnessPolicy.hydrateFromRoom() }
             runCatching { PriceAlertNotifier.ensureChannel(applicationContext) }
             runCatching { ScreenerAlertNotifier.ensureChannel(applicationContext) }
             runCatching { LiveMarketForegroundService.ensureChannel(applicationContext) }
@@ -165,7 +167,7 @@ class GrowApplication : Application(), ViewModelStoreOwner {
             runCatching { AiStockCacheStore.initIfNeeded(applicationContext) }
             runCatching { com.example.data.repository.VolumeGainerEngine.initIfNeeded(applicationContext) }
             runCatching { FastLocalStateStore.clearLegacyGitHubGistPrefs(applicationContext) }
-            runCatching { LocalCachePruner.pruneIfNeeded(applicationContext, database) }
+            runCatching { com.example.service.DailyMaintenanceScheduler.scheduleDaily(applicationContext) }
             runCatching { clearLegacyBrokerCredentials() }
         }
     }

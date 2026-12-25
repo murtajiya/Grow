@@ -92,7 +92,9 @@ data class StockSnapshotEntity(
     val perf3mPct: Double? = null,
     val perf6mPct: Double? = null,
     val perf1yPct: Double? = null,
-    val perf5yPct: Double? = null
+    val perf5yPct: Double? = null,
+    val eps: Double? = null,
+    val sharesOutstanding: Double? = null
 )
 
 @Entity(tableName = "index_snapshots")

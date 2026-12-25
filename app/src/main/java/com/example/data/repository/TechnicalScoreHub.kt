@@ -13,11 +13,14 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.util.Collections
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -62,6 +65,7 @@ object TechnicalScoreHub {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val _scores = MutableStateFlow<Map<String, TechnicalScoreResult>>(emptyMap())
     val scores: StateFlow<Map<String, TechnicalScoreResult>> = _scores.asStateFlow()
+    val scoresFlow: StateFlow<Map<String, TechnicalScoreResult>> get() = scores
 
     /** Exact cached EMA values per `symbol|timeframe` keyed by period (5,10,20,30,50,100,200). */
     private val emaValuesCache = ConcurrentHashMap<String, Map<Int, Double>>(512)
@@ -69,9 +73,29 @@ object TechnicalScoreHub {
     /** Fast lookup index of last stock signature per symbol to avoid redundant recomputes. */
     private val lastStockSignature = ConcurrentHashMap<String, String>(512)
     private val stockBatchRunning = AtomicBoolean(false)
+    private val quotesBindingStarted = AtomicBoolean(false)
 
     @Volatile
     private var pendingStockBatch: List<IntradayStock>? = null
+
+    /**
+     * Subscribes directly to [MarketDataHub.quotesFlow] on [Dispatchers.Default] using
+     * `conflate()` + a lightweight `350ms` throttle so live LTP/volume ticks recompute active TS
+     * smoothly without blocking the UI thread.
+     */
+    fun bindToQuotesFlow(quotesFlow: StateFlow<Map<String, IntradayStock>>) {
+        if (!quotesBindingStarted.compareAndSet(false, true)) return
+        scope.launch {
+            quotesFlow
+                .collect { quotesMap ->
+                    if (quotesMap.isEmpty()) return@collect
+                    processStockBatch(quotesMap.values.toList())
+                    delay(QUOTE_REACT_THROTTLE_MS)
+                }
+        }
+    }
+
+    private const val QUOTE_REACT_THROTTLE_MS = 350L
 
     fun normalizeSymbol(rawSymbol: String): String {
         val trimmed = rawSymbol.trim().uppercase(Locale.US)
@@ -456,7 +480,7 @@ object TechnicalScoreHub {
                     changed = true
                 }
             }
-            if (changed) merged else current
+            if (changed) Collections.unmodifiableMap(merged) else current
         }
     }
 
@@ -522,11 +546,12 @@ object TechnicalScoreHub {
 
     private fun buildStockSignature(stock: IntradayStock): String {
         val priceBucket = if (stock.lastPrice.isFinite()) Math.round(stock.lastPrice * 100.0) else 0L
+        val vol = stock.volume
         val lastCandleTs = stock.candles.lastOrNull()?.timestampSec ?: 0L
         val mapSize = stock.candlesByTimeframe.size
         val tfCount = stock.technicalsByTimeframe.size
         val baseTs = stock.technicals.technicalScore
-        return "$priceBucket|$lastCandleTs|$mapSize|$tfCount|$baseTs"
+        return "$priceBucket|$vol|$lastCandleTs|$mapSize|$tfCount|$baseTs"
     }
 
     private fun isIntradayLabel(rawLabel: String): Boolean {

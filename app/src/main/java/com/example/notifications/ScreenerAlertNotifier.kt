@@ -38,14 +38,39 @@ object ScreenerAlertNotifier {
     private const val MAX_INDIVIDUAL_PER_BATCH = 5
     private const val SOUND_COOLDOWN_MS = 2_200L
     private const val MAX_ALARM_DURATION_MS = 3_500L
+    const val SYMBOL_SCREENER_COOLDOWN_MS = 12 * 60_000L
 
     private val audioLock = Any()
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val lastNotifiedBySymbolScreener = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     @Volatile
     private var lastAlertAudioAtMillis: Long = 0L
     private var activeMediaPlayer: MediaPlayer? = null
     private var activeFocusRequest: AudioFocusRequest? = null
+
+    fun canNotifySymbolForScreener(
+        screenerId: String,
+        symbol: String,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Boolean {
+        val key = "${screenerId.trim()}|${symbol.trim().uppercase(java.util.Locale.US)}"
+        val last = lastNotifiedBySymbolScreener[key] ?: return true
+        return (nowMillis - last) >= SYMBOL_SCREENER_COOLDOWN_MS
+    }
+
+    private fun markNotifiedSymbolForScreener(
+        screenerId: String,
+        symbol: String,
+        nowMillis: Long
+    ) {
+        val key = "${screenerId.trim()}|${symbol.trim().uppercase(java.util.Locale.US)}"
+        lastNotifiedBySymbolScreener[key] = nowMillis
+        if (lastNotifiedBySymbolScreener.size > 2000) {
+            val cutoff = nowMillis - (SYMBOL_SCREENER_COOLDOWN_MS * 2)
+            lastNotifiedBySymbolScreener.entries.removeIf { it.value < cutoff }
+        }
+    }
 
     private fun claimAudibleSlot(nowMillis: Long): Boolean = synchronized(audioLock) {
         if (nowMillis - lastAlertAudioAtMillis >= SOUND_COOLDOWN_MS) {
@@ -214,11 +239,7 @@ object ScreenerAlertNotifier {
         if (newStocks.isEmpty()) return 0
         ensureChannel(context)
 
-        val playAudioForLead = claimAudibleSlot(System.currentTimeMillis())
-        if (playAudioForLead) {
-            playAlertSoundWithFocus(context, forceBypassCooldown = true)
-        }
-
+        // Android 13+ compliance: always verify notification permission before playing alert sound
         if (!hasNotificationPermission(context)) {
             Log.w("ScreenerAlertNotifier", "Skipping mobile alert for $screenerName: POST_NOTIFICATIONS permission not granted")
             return 0
@@ -233,6 +254,20 @@ object ScreenerAlertNotifier {
             return 0
         }
 
+        val nowMillis = System.currentTimeMillis()
+        val eligibleStocks = newStocks.filter { stock ->
+            canNotifySymbolForScreener(screenerId, stock.metadata.symbol, nowMillis)
+        }
+        if (eligibleStocks.isEmpty()) return 0
+        eligibleStocks.forEach { stock ->
+            markNotifiedSymbolForScreener(screenerId, stock.metadata.symbol, nowMillis)
+        }
+
+        val playAudioForLead = claimAudibleSlot(nowMillis)
+        if (playAudioForLead) {
+            playAlertSoundWithFocus(context, forceBypassCooldown = true)
+        }
+
         val soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
             ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
         val manager = NotificationManagerCompat.from(context)
@@ -240,7 +275,7 @@ object ScreenerAlertNotifier {
         val detectedTimeText = ScreenerNewStockAlertTracker.formatDetectionTimeIst(detectedAtMillis)
         var postedCount = 0
 
-        val toPost = newStocks.take(MAX_INDIVIDUAL_PER_BATCH)
+        val toPost = eligibleStocks.take(MAX_INDIVIDUAL_PER_BATCH)
         toPost.forEachIndexed { index, stock ->
             val isAudibleLead = playAudioForLead && index == 0
             val symbol = stock.metadata.symbol
@@ -307,12 +342,12 @@ object ScreenerAlertNotifier {
             }
         }
 
-        if (newStocks.size > MAX_INDIVIDUAL_PER_BATCH) {
-            val remaining = newStocks.size - MAX_INDIVIDUAL_PER_BATCH
-            val extraTickers = newStocks.drop(MAX_INDIVIDUAL_PER_BATCH)
+        if (eligibleStocks.size > MAX_INDIVIDUAL_PER_BATCH) {
+            val remaining = eligibleStocks.size - MAX_INDIVIDUAL_PER_BATCH
+            val extraTickers = eligibleStocks.drop(MAX_INDIVIDUAL_PER_BATCH)
                 .take(4)
                 .joinToString(", ") { "${it.metadata.companyName.ifBlank { it.metadata.ticker }} (${it.metadata.symbol})" }
-            val summaryTitle = "$screenerName: ${newStocks.size} new stocks matched"
+            val summaryTitle = "$screenerName: ${eligibleStocks.size} new stocks matched"
             val summaryBody = "+$remaining more: $extraTickers"
             val summaryId = ("screener_summary|$screenerId").hashCode()
 

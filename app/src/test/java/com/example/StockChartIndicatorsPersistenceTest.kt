@@ -116,8 +116,7 @@ class StockChartIndicatorsPersistenceTest {
             symbol: String,
             interval: String,
             range: String,
-            includePrePost: Boolean,
-            cacheBuster: Long
+            includePrePost: Boolean
         ): YahooChartResponse = YahooChartResponse(
             chart = ChartContainer(
                 result = listOf(

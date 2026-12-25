@@ -12,8 +12,10 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -162,6 +164,7 @@ import com.example.ui.theme.LocalMarketColors
 import com.example.ui.viewmodel.ScreenerUiState
 import kotlinx.coroutines.delay
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ScreenerScreen(
     uiState: ScreenerUiState,
@@ -227,7 +230,8 @@ fun ScreenerScreen(
     onRefreshPrioritySymbols: (Collection<String>) -> Unit = {},
     marketRepository: com.example.data.repository.MarketRepository? = null,
     feedStatus: com.example.data.repository.FeedStatusSnapshot? = null,
-    onRetryCloudSync: (() -> Unit)? = null
+    onRetryCloudSync: (() -> Unit)? = null,
+    onForceSyncNow: (() -> Unit)? = null
 ) {
     val marketColors = LocalMarketColors.current
     val context = LocalContext.current
@@ -873,6 +877,14 @@ fun ScreenerScreen(
                             color = marketColors.subtleText
                         )
                     }
+                    if (!uiState.lastForceSyncSummary.isNullOrBlank()) {
+                        Text(
+                            text = uiState.lastForceSyncSummary,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = marketColors.gain,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
                     Text(
                         text = "Every built-in tab, custom screener, timeframe, alert, and pinned watchlist stock syncs under your account.",
                         style = MaterialTheme.typography.bodySmall,
@@ -882,7 +894,16 @@ fun ScreenerScreen(
             },
             confirmButton = {
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (uiState.cloudSyncError != null && onRetryCloudSync != null) {
+                    if (onForceSyncNow != null) {
+                        TextButton(
+                            onClick = { onForceSyncNow() },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("force_sync_now_button")
+                        ) {
+                            Text("Sync Now")
+                        }
+                    } else if (uiState.cloudSyncError != null && onRetryCloudSync != null) {
                         TextButton(
                             onClick = { onRetryCloudSync() },
                             modifier = Modifier
@@ -1127,10 +1148,21 @@ fun ScreenerScreen(
             }
 
             Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(
-                    onClick = { showSyncDialog = true },
+                Box(
+                    contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .size(26.dp)
+                        .clip(CircleShape)
+                        .combinedClickable(
+                            onClick = { showSyncDialog = true },
+                            onLongClick = {
+                                if (onForceSyncNow != null) {
+                                    onForceSyncNow()
+                                } else {
+                                    showSyncDialog = true
+                                }
+                            }
+                        )
                         .testTag("cloud_sync_status_button")
                 ) {
                     val syncIcon = when {
@@ -2190,7 +2222,7 @@ fun ScreenerScreen(
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        text = "• ${uiState.filteredStocks.size}/${uiState.allStocks.size} (${uiState.filters.matchSummaryBadge})",
+                        text = "• ${uiState.filteredStocks.size}/${if (uiState.universeStockCount > 0) uiState.universeStockCount else uiState.allStocks.size} (${uiState.filters.matchSummaryBadge})",
                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
                         color = marketColors.subtleText
                     )

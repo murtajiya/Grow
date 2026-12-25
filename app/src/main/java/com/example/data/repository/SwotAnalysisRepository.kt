@@ -115,7 +115,12 @@ class SwotAnalysisRepository(
 
         if (cached != null &&
             !forceRefresh &&
-            (now - cached.analyzedAtMillis) in 0L until SWOT_CACHE_TTL_MS
+            !com.example.data.remote.DataFreshnessPolicy.shouldFetch(
+                symbol = canonicalKey,
+                tier = com.example.data.remote.DataTier.TIER_5_SWOT,
+                nowMillis = now,
+                lastFetchedOverride = cached.analyzedAtMillis
+            )
         ) {
             return@coroutineScope Result.success(
                 SwotLoadOutcome(
@@ -225,6 +230,11 @@ class SwotAnalysisRepository(
         generatedResult.fold(
             onSuccess = { analysis ->
                 cacheStore.put(analysis)
+                com.example.data.remote.DataFreshnessPolicy.markFetched(
+                    symbol = canonicalKey,
+                    tier = com.example.data.remote.DataTier.TIER_5_SWOT,
+                    fetchedAtMillis = analysis.analyzedAtMillis
+                )
                 Result.success(
                     SwotLoadOutcome(
                         analysis = analysis,
@@ -242,7 +252,7 @@ class SwotAnalysisRepository(
     }
 
     companion object {
-        internal const val SWOT_CACHE_TTL_MS = 24L * 60L * 60L * 1000L
+        internal const val SWOT_CACHE_TTL_MS = com.example.data.remote.DataFreshnessPolicy.TIER_5_SWOT_TTL_MS
 
         fun canonicalKeyForStock(stock: IntradayStock): String {
             return canonicalKeyForSymbol(

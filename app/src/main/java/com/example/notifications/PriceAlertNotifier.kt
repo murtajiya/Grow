@@ -77,9 +77,9 @@ object PriceAlertNotifier {
         alert: StockPriceAlert,
         livePrice: Double
     ) {
+        if (!hasNotificationPermission(context)) return
         ensureChannel(context)
         ScreenerAlertNotifier.playAlertSoundWithFocus(context)
-        if (!hasNotificationPermission(context)) return
 
         val actionWord = if (alert.alertType == PriceAlertType.BUY) "BUY Target Hit" else "SELL Target Hit"
         val cmpSign = if (alert.alertType == PriceAlertType.BUY) "<=" else ">="

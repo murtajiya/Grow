@@ -154,8 +154,7 @@ class OfflineCacheAndChartTest {
             symbol: String,
             interval: String,
             range: String,
-            includePrePost: Boolean,
-            cacheBuster: Long
+            includePrePost: Boolean
         ): YahooChartResponse {
             callCount.incrementAndGet()
             delay(30L)
@@ -555,14 +554,13 @@ class OfflineCacheAndChartTest {
                 symbol: String,
                 interval: String,
                 range: String,
-                includePrePost: Boolean,
-                cacheBuster: Long
+                includePrePost: Boolean
             ): YahooChartResponse {
                 requestedSymbols.add(symbol)
                 if (symbol.endsWith(".NS")) {
                     return YahooChartResponse(chart = ChartContainer(result = emptyList()))
                 }
-                return delegate.getChart(symbol, interval, range, includePrePost, cacheBuster)
+                return delegate.getChart(symbol, interval, range, includePrePost)
             }
 
             override suspend fun searchSymbols(query: String, quotesCount: Int, newsCount: Int): YahooSearchResponse {

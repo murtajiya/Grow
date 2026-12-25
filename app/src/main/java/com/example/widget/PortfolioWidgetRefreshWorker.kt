@@ -65,6 +65,7 @@ object PortfolioWidgetWorkScheduler {
         runCatching {
             val constraints = Constraints.Builder()
                 .setRequiredNetworkType(NetworkType.CONNECTED)
+                .setRequiresBatteryNotLow(true)
                 .build()
             val request = PeriodicWorkRequestBuilder<PortfolioWidgetRefreshWorker>(
                 repeatInterval = 15L,

@@ -99,7 +99,17 @@ data class FirestorePagedResult<T>(
 
 data class SyncedScreenersBundle(
     val savedScreeners: List<SavedScreener> = emptyList(),
-    val builtInConfigs: Map<GrowwScreenerTab, SavedScreener> = emptyMap()
+    val builtInConfigs: Map<GrowwScreenerTab, SavedScreener> = emptyMap(),
+    val deletedBuiltInTabs: Set<GrowwScreenerTab> = emptySet(),
+    val deletedTabIds: Set<String> = emptySet()
+)
+
+data class ForceSyncResult(
+    val savedScreeners: List<SavedScreener> = emptyList(),
+    val builtInConfigs: Map<GrowwScreenerTab, SavedScreener> = emptyMap(),
+    val deletedBuiltInTabs: Set<GrowwScreenerTab> = emptySet(),
+    val deletedTabIds: Set<String> = emptySet(),
+    val watchlistSymbols: Set<String> = emptySet()
 )
 
 data class CloudUserSnapshot(
@@ -229,6 +239,9 @@ class CloudSyncRepository private constructor(
     private fun metaSyncStateDoc(userId: String) =
         userDoc(userId).collection("meta").document("syncState")
 
+    private fun metaDeletedTabsDoc(userId: String) =
+        userDoc(userId).collection("meta").document("deletedTabs")
+
     private fun watchlistCollection(userId: String) =
         userDoc(userId).collection("watchlist")
 
@@ -357,7 +370,7 @@ class CloudSyncRepository private constructor(
     fun observeScreeners(
         userId: String,
         limit: Long = MAX_LIVE_SCREENER_DOCS
-    ): Flow<SyncedScreenersBundle> = flow {
+    ): Flow<SyncedScreenersBundle> = flow<SyncedScreenersBundle> {
         if (shouldSkipFirestoreNetwork()) return@flow
         if (!awaitValidAuthUser(userId)) {
             Log.w(TAG, "Skipping screeners/tabs listener: valid auth token unavailable for $userId")
@@ -365,73 +378,130 @@ class CloudSyncRepository private constructor(
         }
         runCatching { db.enableNetwork() }
 
-        val customScreenersFlow = screenersCollection(userId)
-            .orderBy("isBuiltIn", Query.Direction.ASCENDING)
-            .orderBy("createdAtMillis", Query.Direction.ASCENDING)
-            .limit(limit.coerceIn(1L, 300L))
-            .snapshots()
-            .map { snapshot ->
-                markFirestoreHealthy()
-                val saved = mutableListOf<SavedScreener>()
-                val legacyBuiltIns = mutableMapOf<GrowwScreenerTab, SavedScreener>()
-                for (doc in snapshot.documents) {
-                    doc.getTimestamp("createdAt")?.let { ts ->
-                        screenerCreatedAtCache[screenerCacheKey(userId, doc.id)] = ts
+        val customScreenersFlow: Flow<Triple<Map<String, SavedScreener>, Map<GrowwScreenerTab, SavedScreener>, Pair<Set<String>, Set<GrowwScreenerTab>>>> =
+            screenersCollection(userId)
+                .limit(limit.coerceIn(1L, 300L))
+                .snapshots()
+                .map { snapshot ->
+                    markFirestoreHealthy()
+                    val savedById = LinkedHashMap<String, SavedScreener>()
+                    val legacyBuiltIns = mutableMapOf<GrowwScreenerTab, SavedScreener>()
+                    val docTombstones = mutableSetOf<String>()
+                    val docDeletedBuiltIns = mutableSetOf<GrowwScreenerTab>()
+                    for (doc in snapshot.documents) {
+                        doc.getTimestamp("createdAt")?.let { ts ->
+                            screenerCreatedAtCache[screenerCacheKey(userId, doc.id)] = ts
+                        }
+                        val isTombstone = doc.getBoolean("isDeleted") == true
+                        val isBuiltIn = doc.getBoolean("isBuiltIn") ?: false
+                        if (isTombstone) {
+                            docTombstones.add(doc.id)
+                            if (isBuiltIn) {
+                                enumOrNull<GrowwScreenerTab>(doc.getString("screenerTab"))?.let { docDeletedBuiltIns.add(it) }
+                            }
+                            continue
+                        }
+                        val screener = doc.toSavedScreenerOrNull() ?: continue
+                        if (isBuiltIn || screener.id.startsWith("builtin_")) {
+                            legacyBuiltIns[screener.screenerTab] = screener
+                        } else {
+                            // Strict unique ID deduplication — never merge by display name
+                            savedById[screener.id] = screener
+                        }
                     }
-                    val screener = doc.toSavedScreenerOrNull() ?: continue
-                    val isBuiltIn = doc.getBoolean("isBuiltIn") ?: false
-                    if (isBuiltIn) {
-                        legacyBuiltIns[screener.screenerTab] = screener
+                    Triple(savedById as Map<String, SavedScreener>, legacyBuiltIns as Map<GrowwScreenerTab, SavedScreener>, (docTombstones as Set<String>) to (docDeletedBuiltIns as Set<GrowwScreenerTab>))
+                }
+                .catch { err ->
+                    if (err is CancellationException) throw err
+                    if (isDnsOrConnectivityError(err)) {
+                        tripFirestoreNetworkBackoff(err, "screeners")
                     } else {
-                        saved.add(screener)
+                        throw CloudPathException("users/$userId/screeners", err)
                     }
                 }
-                saved to legacyBuiltIns
-            }
-            .catch { err ->
-                if (err is CancellationException) throw err
-                if (isDnsOrConnectivityError(err)) {
-                    tripFirestoreNetworkBackoff(err, "screeners")
-                } else {
-                    throw CloudPathException("users/$userId/screeners", err)
-                }
-            }
 
-        val tabsFlow: Flow<Map<GrowwScreenerTab, SavedScreener>> = tabsCollection(userId)
-            .limit(50L)
+        val tabsFlow: Flow<Pair<Map<GrowwScreenerTab, SavedScreener>, Set<GrowwScreenerTab>>> =
+            tabsCollection(userId)
+                .limit(50L)
+                .snapshots()
+                .map { snapshot ->
+                    markFirestoreHealthy()
+                    val builtIns = mutableMapOf<GrowwScreenerTab, SavedScreener>()
+                    val deletedBuiltIns = mutableSetOf<GrowwScreenerTab>()
+                    for (doc in snapshot.documents) {
+                        doc.getTimestamp("createdAt")?.let { ts ->
+                            tabCreatedAtCache[tabCacheKey(userId, doc.id)] = ts
+                        }
+                        val isTombstone = doc.getBoolean("isDeleted") == true
+                        val tabFromDoc = enumOrNull<GrowwScreenerTab>(doc.getString("screenerTab"))
+                            ?: builtInTabFromDocId(doc.id)
+                        if (isTombstone) {
+                            tabFromDoc?.let { deletedBuiltIns.add(it) }
+                            continue
+                        }
+                        val tabCfg = doc.toSavedScreenerOrNull() ?: continue
+                        builtIns[tabCfg.screenerTab] = tabCfg
+                    }
+                    (builtIns as Map<GrowwScreenerTab, SavedScreener>) to (deletedBuiltIns as Set<GrowwScreenerTab>)
+                }
+                .catch { err ->
+                    if (err is CancellationException) throw err
+                    if (isDnsOrConnectivityError(err)) {
+                        tripFirestoreNetworkBackoff(err, "tabs")
+                    } else {
+                        throw CloudPathException("users/$userId/tabs", err)
+                    }
+                }
+
+        val deletedMetaFlow: Flow<Set<String>> = metaDeletedTabsDoc(userId)
             .snapshots()
             .map { snapshot ->
-                markFirestoreHealthy()
-                val builtIns = mutableMapOf<GrowwScreenerTab, SavedScreener>()
-                for (doc in snapshot.documents) {
-                    doc.getTimestamp("createdAt")?.let { ts ->
-                        tabCreatedAtCache[tabCacheKey(userId, doc.id)] = ts
-                    }
-                    val tabCfg = doc.toSavedScreenerOrNull() ?: continue
-                    builtIns[tabCfg.screenerTab] = tabCfg
-                }
-                builtIns
+                if (!snapshot.exists()) return@map emptySet<String>()
+                stringList(snapshot.get("deletedIds")).toSet()
             }
             .catch { err ->
                 if (err is CancellationException) throw err
                 if (isDnsOrConnectivityError(err)) {
-                    tripFirestoreNetworkBackoff(err, "tabs")
-                } else {
-                    throw CloudPathException("users/$userId/tabs", err)
+                    tripFirestoreNetworkBackoff(err, "deletedTabs")
                 }
+                emit(emptySet())
             }
 
         emitAll(
             combine(
                 customScreenersFlow,
-                tabsFlow.onStart { emit(emptyMap<GrowwScreenerTab, SavedScreener>()) }
-            ) { (saved, legacyBuiltIns), syncedTabs ->
+                tabsFlow.onStart { emit(emptyMap<GrowwScreenerTab, SavedScreener>() to emptySet<GrowwScreenerTab>()) },
+                deletedMetaFlow.onStart { emit(emptySet<String>()) }
+            ) { (savedById, legacyBuiltIns, screenerTombstones), (syncedTabs, tabTombstones), metaDeletedIds ->
+                val allDeletedIds = LinkedHashSet<String>()
+                allDeletedIds.addAll(metaDeletedIds)
+                allDeletedIds.addAll(screenerTombstones.first)
+
+                val allDeletedBuiltIns = LinkedHashSet<GrowwScreenerTab>()
+                allDeletedBuiltIns.addAll(screenerTombstones.second)
+                allDeletedBuiltIns.addAll(tabTombstones)
+                for (rawId in allDeletedIds) {
+                    builtInTabFromDocId(rawId)?.let { allDeletedBuiltIns.add(it) }
+                }
+
                 val mergedBuiltIns = LinkedHashMap<GrowwScreenerTab, SavedScreener>()
-                legacyBuiltIns.forEach { (tab, cfg) -> mergedBuiltIns[tab] = cfg }
-                syncedTabs.forEach { (tab, cfg) -> mergedBuiltIns[tab] = cfg }
+                legacyBuiltIns.forEach { (tab, cfg) ->
+                    if (tab !in allDeletedBuiltIns) mergedBuiltIns[tab] = cfg
+                }
+                syncedTabs.forEach { (tab, cfg) ->
+                    if (tab !in allDeletedBuiltIns) mergedBuiltIns[tab] = cfg
+                }
+
+                val activeSaved = savedById.values
+                    .filterNot { it.isDeleted || it.id in allDeletedIds || sanitizeDocId(it.id) in allDeletedIds }
+                    .distinctBy { it.id }
+                    .sortedWith(compareBy<SavedScreener>({ it.sortOrder }, { it.createdAtMillis }, { it.id }))
+
                 SyncedScreenersBundle(
-                    savedScreeners = saved,
-                    builtInConfigs = mergedBuiltIns
+                    savedScreeners = activeSaved,
+                    builtInConfigs = mergedBuiltIns,
+                    deletedBuiltInTabs = allDeletedBuiltIns,
+                    deletedTabIds = allDeletedIds
                 )
             }
         )
@@ -864,22 +934,22 @@ class CloudSyncRepository private constructor(
         }
         val metaRef = metaSyncStateDoc(userId)
         try {
-            val cachedMeta = runCatching { metaRef.get(Source.CACHE).await() }.getOrNull()
-            if (cachedMeta?.exists() == true && cachedMeta.getBoolean("seededFromLocal") == true) {
-                seededUserIdsCache.add(userId)
-                return@withContext
-            }
-
-            val metaSnap = metaRef.get().await()
+            // Always verify against Source.SERVER before seeding so a newly signed-in device
+            // never overwrites or resurrects deleted tabs from an empty local cache.
+            val metaSnap = metaRef.get(Source.SERVER).await()
             markFirestoreHealthy()
             if (metaSnap.exists() && metaSnap.getBoolean("seededFromLocal") == true) {
                 seededUserIdsCache.add(userId)
                 return@withContext
             }
 
+            val deletedIdsOnServer = runCatching {
+                metaDeletedTabsDoc(userId).get(Source.SERVER).await()
+            }.getOrNull()?.let { stringList(it.get("deletedIds")).toSet() }.orEmpty()
+
             val ops = mutableListOf<(WriteBatch) -> Unit>()
             if (localWatchlist.isNotEmpty()) {
-                val existingWatchlist = watchlistCollection(userId).limit(1).get().await()
+                val existingWatchlist = watchlistCollection(userId).limit(1).get(Source.SERVER).await()
                 if (existingWatchlist.isEmpty) {
                     for (symbol in localWatchlist) {
                         val cleanSymbol = symbol.trim().take(32)
@@ -897,27 +967,33 @@ class CloudSyncRepository private constructor(
             }
 
             if (localSaved.isNotEmpty()) {
-                val existingScreeners = screenersCollection(userId).limit(1).get().await()
+                val existingScreeners = screenersCollection(userId).limit(1).get(Source.SERVER).await()
                 if (existingScreeners.isEmpty) {
-                    for (screener in localSaved) {
-                        val ref = screenersCollection(userId).document(sanitizeDocId(screener.id))
-                        val payload = screener.toFirestoreMap(
-                            userId = userId,
-                            isBuiltIn = false,
-                            includeCreatedAt = true
-                        )
-                        ops.add { batch -> batch.set(ref, payload, SetOptions.merge()) }
-                    }
+                    localSaved
+                        .filterNot { it.isDeleted || it.id in deletedIdsOnServer || sanitizeDocId(it.id) in deletedIdsOnServer }
+                        .distinctBy { it.id }
+                        .forEachIndexed { idx, screener ->
+                            val ref = screenersCollection(userId).document(sanitizeDocId(screener.id))
+                            val payload = screener.copy(sortOrder = idx, isDeleted = false).toFirestoreMap(
+                                userId = userId,
+                                isBuiltIn = false,
+                                includeCreatedAt = true
+                            )
+                            ops.add { batch -> batch.set(ref, payload, SetOptions.merge()) }
+                        }
                 }
             }
 
             if (localBuiltIns.isNotEmpty()) {
-                val existingTabs = tabsCollection(userId).limit(1).get().await()
+                val existingTabs = tabsCollection(userId).limit(1).get(Source.SERVER).await()
                 if (existingTabs.isEmpty) {
                     for ((tab, config) in localBuiltIns) {
+                        if (tab.name in deletedIdsOnServer || tabDocId(tab) in deletedIdsOnServer || builtInDocId(tab) in deletedIdsOnServer) {
+                            continue
+                        }
                         val tabId = tabDocId(tab)
                         val ref = tabsCollection(userId).document(tabId)
-                        val payload = config.toFirestoreMap(
+                        val payload = config.copy(sortOrder = tab.ordinal, isDeleted = false).toFirestoreMap(
                             userId = userId,
                             isBuiltIn = true,
                             includeCreatedAt = true
@@ -1086,11 +1162,76 @@ class CloudSyncRepository private constructor(
                     throw setErr
                 }
             }
+            if (isBuiltIn) {
+                removeIdsFromDeletedTabs(
+                    userId,
+                    listOf(screener.screenerTab.name, tabDocId(screener.screenerTab), builtInDocId(screener.screenerTab))
+                )
+            } else {
+                removeIdsFromDeletedTabs(userId, listOf(screener.id, docId))
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, docRef.path)
             throw CloudPathException(docRef.path, e)
+        }
+    }
+
+    private suspend fun addIdsToDeletedTabs(userId: String, ids: Collection<String>) {
+        val cleanIds = ids.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (cleanIds.isEmpty()) return
+        val ref = metaDeletedTabsDoc(userId)
+        val snap = runCatching { ref.get(Source.SERVER).await() }.getOrNull()
+        val payload = if (snap?.exists() == true) {
+            val existing = stringList(snap.get("deletedIds"))
+            val merged = (existing + cleanIds).distinct()
+            if (merged.size > 200) {
+                mapOf(
+                    "userId" to userId,
+                    "deletedIds" to merged.takeLast(200),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            } else {
+                mapOf(
+                    "userId" to userId,
+                    "deletedIds" to FieldValue.arrayUnion(*cleanIds.toTypedArray()),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            }
+        } else {
+            mapOf(
+                "userId" to userId,
+                "deletedIds" to cleanIds.take(200),
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        }
+        ref.set(payload, SetOptions.merge()).await()
+    }
+
+    private suspend fun removeIdsFromDeletedTabs(userId: String, ids: Collection<String>) {
+        val cleanIds = ids.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (cleanIds.isEmpty()) return
+        val ref = metaDeletedTabsDoc(userId)
+        val snap = runCatching { ref.get(Source.SERVER).await() }.getOrNull()
+            ?: runCatching { ref.get(Source.CACHE).await() }.getOrNull()
+        if (snap?.exists() != true) return
+        val existing = stringList(snap.get("deletedIds"))
+        if (cleanIds.none { it in existing }) return
+        try {
+            ref.set(
+                mapOf(
+                    "userId" to userId,
+                    "deletedIds" to FieldValue.arrayRemove(*cleanIds.toTypedArray()),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                ),
+                SetOptions.merge()
+            ).await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed clearing deletedTabs tombstones for $userId", e)
         }
     }
 
@@ -1105,7 +1246,18 @@ class CloudSyncRepository private constructor(
         }
         screenerCreatedAtCache.remove(screenerCacheKey(userId, docId))
         try {
-            docRef.delete().await()
+            // Persist tombstone in meta/deletedTabs AND mark isDeleted=true if doc exists
+            addIdsToDeletedTabs(userId, listOf(screenerId, docId))
+            val existing = runCatching { docRef.get(Source.SERVER).await() }.getOrNull()
+            if (existing?.exists() == true) {
+                docRef.set(
+                    mapOf(
+                        "isDeleted" to true,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    ),
+                    SetOptions.merge()
+                ).await()
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -1116,6 +1268,7 @@ class CloudSyncRepository private constructor(
 
     suspend fun deleteBuiltInScreener(userId: String, tab: GrowwScreenerTab) = withContext(Dispatchers.IO) {
         val tabId = tabDocId(tab)
+        val legacyDocId = builtInDocId(tab)
         val docRef = tabsCollection(userId).document(tabId)
         if (!awaitValidAuthUser(userId)) {
             throw CloudPathException(
@@ -1124,17 +1277,170 @@ class CloudSyncRepository private constructor(
             )
         }
         tabCreatedAtCache.remove(tabCacheKey(userId, tabId))
+        screenerCreatedAtCache.remove(screenerCacheKey(userId, legacyDocId))
         try {
-            docRef.delete().await()
-            // Clean up any legacy built-in doc stored under users/{uid}/screeners/builtin_*
-            val legacyDocId = builtInDocId(tab)
-            screenerCreatedAtCache.remove(screenerCacheKey(userId, legacyDocId))
-            runCatching { screenersCollection(userId).document(legacyDocId).delete().await() }
+            addIdsToDeletedTabs(userId, listOf(tab.name, tabId, legacyDocId))
+            val existingTab = runCatching { docRef.get(Source.SERVER).await() }.getOrNull()
+            if (existingTab?.exists() == true) {
+                docRef.set(
+                    mapOf(
+                        "isDeleted" to true,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    ),
+                    SetOptions.merge()
+                ).await()
+            }
+            val legacyRef = screenersCollection(userId).document(legacyDocId)
+            val existingLegacy = runCatching { legacyRef.get(Source.SERVER).await() }.getOrNull()
+            if (existingLegacy?.exists() == true) {
+                runCatching {
+                    legacyRef.set(
+                        mapOf(
+                            "isDeleted" to true,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        ),
+                        SetOptions.merge()
+                    ).await()
+                }
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.DELETE, docRef.path)
             throw CloudPathException(docRef.path, e)
+        }
+    }
+
+    suspend fun restoreAllBuiltInScreeners(userId: String) = withContext(Dispatchers.IO) {
+        if (!awaitValidAuthUser(userId)) {
+            throw CloudPathException(
+                "users/$userId/meta/deletedTabs",
+                IllegalStateException("Google Sign-In session is not ready.")
+            )
+        }
+        val idsToRestore = GrowwScreenerTab.entries.flatMap { tab ->
+            listOf(tab.name, tabDocId(tab), builtInDocId(tab))
+        }
+        removeIdsFromDeletedTabs(userId, idsToRestore)
+        for (tab in GrowwScreenerTab.entries) {
+            val docRef = tabsCollection(userId).document(tabDocId(tab))
+            val existing = runCatching { docRef.get(Source.SERVER).await() }.getOrNull()
+            if (existing?.exists() == true && existing.getBoolean("isDeleted") == true) {
+                runCatching {
+                    docRef.set(
+                        mapOf(
+                            "isDeleted" to false,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        ),
+                        SetOptions.merge()
+                    ).await()
+                }
+            }
+        }
+    }
+
+    /**
+     * One-tap Force Sync: pulls screeners, built-in tabs, deleted tombstones, and watchlist
+     * directly from Firestore using [Source.SERVER] and returns a reconciled snapshot.
+     */
+    suspend fun forcePullFromServer(userId: String): ForceSyncResult = withContext(Dispatchers.IO) {
+        clearBackoff()
+        if (!awaitValidAuthUser(userId, forceRefreshToken = true)) {
+            throw CloudPathException(
+                "users/$userId/screeners",
+                IllegalStateException("Google Sign-In session is not ready.")
+            )
+        }
+        coroutineScope {
+            val screenersDef = async { screenersCollection(userId).limit(MAX_LIVE_SCREENER_DOCS).get(Source.SERVER).await() }
+            val tabsDef = async {
+                runCatching { tabsCollection(userId).limit(50L).get(Source.SERVER).await() }.getOrNull()
+            }
+            val deletedDef = async {
+                runCatching { metaDeletedTabsDoc(userId).get(Source.SERVER).await() }.getOrNull()
+            }
+            val watchlistDef = async {
+                runCatching { watchlistCollection(userId).limit(MAX_LIVE_WATCHLIST_DOCS).get(Source.SERVER).await() }.getOrNull()
+            }
+
+            val screenerSnap = screenersDef.await()
+            val tabsSnap = tabsDef.await()
+            val deletedSnap = deletedDef.await()
+            val watchlistSnap = watchlistDef.await()
+            markFirestoreHealthy()
+
+            val allDeletedIds = LinkedHashSet<String>()
+            if (deletedSnap?.exists() == true) {
+                allDeletedIds.addAll(stringList(deletedSnap.get("deletedIds")))
+            }
+            val allDeletedBuiltIns = LinkedHashSet<GrowwScreenerTab>()
+
+            val savedById = LinkedHashMap<String, SavedScreener>()
+            val legacyBuiltIns = LinkedHashMap<GrowwScreenerTab, SavedScreener>()
+            for (doc in screenerSnap.documents) {
+                doc.getTimestamp("createdAt")?.let { ts ->
+                    screenerCreatedAtCache[screenerCacheKey(userId, doc.id)] = ts
+                }
+                val isTombstone = doc.getBoolean("isDeleted") == true
+                val isBuiltIn = doc.getBoolean("isBuiltIn") ?: false
+                if (isTombstone) {
+                    allDeletedIds.add(doc.id)
+                    if (isBuiltIn) {
+                        enumOrNull<GrowwScreenerTab>(doc.getString("screenerTab"))?.let { allDeletedBuiltIns.add(it) }
+                    }
+                    continue
+                }
+                val screener = doc.toSavedScreenerOrNull() ?: continue
+                if (isBuiltIn || screener.id.startsWith("builtin_")) {
+                    legacyBuiltIns[screener.screenerTab] = screener
+                } else {
+                    savedById[screener.id] = screener
+                }
+            }
+
+            val syncedTabs = LinkedHashMap<GrowwScreenerTab, SavedScreener>()
+            tabsSnap?.documents.orEmpty().forEach { doc ->
+                doc.getTimestamp("createdAt")?.let { ts ->
+                    tabCreatedAtCache[tabCacheKey(userId, doc.id)] = ts
+                }
+                val isTombstone = doc.getBoolean("isDeleted") == true
+                val tabFromDoc = enumOrNull<GrowwScreenerTab>(doc.getString("screenerTab"))
+                    ?: builtInTabFromDocId(doc.id)
+                if (isTombstone) {
+                    tabFromDoc?.let { allDeletedBuiltIns.add(it) }
+                    return@forEach
+                }
+                val tabCfg = doc.toSavedScreenerOrNull() ?: return@forEach
+                syncedTabs[tabCfg.screenerTab] = tabCfg
+            }
+
+            for (rawId in allDeletedIds) {
+                builtInTabFromDocId(rawId)?.let { allDeletedBuiltIns.add(it) }
+            }
+
+            val mergedBuiltIns = LinkedHashMap<GrowwScreenerTab, SavedScreener>()
+            legacyBuiltIns.forEach { (tab, cfg) -> if (tab !in allDeletedBuiltIns) mergedBuiltIns[tab] = cfg }
+            syncedTabs.forEach { (tab, cfg) -> if (tab !in allDeletedBuiltIns) mergedBuiltIns[tab] = cfg }
+
+            val activeSaved = savedById.values
+                .filterNot { it.isDeleted || it.id in allDeletedIds || sanitizeDocId(it.id) in allDeletedIds }
+                .distinctBy { it.id }
+                .sortedWith(compareBy<SavedScreener>({ it.sortOrder }, { it.createdAtMillis }, { it.id }))
+
+            val watchlist = watchlistSnap?.documents.orEmpty().mapNotNull { doc ->
+                doc.getTimestamp("createdAt")?.let { ts ->
+                    watchlistCreatedAtCache[watchlistCacheKey(userId, doc.id)] = ts
+                }
+                doc.getString("symbol")?.takeIf { it.isNotBlank() }
+            }.toSet()
+
+            ForceSyncResult(
+                savedScreeners = activeSaved,
+                builtInConfigs = mergedBuiltIns,
+                deletedBuiltInTabs = allDeletedBuiltIns,
+                deletedTabIds = allDeletedIds,
+                watchlistSymbols = watchlist
+            )
         }
     }
 
@@ -1387,6 +1693,16 @@ class CloudSyncRepository private constructor(
 
         fun tabDocId(tab: GrowwScreenerTab): String = tab.name.lowercase(Locale.US)
 
+        fun builtInTabFromDocId(rawId: String): GrowwScreenerTab? {
+            val clean = rawId.trim().lowercase(Locale.US)
+            if (clean.isEmpty()) return null
+            return GrowwScreenerTab.entries.firstOrNull { tab ->
+                clean == tab.name.lowercase(Locale.US) ||
+                    clean == tabDocId(tab) ||
+                    clean == builtInDocId(tab)
+            }
+        }
+
         fun formatCloudSyncError(defaultPath: String, error: Throwable): String {
             val path = (error as? CloudPathException)?.collectionPath ?: defaultPath
             val root = unwrapFirestoreError(error) ?: (error as? CloudPathException)?.cause ?: error
@@ -1490,6 +1806,8 @@ private fun SavedScreener.toFirestoreMap(
         put("selectedFsRatings", selectedFsRatings.take(10).map { it.name })
         put("sortOption", sortOption.name)
         put("conditionConfig", conditionConfig.toFirestoreMap())
+        put("sortOrder", sortOrder.coerceIn(0, 10_000))
+        put("isDeleted", isDeleted)
         put("createdAtMillis", createdAtMillis.coerceAtLeast(0L))
         if (includeCreatedAt) {
             put("createdAt", FieldValue.serverTimestamp())
@@ -1837,7 +2155,9 @@ private fun DocumentSnapshot.toSavedScreenerOrNull(): SavedScreener? {
         createdAtMillis = (data["createdAtMillis"] as? Number)?.toLong() ?: 0L,
         conditionMatchMode = enumOrDefault(data["conditionMatchMode"] as? String, ConditionMatchMode.ALL),
         minMatchCount = ((data["minMatchCount"] as? Number)?.toInt() ?: 1).coerceAtLeast(1),
-        selectedPriceRanges = stringList(data["selectedPriceRanges"]).mapNotNull { enumOrNull<PriceRangeFilter>(it) }
+        selectedPriceRanges = stringList(data["selectedPriceRanges"]).mapNotNull { enumOrNull<PriceRangeFilter>(it) },
+        sortOrder = ((data["sortOrder"] as? Number)?.toInt() ?: 0).coerceIn(0, 10_000),
+        isDeleted = (data["isDeleted"] as? Boolean) ?: false
     )
 }
 

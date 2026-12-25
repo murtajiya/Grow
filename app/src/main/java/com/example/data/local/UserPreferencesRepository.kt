@@ -107,6 +107,7 @@ class UserPreferencesRepository(private val context: Context) {
         val NEW_STOCKS_WATCHLIST_JSON = stringPreferencesKey("new_stocks_watchlist_json")
         val NEW_STOCK_ALERT_HISTORY_JSON = stringPreferencesKey("new_stock_alert_history_json")
         val LIVE_BACKGROUND_SYNC_ENABLED = booleanPreferencesKey("live_background_sync_enabled")
+        val DATA_SAVER_ENABLED = booleanPreferencesKey("data_saver_enabled")
     }
 
     val watchlistSymbols: Flow<Set<String>> = safePrefsData.map { prefs ->
@@ -151,6 +152,27 @@ class UserPreferencesRepository(private val context: Context) {
 
     fun getCachedLiveBackgroundSyncEnabledSync(): Boolean =
         fastStore.getLiveBackgroundSyncEnabled(defaultValue = false)
+
+    /**
+     * Data saver (default ON): quotes 10s, no sweeps, WebView refresh 60s, no PDF/news prefetch.
+     * Turning off enables Live mode fast intervals.
+     */
+    val dataSaverEnabled: Flow<Boolean> = safePrefsData.map { prefs ->
+        val value = prefs[Keys.DATA_SAVER_ENABLED]
+            ?: fastStore.getDataSaverEnabled(defaultValue = true)
+        fastStore.saveDataSaverEnabled(value)
+        value
+    }
+
+    fun getCachedDataSaverEnabledSync(): Boolean =
+        fastStore.getDataSaverEnabled(defaultValue = true)
+
+    suspend fun saveDataSaverEnabled(enabled: Boolean) {
+        fastStore.saveDataSaverEnabled(enabled)
+        context.dataStore.edit { prefs ->
+            prefs[Keys.DATA_SAVER_ENABLED] = enabled
+        }
+    }
 
     val chartStyle: Flow<ChartStyle> = safePrefsData.map { prefs ->
         when (prefs[Keys.CHART_STYLE]) {
@@ -591,6 +613,23 @@ class UserPreferencesRepository(private val context: Context) {
         context.dataStore.edit { prefs ->
             prefs[Keys.SAVED_SCREENERS_JSON] = json.encodeToString(saved)
             prefs[Keys.BUILT_IN_CONFIGS_JSON] = json.encodeToString(builtIns.values.toList())
+        }
+    }
+
+    suspend fun replaceScreenersAndDeletedTabsFromCloud(
+        saved: List<SavedScreener>,
+        builtIns: Map<GrowwScreenerTab, SavedScreener>,
+        deletedBuiltIns: Set<GrowwScreenerTab>
+    ) {
+        val dedupedSaved = saved.filterNot { it.isDeleted }
+            .distinctBy { it.id }
+            .sortedWith(compareBy<SavedScreener>({ it.sortOrder }, { it.createdAtMillis }, { it.id }))
+        fastStore.saveSavedScreeners(dedupedSaved)
+        fastStore.saveBuiltInConfigs(builtIns)
+        context.dataStore.edit { prefs ->
+            prefs[Keys.SAVED_SCREENERS_JSON] = json.encodeToString(dedupedSaved)
+            prefs[Keys.BUILT_IN_CONFIGS_JSON] = json.encodeToString(builtIns.values.toList())
+            prefs[Keys.DELETED_BUILT_IN_TABS] = deletedBuiltIns.map { it.name }.toSet()
         }
     }
 

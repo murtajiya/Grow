@@ -328,6 +328,22 @@ fun IntradayPulseApp(
         .collectAsStateWithLifecycle(initialValue = com.example.data.repository.FeedStatusSnapshot())
     val liveBackgroundSyncEnabled by prefsRepository.liveBackgroundSyncEnabled
         .collectAsStateWithLifecycle(initialValue = prefsRepository.getCachedLiveBackgroundSyncEnabledSync())
+    val dataSaverEnabled by prefsRepository.dataSaverEnabled
+        .collectAsStateWithLifecycle(initialValue = prefsRepository.getCachedDataSaverEnabledSync())
+    val snackbarHostState = remember { androidx.compose.material3.SnackbarHostState() }
+    var budgetSnackbarShown by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        com.example.data.remote.DataUsageTracker.budgetExceededEvents.collect { bytes ->
+            if (!budgetSnackbarShown) {
+                budgetSnackbarShown = true
+                val mb = String.format(java.util.Locale.US, "%.1f", bytes / (1024.0 * 1024.0))
+                snackbarHostState.showSnackbar(
+                    message = "Data Saver enabled automatically ($mb MB/hr used)"
+                )
+            }
+        }
+    }
 
     // Observe user price alerts under users/{uid}/alerts/{alertId} when signed in
     LaunchedEffect(currentUserId, cloudSyncRepository) {
@@ -596,6 +612,7 @@ fun IntradayPulseApp(
 
         Scaffold(
             contentWindowInsets = WindowInsets.safeDrawing,
+            snackbarHost = { androidx.compose.material3.SnackbarHost(hostState = snackbarHostState) },
             bottomBar = {
                 if (!useRail && !isSecondaryRoute) {
                     Surface(
@@ -790,6 +807,10 @@ fun IntradayPulseApp(
                             feedStatus = feedStatus,
                             onRetryCloudSync = {
                                 screenerViewModel.retryCloudSync()
+                                portfolioViewModel.retryCloudSync()
+                            },
+                            onForceSyncNow = {
+                                screenerViewModel.forceSyncNow()
                                 portfolioViewModel.retryCloudSync()
                             }
                         )
@@ -1095,6 +1116,7 @@ fun IntradayPulseApp(
                 if (isChartinkAtlasActive) {
                     OfficialChartinkAtlasView(
                         isVisible = true,
+                        dataSaverEnabled = dataSaverEnabled,
                         onOpenStockChart = { rawTicker ->
                             val cleanTicker = rawTicker.trim().uppercase()
                             val nseCandidate = "$cleanTicker.NS"
@@ -1132,6 +1154,12 @@ fun IntradayPulseApp(
             onSignOut = onSignOut,
             onDismiss = { showSettingsDialog = false },
             liveBackgroundSyncEnabled = liveBackgroundSyncEnabled,
+            dataSaverEnabled = dataSaverEnabled,
+            onToggleDataSaver = { enabled ->
+                appScope.launch(Dispatchers.IO) {
+                    prefsRepository.saveDataSaverEnabled(enabled)
+                }
+            },
             onToggleLiveBackgroundSync = { enabled ->
                 appScope.launch(Dispatchers.IO) {
                     prefsRepository.setLiveBackgroundSyncEnabled(enabled)

@@ -78,6 +78,24 @@
     public <init>(android.content.Context, androidx.work.WorkerParameters);
 }
 
+# ---- AppWidget / RemoteViews & Foreground Service ----
+-keep class android.widget.RemoteViews { *; }
+-keep class com.example.widget.PortfolioHoldingsWidgetProvider { *; }
+-keep class com.example.widget.PortfolioWidgetRemoteViewsService { *; }
+-keep class com.example.widget.WidgetTickReceiver { *; }
+-keep class com.example.widget.PortfolioWidgetRefreshWorker {
+    public <init>(android.content.Context, androidx.work.WorkerParameters);
+}
+-keep class com.example.service.LiveMarketForegroundService { *; }
+-keep class com.example.service.MarketBootAndUpdateReceiver { *; }
+
+# ---- Gson (safe keep rules for transitive SDKs / reflection models) ----
+-keepattributes *Annotation*
+-keepclassmembers class * {
+    @com.google.gson.annotations.SerializedName <fields>;
+}
+-dontwarn com.google.gson.**
+
 # ---- Strip debug Log.v / Log.d calls in release builds ----
 -assumenosideeffects class android.util.Log {
     public static int v(...);

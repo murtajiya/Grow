@@ -1,10 +1,12 @@
 package com.example.data.remote
 
+import android.content.Context
 import com.squareup.moshi.JsonAdapter
 import com.squareup.moshi.JsonReader
 import com.squareup.moshi.JsonWriter
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
+import okhttp3.Cache
 import okhttp3.ConnectionPool
 import okhttp3.Cookie
 import okhttp3.CookieJar
@@ -13,10 +15,13 @@ import okhttp3.HttpUrl
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
+import okhttp3.Request
 import okhttp3.Response
 import retrofit2.Retrofit
 import retrofit2.converter.moshi.MoshiConverterFactory
+import java.io.File
 import java.io.IOException
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
@@ -24,8 +29,143 @@ object NetworkModule {
     private const val PRIMARY_BASE_URL = "https://query1.finance.yahoo.com/"
     private const val FALLBACK_BASE_URL = "https://query2.finance.yahoo.com/"
     private const val SCANNER_BASE_URL = "https://scanner.tradingview.com/"
+    const val HTTP_DISK_CACHE_BYTES = 50L * 1024L * 1024L // 50 MB
     internal const val BROWSER_USER_AGENT =
         "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+
+    @Volatile
+    private var appCacheDir: File? = null
+
+    fun init(context: Context) {
+        if (appCacheDir == null) {
+            appCacheDir = context.applicationContext.cacheDir
+        }
+    }
+
+    private val httpDiskCache: Cache? by lazy {
+        appCacheDir?.let { dir ->
+            runCatching { Cache(File(dir, "http_cache"), HTTP_DISK_CACHE_BYTES) }.getOrNull()
+        }
+    }
+
+    private val chartinkDiskCache: Cache? by lazy {
+        appCacheDir?.let { dir ->
+            runCatching { Cache(File(dir, "chartink_http_cache"), HTTP_DISK_CACHE_BYTES) }.getOrNull()
+        }
+    }
+
+    private val CHARTINK_UNCACHED_PATHS = listOf(
+        "/widget/process",
+        "/screener/process",
+        "/dashboard/widget/process"
+    )
+
+    private val STATIC_ASSET_EXTENSIONS = listOf(
+        ".js", ".css", ".woff2", ".woff", ".ttf", ".otf", ".eot",
+        ".png", ".jpg", ".jpeg", ".webp", ".gif", ".ico", ".svg"
+    )
+
+    /**
+     * Identifies live quote endpoints where HTTP `no-cache, no-store` should still be applied.
+     */
+    fun isLiveQuoteRequest(request: Request): Boolean {
+        val url = request.url
+        val host = url.host.lowercase(Locale.US)
+        val path = url.encodedPath.lowercase(Locale.US)
+        return path.contains("/v7/finance/quote") ||
+            path.contains("allindices") ||
+            path.contains("equity-stockindices") ||
+            path.contains("quote-equity") ||
+            (host.contains("scanner.tradingview.com") && path.contains("global"))
+    }
+
+    /**
+     * Computes the server/network-interceptor `Cache-Control` `max-age` seconds for non-live
+     * GET endpoints according to the app's Data Tiering Policy.
+     */
+    fun resolveCacheMaxAgeSeconds(request: Request): Int? {
+        if (!request.method.equals("GET", ignoreCase = true)) return null
+        val url = request.url
+        val host = url.host.lowercase(Locale.US)
+        val path = url.encodedPath.lowercase(Locale.US)
+        if (isLiveQuoteRequest(request)) return null
+        return when {
+            path.contains("/v8/finance/chart/") -> {
+                val interval = url.queryParameter("interval")?.lowercase(Locale.US).orEmpty()
+                when (interval) {
+                    "1d", "1wk", "1mo", "3mo" ->
+                        DataFreshnessPolicy.computeDailyCandleCacheMaxAgeSeconds()
+                    else -> DataFreshnessPolicy.HTTP_MAX_AGE_INTRADAY_CANDLES_SEC
+                }
+            }
+            path.contains("timeseries") || path.contains("quotesummary") || path.contains("fundamentals") ->
+                DataFreshnessPolicy.HTTP_MAX_AGE_FUNDAMENTALS_SEC
+            host.contains("news.google.") ||
+                path.contains("/rss") ||
+                path.contains("news") ||
+                path.contains("announcements") ||
+                path.contains("corporate") ->
+                DataFreshnessPolicy.HTTP_MAX_AGE_NEWS_SEC
+            path.contains("scrip-master") || path.contains("instrument") ->
+                DataFreshnessPolicy.HTTP_MAX_AGE_INSTRUMENT_MASTER_SEC
+            else -> null
+        }
+    }
+
+    /**
+     * Network interceptor applying Data Tiering Policy `Cache-Control: public, max-age=...`
+     * headers to cacheable GET responses so OkHttp's 50 MB disk cache avoids redundant transfers.
+     */
+    val cachePolicyNetworkInterceptor = Interceptor { chain ->
+        val request = chain.request()
+        val response = chain.proceed(request)
+        if (!response.isSuccessful) return@Interceptor response
+        val maxAgeSec = resolveCacheMaxAgeSeconds(request) ?: return@Interceptor response
+        response.newBuilder()
+            .removeHeader("Pragma")
+            .header("Cache-Control", "public, max-age=$maxAgeSec")
+            .build()
+    }
+
+    /**
+     * Chartink WebView asset caching network interceptor:
+     * - Keeps main-frame HTML documents and `/widget/process`, `/screener/process`,
+     *   `/dashboard/widget/process` uncached.
+     * - For GET static assets (js/css/font/image/svg), honors server Cache-Control and,
+     *   when missing or disallowing cache without reason, applies `public, max-age=86400`.
+     */
+    fun chartinkCacheNetworkInterceptor(): Interceptor = Interceptor { chain ->
+        val request = chain.request()
+        val response = chain.proceed(request)
+        if (!request.method.equals("GET", ignoreCase = true) || !response.isSuccessful) {
+            return@Interceptor response
+        }
+        val path = request.url.encodedPath.lowercase(Locale.US)
+        val isProcessEndpoint = CHARTINK_UNCACHED_PATHS.any { path.contains(it) }
+        val isStaticAsset = STATIC_ASSET_EXTENSIONS.any { path.endsWith(it) }
+        val accept = request.header("Accept").orEmpty().lowercase(Locale.US)
+        val isMainDocument = accept.contains("text/html") || path == "/" || path.startsWith("/dashboard/") || path.startsWith("/screener/")
+        if (isProcessEndpoint || (isMainDocument && !isStaticAsset)) {
+            return@Interceptor response.newBuilder()
+                .header("Cache-Control", "no-store")
+                .build()
+        }
+        if (isStaticAsset) {
+            val serverCacheControl = response.header("Cache-Control")
+            val hasExplicitMaxAge = serverCacheControl != null &&
+                (serverCacheControl.contains("max-age=", ignoreCase = true) ||
+                    serverCacheControl.contains("s-maxage=", ignoreCase = true))
+            if (!hasExplicitMaxAge &&
+                (serverCacheControl == null || serverCacheControl.contains("no-cache", ignoreCase = true))
+            ) {
+                return@Interceptor response.newBuilder()
+                    .removeHeader("Pragma")
+                    .header("Cache-Control", "public, max-age=86400")
+                    .build()
+            }
+        }
+        response
+    }
 
     private val sharedConnectionPool = ConnectionPool(5, 2, TimeUnit.MINUTES)
 
@@ -152,7 +292,7 @@ object NetworkModule {
      */
     val baseHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .cache(null)
+            .cache(httpDiskCache)
             .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
             .connectionPool(sharedConnectionPool)
             .dispatcher(sharedDispatcher)
@@ -160,10 +300,26 @@ object NetworkModule {
             .connectTimeout(4, TimeUnit.SECONDS)
             .readTimeout(6, TimeUnit.SECONDS)
             .writeTimeout(6, TimeUnit.SECONDS)
+            .addNetworkInterceptor(cachePolicyNetworkInterceptor)
+            .addNetworkInterceptor(DataUsageTracker.networkInterceptor())
             .build()
     }
 
     fun newSharedClientBuilder(): OkHttpClient.Builder = baseHttpClient.newBuilder()
+
+    /**
+     * Dedicated Chartink WebView OkHttpClient with its own 50 MB disk cache, asset-caching
+     * network interceptor, and per-tag byte counting (`chartink-webview`).
+     */
+    fun newChartinkHttpClient(): OkHttpClient = baseHttpClient.newBuilder()
+        .cache(chartinkDiskCache ?: httpDiskCache)
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
+        .addNetworkInterceptor(chartinkCacheNetworkInterceptor())
+        .build()
 
     /**
      * Shared WebSocket client derived from [baseHttpClient] with no read timeout and periodic pings
@@ -201,11 +357,13 @@ object NetworkModule {
                 if (orig.header("Connection") == null) {
                     builder.header("Connection", "keep-alive")
                 }
-                if (orig.header("Cache-Control") == null) {
-                    builder.header("Cache-Control", "no-cache, no-store, max-age=0")
-                }
-                if (orig.header("Pragma") == null) {
-                    builder.header("Pragma", "no-cache")
+                if (isLiveQuoteRequest(orig)) {
+                    if (orig.header("Cache-Control") == null) {
+                        builder.header("Cache-Control", "no-cache, no-store, max-age=0")
+                    }
+                    if (orig.header("Pragma") == null) {
+                        builder.header("Pragma", "no-cache")
+                    }
                 }
                 chain.proceed(builder.build())
             }
@@ -220,19 +378,21 @@ object NetworkModule {
             .callTimeout(20, TimeUnit.SECONDS)
             .addInterceptor(singleRetryInterceptor)
             .addInterceptor { chain ->
-                val request = chain.request().newBuilder()
+                val orig = chain.request()
+                val builder = orig.newBuilder()
                     .header(
                         "User-Agent",
-                        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+                        BROWSER_USER_AGENT
                     )
                     .header("Accept", "application/json, text/plain, */*")
                     .header("Accept-Language", "en-US,en;q=0.9")
                     .header("Origin", "https://www.tradingview.com")
                     .header("Referer", "https://www.tradingview.com/")
                     .header("Connection", "keep-alive")
-                    .header("Cache-Control", "no-cache, no-store, max-age=0")
-                    .build()
-                chain.proceed(request)
+                if (isLiveQuoteRequest(orig)) {
+                    builder.header("Cache-Control", "no-cache, no-store, max-age=0")
+                }
+                chain.proceed(builder.build())
             }
             .build()
     }
@@ -421,9 +581,8 @@ object NetworkModule {
             symbol: String,
             interval: String,
             range: String,
-            includePrePost: Boolean,
-            cacheBuster: Long
-        ) = realYahooFinanceApi.getChart(symbol, interval, range, includePrePost, cacheBuster)
+            includePrePost: Boolean
+        ) = realYahooFinanceApi.getChart(symbol, interval, range, includePrePost)
 
         override suspend fun searchSymbols(
             query: String,
@@ -439,9 +598,8 @@ object NetworkModule {
             symbol: String,
             interval: String,
             range: String,
-            includePrePost: Boolean,
-            cacheBuster: Long
-        ) = realYahooFinanceFallbackApi.getChart(symbol, interval, range, includePrePost, cacheBuster)
+            includePrePost: Boolean
+        ) = realYahooFinanceFallbackApi.getChart(symbol, interval, range, includePrePost)
 
         override suspend fun searchSymbols(
             query: String,

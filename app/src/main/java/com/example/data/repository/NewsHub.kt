@@ -33,8 +33,8 @@ data class NewsHubState(
  */
 object NewsHub {
 
-    private const val NEWS_CACHE_TTL_MS = 2 * 60 * 1000L
-    private const val EVENTS_CACHE_TTL_MS = 15 * 60 * 1000L
+    private const val NEWS_CACHE_TTL_MS = com.example.data.remote.DataFreshnessPolicy.TIER_5_NEWS_TTL_MS
+    private const val EVENTS_CACHE_TTL_MS = com.example.data.remote.DataFreshnessPolicy.TIER_5_ANNOUNCEMENTS_TTL_MS
 
     private val newsMutex = Mutex()
     private val eventsMutex = Mutex()

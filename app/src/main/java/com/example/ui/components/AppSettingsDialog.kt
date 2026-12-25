@@ -34,6 +34,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -43,8 +44,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.BuildConfig
+import com.example.data.remote.DataUsageTracker
 import com.example.ui.theme.AppThemeMode
 import com.example.ui.theme.LocalMarketColors
+import java.util.Locale
 
 @Composable
 fun AppSettingsDialog(
@@ -61,9 +66,12 @@ fun AppSettingsDialog(
     onDismiss: () -> Unit,
     liveBackgroundSyncEnabled: Boolean = false,
     onToggleLiveBackgroundSync: ((Boolean) -> Unit)? = null,
+    dataSaverEnabled: Boolean = true,
+    onToggleDataSaver: ((Boolean) -> Unit)? = null,
     onRetryCloudSync: (() -> Unit)? = null
 ) {
     val marketColors = LocalMarketColors.current
+    val dataUsage by DataUsageTracker.snapshot.collectAsStateWithLifecycle()
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -222,6 +230,73 @@ fun AppSettingsDialog(
                                         }
                                     }
                                 }
+                            }
+                        }
+                    }
+
+                    // Data Saver Mode — Default ON (10s quotes, no sweeps, 60s WebView, no prefetch)
+                    if (onToggleDataSaver != null) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                            border = BorderStroke(1.dp, marketColors.cardBorder),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("settings_data_saver_card")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CloudDone,
+                                        contentDescription = "Data saver mode",
+                                        tint = if (dataSaverEnabled) MaterialTheme.colorScheme.primary else marketColors.subtleText,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Column {
+                                        Text(
+                                            text = "Data saver",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        val mbLastHour = String.format(Locale.US, "%.2f MB/hr", dataUsage.totalMbLastHour)
+                                        Text(
+                                            text = if (dataSaverEnabled) {
+                                                "ON • 10s quotes, 60s WebView, no sweeps ($mbLastHour)"
+                                            } else {
+                                                "Live mode • 3s quotes, 90s sweeps ($mbLastHour)"
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = marketColors.subtleText
+                                        )
+                                        if (BuildConfig.DEBUG && dataUsage.perTagBytesLastHour.isNotEmpty()) {
+                                            val breakdown = dataUsage.topFiveLastHour()
+                                                .joinToString(" · ") { (tag, bytes) ->
+                                                    String.format(Locale.US, "%s %.2f", tag, bytes / (1024.0 * 1024.0))
+                                                }
+                                            Text(
+                                                text = "MB/hr: $breakdown",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                                color = marketColors.subtleText
+                                            )
+                                        }
+                                    }
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Switch(
+                                    checked = dataSaverEnabled,
+                                    onCheckedChange = { onToggleDataSaver(it) },
+                                    modifier = Modifier.testTag("settings_data_saver_switch")
+                                )
                             }
                         }
                     }
@@ -388,8 +463,17 @@ fun AppSettingsDialog(
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
+                    Text(
+                        text = "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                        color = marketColors.subtleText,
+                        modifier = Modifier
+                            .padding(start = 4.dp)
+                            .testTag("settings_app_version")
+                    )
                     TextButton(
                         onClick = onDismiss,
                         modifier = Modifier.testTag("app_settings_done_button")

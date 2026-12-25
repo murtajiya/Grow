@@ -535,16 +535,19 @@ class PortfolioViewModel(
                         mergeLiveQuoteOverrides(cached)
                     }
 
-                    // 2. One-shot Shareholding PDF (F%) hydration + observe QuoteHub (no separate 20s poll loop)
+                    // 2. One-shot Shareholding PDF (F%) hydration (skipped in Data Saver) + observe QuoteHub
                     liveQuotePollingJob = viewModelScope.launch(Dispatchers.IO) {
-                        launch {
-                            runCatching {
-                                enrichmentRepository.hydrateShareholdingPdfBatch(
-                                    symbols = symbols.toList(),
-                                    maxConcurrency = 4
-                                )
-                            }.onFailure { e ->
-                                if (e is CancellationException) throw e
+                        if (!prefsRepository.getCachedDataSaverEnabledSync()) {
+                            launch {
+                                runCatching {
+                                    enrichmentRepository.hydrateShareholdingPdfBatch(
+                                        symbols = symbols.toList(),
+                                        maxConcurrency = 3,
+                                        maxBatchSize = 10
+                                    )
+                                }.onFailure { e ->
+                                    if (e is CancellationException) throw e
+                                }
                             }
                         }
                         if (quoteHub != null) {
