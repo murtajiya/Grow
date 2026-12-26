@@ -225,13 +225,15 @@ fun ScreenerTableView(
                             text = "$effectiveFsScore ${effectiveFsRating.shortCode}",
                             width = 86.dp,
                             textColor = fsColor,
-                            bgColor = fsBg
+                            bgColor = fsBg,
+                            valueKey = effectiveFsScore
                         )
                         ScorePillCell(
                             text = if (rs.hasAnyMultiPeriodData) "${rs.returnScore} ${rs.rating.shortCode}" else "—",
                             width = 78.dp,
                             textColor = rsColor,
-                            bgColor = rsBg
+                            bgColor = rsBg,
+                            valueKey = rs.takeIf { it.hasAnyMultiPeriodData }?.returnScore
                         )
                         ScorePillCell(
                             text = formatShareholdingPdfValue(stock.shareholdingPdf),
@@ -307,16 +309,23 @@ private fun ValueCell(text: String, width: Dp, color: Color) {
 }
 
 @Composable
-private fun ScorePillCell(text: String, width: Dp, textColor: Color, bgColor: Color) {
+private fun ScorePillCell(
+    text: String,
+    width: Dp,
+    textColor: Color,
+    bgColor: Color,
+    valueKey: Any? = text
+) {
     Box(
         modifier = Modifier
             .width(width)
             .padding(horizontal = 6.dp),
         contentAlignment = Alignment.CenterEnd
     ) {
-        Surface(
-            shape = RoundedCornerShape(6.dp),
-            color = bgColor
+        AnimatedScoreBadgeSurface(
+            valueKey = valueKey,
+            targetContainerColor = bgColor,
+            shape = RoundedCornerShape(6.dp)
         ) {
             Text(
                 text = text,

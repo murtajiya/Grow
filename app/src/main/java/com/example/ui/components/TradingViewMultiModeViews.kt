@@ -179,6 +179,7 @@ data class MultiModeStockItem(
     val ss: Int? = null,
     val ms: Int? = null,
     val mas: Int? = null,
+    val total: Int? = null,
     val downFrom52WHighPct: Double? = null,
     val upFrom52WLowPct: Double? = null,
     val initialCandles: List<OhlcCandle> = emptyList(),
@@ -251,6 +252,7 @@ fun IntradayStock.toMultiModeStockItem(): MultiModeStockItem {
         ss = unified.ssScore,
         ms = unified.msScore,
         mas = unified.masScore,
+        total = unified.totalScore,
         downFrom52WHighPct = resolveDownFrom52WHighPct(this),
         upFrom52WLowPct = resolveUpFrom52WLowPct(this),
         initialCandles = candles,
@@ -293,6 +295,7 @@ fun PortfolioHoldingUi.toMultiModeStockItem(): MultiModeStockItem {
         ss = unified?.ssScore ?: shareholdingScore.takeIf { it.hasData }?.score,
         ms = unified?.msScore,
         mas = unified?.masScore,
+        total = unified?.totalScore,
         downFrom52WHighPct = st?.let { resolveDownFrom52WHighPct(it, overridePrice = price) },
         upFrom52WLowPct = st?.let { resolveUpFrom52WLowPct(it, overridePrice = price) },
         initialCandles = st?.candles.orEmpty(),
@@ -547,7 +550,8 @@ private enum class CompactTableSortCol(val label: String) {
     F_PCT("F%"),
     SS("SS"),
     MS("MS"),
-    MAS("MAS")
+    MAS("MAS"),
+    TOTAL("TOT")
 }
 
 private fun ChartTimeframe.compactTableLabel(): String = when (this) {
@@ -638,6 +642,8 @@ private fun sortCompactTableItems(
         com.example.domain.indicator.UnifiedScoreEngine.resolve(unifiedMap, item.symbol)?.msScore ?: item.ms
     fun masOf(item: MultiModeStockItem): Int? =
         com.example.domain.indicator.UnifiedScoreEngine.resolve(unifiedMap, item.symbol)?.masScore ?: item.mas
+    fun totalOf(item: MultiModeStockItem): Int? =
+        com.example.domain.indicator.UnifiedScoreEngine.resolve(unifiedMap, item.symbol)?.totalScore ?: item.total
     return when (sortCol) {
         CompactTableSortCol.SYMBOL -> unique.sortedWith(
             if (sortAsc) compareBy { it.ticker.uppercase(Locale.US) }
@@ -716,6 +722,13 @@ private fun sortCompactTableItems(
                 .thenComparing(
                     if (sortAsc) compareBy { masOf(it) ?: 0 }
                     else compareByDescending { masOf(it) ?: 0 }
+                )
+        )
+        CompactTableSortCol.TOTAL -> unique.sortedWith(
+            compareBy<MultiModeStockItem> { totalOf(it) == null }
+                .thenComparing(
+                    if (sortAsc) compareBy { totalOf(it) ?: 0 }
+                    else compareByDescending { totalOf(it) ?: 0 }
                 )
         )
     }
@@ -809,15 +822,16 @@ fun TradingViewCompactTable(
         }
     }
 
-    val symbolWeight = if (isPortfolio) 1.24f else 1.36f
-    val chgWeight = if (isPortfolio) 0.88f else 0.94f
-    val pnlWeight = 0.88f
-    val volPctWeight = if (isPortfolio) 0.98f else 1.06f
-    val week52Weight = if (isPortfolio) 0.92f else 0.96f
-    val tsWeight = if (isPortfolio) 1.14f else 1.20f
-    val scoreWeight = if (isPortfolio) 0.52f else 0.56f
-    val masWeight = if (isPortfolio) 0.56f else 0.60f
-    val fPctWeight = if (isPortfolio) 0.82f else 0.88f
+    val symbolWeight = if (isPortfolio) 1.14f else 1.24f
+    val chgWeight = if (isPortfolio) 0.84f else 0.90f
+    val pnlWeight = 0.84f
+    val volPctWeight = if (isPortfolio) 0.90f else 0.96f
+    val week52Weight = if (isPortfolio) 0.84f else 0.88f
+    val tsWeight = if (isPortfolio) 1.06f else 1.12f
+    val scoreWeight = if (isPortfolio) 0.50f else 0.54f
+    val masWeight = if (isPortfolio) 0.54f else 0.58f
+    val totWeight = if (isPortfolio) 0.54f else 0.58f
+    val fPctWeight = if (isPortfolio) 0.78f else 0.84f
 
     Column(
         modifier = modifier
@@ -1104,6 +1118,7 @@ fun TradingViewCompactTable(
                 CompactSortHeader("SS", Modifier.weight(scoreWeight), effectiveSortCol == CompactTableSortCol.SS, sortAsc) { onTapHeader(CompactTableSortCol.SS) }
                 CompactSortHeader("MS", Modifier.weight(scoreWeight), effectiveSortCol == CompactTableSortCol.MS, sortAsc) { onTapHeader(CompactTableSortCol.MS) }
                 CompactSortHeader("MAS", Modifier.weight(masWeight).testTag("tv_table_header_mas"), effectiveSortCol == CompactTableSortCol.MAS, sortAsc) { onTapHeader(CompactTableSortCol.MAS) }
+                CompactSortHeader("TOT", Modifier.weight(totWeight).testTag("tv_table_header_total"), effectiveSortCol == CompactTableSortCol.TOTAL, sortAsc) { onTapHeader(CompactTableSortCol.TOTAL) }
             }
         }
 
@@ -1255,11 +1270,26 @@ fun TradingViewCompactTable(
                     val rowSs = rowScores?.ssScore ?: item.ss
                     val rowMs = rowScores?.msScore ?: item.ms
                     val rowMas = rowScores?.masScore ?: item.mas
-                    CompactValueCell(rowFs.toString(), compactScoreColor(rowFs, marketColors), Modifier.weight(scoreWeight))
-                    CompactValueCell(
+                    val rowTotal = rowScores?.totalScore ?: item.total
+                    AnimatedCompactScoreText(
+                        valueKey = rowFs,
+                        text = rowFs.toString(),
+                        targetColor = compactScoreColor(rowFs, marketColors),
+                        style = TabularPriceStyle.copy(fontSize = 8.4.sp, fontWeight = FontWeight.SemiBold),
+                        modifier = Modifier
+                            .weight(scoreWeight)
+                            .padding(end = 1.dp)
+                            .testTag("tv_table_fs_cell_${item.ticker}")
+                    )
+                    AnimatedCompactScoreText(
+                        valueKey = rowRs,
                         text = rowRs?.toString() ?: "—",
-                        color = rowRs?.let { compactScoreColor(it, marketColors) } ?: marketColors.subtleText,
-                        modifier = Modifier.weight(scoreWeight)
+                        targetColor = rowRs?.let { compactScoreColor(it, marketColors) } ?: marketColors.subtleText,
+                        style = TabularPriceStyle.copy(fontSize = 8.4.sp, fontWeight = FontWeight.SemiBold),
+                        modifier = Modifier
+                            .weight(scoreWeight)
+                            .padding(end = 1.dp)
+                            .testTag("tv_table_rs_cell_${item.ticker}")
                     )
                     CompactValueCell(
                         text = rowFPct?.let { Formatters.formatSignedPercent(it) } ?: "—",
@@ -1270,17 +1300,25 @@ fun TradingViewCompactTable(
                         },
                         modifier = Modifier.weight(fPctWeight)
                     )
-                    CompactValueCell(
+                    AnimatedCompactScoreText(
+                        valueKey = rowSs,
                         text = rowSs?.toString() ?: "—",
-                        color = rowSs?.let { compactScoreColor(it, marketColors) } ?: marketColors.subtleText,
+                        targetColor = rowSs?.let { compactScoreColor(it, marketColors) } ?: marketColors.subtleText,
+                        style = TabularPriceStyle.copy(fontSize = 8.4.sp, fontWeight = FontWeight.SemiBold),
                         modifier = Modifier
                             .weight(scoreWeight)
+                            .padding(end = 1.dp)
                             .testTag("tv_table_ss_cell_${item.ticker}")
                     )
-                    CompactValueCell(
+                    AnimatedCompactScoreText(
+                        valueKey = rowMs,
                         text = rowMs?.toString() ?: "—",
-                        color = rowMs?.let { compactScoreColor(it, marketColors) } ?: marketColors.subtleText,
-                        modifier = Modifier.weight(scoreWeight)
+                        targetColor = rowMs?.let { compactScoreColor(it, marketColors) } ?: marketColors.subtleText,
+                        style = TabularPriceStyle.copy(fontSize = 8.4.sp, fontWeight = FontWeight.SemiBold),
+                        modifier = Modifier
+                            .weight(scoreWeight)
+                            .padding(end = 1.dp)
+                            .testTag("tv_table_ms_cell_${item.ticker}")
                     )
                     CompactValueCell(
                         text = rowMas?.toString() ?: "—",
@@ -1288,6 +1326,15 @@ fun TradingViewCompactTable(
                         modifier = Modifier
                             .weight(masWeight)
                             .testTag("tv_table_mas_cell_${item.ticker}")
+                    )
+                    AnimatedCompactScoreText(
+                        valueKey = rowTotal,
+                        text = rowTotal?.toString() ?: "—",
+                        targetColor = rowTotal?.let { compactScoreColor(it, marketColors) } ?: marketColors.subtleText,
+                        style = TabularPriceStyle.copy(fontSize = 8.4.sp, fontWeight = FontWeight.Bold),
+                        modifier = Modifier
+                            .weight(totWeight)
+                            .testTag("tv_table_total_cell_${item.ticker}")
                     )
                 }
                 HorizontalDivider(thickness = 0.5.dp, color = marketColors.cardBorder.copy(alpha = 0.45f))

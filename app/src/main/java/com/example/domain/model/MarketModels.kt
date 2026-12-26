@@ -222,6 +222,62 @@ fun defaultMarginScoreRules(): List<MarginScoreConditionRule> = listOf(
 )
 
 @Serializable
+enum class UnifiedScoreMetric(val label: String, val shortLabel: String) {
+    FS("Fundamental Score (FS)", "FS"),
+    RS("Return Score (RS)", "RS"),
+    SS("Shareholding Score (SS)", "SS"),
+    MS("Margin Score (MS)", "MS"),
+    MAS("Moving Average Score (MAS)", "MAS")
+}
+
+@Serializable
+data class UnifiedScoreGateRule(
+    val id: String,
+    val metric: UnifiedScoreMetric,
+    val operator: PriceMaComparisonOperator = PriceMaComparisonOperator.GT,
+    val threshold: Double = 60.0,
+    val enabled: Boolean = true
+)
+
+fun defaultUnifiedScoreGateRules(idPrefix: String = "usg"): List<UnifiedScoreGateRule> = listOf(
+    UnifiedScoreGateRule(
+        id = "${idPrefix}_fs",
+        metric = UnifiedScoreMetric.FS,
+        operator = PriceMaComparisonOperator.GT,
+        threshold = 60.0,
+        enabled = true
+    ),
+    UnifiedScoreGateRule(
+        id = "${idPrefix}_rs",
+        metric = UnifiedScoreMetric.RS,
+        operator = PriceMaComparisonOperator.GT,
+        threshold = 55.0,
+        enabled = true
+    ),
+    UnifiedScoreGateRule(
+        id = "${idPrefix}_ss",
+        metric = UnifiedScoreMetric.SS,
+        operator = PriceMaComparisonOperator.GT,
+        threshold = 50.0,
+        enabled = true
+    ),
+    UnifiedScoreGateRule(
+        id = "${idPrefix}_ms",
+        metric = UnifiedScoreMetric.MS,
+        operator = PriceMaComparisonOperator.GT,
+        threshold = 60.0,
+        enabled = true
+    ),
+    UnifiedScoreGateRule(
+        id = "${idPrefix}_mas",
+        metric = UnifiedScoreMetric.MAS,
+        operator = PriceMaComparisonOperator.GT,
+        threshold = 50.0,
+        enabled = true
+    )
+)
+
+@Serializable
 enum class ReturnScoreRating(val label: String, val shortCode: String) {
     STRONG("Strong", "S"),
     MODERATE("Moderate", "M"),
@@ -941,7 +997,17 @@ enum class ScreenerConditionType(
     SHAREHOLDING_QOQ(10, "10. Shareholding QoQ (FII, DII, PR, F%)", "Shareholding QoQ"),
     RETURN_PERIODS(11, "11. Multi-Period Returns (RS)", "Multi-Period Returns"),
     MARGIN_SCORE(12, "12. Margin Score (MS)", "Margin Score (MS)"),
-    VOLUME_SMA(13, "13. Volume SMA(n) > n", "Volume SMA(n)")
+    VOLUME_SMA(13, "13. Volume SMA(n) > n", "Volume SMA(n)"),
+    UNIFIED_SCORE_GATE(14, "14. Unified Scores Gate (Any N of 5)", "Unified Scores Gate")
+}
+
+fun ScreenerConditionType.inlineUnifiedScoreMetric(): UnifiedScoreMetric? = when (this) {
+    ScreenerConditionType.FUNDAMENTAL_SCORE -> UnifiedScoreMetric.FS
+    ScreenerConditionType.PRICE_VS_MA -> UnifiedScoreMetric.MAS
+    ScreenerConditionType.SHAREHOLDING_QOQ -> UnifiedScoreMetric.SS
+    ScreenerConditionType.RETURN_PERIODS -> UnifiedScoreMetric.RS
+    ScreenerConditionType.MARGIN_SCORE -> UnifiedScoreMetric.MS
+    else -> null
 }
 
 @Serializable
@@ -1015,7 +1081,13 @@ data class ScreenerConditionInstance(
     val returnPeriodMinMatchCount: Int = 1,
     val marginScoreRules: List<MarginScoreConditionRule>? = null,
     val marginScoreMatchMode: ConditionMatchMode = ConditionMatchMode.ALL,
-    val marginScoreMinMatchCount: Int = 1
+    val marginScoreMinMatchCount: Int = 1,
+    val unifiedScoreGateRules: List<UnifiedScoreGateRule>? = null,
+    val unifiedScoreGateMatchMode: ConditionMatchMode = ConditionMatchMode.AT_LEAST_N,
+    val unifiedScoreGateMinMatchCount: Int = 3,
+    val inlineScoreEnabled: Boolean = false,
+    val inlineScoreOperator: PriceMaComparisonOperator = PriceMaComparisonOperator.GTE,
+    val inlineScoreThreshold: Double = 60.0
 ) {
     fun toSectionConfig(): ScreenerConditionConfig = when (type) {
         ScreenerConditionType.MARKET_CAP -> ScreenerConditionConfig(
@@ -1066,7 +1138,10 @@ data class ScreenerConditionInstance(
             fundamentalGrowthRules = fundamentalGrowthRules?.ifEmpty { defaultFundamentalGrowthRules() }
                 ?: defaultFundamentalGrowthRules(),
             fundamentalGrowthMatchMode = fundamentalGrowthMatchMode,
-            fundamentalGrowthMinMatchCount = fundamentalGrowthMinMatchCount
+            fundamentalGrowthMinMatchCount = fundamentalGrowthMinMatchCount,
+            inlineScoreEnabled = inlineScoreEnabled,
+            inlineScoreOperator = inlineScoreOperator,
+            inlineScoreThreshold = inlineScoreThreshold
         )
         ScreenerConditionType.DOWN_52W_HIGH -> ScreenerConditionConfig(
             isCustomized = true,
@@ -1090,7 +1165,10 @@ data class ScreenerConditionInstance(
             priceVsMaEnabled = enabled,
             priceVsMaRules = priceVsMaRules?.ifEmpty { defaultPriceVsMaRules() } ?: defaultPriceVsMaRules(),
             priceVsMaMatchMode = priceVsMaMatchMode,
-            priceVsMaMinMatchCount = priceVsMaMinMatchCount
+            priceVsMaMinMatchCount = priceVsMaMinMatchCount,
+            inlineScoreEnabled = inlineScoreEnabled,
+            inlineScoreOperator = inlineScoreOperator,
+            inlineScoreThreshold = inlineScoreThreshold
         )
         ScreenerConditionType.MA_CROSS -> ScreenerConditionConfig(
             isCustomized = true,
@@ -1119,7 +1197,10 @@ data class ScreenerConditionInstance(
             shareholdingQoqMatchMode = shareholdingQoqMatchMode,
             shareholdingQoqMinMatchCount = shareholdingQoqMinMatchCount,
             shareholdingPdfOperator = shareholdingPdfOperator,
-            shareholdingPdfThresholdPct = shareholdingPdfThresholdPct
+            shareholdingPdfThresholdPct = shareholdingPdfThresholdPct,
+            inlineScoreEnabled = inlineScoreEnabled,
+            inlineScoreOperator = inlineScoreOperator,
+            inlineScoreThreshold = inlineScoreThreshold
         )
         ScreenerConditionType.RETURN_PERIODS -> ScreenerConditionConfig(
             isCustomized = true,
@@ -1127,7 +1208,10 @@ data class ScreenerConditionInstance(
             returnPeriodEnabled = enabled,
             returnPeriodRules = returnPeriodRules?.ifEmpty { defaultReturnPeriodRules() } ?: defaultReturnPeriodRules(),
             returnPeriodMatchMode = returnPeriodMatchMode,
-            returnPeriodMinMatchCount = returnPeriodMinMatchCount
+            returnPeriodMinMatchCount = returnPeriodMinMatchCount,
+            inlineScoreEnabled = inlineScoreEnabled,
+            inlineScoreOperator = inlineScoreOperator,
+            inlineScoreThreshold = inlineScoreThreshold
         )
         ScreenerConditionType.MARGIN_SCORE -> ScreenerConditionConfig(
             isCustomized = true,
@@ -1135,7 +1219,19 @@ data class ScreenerConditionInstance(
             marginScoreEnabled = enabled,
             marginScoreRules = marginScoreRules?.ifEmpty { defaultMarginScoreRules() } ?: defaultMarginScoreRules(),
             marginScoreMatchMode = marginScoreMatchMode,
-            marginScoreMinMatchCount = marginScoreMinMatchCount
+            marginScoreMinMatchCount = marginScoreMinMatchCount,
+            inlineScoreEnabled = inlineScoreEnabled,
+            inlineScoreOperator = inlineScoreOperator,
+            inlineScoreThreshold = inlineScoreThreshold
+        )
+        ScreenerConditionType.UNIFIED_SCORE_GATE -> ScreenerConditionConfig(
+            isCustomized = true,
+            marketCapEnabled = false,
+            unifiedScoreGateEnabled = enabled,
+            unifiedScoreGateRules = unifiedScoreGateRules?.ifEmpty { defaultUnifiedScoreGateRules() }
+                ?: defaultUnifiedScoreGateRules(),
+            unifiedScoreGateMatchMode = unifiedScoreGateMatchMode,
+            unifiedScoreGateMinMatchCount = unifiedScoreGateMinMatchCount
         )
     }
 
@@ -1172,7 +1268,10 @@ data class ScreenerConditionInstance(
             fundamentalMinMatchCount = updated.fundamentalMinMatchCount,
             fundamentalGrowthRules = updated.fundamentalGrowthRules,
             fundamentalGrowthMatchMode = updated.fundamentalGrowthMatchMode,
-            fundamentalGrowthMinMatchCount = updated.fundamentalGrowthMinMatchCount
+            fundamentalGrowthMinMatchCount = updated.fundamentalGrowthMinMatchCount,
+            inlineScoreEnabled = updated.inlineScoreEnabled,
+            inlineScoreOperator = updated.inlineScoreOperator,
+            inlineScoreThreshold = updated.inlineScoreThreshold
         )
         ScreenerConditionType.DOWN_52W_HIGH -> copy(
             enabled = updated.downFrom52WHighEnabled,
@@ -1190,7 +1289,10 @@ data class ScreenerConditionInstance(
             enabled = updated.priceVsMaEnabled,
             priceVsMaRules = updated.priceVsMaRules,
             priceVsMaMatchMode = updated.priceVsMaMatchMode,
-            priceVsMaMinMatchCount = updated.priceVsMaMinMatchCount
+            priceVsMaMinMatchCount = updated.priceVsMaMinMatchCount,
+            inlineScoreEnabled = updated.inlineScoreEnabled,
+            inlineScoreOperator = updated.inlineScoreOperator,
+            inlineScoreThreshold = updated.inlineScoreThreshold
         )
         ScreenerConditionType.MA_CROSS -> copy(
             enabled = updated.maCrossEnabled,
@@ -1211,19 +1313,34 @@ data class ScreenerConditionInstance(
             shareholdingQoqMatchMode = updated.shareholdingQoqMatchMode,
             shareholdingQoqMinMatchCount = updated.shareholdingQoqMinMatchCount,
             shareholdingPdfOperator = updated.shareholdingPdfOperator,
-            shareholdingPdfThresholdPct = updated.shareholdingPdfThresholdPct
+            shareholdingPdfThresholdPct = updated.shareholdingPdfThresholdPct,
+            inlineScoreEnabled = updated.inlineScoreEnabled,
+            inlineScoreOperator = updated.inlineScoreOperator,
+            inlineScoreThreshold = updated.inlineScoreThreshold
         )
         ScreenerConditionType.RETURN_PERIODS -> copy(
             enabled = updated.returnPeriodEnabled,
             returnPeriodRules = updated.returnPeriodRules,
             returnPeriodMatchMode = updated.returnPeriodMatchMode,
-            returnPeriodMinMatchCount = updated.returnPeriodMinMatchCount
+            returnPeriodMinMatchCount = updated.returnPeriodMinMatchCount,
+            inlineScoreEnabled = updated.inlineScoreEnabled,
+            inlineScoreOperator = updated.inlineScoreOperator,
+            inlineScoreThreshold = updated.inlineScoreThreshold
         )
         ScreenerConditionType.MARGIN_SCORE -> copy(
             enabled = updated.marginScoreEnabled,
             marginScoreRules = updated.marginScoreRules,
             marginScoreMatchMode = updated.marginScoreMatchMode,
-            marginScoreMinMatchCount = updated.marginScoreMinMatchCount
+            marginScoreMinMatchCount = updated.marginScoreMinMatchCount,
+            inlineScoreEnabled = updated.inlineScoreEnabled,
+            inlineScoreOperator = updated.inlineScoreOperator,
+            inlineScoreThreshold = updated.inlineScoreThreshold
+        )
+        ScreenerConditionType.UNIFIED_SCORE_GATE -> copy(
+            enabled = updated.unifiedScoreGateEnabled,
+            unifiedScoreGateRules = updated.unifiedScoreGateRules,
+            unifiedScoreGateMatchMode = updated.unifiedScoreGateMatchMode,
+            unifiedScoreGateMinMatchCount = updated.unifiedScoreGateMinMatchCount
         )
     }
 }
@@ -1470,6 +1587,15 @@ fun createDefaultConditionInstance(
             )
         }
     )
+    ScreenerConditionType.UNIFIED_SCORE_GATE -> ScreenerConditionInstance(
+        instanceId = instanceId,
+        type = type,
+        enabled = enabled,
+        labelHint = "FS, RS, SS, MS, MAS",
+        unifiedScoreGateRules = defaultUnifiedScoreGateRules(idPrefix = "${instanceId}_usg"),
+        unifiedScoreGateMatchMode = ConditionMatchMode.AT_LEAST_N,
+        unifiedScoreGateMinMatchCount = 3
+    )
 }
 
 /**
@@ -1715,6 +1841,14 @@ data class ScreenerConditionConfig(
     val marginScoreMatchMode: ConditionMatchMode = ConditionMatchMode.ALL,
     val marginScoreMinMatchCount: Int = 1,
     val marginScoreRules: List<MarginScoreConditionRule> = defaultMarginScoreRules(),
+    val unifiedScoreGateEnabled: Boolean = false,
+    val unifiedScoreGateJoin: ConditionLogic = ConditionLogic.AND,
+    val unifiedScoreGateMatchMode: ConditionMatchMode = ConditionMatchMode.AT_LEAST_N,
+    val unifiedScoreGateMinMatchCount: Int = 3,
+    val unifiedScoreGateRules: List<UnifiedScoreGateRule> = defaultUnifiedScoreGateRules(),
+    val inlineScoreEnabled: Boolean = false,
+    val inlineScoreOperator: PriceMaComparisonOperator = PriceMaComparisonOperator.GTE,
+    val inlineScoreThreshold: Double = 60.0,
     val filterGroups: List<ScreenerFilterGroup> = emptyList()
 ) {
     fun hasFilterGroups(): Boolean = filterGroups.isNotEmpty()
@@ -1743,6 +1877,7 @@ data class ScreenerConditionConfig(
             ScreenerConditionType.SHAREHOLDING_QOQ -> shareholdingPdfEnabled
             ScreenerConditionType.RETURN_PERIODS -> returnPeriodEnabled
             ScreenerConditionType.MARGIN_SCORE -> marginScoreEnabled
+            ScreenerConditionType.UNIFIED_SCORE_GATE -> unifiedScoreGateEnabled
         }
     }
 
@@ -1779,6 +1914,7 @@ data class ScreenerConditionConfig(
         addLegacy(ScreenerConditionType.SHAREHOLDING_QOQ, shareholdingPdfEnabled, "legacy_sh")
         addLegacy(ScreenerConditionType.RETURN_PERIODS, returnPeriodEnabled, "legacy_ret")
         addLegacy(ScreenerConditionType.MARGIN_SCORE, marginScoreEnabled, "legacy_ms")
+        addLegacy(ScreenerConditionType.UNIFIED_SCORE_GATE, unifiedScoreGateEnabled, "legacy_usg")
 
         if (legacyActive.isEmpty()) return defaultChartinkFilterGroups()
 
@@ -1834,7 +1970,8 @@ data class ScreenerConditionConfig(
             priceIndicatorsEnabled,
             shareholdingPdfEnabled,
             returnPeriodEnabled,
-            marginScoreEnabled
+            marginScoreEnabled,
+            unifiedScoreGateEnabled
         ).count { it }
     }
 

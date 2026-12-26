@@ -66,7 +66,8 @@ data class StockScores(
     val tsScore: Int,
     val tsRating: ScoreRating,
     val tsTimeframe: ChartTimeframe,
-    val payloadTimestampMillis: Long = 0L
+    val payloadTimestampMillis: Long = 0L,
+    val totalScore: Int? = null
 )
 
 /**
@@ -141,6 +142,29 @@ object UnifiedScoreEngine {
         score >= 65 -> ShareholdingScoreRating.GOOD
         score >= 45 -> ShareholdingScoreRating.CAUTION
         else -> ShareholdingScoreRating.WEAK
+    }
+
+    /**
+     * Combined Total Score (0..100): simple average of all available (non-null) scores
+     * among `FS`, `RS`, `SS`, `MS`, and `MAS`. Missing scores are skipped cleanly so they
+     * never drag a stock down.
+     */
+    fun computeTotalScore(
+        fsScore: Int?,
+        rsScore: Int?,
+        ssScore: Int?,
+        msScore: Int?,
+        masScore: Int?
+    ): Int? {
+        var sum = 0.0
+        var count = 0
+        if (fsScore != null) { sum += fsScore.coerceIn(0, 100); count++ }
+        if (rsScore != null) { sum += rsScore.coerceIn(0, 100); count++ }
+        if (ssScore != null) { sum += ssScore.coerceIn(0, 100); count++ }
+        if (msScore != null) { sum += msScore.coerceIn(0, 100); count++ }
+        if (masScore != null) { sum += masScore.coerceIn(0, 100); count++ }
+        if (count == 0) return null
+        return (sum / count.toDouble()).roundToInt().coerceIn(0, 100)
     }
 
     private data class FsMemoEntry(
@@ -259,6 +283,9 @@ object UnifiedScoreEngine {
             ?: stock.technicalsByTimeframe[activeTimeframe]?.technicalRating
             ?: stock.technicals.technicalRating
 
+        val rsVal = rsSummary.takeIf { it.hasAnyMultiPeriodData }?.returnScore
+        val ssVal = ssSummary.takeIf { it.hasData }?.score
+        val msVal = msSummary.takeIf { it.hasData }?.score
         val computed = StockScores(
             symbol = sym,
             fsScore = fsRes.score,
@@ -267,13 +294,13 @@ object UnifiedScoreEngine {
             fsQualityTier = fsRes.qualityTier,
             pegRatio = fsRes.pegRatio,
             fsResult = fsRes,
-            rsScore = rsSummary.takeIf { it.hasAnyMultiPeriodData }?.returnScore,
+            rsScore = rsVal,
             rsRating = rsSummary.rating,
             rsSummary = rsSummary,
-            ssScore = ssSummary.takeIf { it.hasData }?.score,
+            ssScore = ssVal,
             ssRating = ssSummary.rating,
             ssSummary = ssSummary,
-            msScore = msSummary.takeIf { it.hasData }?.score,
+            msScore = msVal,
             msRating = msSummary.rating,
             msSummary = msSummary,
             masScore = masScore,
@@ -282,7 +309,8 @@ object UnifiedScoreEngine {
             tsScore = tsScore,
             tsRating = tsRating,
             tsTimeframe = activeTimeframe,
-            payloadTimestampMillis = maxOf(fundamentalTimestampMillis, stock.lastUpdatedMillis)
+            payloadTimestampMillis = maxOf(fundamentalTimestampMillis, stock.lastUpdatedMillis),
+            totalScore = computeTotalScore(fsRes.score, rsVal, ssVal, msVal, masScore)
         )
 
         if (publishToCache && sym.isNotEmpty()) {
@@ -364,7 +392,14 @@ object UnifiedScoreEngine {
                 ssSummary = nextSsSummary,
                 tsScore = nextTsScore,
                 tsRating = nextTsRating,
-                tsTimeframe = activeTimeframe
+                tsTimeframe = activeTimeframe,
+                totalScore = computeTotalScore(
+                    fsScore = existing.fsScore,
+                    rsScore = existing.rsScore,
+                    ssScore = nextSsScore,
+                    msScore = existing.msScore,
+                    masScore = existing.masScore
+                )
             )
         }
         return compute(
@@ -398,7 +433,14 @@ object UnifiedScoreEngine {
                 cache[existing.symbol] = existing.copy(
                     ssScore = summary.score,
                     ssRating = summary.rating,
-                    ssSummary = summary
+                    ssSummary = summary,
+                    totalScore = computeTotalScore(
+                        fsScore = existing.fsScore,
+                        rsScore = existing.rsScore,
+                        ssScore = summary.score,
+                        msScore = existing.msScore,
+                        masScore = existing.masScore
+                    )
                 )
                 changed = true
             }

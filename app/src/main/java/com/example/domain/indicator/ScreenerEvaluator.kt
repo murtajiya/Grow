@@ -38,6 +38,9 @@ import com.example.domain.model.ScreenerConditionConfig
 import com.example.domain.model.ScreenerConditionInstance
 import com.example.domain.model.ScreenerConditionType
 import com.example.domain.model.ScreenerFilterGroup
+import com.example.domain.model.UnifiedScoreGateRule
+import com.example.domain.model.UnifiedScoreMetric
+import com.example.domain.model.inlineUnifiedScoreMetric
 import com.example.domain.model.ScreenerPreset
 import com.example.domain.model.ShareholdingQoqConditionRule
 import com.example.domain.model.ShareholdingQoqMetric
@@ -184,6 +187,7 @@ data class ScreenerCriteria(
                 if (conditionConfig.hasEnabledConditionType(ScreenerConditionType.SHAREHOLDING_QOQ)) add("F%")
                 if (conditionConfig.hasEnabledConditionType(ScreenerConditionType.RETURN_PERIODS)) add("RS")
                 if (conditionConfig.hasEnabledConditionType(ScreenerConditionType.MARGIN_SCORE)) add("MS")
+                if (conditionConfig.hasEnabledConditionType(ScreenerConditionType.UNIFIED_SCORE_GATE)) add("5-Score")
                 if (conditionConfig.hasFilterGroups() || conditionConfig.overallMatchMode != ConditionMatchMode.ALL) {
                     add(matchSummaryBadge)
                 }
@@ -733,6 +737,48 @@ object ScreenerEvaluator {
 
     fun evaluateConditionInstance(stock: IntradayStock, instance: ScreenerConditionInstance): Boolean {
         if (!instance.enabled) return true
+        val inlineMetric = instance.type.inlineUnifiedScoreMetric()
+        if (inlineMetric != null && instance.inlineScoreEnabled) {
+            if (!evaluateInlineScoreThreshold(
+                    stock = stock,
+                    metric = inlineMetric,
+                    operator = instance.inlineScoreOperator,
+                    threshold = instance.inlineScoreThreshold
+                )
+            ) {
+                return false
+            }
+        }
+        return evaluateConditionInstanceRules(stock, instance)
+    }
+
+    fun evaluateInlineScoreThreshold(
+        stock: IntradayStock,
+        metric: UnifiedScoreMetric,
+        operator: PriceMaComparisonOperator,
+        threshold: Double,
+        scoresMap: Map<String, StockScores> = UnifiedScoreEngine.scores.value
+    ): Boolean {
+        val stockScores = UnifiedScoreEngine.resolve(scoresMap, stock.metadata.symbol)
+            ?: UnifiedScoreEngine.resolveOrCompute(stock, scoresMap = scoresMap)
+        val rawScore: Double? = when (metric) {
+            UnifiedScoreMetric.FS -> stockScores.fsScore.toDouble()
+            UnifiedScoreMetric.RS -> stockScores.rsScore?.toDouble()
+            UnifiedScoreMetric.SS -> stockScores.ssScore?.toDouble()
+            UnifiedScoreMetric.MS -> stockScores.msScore?.toDouble()
+            UnifiedScoreMetric.MAS -> stockScores.masScore?.toDouble()
+        }
+        if (rawScore == null || !rawScore.isFinite()) return false
+        val clamped = threshold.coerceIn(0.0, 100.0)
+        return when (operator) {
+            PriceMaComparisonOperator.GT -> rawScore > clamped
+            PriceMaComparisonOperator.GTE -> rawScore >= clamped
+            PriceMaComparisonOperator.LT -> rawScore < clamped
+            PriceMaComparisonOperator.LTE -> rawScore <= clamped
+        }
+    }
+
+    private fun evaluateConditionInstanceRules(stock: IntradayStock, instance: ScreenerConditionInstance): Boolean {
         val sec = instance.toSectionConfig()
         return when (instance.type) {
             ScreenerConditionType.MARKET_CAP -> evaluateMarketCapGroup(stock, sec)
@@ -892,7 +938,53 @@ object ScreenerEvaluator {
                     minMatchCount = sec.marginScoreMinMatchCount
                 )
             }
+            ScreenerConditionType.UNIFIED_SCORE_GATE -> evaluateUnifiedScoreGate(stock, sec)
         }
+    }
+
+    /**
+     * Evaluates the optional "Match Any N of 5" Unified Scores Gate strictly from the
+     * precomputed in-memory [UnifiedScoreEngine] snapshot (zero network calls).
+     * Null / unavailable scores do not count as a pass and never crash or prematurely
+     * eliminate a stock whose remaining enabled scores meet `requiredN`.
+     */
+    fun evaluateUnifiedScoreGate(
+        stock: IntradayStock,
+        cfg: ScreenerConditionConfig,
+        scoresMap: Map<String, StockScores> = UnifiedScoreEngine.scores.value
+    ): Boolean {
+        val activeRules = cfg.unifiedScoreGateRules.filter { it.enabled }
+        if (activeRules.isEmpty()) return true
+
+        val stockScores = UnifiedScoreEngine.resolve(scoresMap, stock.metadata.symbol)
+            ?: UnifiedScoreEngine.resolveOrCompute(stock, scoresMap = scoresMap)
+
+        var passedCount = 0
+        for (rule in activeRules) {
+            val rawScore: Double? = when (rule.metric) {
+                UnifiedScoreMetric.FS -> stockScores.fsScore.toDouble()
+                UnifiedScoreMetric.RS -> stockScores.rsScore?.toDouble()
+                UnifiedScoreMetric.SS -> stockScores.ssScore?.toDouble()
+                UnifiedScoreMetric.MS -> stockScores.msScore?.toDouble()
+                UnifiedScoreMetric.MAS -> stockScores.masScore?.toDouble()
+            }
+            if (rawScore == null || !rawScore.isFinite()) continue
+            val threshold = rule.threshold.coerceIn(0.0, 100.0)
+            val matched = when (rule.operator) {
+                PriceMaComparisonOperator.GT -> rawScore > threshold
+                PriceMaComparisonOperator.GTE -> rawScore >= threshold
+                PriceMaComparisonOperator.LT -> rawScore < threshold
+                PriceMaComparisonOperator.LTE -> rawScore <= threshold
+            }
+            if (matched) passedCount++
+        }
+
+        val requiredN = when (cfg.unifiedScoreGateMatchMode) {
+            ConditionMatchMode.ALL -> activeRules.size
+            ConditionMatchMode.ANY -> 1
+            ConditionMatchMode.AT_LEAST_N -> cfg.unifiedScoreGateMinMatchCount.coerceIn(1, activeRules.size)
+        }
+        return passedCount >= requiredN
     }
 
     /**
@@ -1149,6 +1241,10 @@ object ScreenerEvaluator {
                 )
                 add(marginMatch to cfg.marginScoreJoin)
             }
+
+            if (cfg.unifiedScoreGateEnabled) {
+                add(evaluateUnifiedScoreGate(stock, cfg) to cfg.unifiedScoreGateJoin)
+            }
         }
 
         if (topLevel.isEmpty()) return true
@@ -1226,7 +1322,8 @@ object ScreenerEvaluator {
                 cfg.priceIndicatorsEnabled to cfg.priceIndicatorsJoin,
                 cfg.shareholdingPdfEnabled to cfg.shareholdingPdfJoin,
                 cfg.returnPeriodEnabled to cfg.returnPeriodJoin,
-                cfg.marginScoreEnabled to cfg.marginScoreJoin
+                cfg.marginScoreEnabled to cfg.marginScoreJoin,
+                cfg.unifiedScoreGateEnabled to cfg.unifiedScoreGateJoin
             ).drop(1).any { (enabled, join) -> enabled && join == ConditionLogic.OR }
 
         if (hasTopLevelOr) {

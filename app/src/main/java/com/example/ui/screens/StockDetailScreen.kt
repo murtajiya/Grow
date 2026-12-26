@@ -91,6 +91,8 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.text.input.KeyboardType
 import com.example.domain.indicator.SupportResistanceEngine
 import com.example.domain.indicator.SupportResistanceOverlay
+import com.example.domain.indicator.UnifiedScoreEngine
+import com.example.ui.components.AnimatedScoreBadgeSurface
 import com.example.domain.model.ChartCandleInterval
 import com.example.domain.model.ChartDrawingTool
 import com.example.domain.model.ChartPeriodTimeframe
@@ -1140,6 +1142,101 @@ fun StockDetailScreen(
                         .fillMaxWidth()
                         .padding(horizontal = 8.dp)
                 ) {
+                // 0. Unified Total Score Summary Row (zero extra network calls)
+                if (stock != null) {
+                    val unifiedMap by UnifiedScoreEngine.scores.collectAsStateWithLifecycle()
+                    val uScores = remember(unifiedMap, stock.metadata.symbol) {
+                        UnifiedScoreEngine.resolve(unifiedMap, stock.metadata.symbol)
+                    }
+                    val detailTotal = uScores?.totalScore ?: UnifiedScoreEngine.computeTotalScore(
+                        fsScore = uScores?.fsScore ?: stock.fundamentalSummary.fundamentalScore,
+                        rsScore = uScores?.rsScore ?: (uiState.returnSummary ?: stock.returnSummary)
+                            .takeIf { it.hasAnyMultiPeriodData }?.returnScore,
+                        ssScore = uScores?.ssScore ?: uiState.shareholdingScore.takeIf { it.hasData }?.score,
+                        msScore = uScores?.msScore ?: uiState.marginSummary.takeIf { it.hasData }?.score,
+                        masScore = uScores?.masScore
+                    )
+                    if (detailTotal != null || uScores != null) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        val totalTint = when {
+                            detailTotal == null -> marketColors.subtleText
+                            detailTotal >= 70 -> marketColors.strongGain
+                            detailTotal >= 45 -> marketColors.gain
+                            detailTotal >= 25 -> marketColors.signalAmber
+                            else -> marketColors.loss
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, marketColors.cardBorder),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("detail_total_score_row")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                AnimatedScoreBadgeSurface(
+                                    valueKey = detailTotal,
+                                    targetContainerColor = totalTint.copy(alpha = 0.14f),
+                                    shape = RoundedCornerShape(6.dp),
+                                    modifier = Modifier.testTag("detail_total_score_badge")
+                                ) {
+                                    Text(
+                                        text = detailTotal?.let { "Total $it" } ?: "Total —",
+                                        style = TabularPriceStyle.copy(
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold
+                                        ),
+                                        color = totalTint,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                    )
+                                }
+                                listOf(
+                                    "FS" to (uScores?.fsScore ?: stock.fundamentalSummary.fundamentalScore),
+                                    "RS" to (uScores?.rsScore ?: (uiState.returnSummary ?: stock.returnSummary)
+                                        .takeIf { it.hasAnyMultiPeriodData }?.returnScore),
+                                    "SS" to (uScores?.ssScore ?: uiState.shareholdingScore.takeIf { it.hasData }?.score),
+                                    "MS" to (uScores?.msScore ?: uiState.marginSummary.takeIf { it.hasData }?.score),
+                                    "MAS" to uScores?.masScore
+                                ).forEach { (label, scoreVal) ->
+                                    val chipTint = when {
+                                        scoreVal == null -> marketColors.subtleText
+                                        scoreVal >= 70 -> marketColors.strongGain
+                                        scoreVal >= 45 -> marketColors.gain
+                                        scoreVal >= 25 -> marketColors.signalAmber
+                                        else -> marketColors.loss
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(5.dp),
+                                        color = chipTint.copy(alpha = 0.12f),
+                                        modifier = Modifier.testTag("detail_chip_${label.lowercase(java.util.Locale.US)}")
+                                    ) {
+                                        Text(
+                                            text = "$label ${scoreVal ?: "—"}",
+                                            style = TabularPriceStyle.copy(
+                                                fontSize = 9.5.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            ),
+                                            color = chipTint,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // 1. Merged Technical Score & Chart Analysis Card (single source of truth synced with chart pill)
                 technicals?.let { tech ->
                     Spacer(modifier = Modifier.height(6.dp))

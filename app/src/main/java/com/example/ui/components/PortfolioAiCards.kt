@@ -826,19 +826,48 @@ fun PortfolioHoldingCard(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false)
                         )
-                        Spacer(modifier = Modifier.width(6.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        val totalScore = uScores?.totalScore
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Surface(shape = RoundedCornerShape(5.dp), color = fsBg) {
+                            if (totalScore != null) {
+                                val totColor = when {
+                                    totalScore >= 70 -> marketColors.strongGain
+                                    totalScore >= 45 -> marketColors.gain
+                                    totalScore >= 25 -> marketColors.subtleText
+                                    else -> marketColors.loss
+                                }
+                                AnimatedScoreBadgeSurface(
+                                    valueKey = totalScore,
+                                    targetContainerColor = totColor.copy(alpha = 0.14f),
+                                    shape = RoundedCornerShape(5.dp),
+                                    modifier = Modifier.testTag("portfolio_total_${ticker}")
+                                ) {
+                                    Text(
+                                        text = "Total $totalScore",
+                                        style = TabularPriceStyle.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
+                                        color = totColor,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                    )
+                                }
+                            }
+                            AnimatedScoreBadgeSurface(
+                                valueKey = fs.fundamentalScore,
+                                targetContainerColor = fsBg,
+                                shape = RoundedCornerShape(5.dp),
+                                modifier = Modifier.testTag("portfolio_fs_badge_$ticker")
+                            ) {
                                 Text(
                                     text = "${fs.fundamentalScore}/100 • ${fs.fundamentalRating.label}",
-                                    style = TabularPriceStyle.copy(fontSize = 9.5.sp, fontWeight = FontWeight.Bold),
+                                    style = TabularPriceStyle.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
                                     color = fsColor,
                                     maxLines = 1,
                                     softWrap = false,
-                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
                                 )
                             }
                             if (masScore != null) {
@@ -870,11 +899,11 @@ fun PortfolioHoldingCard(
                             ) {
                                 Text(
                                     text = "F% ${formatShareholdingPdfValue(pdfMetric)}",
-                                    style = TabularPriceStyle.copy(fontSize = 9.5.sp, fontWeight = FontWeight.Bold),
+                                    style = TabularPriceStyle.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
                                     color = pdfColor,
                                     maxLines = 1,
                                     softWrap = false,
-                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
                                 )
                             }
                         }
@@ -972,9 +1001,10 @@ fun PortfolioHoldingCard(
                             modifier = Modifier.weight(1f, fill = false)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Surface(
+                        AnimatedScoreBadgeSurface(
+                            valueKey = rs.takeIf { it.hasAnyMultiPeriodData }?.returnScore,
+                            targetContainerColor = rsBg,
                             shape = RoundedCornerShape(5.dp),
-                            color = rsBg,
                             modifier = Modifier.testTag("portfolio_rs_badge_$ticker")
                         ) {
                             Text(
@@ -1039,9 +1069,10 @@ fun PortfolioHoldingCard(
                             modifier = Modifier.weight(1f, fill = false)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Surface(
+                        AnimatedScoreBadgeSurface(
+                            valueKey = ss.takeIf { it.hasData }?.score,
+                            targetContainerColor = ssBg,
                             shape = RoundedCornerShape(5.dp),
-                            color = ssBg,
                             modifier = Modifier.testTag("portfolio_ss_badge_$ticker")
                         ) {
                             Text(

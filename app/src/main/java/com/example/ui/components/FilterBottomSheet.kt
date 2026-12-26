@@ -87,8 +87,10 @@ import com.example.domain.model.defaultMarginScoreRules
 import com.example.domain.model.defaultMarketCapRules
 import com.example.domain.model.defaultReturnPeriodRules
 import com.example.domain.model.defaultShareholdingQoqRules
+import com.example.domain.model.defaultUnifiedScoreGateRules
 import com.example.domain.model.defaultUp52WLowRules
 import com.example.domain.model.defaultVolumeSmaConditionRules
+import com.example.domain.model.inlineUnifiedScoreMetric
 import com.example.ui.theme.LocalMarketColors
 import java.util.Locale
 import kotlin.math.abs
@@ -207,11 +209,17 @@ fun FilterBottomSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "${effectiveGroups.size} groups • ${allInstanceIds.size} conditions",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = marketColors.subtleText
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "${effectiveGroups.size} groups • ${allInstanceIds.size} conditions",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = marketColors.subtleText
+                    )
+                    EditorTotalScoreBadge()
+                }
                 TextButton(
                     onClick = {
                         val nextState = !allExpanded
@@ -894,6 +902,13 @@ private fun toggleConditionInstanceEnabled(
             } else base
             sec.copy(marginScoreEnabled = true, marginScoreRules = ensured)
         }
+        ScreenerConditionType.UNIFIED_SCORE_GATE -> {
+            val base = sec.unifiedScoreGateRules.ifEmpty { defaultUnifiedScoreGateRules() }
+            val ensured = if (base.none { it.enabled }) {
+                base.map { it.copy(enabled = true) }
+            } else base
+            sec.copy(unifiedScoreGateEnabled = true, unifiedScoreGateRules = ensured)
+        }
         else -> return instance.copy(enabled = true)
     }
     return instance.applySectionConfig(updatedSec).copy(enabled = true)
@@ -998,6 +1013,7 @@ private fun buildConditionInstanceSubtitle(instance: ScreenerConditionInstance):
             val active = sec.marginScoreRules.count { it.enabled }
             if (active == 0) "MS, OPM%, NPM%, EBITDA%, Δ%" else "$active metric(s) active"
         }
+        ScreenerConditionType.UNIFIED_SCORE_GATE -> buildUnifiedScoreGateSubtitle(sec)
     }
 }
 
@@ -1068,18 +1084,31 @@ private fun ConditionInstanceCard(
                     )
                     Spacer(modifier = Modifier.width(4.dp))
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = displayTitle,
-                            style = MaterialTheme.typography.titleSmall.copy(fontSize = 13.sp),
-                            fontWeight = FontWeight.Bold,
-                            color = if (instance.enabled) {
-                                MaterialTheme.colorScheme.onSurface
-                            } else {
-                                marketColors.subtleText
-                            },
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        val inlineMetric = remember(instance.type) { instance.type.inlineUnifiedScoreMetric() }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = displayTitle,
+                                style = MaterialTheme.typography.titleSmall.copy(fontSize = 13.sp),
+                                fontWeight = FontWeight.Bold,
+                                color = if (instance.enabled) {
+                                    MaterialTheme.colorScheme.onSurface
+                                } else {
+                                    marketColors.subtleText
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            if (inlineMetric != null) {
+                                InlineSectionScoreBadge(
+                                    metric = inlineMetric,
+                                    cfg = sectionCfg
+                                )
+                            }
+                        }
                         Text(
                             text = subtitle,
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
@@ -1128,6 +1157,14 @@ private fun ConditionInstanceCard(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    val expandedInlineMetric = remember(instance.type) { instance.type.inlineUnifiedScoreMetric() }
+                    if (expandedInlineMetric != null) {
+                        InlineScoreFilterStrip(
+                            metric = expandedInlineMetric,
+                            cfg = sectionCfg,
+                            onUpdate = onUpdateSectionConfig
+                        )
+                    }
                     when (instance.type) {
                         ScreenerConditionType.MARKET_CAP -> MarketCapSectionEditor(
                             cfg = sectionCfg,
@@ -1183,6 +1220,10 @@ private fun ConditionInstanceCard(
                             cfg = sectionCfg,
                             onUpdate = onUpdateSectionConfig
                         )
+                        ScreenerConditionType.UNIFIED_SCORE_GATE -> UnifiedScoreGateSectionEditor(
+                            cfg = sectionCfg,
+                            onUpdate = onUpdateSectionConfig
+                        )
                     }
                 }
             }
@@ -1218,6 +1259,7 @@ private fun AddConditionPickerDialog(
             ConditionPickerOption("sh", ScreenerConditionType.SHAREHOLDING_QOQ, "10. Shareholding QoQ (FII/DII/PR/F%)", "Quarterly institutional & promoter change"),
             ConditionPickerOption("ret", ScreenerConditionType.RETURN_PERIODS, "11. Multi-Period Returns (RS)", "1D% to 5Y% return thresholds"),
             ConditionPickerOption("ms", ScreenerConditionType.MARGIN_SCORE, "12. Margin Score (MS)", "MS, OPM%, NPM%, EBITDA%, Margin Δ%"),
+            ConditionPickerOption("usg", ScreenerConditionType.UNIFIED_SCORE_GATE, "14. Unified Scores Gate (Any N of 5)", "Match Any N of FS, RS, SS, MS, MAS (0–100)"),
             ConditionPickerOption("h52", ScreenerConditionType.DOWN_52W_HIGH, "5. Down from 52-Week High", "Pullback % below 52W High"),
             ConditionPickerOption("l52", ScreenerConditionType.UP_52W_LOW, "6. Up from 52-Week Low", "Recovery % above 52W Low"),
             ConditionPickerOption("pi", ScreenerConditionType.PRICE_INDICATORS, "9. Price Indicators", "Multi-TF OHLC, BB, Supertrend, Ichimoku, Max/Min")

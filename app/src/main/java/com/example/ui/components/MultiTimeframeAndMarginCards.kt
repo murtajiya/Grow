@@ -713,7 +713,11 @@ fun MarginScoreBreakdownCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
-                    Surface(shape = RoundedCornerShape(6.dp), color = msBg) {
+                    AnimatedScoreBadgeSurface(
+                        valueKey = summary.takeIf { it.hasData }?.score,
+                        targetContainerColor = msBg,
+                        shape = RoundedCornerShape(6.dp)
+                    ) {
                         Text(
                             text = if (summary.hasData) "${summary.score} • ${summary.rating.label}" else "—",
                             style = MaterialTheme.typography.labelSmall.copy(

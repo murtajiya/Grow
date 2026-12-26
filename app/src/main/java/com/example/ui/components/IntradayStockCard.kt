@@ -286,6 +286,23 @@ fun IntradayStockCard(
             val (tsColor, tsBg) = scoreColors(effectiveTsRating, marketColors)
             val (fsColor, fsBg) = scoreColors(effectiveFsRating, marketColors)
             val rs = uScores?.rsSummary ?: stock.returnSummary
+            val effectiveTotal = uScores?.totalScore ?: com.example.domain.indicator.UnifiedScoreEngine.computeTotalScore(
+                fsScore = effectiveFsScore,
+                rsScore = rs.takeIf { it.hasAnyMultiPeriodData }?.returnScore,
+                ssScore = uScores?.ssScore,
+                msScore = uScores?.msScore,
+                masScore = effectiveMas
+            )
+            val totalColor = effectiveTotal?.let {
+                when {
+                    it >= 70 -> marketColors.strongGain
+                    it >= 45 -> marketColors.gain
+                    it >= 25 -> marketColors.subtleText
+                    else -> marketColors.loss
+                }
+            } ?: marketColors.subtleText
+            val totalBg = effectiveTotal?.let { totalColor.copy(alpha = 0.14f) }
+                ?: MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
             val (rsColor, rsBg) = returnScoreColors(
                 rating = rs.rating,
                 hasData = rs.hasAnyMultiPeriodData,
@@ -334,7 +351,7 @@ fun IntradayStockCard(
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     CompactScorePair(
@@ -343,7 +360,7 @@ fun IntradayStockCard(
                         rating = effectiveTsRating,
                         textColor = tsColor,
                         bgColor = tsBg,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1.0f)
                     )
                     CompactScorePair(
                         label = "FS",
@@ -351,14 +368,14 @@ fun IntradayStockCard(
                         rating = effectiveFsRating,
                         textColor = fsColor,
                         bgColor = fsBg,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1.0f)
                     )
                     CompactReturnScorePair(
                         summary = rs,
                         textColor = rsColor,
                         bgColor = rsBg,
                         modifier = Modifier
-                            .weight(1f)
+                            .weight(0.95f)
                             .testTag("screener_rs_${stock.metadata.ticker}")
                     )
                     CompactPdfPair(
@@ -366,7 +383,7 @@ fun IntradayStockCard(
                         textColor = pdfColor,
                         bgColor = pdfBg,
                         modifier = Modifier
-                            .weight(1.02f)
+                            .weight(0.96f)
                             .testTag("screener_f_pct_${stock.metadata.ticker}")
                     )
                     CompactPdfPair(
@@ -375,9 +392,37 @@ fun IntradayStockCard(
                         bgColor = masBg,
                         label = "MAS",
                         modifier = Modifier
-                            .weight(0.92f)
+                            .weight(0.84f)
                             .testTag("screener_mas_${stock.metadata.ticker}")
                     )
+                    Row(
+                        modifier = Modifier
+                            .weight(0.84f)
+                            .testTag("screener_total_${stock.metadata.ticker}"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "TOT",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                            color = marketColors.subtleText,
+                            maxLines = 1
+                        )
+                        AnimatedScoreBadgeSurface(
+                            valueKey = effectiveTotal,
+                            targetContainerColor = totalBg,
+                            shape = RoundedCornerShape(4.dp)
+                        ) {
+                            Text(
+                                text = effectiveTotal?.toString() ?: "—",
+                                style = TabularPriceStyle.copy(fontSize = 9.5.sp, fontWeight = FontWeight.Bold),
+                                color = totalColor,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 3.dp, vertical = 1.dp)
+                            )
+                        }
+                    }
                 }
             } else {
                 Row(
@@ -452,7 +497,7 @@ fun IntradayStockCard(
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
-                            .weight(0.85f)
+                            .weight(0.80f)
                             .testTag("screener_mas_${stock.metadata.ticker}")
                     ) {
                         Text(
@@ -469,6 +514,32 @@ fun IntradayStockCard(
                                 text = effectiveMas?.toString() ?: "—",
                                 style = TabularPriceStyle.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
                                 color = masColor,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                            )
+                        }
+                    }
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .weight(0.80f)
+                            .testTag("screener_total_${stock.metadata.ticker}")
+                    ) {
+                        Text(
+                            text = "TOT",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                            color = marketColors.subtleText,
+                            maxLines = 1
+                        )
+                        AnimatedScoreBadgeSurface(
+                            valueKey = effectiveTotal,
+                            targetContainerColor = totalBg,
+                            shape = RoundedCornerShape(4.dp)
+                        ) {
+                            Text(
+                                text = effectiveTotal?.toString() ?: "—",
+                                style = TabularPriceStyle.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
+                                color = totalColor,
                                 maxLines = 1,
                                 modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
                             )
@@ -593,9 +664,10 @@ private fun CompactScorePair(
             color = LocalMarketColors.current.subtleText,
             maxLines = 1
         )
-        Surface(
-            shape = RoundedCornerShape(4.dp),
-            color = bgColor
+        AnimatedScoreBadgeSurface(
+            valueKey = score,
+            targetContainerColor = bgColor,
+            shape = RoundedCornerShape(4.dp)
         ) {
             Text(
                 text = "$score·${rating.shortCode}",
@@ -647,9 +719,10 @@ private fun ScoreBadgeColumn(
             color = LocalMarketColors.current.subtleText
         )
         Spacer(modifier = Modifier.height(1.dp))
-        Surface(
-            shape = RoundedCornerShape(5.dp),
-            color = bgColor
+        AnimatedScoreBadgeSurface(
+            valueKey = score,
+            targetContainerColor = bgColor,
+            shape = RoundedCornerShape(5.dp)
         ) {
             Text(
                 text = "$score · ${rating.shortCode}",
@@ -769,9 +842,10 @@ private fun CompactReturnScorePair(
             maxLines = 1,
             softWrap = false
         )
-        Surface(
-            shape = RoundedCornerShape(4.dp),
-            color = bgColor
+        AnimatedScoreBadgeSurface(
+            valueKey = summary.takeIf { it.hasAnyMultiPeriodData }?.returnScore,
+            targetContainerColor = bgColor,
+            shape = RoundedCornerShape(4.dp)
         ) {
             Text(
                 text = if (summary.hasAnyMultiPeriodData) {
@@ -804,9 +878,10 @@ private fun ReturnScoreBadgeColumn(
             maxLines = 1
         )
         Spacer(modifier = Modifier.height(1.dp))
-        Surface(
-            shape = RoundedCornerShape(5.dp),
-            color = bgColor
+        AnimatedScoreBadgeSurface(
+            valueKey = summary.takeIf { it.hasAnyMultiPeriodData }?.returnScore,
+            targetContainerColor = bgColor,
+            shape = RoundedCornerShape(5.dp)
         ) {
             Text(
                 text = if (summary.hasAnyMultiPeriodData) {

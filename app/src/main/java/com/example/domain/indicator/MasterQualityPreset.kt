@@ -29,6 +29,7 @@ import com.example.domain.model.ShareholdingQoqConditionRule
 import com.example.domain.model.ShareholdingQoqMetric
 import com.example.domain.model.SortOption
 import com.example.domain.model.VolumeSmaConditionRule
+import com.example.domain.model.defaultUnifiedScoreGateRules
 
 const val MASTER_QUALITY_SCREENER_ID = "system_master_quality_screener"
 const val MASTER_QUALITY_SCREENER_NAME = "Master Quality Screener"
@@ -45,9 +46,21 @@ fun isLegacyQualityScreenerId(id: String?): Boolean =
 
 fun normalizeMasterScreenerFlags(screener: SavedScreener): SavedScreener {
     return if (isMasterQualityScreener(screener)) {
+        val currentGroups = screener.conditionConfig.filterGroups
+        val nextConfig = if (
+            currentGroups.isNotEmpty() &&
+            currentGroups.none { g -> g.conditions.any { it.type == ScreenerConditionType.UNIFIED_SCORE_GATE } }
+        ) {
+            screener.conditionConfig.copy(
+                filterGroups = currentGroups + listOf(defaultUnifiedScoresGateGroup())
+            )
+        } else {
+            screener.conditionConfig
+        }
         screener.copy(
             id = MASTER_QUALITY_SCREENER_ID,
             name = screener.name.trim().ifBlank { MASTER_QUALITY_SCREENER_NAME },
+            conditionConfig = nextConfig,
             isSystemMaster = true,
             canDelete = false,
             isDeleted = false,
@@ -383,6 +396,25 @@ fun defaultMasterQualityFilterGroups(): List<ScreenerFilterGroup> = listOf(
                     )
                 }
             )
+        )
+    ),
+    defaultUnifiedScoresGateGroup()
+)
+
+fun defaultUnifiedScoresGateGroup(): ScreenerFilterGroup = ScreenerFilterGroup(
+    groupId = "mq_grp_3_unified_scores",
+    title = "Unified Scores Gate (Match Any N of 5)",
+    matchMode = ConditionMatchMode.ALL,
+    minPassN = 1,
+    conditions = listOf(
+        ScreenerConditionInstance(
+            instanceId = "mq_inst_unified_scores_gate",
+            type = ScreenerConditionType.UNIFIED_SCORE_GATE,
+            enabled = false,
+            labelHint = "FS, RS, SS, MS, MAS",
+            unifiedScoreGateMatchMode = ConditionMatchMode.AT_LEAST_N,
+            unifiedScoreGateMinMatchCount = 3,
+            unifiedScoreGateRules = defaultUnifiedScoreGateRules(idPrefix = "mq_usg")
         )
     )
 )
