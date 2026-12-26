@@ -544,7 +544,7 @@ fun WatchlistScreen(
 
             val (viewMode, onSelectViewMode) = rememberPersistedTradingViewMode(
                 tabKey = "watchlist",
-                defaultMode = TradingViewDisplayMode.CARDS
+                defaultMode = TradingViewDisplayMode.TABLE
             )
             val multiModeItems = remember(sortedWatchlist) {
                 sortedWatchlist.map { it.toMultiModeStockItem() }

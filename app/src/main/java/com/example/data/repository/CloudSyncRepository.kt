@@ -765,6 +765,31 @@ class CloudSyncRepository private constructor(
         }
     }
 
+    suspend fun deleteAlertHistoryEntry(
+        userId: String,
+        symbol: String
+    ) = withContext(Dispatchers.IO) {
+        if (userId.isBlank() || symbol.isBlank()) return@withContext
+        if (shouldSkipFirestoreNetwork()) return@withContext
+        if (!awaitValidAuthUser(userId)) return@withContext
+        val docId = sanitizeDocId(
+            com.example.notifications.ScreenerNewStockAlertTracker.alertHistorySymbolKey(symbol)
+        )
+        try {
+            alertHistoryCollection(userId).document(docId).delete().await()
+            alertHistoryCreatedAtCache.remove(alertHistoryCacheKey(userId, docId))
+            markFirestoreHealthy()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (isDnsOrConnectivityError(e)) {
+                tripFirestoreNetworkBackoff(e, "alert_history_delete")
+            } else {
+                Log.w(TAG, "Failed to delete alert history $docId: ${e.message}")
+            }
+        }
+    }
+
     suspend fun markAllAlertHistoryRead(
         userId: String,
         items: List<com.example.notifications.NewStockAlertNotificationItem>
@@ -1564,6 +1589,10 @@ class CloudSyncRepository private constructor(
             .distinct()
             .sorted()
             .take(3000)
+        if (cleanTickers.size <= 1) {
+            Log.w(TAG, "Refusing to push collapsed Master Quality pool (${cleanTickers.size} symbols) to Firestore")
+            return@withContext
+        }
         try {
             val cachedCreatedAt = masterQualityCreatedAtCache[userId]
                 ?: runCatching { docRef.get(Source.CACHE).await() }

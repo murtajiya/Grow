@@ -4,12 +4,14 @@ import androidx.compose.runtime.Stable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.data.local.QualityFundamentalStock
 import com.example.data.local.UserPreferencesRepository
 import com.example.data.remote.PortfolioAiRepository
 import com.example.data.remote.StockFundamentalAiService
 import com.example.data.remote.unwrapFirestoreError
 import com.example.data.repository.CloudSyncRepository
 import com.example.data.repository.MarketRepository
+import com.example.data.repository.MasterQualityRepository
 import com.example.data.repository.StockEnrichmentRepository
 import com.example.data.repository.SwotAnalysisRepository
 import com.example.domain.indicator.ExchangeDeduplicator
@@ -17,9 +19,12 @@ import com.example.domain.indicator.FinancialAnalysisCalculator
 import com.example.domain.indicator.MarginScoreCalculator
 import com.example.domain.indicator.MultiTimeframeTechnicalCalculator
 import com.example.domain.indicator.ReturnScoreCalculator
+import com.example.domain.indicator.SectorPeerMatcher
 import com.example.domain.indicator.ShareholdingScoreCalculator
+import com.example.domain.indicator.StockScores
 import com.example.domain.indicator.TechnicalIndicators
 import com.example.domain.indicator.TimeframeTechnicalSummary
+import com.example.domain.indicator.UnifiedScoreEngine
 import com.example.domain.model.AiFundamentalAnalysis
 import com.example.domain.model.ChartCandleInterval
 import com.example.domain.model.ChartDrawing
@@ -31,17 +36,25 @@ import com.example.domain.model.ChartStyle
 import com.example.domain.model.ChartTimeframe
 import com.example.domain.model.DataFreshnessInfo
 import com.example.domain.model.DataFreshnessLevel
+import com.example.domain.model.FundamentalMetrics
+import com.example.domain.model.FundamentalSummary
+import com.example.domain.model.IntradaySignal
 import com.example.domain.model.IntradayStock
+import com.example.domain.model.MarginScoreRating
 import com.example.domain.model.MarginScoreSummary
+import com.example.domain.model.MarketCapCategory
 import com.example.domain.model.NewsSentimentSummary
 import com.example.domain.model.OhlcCandle
 import com.example.domain.model.PeerComparisonRow
 import com.example.domain.model.PeriodReturnSummary
 import com.example.domain.model.PivotLevels
 import com.example.domain.model.PriceAlertType
+import com.example.domain.model.ReturnScoreRating
 import com.example.domain.model.ReturnScoreSummary
+import com.example.domain.model.ScoreRating
 import com.example.domain.model.ShareholdingPdfMetric
 import com.example.domain.model.ShareholdingScoreSummary
+import com.example.domain.model.StockMetadata
 import com.example.domain.model.StockDeepFinancialData
 import com.example.domain.model.StockPriceAlert
 import com.example.domain.model.SwotUiState
@@ -69,6 +82,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.util.UUID
+import kotlin.math.roundToInt
 
 sealed interface AiFundamentalUiState {
     data object Idle : AiFundamentalUiState
@@ -170,7 +184,8 @@ private data class StockResearchBundle(
     val research: ResearchControls,
     val alerts: List<StockPriceAlert>,
     val pdfBySymbol: Map<String, ShareholdingPdfMetric> = emptyMap(),
-    val verifiedTickMillis: Long = 0L
+    val verifiedTickMillis: Long = 0L,
+    val unifiedScores: Map<String, StockScores> = emptyMap()
 )
 
 class StockDetailViewModel(
@@ -181,7 +196,8 @@ class StockDetailViewModel(
     private val currentUserId: String? = null,
     private val enrichmentRepository: StockEnrichmentRepository = StockEnrichmentRepository(),
     private val aiService: StockFundamentalAiService = PortfolioAiRepository(),
-    private val swotRepository: SwotAnalysisRepository = SwotAnalysisRepository(enrichmentRepository = enrichmentRepository)
+    private val swotRepository: SwotAnalysisRepository = SwotAnalysisRepository(enrichmentRepository = enrichmentRepository),
+    private val masterQualityRepository: MasterQualityRepository? = null
 ) : ViewModel() {
 
     private val controlsFlow = MutableStateFlow(ChartControls())
@@ -202,13 +218,15 @@ class StockDetailViewModel(
         researchFlow,
         stockAlertsFlow,
         enrichmentRepository.shareholdingPdfBySymbol,
-        marketRepository.verifiedQuoteTickFlow
-    ) { research, alerts, pdfMap, verifiedTick ->
+        marketRepository.verifiedQuoteTickFlow,
+        UnifiedScoreEngine.scores
+    ) { research, alerts, pdfMap, verifiedTick, unifiedScores ->
         StockResearchBundle(
             research = research,
             alerts = alerts,
             pdfBySymbol = pdfMap,
-            verifiedTickMillis = verifiedTick
+            verifiedTickMillis = verifiedTick,
+            unifiedScores = unifiedScores
         )
     }
 
@@ -462,15 +480,6 @@ class StockDetailViewModel(
             )
         }
 
-        val sortedPeerComparisons = buildSortedPeerComparisonRows(
-            candidates = researchBundle.research.peerCandidateStocks,
-            currentStock = stock,
-            currentTechnicalScore = technicals?.technicalScore,
-            currentReturnSummary = effectiveReturnSummary,
-            currentShareholdingScore = effectiveShareholdingScore,
-            pdfBySymbol = researchBundle.pdfBySymbol
-        )
-
         val currentSymUpper = (stock?.metadata?.symbol ?: symbol).uppercase()
         val peerOpms = researchBundle.research.peerCandidateStocks
             .asSequence()
@@ -495,6 +504,17 @@ class StockDetailViewModel(
         } else {
             stock?.marginSummary ?: deepMarginSummary
         }
+
+        val sortedPeerComparisons = buildSortedPeerComparisonRows(
+            candidates = researchBundle.research.peerCandidateStocks,
+            currentStock = stock,
+            currentTechnicalScore = technicals?.technicalScore,
+            currentReturnSummary = effectiveReturnSummary,
+            currentShareholdingScore = effectiveShareholdingScore,
+            currentMarginSummary = effectiveMarginSummary,
+            pdfBySymbol = researchBundle.pdfBySymbol,
+            unifiedScores = researchBundle.unifiedScores
+        )
 
         StockDetailUiState(
             stock = stock,
@@ -770,12 +790,12 @@ class StockDetailViewModel(
                 it.copy(
                     isLoadingFinancials = it.deepFinancialData == null || forceRefresh,
                     isLoadingNews = it.newsSummary.articles.isEmpty() || forceRefresh,
-                    peerCandidateStocks = if (peerCandidates.isNotEmpty() && (it.peerCandidateStocks.isEmpty() || forceRefresh)) {
+                    peerCandidateStocks = if (peerCandidates.isNotEmpty() && (it.peerCandidateStocks.size <= 1 || forceRefresh)) {
                         peerCandidates
                     } else {
                         it.peerCandidateStocks
                     },
-                    isLoadingPeers = peerCandidates.isNotEmpty()
+                    isLoadingPeers = peerCandidates.size > 1
                 )
             }
             val deepDeferred = async {
@@ -885,48 +905,63 @@ class StockDetailViewModel(
         currentTechnicalScore: Int?,
         currentReturnSummary: ReturnScoreSummary?,
         currentShareholdingScore: ShareholdingScoreSummary,
-        pdfBySymbol: Map<String, ShareholdingPdfMetric>
+        currentMarginSummary: MarginScoreSummary,
+        pdfBySymbol: Map<String, ShareholdingPdfMetric>,
+        unifiedScores: Map<String, StockScores>
     ): List<PeerComparisonRow> {
         if (candidates.isEmpty()) return emptyList()
         val currentSym = currentStock?.metadata?.symbol ?: symbol
 
         return candidates.map { candidate ->
             val isCurrent = candidate.metadata.symbol.equals(currentSym, ignoreCase = true)
-            val ts = if (isCurrent && currentTechnicalScore != null) {
+            val unified = UnifiedScoreEngine.resolve(unifiedScores, candidate.metadata.symbol)
+
+            val ts = unified?.tsScore ?: if (isCurrent && currentTechnicalScore != null) {
                 currentTechnicalScore
             } else {
                 candidate.technicals.technicalScore
             }
-            val fs = if (isCurrent && currentStock != null) {
+            val fs = unified?.fsScore ?: if (isCurrent && currentStock != null) {
                 currentStock.fundamentalSummary.fundamentalScore
             } else {
                 candidate.fundamentalSummary.fundamentalScore
             }
-            val rs = if (isCurrent && currentReturnSummary != null) {
+            val rs = unified?.rsScore ?: if (isCurrent && currentReturnSummary != null) {
                 currentReturnSummary.takeIf { it.hasAnyMultiPeriodData }?.returnScore
             } else {
                 candidate.returnSummary.takeIf { it.hasAnyMultiPeriodData }?.returnScore
             }
+
             val peerKey = StockEnrichmentRepository.tickerKey(candidate.metadata.symbol)
             val peerPdf = pdfBySymbol[peerKey] ?: candidate.shareholdingPdf
-            val fPct = if (isCurrent && currentShareholdingScore.hasData) {
-                currentShareholdingScore.pdfQoqPct ?: peerPdf?.qoqChangePct
-            } else {
-                peerPdf?.qoqChangePct
-            }
-            val ss = if (isCurrent && currentShareholdingScore.hasData) {
+            val fPct = unified?.ssSummary?.pdfQoqPct
+                ?: if (isCurrent && currentShareholdingScore.hasData) {
+                    currentShareholdingScore.pdfQoqPct ?: peerPdf?.qoqChangePct
+                } else {
+                    peerPdf?.qoqChangePct
+                }
+            val ss = unified?.ssScore ?: if (isCurrent && currentShareholdingScore.hasData) {
                 currentShareholdingScore.score
             } else {
                 ShareholdingScoreCalculator.evaluate(peerPdf).takeIf { it.hasData }?.score
             }
+            val ms = unified?.msScore ?: if (isCurrent && currentMarginSummary.hasData) {
+                currentMarginSummary.score
+            } else {
+                candidate.marginSummary.takeIf { it.hasData }?.score
+            }
+            val mas = unified?.masScore
 
             val composite = computePeerCompositeScore(
                 fs = fs,
                 rs = rs,
                 fPercent = fPct,
                 ss = ss,
-                ts = ts
+                ts = ts,
+                ms = ms,
+                mas = mas
             )
+            val tot = unified?.totalScore ?: composite.roundToInt().coerceIn(0, 100)
 
             PeerComparisonRow(
                 symbol = candidate.metadata.symbol,
@@ -939,10 +974,14 @@ class StockDetailViewModel(
                 returnScore = rs,
                 fPercent = fPct,
                 shareholdingScore = ss,
+                marginScore = ms,
+                masScore = mas,
+                totalScore = tot,
                 compositeScore = composite
             )
         }.sortedWith(
-            compareByDescending<PeerComparisonRow> { it.compositeScore }
+            compareByDescending<PeerComparisonRow> { it.totalScore ?: -1 }
+                .thenByDescending { it.compositeScore }
                 .thenByDescending { it.fundamentalScore }
                 .thenByDescending { it.returnScore ?: -1 }
                 .thenByDescending { it.shareholdingScore ?: -1 }
@@ -955,59 +994,210 @@ class StockDetailViewModel(
         rs: Int?,
         fPercent: Double?,
         ss: Int?,
-        ts: Int
+        ts: Int,
+        ms: Int? = null,
+        mas: Int? = null
     ): Double {
-        var weightedSum = fs * 0.25 + ts * 0.15
-        var totalWeight = 0.40
+        var weightedSum = fs * 0.20 + ts * 0.12
+        var totalWeight = 0.32
         if (rs != null) {
-            weightedSum += rs * 0.25
-            totalWeight += 0.25
+            weightedSum += rs * 0.18
+            totalWeight += 0.18
         }
         if (ss != null) {
-            weightedSum += ss * 0.20
-            totalWeight += 0.20
+            weightedSum += ss * 0.15
+            totalWeight += 0.15
+        }
+        if (ms != null) {
+            weightedSum += ms * 0.12
+            totalWeight += 0.12
+        }
+        if (mas != null) {
+            weightedSum += mas * 0.13
+            totalWeight += 0.13
         }
         if (fPercent != null && fPercent.isFinite()) {
             val normalizedF = (50.0 + fPercent * 10.0).coerceIn(0.0, 100.0)
-            weightedSum += normalizedF * 0.15
-            totalWeight += 0.15
+            weightedSum += normalizedF * 0.10
+            totalWeight += 0.10
         }
         return if (totalWeight > 0.0) weightedSum / totalWeight else 0.0
     }
 
     private suspend fun buildPeerCandidateStocks(currentStock: IntradayStock?): List<IntradayStock> {
         val target = currentStock ?: return emptyList()
-        val sector = target.metadata.sector.trim()
-        if (sector.isBlank() || sector.equals("Unknown", ignoreCase = true) || sector.equals("Other", ignoreCase = true)) {
-            return emptyList()
+        val snapshotUniverse = runCatching { marketRepository.getFullUniverseSnapshot() }.getOrDefault(emptyList())
+        val qualityRows = runCatching { masterQualityRepository?.getAllStocks().orEmpty() }.getOrDefault(emptyList())
+
+        val qualityByKey = HashMap<String, QualityFundamentalStock>(qualityRows.size * 2)
+        for (row in qualityRows) {
+            val key = ExchangeDeduplicator.normalizeTicker(row.ticker, row.symbol)
+            if (key.isNotBlank()) {
+                qualityByKey[key] = row
+            }
         }
-        val universe = runCatching { marketRepository.observeStocks().first() }.getOrDefault(emptyList())
-        if (universe.isEmpty()) return listOf(target)
 
-        val deduped = ExchangeDeduplicator.deduplicateDomainStocks(universe)
-        val currentTicker = ExchangeDeduplicator.normalizeTicker(target.metadata.ticker, target.metadata.symbol)
-        val currentCompany = ExchangeDeduplicator.normalizeCompanyKey(target.metadata.companyName)
-
-        val competitors = deduped
-            .asSequence()
-            .filter { candidate ->
-                candidate.metadata.sector.trim().equals(sector, ignoreCase = true)
+        val mergedByKey = LinkedHashMap<String, IntradayStock>(snapshotUniverse.size + qualityRows.size)
+        for (stock in snapshotUniverse) {
+            val key = ExchangeDeduplicator.normalizeTicker(stock.metadata.ticker, stock.metadata.symbol)
+            val qRow = qualityByKey[key]
+            val enrichedSector = stock.metadata.sector.trim().takeIf {
+                it.isNotBlank() && !it.equals("Unknown", ignoreCase = true) && !it.equals("Other", ignoreCase = true)
+            } ?: qRow?.sector?.trim().orEmpty()
+            val enriched = if (enrichedSector != stock.metadata.sector && enrichedSector.isNotBlank()) {
+                stock.copy(metadata = stock.metadata.copy(sector = enrichedSector))
+            } else {
+                stock
             }
-            .filter { candidate ->
-                val sameSymbol = candidate.metadata.symbol.equals(target.metadata.symbol, ignoreCase = true)
-                val sameTicker = ExchangeDeduplicator.normalizeTicker(
-                    candidate.metadata.ticker,
-                    candidate.metadata.symbol
-                ) == currentTicker
-                val candCompany = ExchangeDeduplicator.normalizeCompanyKey(candidate.metadata.companyName)
-                val sameCompany = currentCompany.isNotBlank() && candCompany == currentCompany
-                !sameSymbol && !sameTicker && !sameCompany
+            if (key.isNotBlank()) {
+                mergedByKey[key] = enriched
             }
-            .sortedByDescending { it.metadata.marketCapCr }
-            .take(4)
-            .toList()
+        }
 
-        return if (competitors.isEmpty()) emptyList() else listOf(target) + competitors
+        for (row in qualityRows) {
+            val key = ExchangeDeduplicator.normalizeTicker(row.ticker, row.symbol)
+            if (key.isNotBlank() && key !in mergedByKey) {
+                mergedByKey[key] = qualityRowToPeerFallbackStock(row)
+            }
+        }
+
+        val targetKey = ExchangeDeduplicator.normalizeTicker(target.metadata.ticker, target.metadata.symbol)
+        val targetSectorOverride = target.metadata.sector.trim().takeIf {
+            it.isNotBlank() && !it.equals("Unknown", ignoreCase = true) && !it.equals("Other", ignoreCase = true)
+        } ?: qualityByKey[targetKey]?.sector
+
+        return SectorPeerMatcher.selectPeers(
+            target = target,
+            targetSectorOverride = targetSectorOverride,
+            fullUniverse = mergedByKey.values.toList(),
+            maxPeers = 8,
+            minPreferredPeers = 3
+        )
+    }
+
+    private fun qualityRowToPeerFallbackStock(row: QualityFundamentalStock): IntradayStock {
+        val mcapCategory = when {
+            row.marketCapCr >= 20_000L -> MarketCapCategory.LARGE
+            row.marketCapCr >= 5_000L -> MarketCapCategory.MID
+            else -> MarketCapCategory.SMALL
+        }
+        val fundamentals = FundamentalMetrics(
+            qoqGrowthPct = row.qoqGrowthPct,
+            qoqYoyGrowthPct = row.qoqYoyGrowthPct,
+            ttmGrowthPct = row.ttmGrowthPct,
+            yoyGrowthPct = row.yoyGrowthPct,
+            peRatio = row.pe,
+            roePct = row.roe,
+            salesQoqGrowthPct = row.salesGrowth,
+            profitQoqGrowthPct = row.profitGrowth,
+            operatingMarginPct = row.opm,
+            netMarginPct = row.npm
+        )
+        val fsRating = when {
+            row.fsScore >= 75 -> ScoreRating.STRONG_BUY
+            row.fsScore >= 60 -> ScoreRating.BUY
+            row.fsScore >= 40 -> ScoreRating.NEUTRAL
+            row.fsScore >= 25 -> ScoreRating.SELL
+            else -> ScoreRating.STRONG_SELL
+        }
+        val rsRating = when {
+            row.rsScore >= 65 -> ReturnScoreRating.STRONG
+            row.rsScore >= 40 -> ReturnScoreRating.MODERATE
+            else -> ReturnScoreRating.WEAK
+        }
+        val msRating = when {
+            row.msScore >= 75 -> MarginScoreRating.STRONG
+            row.msScore >= 55 -> MarginScoreRating.GOOD
+            row.msScore >= 35 -> MarginScoreRating.MODERATE
+            else -> MarginScoreRating.WEAK
+        }
+        val hasReturns = row.return1W != null || row.return1M != null || row.return3M != null ||
+            row.return6M != null || row.return1Y != null || row.return5Y != null
+        val pdfMetric = if (row.pdfLatestPct != null && row.pdfQoqPct != null) {
+            ShareholdingPdfMetric(
+                latestPdfPct = row.pdfLatestPct,
+                previousPdfPct = row.pdfLatestPct - row.pdfQoqPct,
+                qoqChangePct = row.pdfQoqPct,
+                promoterLatestPct = row.promoterHolding,
+                fiiLatestPct = row.fiiHolding,
+                diiLatestPct = row.diiHolding,
+                promoterQoqPct = row.promoterQoqPct,
+                fiiQoqPct = row.fiiQoqPct,
+                diiQoqPct = row.diiQoqPct
+            )
+        } else {
+            null
+        }
+        val hasMargin = row.opm != null || row.npm != null || row.marginDeltaPct != null
+        return IntradayStock(
+            metadata = StockMetadata(
+                symbol = row.symbol,
+                ticker = row.ticker.ifBlank { row.symbol.substringBefore('.') },
+                companyName = row.companyName.ifBlank { row.ticker },
+                sector = row.sector,
+                marketCapCategory = mcapCategory,
+                marketCapCr = row.marketCapCr,
+                fundamentals = fundamentals
+            ),
+            lastPrice = 0.0,
+            previousClose = 0.0,
+            openPrice = 0.0,
+            dayHigh = 0.0,
+            dayLow = 0.0,
+            week52High = 0.0,
+            week52Low = 0.0,
+            volume = 0L,
+            weekAvgVolume = 0L,
+            volumeVsWeekAvgPercent = 0.0,
+            downFrom52WHighPercent = 0.0,
+            upFrom52WLowPercent = 0.0,
+            change = 0.0,
+            changePercent = 0.0,
+            candles = emptyList(),
+            technicals = TechnicalSummary(
+                rsi14 = 50.0,
+                macdLine = 0.0,
+                macdSignal = 0.0,
+                macdHistogram = 0.0,
+                isMacdBullish = false,
+                vwap = 0.0,
+                vwapSeries = emptyList(),
+                ema20Series = emptyList(),
+                ema50Series = emptyList(),
+                volumeRatio = 1.0,
+                pivots = PivotLevels(0.0, 0.0, 0.0, 0.0, 0.0),
+                primarySignal = IntradaySignal.CONSOLIDATING,
+                technicalScore = 50,
+                technicalRating = ScoreRating.NEUTRAL
+            ),
+            fundamentalSummary = FundamentalSummary(
+                metrics = fundamentals,
+                fundamentalScore = row.fsScore,
+                fundamentalRating = fsRating
+            ),
+            lastUpdatedMillis = row.evaluatedAtMillis,
+            isFromCache = true,
+            shareholdingPdf = pdfMetric,
+            returnSummary = ReturnScoreSummary(
+                return1W = row.return1W,
+                return1M = row.return1M,
+                return3M = row.return3M,
+                return6M = row.return6M,
+                return1Y = row.return1Y,
+                return5Y = row.return5Y,
+                returnScore = row.rsScore,
+                rating = rsRating,
+                hasAnyMultiPeriodData = hasReturns
+            ),
+            marginSummary = MarginScoreSummary(
+                score = row.msScore,
+                rating = msRating,
+                opmPct = row.opm,
+                npmPct = row.npm,
+                marginDeltaPct = row.marginDeltaPct,
+                hasData = hasMargin
+            )
+        )
     }
 
     fun generateAiFundamentalAnalysis() {
@@ -1572,7 +1762,8 @@ class StockDetailViewModel(
         private val currentUserId: String? = null,
         private val enrichmentRepository: StockEnrichmentRepository = StockEnrichmentRepository(),
         private val aiService: StockFundamentalAiService = PortfolioAiRepository(),
-        private val swotRepository: SwotAnalysisRepository = SwotAnalysisRepository(enrichmentRepository = enrichmentRepository)
+        private val swotRepository: SwotAnalysisRepository = SwotAnalysisRepository(enrichmentRepository = enrichmentRepository),
+        private val masterQualityRepository: MasterQualityRepository? = null
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -1584,7 +1775,8 @@ class StockDetailViewModel(
                 currentUserId = currentUserId,
                 enrichmentRepository = enrichmentRepository,
                 aiService = aiService,
-                swotRepository = swotRepository
+                swotRepository = swotRepository,
+                masterQualityRepository = masterQualityRepository
             ) as T
         }
     }

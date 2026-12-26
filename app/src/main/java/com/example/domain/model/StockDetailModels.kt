@@ -203,6 +203,9 @@ data class PeerComparisonRow(
     val returnScore: Int? = null,
     val fPercent: Double? = null,
     val shareholdingScore: Int? = null,
+    val marginScore: Int? = null,
+    val masScore: Int? = null,
+    val totalScore: Int? = null,
     val compositeScore: Double = 0.0
 )
 

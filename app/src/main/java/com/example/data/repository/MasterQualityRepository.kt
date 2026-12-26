@@ -16,9 +16,11 @@ import com.example.domain.indicator.defaultMasterQualityScreener
 import com.example.domain.indicator.toCriteria
 import com.example.domain.model.IntradayStock
 import com.example.domain.model.MarginScoreRating
+import com.example.domain.model.MarketCapMinFilter
 import com.example.domain.model.ReturnScoreRating
 import com.example.domain.model.SavedScreener
 import com.example.domain.model.ScoreRating
+import com.example.domain.model.ScreenerBasePool
 import com.example.domain.model.ShareholdingPdfMetric
 import com.example.util.MarketHoursUtil
 import kotlinx.coroutines.Dispatchers
@@ -36,6 +38,18 @@ data class MasterQualitySummary(
     val lastRefreshedDate: String = "",
     val lastEvaluatedAtMillis: Long = 0L
 )
+
+sealed class MasterQualityScanResult {
+    data class Saved(val summary: MasterQualitySummary) : MasterQualityScanResult()
+    data class Aborted(
+        val evaluatedUniverseCount: Int,
+        val totalExpectedCount: Int,
+        val previousActiveCount: Int,
+        val newActiveCount: Int,
+        val userMessage: String
+    ) : MasterQualityScanResult()
+    data object SkippedUpToDate : MasterQualityScanResult()
+}
 
 /**
  * Daily cache repository for the single non-deletable [Master Quality Screener].
@@ -79,6 +93,10 @@ class MasterQualityRepository(
                 lastEvaluatedAtMillis = rows.maxOfOrNull { it.evaluatedAtMillis } ?: 0L
             )
         }
+
+    suspend fun getAllStocks(): List<QualityFundamentalStock> = withContext(Dispatchers.IO) {
+        dao.getAll()
+    }
 
     suspend fun getActiveBySymbolMap(): Map<String, QualityFundamentalStock> = withContext(Dispatchers.IO) {
         val rows = dao.getActive()
@@ -149,6 +167,14 @@ class MasterQualityRepository(
             val localActiveTickers = existingRows
                 .filter { it.status == QualityStockStatus.ACTIVE }
                 .mapTo(HashSet()) { normalizeSymbol(it.symbol).substringBefore('.') }
+
+            if (localActiveTickers.size >= MIN_PREVIOUS_ACTIVE_FOR_DROP_GUARD && cleanRemoteList.size <= 1) {
+                Log.w(
+                    TAG,
+                    "Refusing collapsed remote Master Quality pool (${cleanRemoteList.size} active vs local ${localActiveTickers.size})"
+                )
+                return@withLock null
+            }
 
             val isNewer = remoteUpdatedAtMillis > localUpdatedAt
             val localEmpty = localActiveTickers.isEmpty()
@@ -239,13 +265,23 @@ class MasterQualityRepository(
         }
     }
 
-    suspend fun runDailyScanIfNeeded(
+    suspend fun runDailyScanIfNeededWithResult(
         screener: SavedScreener,
         stocks: List<IntradayStock>,
         nowMillis: Long = System.currentTimeMillis(),
         forceRefresh: Boolean = false
-    ): MasterQualitySummary? = withContext(Dispatchers.IO) {
-        if (stocks.isEmpty()) return@withContext null
+    ): MasterQualityScanResult = withContext(Dispatchers.IO) {
+        if (stocks.isEmpty()) {
+            val existingRows = runCatching { dao.getAll() }.getOrDefault(emptyList())
+            val prevActive = existingRows.count { it.status == QualityStockStatus.ACTIVE }
+            return@withContext MasterQualityScanResult.Aborted(
+                evaluatedUniverseCount = 0,
+                totalExpectedCount = existingRows.size,
+                previousActiveCount = prevActive,
+                newActiveCount = 0,
+                userMessage = buildAbortMessage(0, existingRows.size, prevActive, 0)
+            )
+        }
         val todayIst = formatIstDate(nowMillis)
         val lastScanDate = runCatching { prefsRepository.getLastMasterScanDate() }.getOrDefault("")
         val existingCount = runCatching { dao.countActive() + dao.countRemoved() }.getOrDefault(0)
@@ -260,8 +296,8 @@ class MasterQualityRepository(
             existingCount == 0 ||
             tier3Due
 
-        if (!shouldRun) return@withContext null
-        evaluateAndPersist(
+        if (!shouldRun) return@withContext MasterQualityScanResult.SkippedUpToDate
+        evaluateAndPersistWithResult(
             screener = screener,
             stocks = stocks,
             scanDateIst = todayIst,
@@ -269,6 +305,29 @@ class MasterQualityRepository(
             markFreshness = true
         )
     }
+
+    suspend fun runDailyScanIfNeeded(
+        screener: SavedScreener,
+        stocks: List<IntradayStock>,
+        nowMillis: Long = System.currentTimeMillis(),
+        forceRefresh: Boolean = false
+    ): MasterQualitySummary? = when (
+        val res = runDailyScanIfNeededWithResult(screener, stocks, nowMillis, forceRefresh)
+    ) {
+        is MasterQualityScanResult.Saved -> res.summary
+        else -> null
+    }
+
+    suspend fun runAndSaveQualityListWithResult(
+        screener: SavedScreener,
+        stocks: List<IntradayStock>,
+        nowMillis: Long = System.currentTimeMillis()
+    ): MasterQualityScanResult = runDailyScanIfNeededWithResult(
+        screener = screener,
+        stocks = stocks,
+        nowMillis = nowMillis,
+        forceRefresh = true
+    )
 
     suspend fun runAndSaveQualityList(
         screener: SavedScreener,
@@ -281,20 +340,41 @@ class MasterQualityRepository(
         forceRefresh = true
     )
 
-    suspend fun reevaluateFromCache(
+    suspend fun reevaluateFromCacheWithResult(
         screener: SavedScreener,
         stocks: List<IntradayStock>,
         nowMillis: Long = System.currentTimeMillis()
-    ): MasterQualitySummary? = withContext(Dispatchers.IO) {
-        if (stocks.isEmpty()) return@withContext null
+    ): MasterQualityScanResult = withContext(Dispatchers.IO) {
+        if (stocks.isEmpty()) {
+            val existingRows = runCatching { dao.getAll() }.getOrDefault(emptyList())
+            val prevActive = existingRows.count { it.status == QualityStockStatus.ACTIVE }
+            return@withContext MasterQualityScanResult.Aborted(
+                evaluatedUniverseCount = 0,
+                totalExpectedCount = existingRows.size,
+                previousActiveCount = prevActive,
+                newActiveCount = 0,
+                userMessage = buildAbortMessage(0, existingRows.size, prevActive, 0)
+            )
+        }
         val todayIst = formatIstDate(nowMillis)
-        evaluateAndPersist(
+        evaluateAndPersistWithResult(
             screener = screener,
             stocks = stocks,
             scanDateIst = todayIst,
             nowMillis = nowMillis,
             markFreshness = false
         )
+    }
+
+    suspend fun reevaluateFromCache(
+        screener: SavedScreener,
+        stocks: List<IntradayStock>,
+        nowMillis: Long = System.currentTimeMillis()
+    ): MasterQualitySummary? = when (
+        val res = reevaluateFromCacheWithResult(screener, stocks, nowMillis)
+    ) {
+        is MasterQualityScanResult.Saved -> res.summary
+        else -> null
     }
 
     /**
@@ -409,42 +489,115 @@ class MasterQualityRepository(
         }
     }
 
-    suspend fun evaluateAndPersist(
+    suspend fun evaluateAndPersistWithResult(
         screener: SavedScreener,
         stocks: List<IntradayStock>,
         scanDateIst: String,
         nowMillis: Long = System.currentTimeMillis(),
         markFreshness: Boolean = true
-    ): MasterQualitySummary = scanMutex.withLock {
-        val criteria = screener.toCriteria(query = "")
-        val passingStocks = runCatching {
-            ScreenerEvaluator.filterAndSort(stocks, criteria, alreadyDeduplicated = true)
-        }.getOrElse { err ->
-            Log.w(TAG, "Master Quality evaluation failed: ${err.message}")
-            emptyList()
-        }
-
+    ): MasterQualityScanResult = scanMutex.withLock {
         val existingRows = runCatching { dao.getAll() }.getOrDefault(emptyList())
-        val stockBySymbol = HashMap<String, IntradayStock>(stocks.size)
-        for (stock in stocks) {
-            stockBySymbol[normalizeSymbol(stock.metadata.symbol)] = stock
+        val previousActiveCount = existingRows.count { it.status == QualityStockStatus.ACTIVE }
+        val dedupedUniverse = withContext(Dispatchers.Default) {
+            deduplicateAndSortUniverse(stocks)
         }
-        val passingSymbols = passingStocks.mapTo(HashSet(passingStocks.size)) {
-            normalizeSymbol(it.metadata.symbol)
+        val evaluatedCount = dedupedUniverse.size
+        val totalExpectedCount = maxOf(evaluatedCount, existingRows.size)
+
+        // Early safety guard: refuse to overwrite Room/Firestore from a partial or subset universe
+        if (evaluatedCount < MIN_SAFE_UNIVERSE_COUNT) {
+            val msg = buildAbortMessage(
+                evaluatedUniverseCount = evaluatedCount,
+                totalExpectedCount = totalExpectedCount,
+                previousActiveCount = previousActiveCount,
+                newActiveCount = 0
+            )
+            Log.w(TAG, msg)
+            return@withLock MasterQualityScanResult.Aborted(
+                evaluatedUniverseCount = evaluatedCount,
+                totalExpectedCount = totalExpectedCount,
+                previousActiveCount = previousActiveCount,
+                newActiveCount = 0,
+                userMessage = msg
+            )
         }
 
-        val merged = computeMergedEntries(
-            existingEntries = existingRows,
-            passingStocks = passingStocks,
-            stockBySymbol = stockBySymbol,
-            passingSymbols = passingSymbols,
-            scanDateIst = scanDateIst,
-            nowMillis = nowMillis
+        // Hydrate full universe with cached Room QualityFundamentalStock records (never clobbering real live values)
+        val cachedBySymbol = HashMap<String, QualityFundamentalStock>(existingRows.size * 2)
+        val cachedByTicker = HashMap<String, QualityFundamentalStock>(existingRows.size * 2)
+        for (row in existingRows) {
+            val norm = normalizeSymbol(row.symbol)
+            cachedBySymbol[norm] = row
+            val ticker = norm.substringBefore('.')
+            if (ticker !in cachedByTicker || norm.endsWith(".NS")) {
+                cachedByTicker[ticker] = row
+            }
+        }
+        val hydratedUniverse = withContext(Dispatchers.Default) {
+            dedupedUniverse.map { live ->
+                val norm = normalizeSymbol(live.metadata.symbol)
+                val cached = cachedBySymbol[norm] ?: cachedByTicker[norm.substringBefore('.')]
+                hydrateStockForMasterScan(live, cached)
+            }
+        }
+
+        // Compute UnifiedScoreEngine scores across the FULL hydrated universe BEFORE evaluating conditions
+        com.example.domain.indicator.UnifiedScoreEngine.computeBatch(hydratedUniverse)
+
+        // Single immutable deterministic pass on Dispatchers.Default forced to FULL_UNIVERSE
+        val fullUniverseScreener = screener.copy(
+            basePoolMode = ScreenerBasePool.FULL_UNIVERSE,
+            marketCapMin = MarketCapMinFilter.ALL
         )
+        val criteria = fullUniverseScreener.toCriteria(query = "")
 
-        if (merged.isNotEmpty()) {
-            dao.upsertAll(merged)
+        val passingStocks = withContext(Dispatchers.Default) {
+            runCatching {
+                ScreenerEvaluator.filterAndSort(hydratedUniverse, criteria, alreadyDeduplicated = true)
+            }.getOrElse { err ->
+                Log.w(TAG, "Master Quality evaluation failed: ${err.message}")
+                emptyList()
+            }
         }
+
+        val newActiveCount = passingStocks.size
+        if (shouldAbortOverwrite(evaluatedCount, newActiveCount, previousActiveCount)) {
+            val msg = buildAbortMessage(
+                evaluatedUniverseCount = evaluatedCount,
+                totalExpectedCount = totalExpectedCount,
+                previousActiveCount = previousActiveCount,
+                newActiveCount = newActiveCount
+            )
+            Log.w(TAG, msg)
+            return@withLock MasterQualityScanResult.Aborted(
+                evaluatedUniverseCount = evaluatedCount,
+                totalExpectedCount = totalExpectedCount,
+                previousActiveCount = previousActiveCount,
+                newActiveCount = newActiveCount,
+                userMessage = msg
+            )
+        }
+
+        val merged = withContext(Dispatchers.Default) {
+            val stockBySymbol = HashMap<String, IntradayStock>(hydratedUniverse.size * 2)
+            for (stock in hydratedUniverse) {
+                stockBySymbol[normalizeSymbol(stock.metadata.symbol)] = stock
+            }
+            val passingSymbols = passingStocks.mapTo(HashSet(passingStocks.size * 2)) {
+                normalizeSymbol(it.metadata.symbol)
+            }
+            computeMergedEntries(
+                existingEntries = existingRows,
+                passingStocks = passingStocks,
+                stockBySymbol = stockBySymbol,
+                passingSymbols = passingSymbols,
+                scanDateIst = scanDateIst,
+                nowMillis = nowMillis
+            )
+        }
+
+        // Atomic single-transaction replace in Room
+        dao.replaceAllAtomic(merged)
 
         if (markFreshness) {
             runCatching { prefsRepository.setLastMasterScanMeta(scanDateIst, nowMillis) }
@@ -456,17 +609,219 @@ class MasterQualityRepository(
             runCatching { prefsRepository.setLastMasterScanMeta(scanDateIst, nowMillis) }
         }
 
-        MasterQualitySummary(
-            activeCount = merged.count { it.status == QualityStockStatus.ACTIVE },
-            removedCount = merged.count { it.status == QualityStockStatus.REMOVED },
-            lastRefreshedDate = scanDateIst,
-            lastEvaluatedAtMillis = nowMillis
+        MasterQualityScanResult.Saved(
+            MasterQualitySummary(
+                activeCount = merged.count { it.status == QualityStockStatus.ACTIVE },
+                removedCount = merged.count { it.status == QualityStockStatus.REMOVED },
+                lastRefreshedDate = scanDateIst,
+                lastEvaluatedAtMillis = nowMillis
+            )
         )
+    }
+
+    suspend fun evaluateAndPersist(
+        screener: SavedScreener,
+        stocks: List<IntradayStock>,
+        scanDateIst: String,
+        nowMillis: Long = System.currentTimeMillis(),
+        markFreshness: Boolean = true
+    ): MasterQualitySummary? = when (
+        val res = evaluateAndPersistWithResult(screener, stocks, scanDateIst, nowMillis, markFreshness)
+    ) {
+        is MasterQualityScanResult.Saved -> res.summary
+        else -> null
     }
 
     companion object {
         private const val TAG = "MasterQualityRepo"
         const val MASTER_QUALITY_FRESHNESS_KEY = "__MASTER_QUALITY_UNIVERSE__"
+        const val MIN_SAFE_UNIVERSE_COUNT = 1000
+        const val MIN_PREVIOUS_ACTIVE_FOR_DROP_GUARD = 50
+        const val MIN_RETENTION_RATIO = 0.2
+
+        fun shouldAbortOverwrite(
+            evaluatedUniverseCount: Int,
+            newActiveCount: Int,
+            previousActiveCount: Int
+        ): Boolean =
+            evaluatedUniverseCount < MIN_SAFE_UNIVERSE_COUNT ||
+                newActiveCount == 0 ||
+                (previousActiveCount >= MIN_PREVIOUS_ACTIVE_FOR_DROP_GUARD &&
+                    newActiveCount < previousActiveCount * MIN_RETENTION_RATIO)
+
+        fun buildAbortMessage(
+            evaluatedUniverseCount: Int,
+            totalExpectedCount: Int,
+            previousActiveCount: Int,
+            newActiveCount: Int
+        ): String {
+            val denom = maxOf(totalExpectedCount, evaluatedUniverseCount)
+            return if (evaluatedUniverseCount < MIN_SAFE_UNIVERSE_COUNT) {
+                "Scan aborted: only $evaluatedUniverseCount/$denom stocks evaluated. Previous Master Quality list kept safe."
+            } else {
+                "Scan aborted: only $newActiveCount/$previousActiveCount active stocks matched ($evaluatedUniverseCount evaluated). Previous Master Quality list kept safe."
+            }
+        }
+
+        /**
+         * Deterministically deduplicates stocks (preferring `.NS` over `.BO` for duplicate tickers)
+         * and sorts by normalized symbol so repeated scans yield identical results.
+         */
+        fun deduplicateAndSortUniverse(stocks: List<IntradayStock>): List<IntradayStock> {
+            if (stocks.isEmpty()) return emptyList()
+            val byTicker = HashMap<String, IntradayStock>(stocks.size * 2)
+            for (stock in stocks) {
+                val symNorm = normalizeSymbol(stock.metadata.symbol)
+                if (symNorm.isEmpty()) continue
+                val ticker = symNorm.substringBefore('.')
+                val existing = byTicker[ticker]
+                if (existing == null) {
+                    byTicker[ticker] = stock
+                } else {
+                    val existingSym = normalizeSymbol(existing.metadata.symbol)
+                    val preferNew = (!existingSym.endsWith(".NS") && symNorm.endsWith(".NS")) ||
+                        (existingSym.endsWith(".NS") == symNorm.endsWith(".NS") && symNorm < existingSym)
+                    if (preferNew) {
+                        byTicker[ticker] = stock
+                    }
+                }
+            }
+            return byTicker.values.sortedBy { normalizeSymbol(it.metadata.symbol) }
+        }
+
+        /**
+         * Safely hydrates a live universe stock with non-stub cached Room [QualityFundamentalStock]
+         * fields without ever overwriting non-zero live data with zeros from remote stub rows.
+         */
+        fun hydrateStockForMasterScan(
+            live: IntradayStock,
+            cached: QualityFundamentalStock?
+        ): IntradayStock {
+            if (cached == null) return live
+            val isStub = cached.marketCapCr <= 0L &&
+                cached.pe <= 0.0 &&
+                cached.roe == 0.0 &&
+                cached.salesGrowth == null &&
+                cached.profitGrowth == null &&
+                cached.opm == null &&
+                cached.npm == null &&
+                cached.ebitda == null &&
+                cached.return1W == null &&
+                cached.return1M == null &&
+                cached.return1Y == null &&
+                cached.promoterQoqPct == null &&
+                cached.fiiQoqPct == null &&
+                cached.diiQoqPct == null &&
+                cached.pdfQoqPct == null
+            if (isStub) return live
+
+            val curFunds = live.metadata.fundamentals
+            val nextMcap = if (live.metadata.marketCapCr > 0L) live.metadata.marketCapCr else cached.marketCapCr
+            val nextPe = if (curFunds.peRatio.isFinite() && curFunds.peRatio > 0.0) curFunds.peRatio else cached.pe
+            val nextRoe = if (curFunds.roePct.isFinite() && curFunds.roePct != 0.0) curFunds.roePct else cached.roe
+            val nextFunds = curFunds.copy(
+                peRatio = nextPe,
+                roePct = nextRoe,
+                roicPct = curFunds.roicPct ?: cached.roce,
+                qoqGrowthPct = if (curFunds.qoqGrowthPct != 0.0) curFunds.qoqGrowthPct else cached.qoqGrowthPct,
+                qoqYoyGrowthPct = if (curFunds.qoqYoyGrowthPct != 0.0) curFunds.qoqYoyGrowthPct else cached.qoqYoyGrowthPct,
+                ttmGrowthPct = if (curFunds.ttmGrowthPct != 0.0) curFunds.ttmGrowthPct else cached.ttmGrowthPct,
+                yoyGrowthPct = if (curFunds.yoyGrowthPct != 0.0) curFunds.yoyGrowthPct else cached.yoyGrowthPct,
+                salesYoyGrowthPct = curFunds.salesYoyGrowthPct ?: cached.salesGrowth,
+                profitYoyGrowthPct = curFunds.profitYoyGrowthPct ?: cached.profitGrowth,
+                operatingMarginPct = curFunds.operatingMarginPct ?: cached.opm,
+                netMarginPct = curFunds.netMarginPct ?: cached.npm,
+                ebitdaMarginPct = curFunds.ebitdaMarginPct ?: cached.ebitda
+            )
+            val nextMetadata = live.metadata.copy(
+                companyName = live.metadata.companyName.ifBlank { cached.companyName },
+                sector = live.metadata.sector.ifBlank { cached.sector },
+                marketCapCr = nextMcap,
+                fundamentals = nextFunds
+            )
+            val nextMargin = if (live.marginSummary.hasData) {
+                live.marginSummary
+            } else {
+                live.marginSummary.copy(
+                    score = cached.msScore,
+                    rating = com.example.domain.indicator.MarginScoreCalculator.ratingForScore(cached.msScore),
+                    opmPct = cached.opm ?: live.marginSummary.opmPct,
+                    npmPct = cached.npm ?: live.marginSummary.npmPct,
+                    ebitdaMarginPct = cached.ebitda ?: live.marginSummary.ebitdaMarginPct,
+                    marginDeltaPct = cached.marginDeltaPct ?: live.marginSummary.marginDeltaPct,
+                    hasData = true
+                )
+            }
+            val nextReturn = if (live.returnSummary.hasAnyMultiPeriodData) {
+                live.returnSummary.copy(
+                    return1W = live.returnSummary.return1W ?: cached.return1W,
+                    return1M = live.returnSummary.return1M ?: cached.return1M,
+                    return3M = live.returnSummary.return3M ?: cached.return3M,
+                    return6M = live.returnSummary.return6M ?: cached.return6M,
+                    return1Y = live.returnSummary.return1Y ?: cached.return1Y,
+                    return5Y = live.returnSummary.return5Y ?: cached.return5Y
+                )
+            } else {
+                val hasCachedReturns = listOf(
+                    cached.return1W, cached.return1M, cached.return3M,
+                    cached.return6M, cached.return1Y, cached.return5Y
+                ).any { it != null }
+                if (hasCachedReturns) {
+                    live.returnSummary.copy(
+                        return1D = live.changePercent,
+                        return1W = cached.return1W,
+                        return1M = cached.return1M,
+                        return3M = cached.return3M,
+                        return6M = cached.return6M,
+                        return1Y = cached.return1Y,
+                        return5Y = cached.return5Y,
+                        returnScore = cached.rsScore,
+                        rating = com.example.domain.indicator.ReturnScoreCalculator.ratingForScore(cached.rsScore),
+                        hasAnyMultiPeriodData = true
+                    )
+                } else {
+                    live.returnSummary
+                }
+            }
+            val hasCachedPdf = cached.pdfQoqPct != null ||
+                cached.promoterQoqPct != null ||
+                cached.fiiQoqPct != null ||
+                cached.diiQoqPct != null ||
+                cached.pdfLatestPct != null ||
+                cached.promoterHolding != null ||
+                cached.fiiHolding != null ||
+                cached.diiHolding != null
+            val nextPdf = live.shareholdingPdf ?: if (hasCachedPdf) {
+                val hasAllSplitQoq = cached.promoterQoqPct != null &&
+                    cached.fiiQoqPct != null &&
+                    cached.diiQoqPct != null
+                val resolvedPdfQoq = when {
+                    cached.pdfQoqPct != null -> cached.pdfQoqPct
+                    hasAllSplitQoq -> (cached.promoterQoqPct ?: 0.0) + (cached.fiiQoqPct ?: 0.0) + (cached.diiQoqPct ?: 0.0)
+                    else -> 0.0
+                }
+                ShareholdingPdfMetric(
+                    latestPdfPct = cached.pdfLatestPct ?: 0.0,
+                    previousPdfPct = (cached.pdfLatestPct ?: 0.0) - resolvedPdfQoq,
+                    qoqChangePct = resolvedPdfQoq,
+                    promoterLatestPct = cached.promoterHolding,
+                    fiiLatestPct = cached.fiiHolding,
+                    diiLatestPct = cached.diiHolding,
+                    promoterQoqPct = cached.promoterQoqPct,
+                    fiiQoqPct = cached.fiiQoqPct,
+                    diiQoqPct = cached.diiQoqPct,
+                    fetchedAtMillis = cached.evaluatedAtMillis
+                )
+            } else {
+                null
+            }
+            return live.copy(
+                metadata = nextMetadata,
+                marginSummary = nextMargin,
+                returnSummary = nextReturn,
+                shareholdingPdf = nextPdf
+            )
+        }
 
         fun formatIstDate(epochMillis: Long = System.currentTimeMillis()): String =
             MarketHoursUtil.istDateFormat("yyyy-MM-dd").format(Date(epochMillis))

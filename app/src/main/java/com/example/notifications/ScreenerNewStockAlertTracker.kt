@@ -72,19 +72,30 @@ object ScreenerNewStockAlertTracker {
     }
 
     /**
-     * Deterministic Firestore-safe key for deduplicating alert history by screenerId + symbol.
-     * Re-hits on the same stock + screener update the existing record in place instead of duplicating.
+     * Deterministic Firestore-safe key for deduplicating alert history strictly by stock symbol.
+     * Re-hits on the same stock (even from a different screener or exchange suffix) update the
+     * existing record in place instead of creating duplicate entries.
      */
-    fun alertHistoryKey(screenerId: String, symbol: String): String {
-        val cleanScreener = screenerId.trim().ifBlank { "screener" }
-            .replace(Regex("[^A-Za-z0-9_-]"), "_")
-            .take(64)
-        val cleanSymbol = symbol.trim().uppercase(Locale.US)
-            .replace(Regex("[^A-Za-z0-9._-]"), "_")
-            .take(40)
-            .ifBlank { "STOCK" }
-        return "${cleanScreener}__${cleanSymbol}"
+    fun alertHistorySymbolKey(symbol: String): String {
+        val raw = symbol.trim().uppercase(Locale.US)
+        val base = raw
+            .removeSuffix(".NS")
+            .removeSuffix(".BO")
+            .substringBefore('.')
+            .replace("&", "_AMP_")
+            .replace(Regex("[^A-Z0-9_-]"), "_")
+            .trim('_')
+            .take(128)
+        return base.ifBlank { "STOCK" }
     }
+
+    /**
+     * Backward-compatible wrapper that delegates to [alertHistorySymbolKey] so all callers
+     * (local DataStore, Firestore `users/{uid}/alert_history/{symbol}`, and UI) share the exact
+     * same symbol-based single source of truth.
+     */
+    fun alertHistoryKey(@Suppress("UNUSED_PARAMETER") screenerId: String, symbol: String): String =
+        alertHistorySymbolKey(symbol)
 
     /**
      * Computes a deterministic, cross-process hash for [ScreenerCriteria].
@@ -277,12 +288,9 @@ object ScreenerNewStockAlertTracker {
     }
 
     /**
-     * Deduplicates existing + incoming alert history by stable `screenerId__SYMBOL` key.
-     * When a stock re-hits an alert condition later:
-     * - Updates `detectedAtMillis` (lastHitTimestamp), latest `detectedPrice` & `detectedChangePercent`
-     * - Increments `hitCount`
-     * - Resets `isRead = false` so it surfaces as a fresh unread hit
-     * - Re-sorts descending by `detectedAtMillis` and caps to [maxItems]
+     * Deduplicates existing + incoming alert history strictly by normalized `symbol` key.
+     * Keeps the latest hit metadata (`detectedAtMillis` / `lastHitTimestamp`, `screenerName`,
+     * `detectedPrice`, `detectedChangePercent`) and sorts strictly descending by `detectedAtMillis`.
      */
     fun normalizeAndDeduplicateHistory(
         items: List<NewStockAlertNotificationItem>,
@@ -291,7 +299,7 @@ object ScreenerNewStockAlertTracker {
         if (items.isEmpty()) return emptyList()
         val byKey = LinkedHashMap<String, NewStockAlertNotificationItem>(items.size)
         for (raw in items) {
-            val key = alertHistoryKey(raw.screenerId, raw.symbol)
+            val key = alertHistorySymbolKey(raw.symbol.ifBlank { raw.ticker })
             val safeHit = raw.hitCount.coerceAtLeast(1)
             val normalized = raw.copy(id = key, hitCount = safeHit)
             val prev = byKey[key]
@@ -300,11 +308,20 @@ object ScreenerNewStockAlertTracker {
             } else {
                 val newer = if (normalized.detectedAtMillis >= prev.detectedAtMillis) normalized else prev
                 val older = if (normalized.detectedAtMillis >= prev.detectedAtMillis) prev else normalized
+                val mergedHits = if (
+                    prev.detectedAtMillis == normalized.detectedAtMillis &&
+                    prev.screenerId == normalized.screenerId
+                ) {
+                    maxOf(prev.hitCount, safeHit)
+                } else {
+                    (prev.hitCount + safeHit).coerceAtLeast(1)
+                }
                 byKey[key] = newer.copy(
                     id = key,
                     detectedPrice = if (newer.detectedPrice > 0.0) newer.detectedPrice else older.detectedPrice,
                     detectedChangePercent = if (newer.detectedPrice > 0.0) newer.detectedChangePercent else older.detectedChangePercent,
-                    hitCount = (prev.hitCount + safeHit).coerceAtLeast(1)
+                    isRead = if (normalized.detectedAtMillis > prev.detectedAtMillis) normalized.isRead else if (prev.detectedAtMillis > normalized.detectedAtMillis) prev.isRead else (prev.isRead && normalized.isRead),
+                    hitCount = mergedHits
                 )
             }
         }
@@ -325,7 +342,7 @@ object ScreenerNewStockAlertTracker {
             byKey[item.id] = item
         }
         for (raw in additions) {
-            val key = alertHistoryKey(raw.screenerId, raw.symbol)
+            val key = alertHistorySymbolKey(raw.symbol.ifBlank { raw.ticker })
             val incomingHits = raw.hitCount.coerceAtLeast(1)
             val prev = byKey[key]
             if (prev == null) {
@@ -361,7 +378,44 @@ object ScreenerNewStockAlertTracker {
     }
 
     /**
-     * Merges a Firestore snapshot with local alert history.
+     * Converts a unified alert history entry into a [NewDetectedStockEntry] so `New Stock Alerts`
+     * and `New Stocks Watchlist` always display the exact same stocks sorted by `lastHitTimestamp` DESC.
+     */
+    fun toDetectedWatchlistEntry(item: NewStockAlertNotificationItem): NewDetectedStockEntry =
+        NewDetectedStockEntry(
+            symbol = item.symbol,
+            ticker = item.ticker,
+            companyName = item.companyName,
+            exchange = item.exchange,
+            detectedAtMillis = item.detectedAtMillis,
+            screenerId = item.screenerId,
+            screenerName = item.screenerName,
+            detectedPrice = item.detectedPrice,
+            detectedChangePercent = item.detectedChangePercent
+        )
+
+    /**
+     * Converts a legacy [NewDetectedStockEntry] into a unified [NewStockAlertNotificationItem]
+     * for one-time migration into the single source of truth.
+     */
+    fun fromDetectedWatchlistEntry(entry: NewDetectedStockEntry): NewStockAlertNotificationItem =
+        NewStockAlertNotificationItem(
+            id = alertHistorySymbolKey(entry.symbol.ifBlank { entry.ticker }),
+            symbol = entry.symbol,
+            ticker = entry.ticker,
+            companyName = entry.companyName,
+            exchange = entry.exchange,
+            screenerId = entry.screenerId.ifBlank { "screener" },
+            screenerName = entry.screenerName.ifBlank { "Screener" },
+            detectedAtMillis = entry.detectedAtMillis,
+            detectedPrice = entry.detectedPrice,
+            detectedChangePercent = entry.detectedChangePercent,
+            isRead = false,
+            hitCount = 1
+        )
+
+    /**
+     * Merges a Firestore snapshot with local alert history by normalized symbol key.
      * - Cloud newer `lastHitTimestamp` wins (fresh hit from another device).
      * - Equal `lastHitTimestamp`: takes cloud `isRead` so read / mark-all-read syncs immediately across devices,
      *   and keeps the highest `hitCount`.

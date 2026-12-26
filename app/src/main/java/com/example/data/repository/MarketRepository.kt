@@ -438,6 +438,28 @@ class MarketRepository(
             .catch { emit(emptyList()) }
     }
 
+    /**
+     * Reads the FULL cached stock universe directly from Room (`stock_snapshots`),
+     * bypassing any UI search filters, pagination, or `activeSymbols` subset.
+     */
+    suspend fun getFullUniverseSnapshot(): List<IntradayStock> {
+        val entities = withContext(Dispatchers.IO) {
+            try {
+                dao.getAllStocksOnce()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Log.w("MarketRepository", "getFullUniverseSnapshot failed (${t.message}); pruning oversized candle blobs")
+                runCatching { dao.clearAllCandleBlobs() }
+                runCatching { dao.getAllStocksOnce() }.getOrDefault(emptyList())
+            }
+        }
+        if (entities.isEmpty()) return emptyList()
+        return withContext(Dispatchers.Default) {
+            buildDomainList(entities, isFromCache = false)
+        }
+    }
+
     fun observeStock(symbol: String, isOfflineSnapshot: Boolean = false): Flow<IntradayStock?> {
         val snapshotFlow = dao.observeStock(symbol).map { entity ->
             if (entity == null) return@map null

@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -37,4 +38,15 @@ interface QualityFundamentalStockDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(entries: List<QualityFundamentalStock>)
+
+    @Query("DELETE FROM quality_fundamental_stocks")
+    suspend fun clearAll()
+
+    @Transaction
+    suspend fun replaceAllAtomic(entries: List<QualityFundamentalStock>) {
+        clearAll()
+        entries.chunked(250).forEach { batch ->
+            upsertAll(batch)
+        }
+    }
 }

@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -306,7 +307,7 @@ fun PortfolioHoldingUi.toMultiModeStockItem(): MultiModeStockItem {
 @Composable
 fun rememberPersistedTradingViewMode(
     tabKey: String,
-    defaultMode: TradingViewDisplayMode = TradingViewDisplayMode.CARDS
+    defaultMode: TradingViewDisplayMode = TradingViewDisplayMode.TABLE
 ): Pair<TradingViewDisplayMode, (TradingViewDisplayMode) -> Unit> {
     val context = LocalContext.current
     val store = remember(context) { FastLocalStateStore(context.applicationContext) }
@@ -822,16 +823,13 @@ fun TradingViewCompactTable(
         }
     }
 
-    val symbolWeight = if (isPortfolio) 1.14f else 1.24f
-    val chgWeight = if (isPortfolio) 0.84f else 0.90f
-    val pnlWeight = 0.84f
-    val volPctWeight = if (isPortfolio) 0.90f else 0.96f
-    val week52Weight = if (isPortfolio) 0.84f else 0.88f
-    val tsWeight = if (isPortfolio) 1.06f else 1.12f
-    val scoreWeight = if (isPortfolio) 0.50f else 0.54f
-    val masWeight = if (isPortfolio) 0.54f else 0.58f
-    val totWeight = if (isPortfolio) 0.54f else 0.58f
-    val fPctWeight = if (isPortfolio) 0.78f else 0.84f
+    val horizontalScrollState = rememberScrollState()
+    val symbolColWidth = 104.dp
+    val pctColWidth = 68.dp
+    val metricColWidth = 76.dp
+    val tsColWidth = 72.dp
+    val scoreColWidth = 52.dp
+    val dividerColor = marketColors.cardBorder.copy(alpha = 0.6f)
 
     Column(
         modifier = modifier
@@ -845,19 +843,27 @@ fun TradingViewCompactTable(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(vertical = 7.dp, horizontal = 4.dp),
+                    .heightIn(min = 44.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
-                        .weight(symbolWeight)
+                        .width(symbolColWidth)
                         .clickable { onTapHeader(CompactTableSortCol.SYMBOL) }
+                        .padding(horizontal = 8.dp, vertical = 8.dp)
                 ) {
                     Text(
                         text = "Symbol",
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.6.sp, fontWeight = FontWeight.Bold),
-                        color = if (effectiveSortCol == CompactTableSortCol.SYMBOL) MaterialTheme.colorScheme.primary else marketColors.subtleText,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = if (effectiveSortCol == CompactTableSortCol.SYMBOL) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            marketColors.subtleText
+                        },
                         maxLines = 1,
                         softWrap = false
                     )
@@ -866,259 +872,286 @@ fun TradingViewCompactTable(
                             imageVector = if (sortAsc) Icons.Rounded.ArrowDropUp else Icons.Rounded.ArrowDropDown,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(10.dp)
+                            modifier = Modifier.size(14.dp)
                         )
                     }
-                }
-                CompactSortHeader("1D%", Modifier.weight(chgWeight), effectiveSortCol == CompactTableSortCol.CHG, sortAsc) { onTapHeader(CompactTableSortCol.CHG) }
-                if (isPortfolio) {
-                    CompactSortHeader("P&L%", Modifier.weight(pnlWeight), effectiveSortCol == CompactTableSortCol.PNL, sortAsc) { onTapHeader(CompactTableSortCol.PNL) }
                 }
                 Box(
-                    modifier = Modifier.weight(volPctWeight),
-                    contentAlignment = Alignment.CenterEnd
+                    modifier = Modifier
+                        .width(0.75.dp)
+                        .height(28.dp)
+                        .background(dividerColor)
+                )
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(horizontalScrollState)
+                        .padding(end = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    val isVgActive = effectiveSortCol == CompactTableSortCol.VOL_PCT
-                    val vgHeaderTint = if (isVgActive) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.onSurface
+                    CompactSortHeader(
+                        label = "1D%",
+                        modifier = Modifier.width(pctColWidth),
+                        active = effectiveSortCol == CompactTableSortCol.CHG,
+                        ascending = sortAsc
+                    ) { onTapHeader(CompactTableSortCol.CHG) }
+                    if (isPortfolio) {
+                        CompactSortHeader(
+                            label = "P&L%",
+                            modifier = Modifier.width(pctColWidth),
+                            active = effectiveSortCol == CompactTableSortCol.PNL,
+                            ascending = sortAsc
+                        ) { onTapHeader(CompactTableSortCol.PNL) }
                     }
-                    Row(
-                        horizontalArrangement = Arrangement.End,
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(4.dp))
-                            .clickable { showVgMetricMenu = true }
-                            .padding(end = 1.dp)
-                            .testTag("tv_table_vg_header")
+                    Box(
+                        modifier = Modifier.width(metricColWidth),
+                        contentAlignment = Alignment.CenterEnd
                     ) {
-                        Column(horizontalAlignment = Alignment.End) {
-                            Text(
-                                text = "Vol %",
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontSize = 7.0.sp,
-                                    lineHeight = 7.5.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                ),
-                                color = vgHeaderTint,
-                                textAlign = TextAlign.End,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                            Text(
-                                text = selectedVgMetric.tableSubLabel,
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontSize = 7.1.sp,
-                                    lineHeight = 8.0.sp,
-                                    fontWeight = FontWeight.Bold
-                                ),
-                                color = vgHeaderTint,
-                                textAlign = TextAlign.End,
-                                maxLines = 1,
-                                softWrap = false
+                        val isVgActive = effectiveSortCol == CompactTableSortCol.VOL_PCT
+                        val vgHeaderTint = if (isVgActive) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        }
+                        Row(
+                            horizontalArrangement = Arrangement.End,
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(4.dp))
+                                .clickable { showVgMetricMenu = true }
+                                .padding(horizontal = 3.dp, vertical = 4.dp)
+                                .testTag("tv_table_vg_header")
+                        ) {
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(
+                                    text = "Vol %",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 11.sp,
+                                        lineHeight = 12.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    ),
+                                    color = vgHeaderTint,
+                                    textAlign = TextAlign.End,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                                Text(
+                                    text = selectedVgMetric.tableSubLabel,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 10.5.sp,
+                                        lineHeight = 11.5.sp,
+                                        fontWeight = FontWeight.Bold
+                                    ),
+                                    color = vgHeaderTint,
+                                    textAlign = TextAlign.End,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.Rounded.ArrowDropDown,
+                                contentDescription = "Select Volume Gainer metric",
+                                tint = if (isVgActive) MaterialTheme.colorScheme.primary else marketColors.subtleText,
+                                modifier = Modifier.size(14.dp)
                             )
                         }
-                        Icon(
-                            imageVector = Icons.Rounded.ArrowDropDown,
-                            contentDescription = "Select Volume Gainer metric",
-                            tint = if (isVgActive) MaterialTheme.colorScheme.primary else marketColors.subtleText,
-                            modifier = Modifier.size(11.dp)
-                        )
-                    }
 
-                    DropdownMenu(
-                        expanded = showVgMetricMenu,
-                        onDismissRequest = { showVgMetricMenu = false }
-                    ) {
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = "Sort by ${selectedVgMetric.shortLabel} ${if (isVgActive && sortAsc) "↑" else "↓"}",
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                    color = if (isVgActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                                )
-                            },
-                            trailingIcon = {
-                                Icon(
-                                    imageVector = if (isVgActive && sortAsc) {
-                                        Icons.Rounded.ArrowDropUp
-                                    } else {
-                                        Icons.Rounded.ArrowDropDown
-                                    },
-                                    contentDescription = null,
-                                    tint = if (isVgActive) MaterialTheme.colorScheme.primary else marketColors.subtleText
-                                )
-                            },
-                            onClick = {
-                                onTapHeader(CompactTableSortCol.VOL_PCT)
-                                showVgMetricMenu = false
-                            },
-                            modifier = Modifier.testTag("tv_table_vg_sort_action")
-                        )
-                        HorizontalDivider()
-                        VolumeGainerMetric.entries.forEach { metric ->
-                            val isSelected = metric == selectedVgMetric
+                        DropdownMenu(
+                            expanded = showVgMetricMenu,
+                            onDismissRequest = { showVgMetricMenu = false }
+                        ) {
                             DropdownMenuItem(
                                 text = {
                                     Text(
-                                        text = metric.label,
-                                        style = MaterialTheme.typography.bodySmall.copy(
-                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
-                                        ),
-                                        color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                        text = "Sort by ${selectedVgMetric.shortLabel} ${if (isVgActive && sortAsc) "↑" else "↓"}",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = if (isVgActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                                     )
                                 },
-                                trailingIcon = if (isSelected) {
-                                    {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Check,
-                                            contentDescription = "Selected",
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(15.dp)
-                                        )
-                                    }
-                                } else null,
+                                trailingIcon = {
+                                    Icon(
+                                        imageVector = if (isVgActive && sortAsc) {
+                                            Icons.Rounded.ArrowDropUp
+                                        } else {
+                                            Icons.Rounded.ArrowDropDown
+                                        },
+                                        contentDescription = null,
+                                        tint = if (isVgActive) MaterialTheme.colorScheme.primary else marketColors.subtleText
+                                    )
+                                },
                                 onClick = {
-                                    onSelectVgMetric(metric)
-                                    sortCol = CompactTableSortCol.VOL_PCT
-                                    sortAsc = false
+                                    onTapHeader(CompactTableSortCol.VOL_PCT)
                                     showVgMetricMenu = false
                                 },
-                                modifier = Modifier.testTag("tv_table_vg_${metric.name.lowercase(Locale.US)}")
+                                modifier = Modifier.testTag("tv_table_vg_sort_action")
                             )
+                            HorizontalDivider()
+                            VolumeGainerMetric.entries.forEach { metric ->
+                                val isSelected = metric == selectedVgMetric
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = metric.label,
+                                            style = MaterialTheme.typography.bodySmall.copy(
+                                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                                            ),
+                                            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                        )
+                                    },
+                                    trailingIcon = if (isSelected) {
+                                        {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Check,
+                                                contentDescription = "Selected",
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                        }
+                                    } else null,
+                                    onClick = {
+                                        onSelectVgMetric(metric)
+                                        sortCol = CompactTableSortCol.VOL_PCT
+                                        sortAsc = false
+                                        showVgMetricMenu = false
+                                    },
+                                    modifier = Modifier.testTag("tv_table_vg_${metric.name.lowercase(Locale.US)}")
+                                )
+                            }
                         }
                     }
-                }
-                CompactTwoLineSortHeader(
-                    topLabel = "52W",
-                    bottomLabel = "High ↓",
-                    modifier = Modifier
-                        .weight(week52Weight)
-                        .testTag("tv_table_header_52w_high"),
-                    active = effectiveSortCol == CompactTableSortCol.HIGH_52W_DOWN,
-                    ascending = sortAsc,
-                    onClick = { onTapHeader(CompactTableSortCol.HIGH_52W_DOWN) }
-                )
-                CompactTwoLineSortHeader(
-                    topLabel = "52W",
-                    bottomLabel = "Low ↑",
-                    modifier = Modifier
-                        .weight(week52Weight)
-                        .testTag("tv_table_header_52w_low"),
-                    active = effectiveSortCol == CompactTableSortCol.LOW_52W_UP,
-                    ascending = sortAsc,
-                    onClick = { onTapHeader(CompactTableSortCol.LOW_52W_UP) }
-                )
-
-                Box(
-                    modifier = Modifier.weight(tsWeight),
-                    contentAlignment = Alignment.CenterEnd
-                ) {
-                    Row(
-                        horizontalArrangement = Arrangement.End,
-                        verticalAlignment = Alignment.CenterVertically,
+                    CompactTwoLineSortHeader(
+                        topLabel = "52W",
+                        bottomLabel = "High ↓",
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(4.dp))
-                            .clickable { showTsTimeframeMenu = true }
-                            .padding(end = 1.dp)
-                            .testTag("tv_table_ts_header")
-                    ) {
-                        Text(
-                            text = "TS (${selectedTsTimeframe.compactTableLabel()})",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.0.sp, fontWeight = FontWeight.Bold),
-                            color = if (effectiveSortCol == CompactTableSortCol.TS) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.onSurface
-                            },
-                            textAlign = TextAlign.End,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                        Icon(
-                            imageVector = Icons.Rounded.ArrowDropDown,
-                            contentDescription = "Select TS timeframe",
-                            tint = if (effectiveSortCol == CompactTableSortCol.TS) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                marketColors.subtleText
-                            },
-                            modifier = Modifier.size(12.dp)
-                        )
-                    }
+                            .width(metricColWidth)
+                            .testTag("tv_table_header_52w_high"),
+                        active = effectiveSortCol == CompactTableSortCol.HIGH_52W_DOWN,
+                        ascending = sortAsc,
+                        onClick = { onTapHeader(CompactTableSortCol.HIGH_52W_DOWN) }
+                    )
+                    CompactTwoLineSortHeader(
+                        topLabel = "52W",
+                        bottomLabel = "Low ↑",
+                        modifier = Modifier
+                            .width(metricColWidth)
+                            .testTag("tv_table_header_52w_low"),
+                        active = effectiveSortCol == CompactTableSortCol.LOW_52W_UP,
+                        ascending = sortAsc,
+                        onClick = { onTapHeader(CompactTableSortCol.LOW_52W_UP) }
+                    )
 
-                    DropdownMenu(
-                        expanded = showTsTimeframeMenu,
-                        onDismissRequest = { showTsTimeframeMenu = false }
+                    Box(
+                        modifier = Modifier.width(tsColWidth),
+                        contentAlignment = Alignment.CenterEnd
                     ) {
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = "Sort by TS (${selectedTsTimeframe.compactTableLabel()}) ${if (effectiveSortCol == CompactTableSortCol.TS && sortAsc) "↑" else "↓"}",
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                    color = if (effectiveSortCol == CompactTableSortCol.TS) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                                )
-                            },
-                            trailingIcon = {
-                                Icon(
-                                    imageVector = if (effectiveSortCol == CompactTableSortCol.TS && sortAsc) {
-                                        Icons.Rounded.ArrowDropUp
-                                    } else {
-                                        Icons.Rounded.ArrowDropDown
-                                    },
-                                    contentDescription = null,
-                                    tint = if (effectiveSortCol == CompactTableSortCol.TS) MaterialTheme.colorScheme.primary else marketColors.subtleText
-                                )
-                            },
-                            onClick = {
-                                onTapHeader(CompactTableSortCol.TS)
-                                showTsTimeframeMenu = false
-                            },
-                            modifier = Modifier.testTag("tv_table_ts_sort_action")
-                        )
-                        HorizontalDivider()
-                        ChartTimeframe.entries.forEach { tf ->
-                            val isSelected = tf == selectedTsTimeframe
+                        Row(
+                            horizontalArrangement = Arrangement.End,
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(4.dp))
+                                .clickable { showTsTimeframeMenu = true }
+                                .padding(horizontal = 2.dp, vertical = 4.dp)
+                                .testTag("tv_table_ts_header")
+                        ) {
+                            Text(
+                                text = "TS (${selectedTsTimeframe.compactTableLabel()})",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = if (effectiveSortCol == CompactTableSortCol.TS) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                },
+                                textAlign = TextAlign.End,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                            Icon(
+                                imageVector = Icons.Rounded.ArrowDropDown,
+                                contentDescription = "Select TS timeframe",
+                                tint = if (effectiveSortCol == CompactTableSortCol.TS) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    marketColors.subtleText
+                                },
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+
+                        DropdownMenu(
+                            expanded = showTsTimeframeMenu,
+                            onDismissRequest = { showTsTimeframeMenu = false }
+                        ) {
                             DropdownMenuItem(
                                 text = {
                                     Text(
-                                        text = "TS (${tf.compactTableLabel()})",
-                                        style = MaterialTheme.typography.bodySmall.copy(
-                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
-                                        ),
-                                        color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                        text = "Sort by TS (${selectedTsTimeframe.compactTableLabel()}) ${if (effectiveSortCol == CompactTableSortCol.TS && sortAsc) "↑" else "↓"}",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = if (effectiveSortCol == CompactTableSortCol.TS) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                                     )
                                 },
-                                trailingIcon = if (isSelected) {
-                                    {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Check,
-                                            contentDescription = "Selected",
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(15.dp)
-                                        )
-                                    }
-                                } else null,
+                                trailingIcon = {
+                                    Icon(
+                                        imageVector = if (effectiveSortCol == CompactTableSortCol.TS && sortAsc) {
+                                            Icons.Rounded.ArrowDropUp
+                                        } else {
+                                            Icons.Rounded.ArrowDropDown
+                                        },
+                                        contentDescription = null,
+                                        tint = if (effectiveSortCol == CompactTableSortCol.TS) MaterialTheme.colorScheme.primary else marketColors.subtleText
+                                    )
+                                },
                                 onClick = {
-                                    onSelectTsTimeframe(tf)
+                                    onTapHeader(CompactTableSortCol.TS)
                                     showTsTimeframeMenu = false
                                 },
-                                modifier = Modifier.testTag("tv_table_ts_tf_${tf.compactTableLabel().lowercase(Locale.US)}")
+                                modifier = Modifier.testTag("tv_table_ts_sort_action")
                             )
+                            HorizontalDivider()
+                            ChartTimeframe.entries.forEach { tf ->
+                                val isSelected = tf == selectedTsTimeframe
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = "TS (${tf.compactTableLabel()})",
+                                            style = MaterialTheme.typography.bodySmall.copy(
+                                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                                            ),
+                                            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                        )
+                                    },
+                                    trailingIcon = if (isSelected) {
+                                        {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Check,
+                                                contentDescription = "Selected",
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                        }
+                                    } else null,
+                                    onClick = {
+                                        onSelectTsTimeframe(tf)
+                                        showTsTimeframeMenu = false
+                                    },
+                                    modifier = Modifier.testTag("tv_table_ts_tf_${tf.compactTableLabel().lowercase(Locale.US)}")
+                                )
+                            }
                         }
                     }
-                }
 
-                CompactSortHeader("FS", Modifier.weight(scoreWeight), effectiveSortCol == CompactTableSortCol.FS, sortAsc) { onTapHeader(CompactTableSortCol.FS) }
-                CompactSortHeader("RS", Modifier.weight(scoreWeight), effectiveSortCol == CompactTableSortCol.RS, sortAsc) { onTapHeader(CompactTableSortCol.RS) }
-                CompactSortHeader("F%", Modifier.weight(fPctWeight), effectiveSortCol == CompactTableSortCol.F_PCT, sortAsc) { onTapHeader(CompactTableSortCol.F_PCT) }
-                CompactSortHeader("SS", Modifier.weight(scoreWeight), effectiveSortCol == CompactTableSortCol.SS, sortAsc) { onTapHeader(CompactTableSortCol.SS) }
-                CompactSortHeader("MS", Modifier.weight(scoreWeight), effectiveSortCol == CompactTableSortCol.MS, sortAsc) { onTapHeader(CompactTableSortCol.MS) }
-                CompactSortHeader("MAS", Modifier.weight(masWeight).testTag("tv_table_header_mas"), effectiveSortCol == CompactTableSortCol.MAS, sortAsc) { onTapHeader(CompactTableSortCol.MAS) }
-                CompactSortHeader("TOT", Modifier.weight(totWeight).testTag("tv_table_header_total"), effectiveSortCol == CompactTableSortCol.TOTAL, sortAsc) { onTapHeader(CompactTableSortCol.TOTAL) }
+                    CompactSortHeader("FS", Modifier.width(scoreColWidth), effectiveSortCol == CompactTableSortCol.FS, sortAsc) { onTapHeader(CompactTableSortCol.FS) }
+                    CompactSortHeader("RS", Modifier.width(scoreColWidth), effectiveSortCol == CompactTableSortCol.RS, sortAsc) { onTapHeader(CompactTableSortCol.RS) }
+                    CompactSortHeader("F%", Modifier.width(pctColWidth), effectiveSortCol == CompactTableSortCol.F_PCT, sortAsc) { onTapHeader(CompactTableSortCol.F_PCT) }
+                    CompactSortHeader("SS", Modifier.width(scoreColWidth), effectiveSortCol == CompactTableSortCol.SS, sortAsc) { onTapHeader(CompactTableSortCol.SS) }
+                    CompactSortHeader("MS", Modifier.width(scoreColWidth), effectiveSortCol == CompactTableSortCol.MS, sortAsc) { onTapHeader(CompactTableSortCol.MS) }
+                    CompactSortHeader("MAS", Modifier.width(scoreColWidth).testTag("tv_table_header_mas"), effectiveSortCol == CompactTableSortCol.MAS, sortAsc) { onTapHeader(CompactTableSortCol.MAS) }
+                    CompactSortHeader("TOT", Modifier.width(scoreColWidth).testTag("tv_table_header_total"), effectiveSortCol == CompactTableSortCol.TOTAL, sortAsc) { onTapHeader(CompactTableSortCol.TOTAL) }
+                }
             }
         }
 
@@ -1162,180 +1195,211 @@ fun TradingViewCompactTable(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .heightIn(min = 48.dp)
                         .clickable { onStockClick(item.symbol) }
                         .background(MaterialTheme.colorScheme.surface)
-                        .padding(vertical = 8.dp, horizontal = 4.dp)
                         .testTag("tv_table_row_${item.ticker}"),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(
                         modifier = Modifier
-                            .weight(symbolWeight)
-                            .padding(end = 2.dp)
+                            .width(symbolColWidth)
+                            .padding(horizontal = 8.dp, vertical = 6.dp)
                     ) {
                         Text(
                             text = item.ticker,
-                            style = MaterialTheme.typography.labelMedium.copy(fontSize = 9.5.sp, fontWeight = FontWeight.Bold),
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
                             color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             text = item.exchange,
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 7.5.sp),
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
                             color = marketColors.subtleText,
                             maxLines = 1
                         )
                     }
-                    CompactValueCell(
-                        text = Formatters.formatSignedPercent(item.changePct),
-                        color = dayColor,
-                        modifier = Modifier.weight(chgWeight)
-                    )
-                    if (isPortfolio) {
-                        val pnl = item.pnlPct ?: 0.0
-                        CompactValueCell(
-                            text = Formatters.formatSignedPercent(pnl),
-                            color = if (pnl >= 0.0) marketColors.gain else marketColors.loss,
-                            modifier = Modifier.weight(pnlWeight)
-                        )
-                    }
-                    CompactValueCell(
-                        text = VolumeGainerEngine.formatCompactPercent(volPct),
-                        color = volColor,
-                        modifier = Modifier
-                            .weight(volPctWeight)
-                            .testTag("tv_table_vg_cell_${item.ticker}")
-                    )
-                    CompactValueCell(
-                        text = formatCompact52WDownPercent(down52Pct),
-                        color = down52Color,
-                        modifier = Modifier
-                            .weight(week52Weight)
-                            .testTag("tv_table_52w_high_cell_${item.ticker}")
-                    )
-                    CompactValueCell(
-                        text = formatCompact52WUpPercent(up52Pct),
-                        color = up52Color,
-                        modifier = Modifier
-                            .weight(week52Weight)
-                            .testTag("tv_table_52w_low_cell_${item.ticker}")
-                    )
                     Box(
                         modifier = Modifier
-                            .weight(tsWeight)
-                            .clip(RoundedCornerShape(4.dp))
-                            .clickable { popoverStockSymbol = item.symbol }
-                            .padding(vertical = 2.dp)
-                            .testTag("tv_table_ts_cell_${item.ticker}"),
-                        contentAlignment = Alignment.CenterEnd
+                            .width(0.75.dp)
+                            .height(34.dp)
+                            .background(dividerColor)
+                    )
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .horizontalScroll(horizontalScrollState)
+                            .padding(end = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Surface(
-                            shape = RoundedCornerShape(4.dp),
-                            color = tsBg
+                        CompactValueCell(
+                            text = Formatters.formatSignedPercent(item.changePct),
+                            color = dayColor,
+                            modifier = Modifier.width(pctColWidth)
+                        )
+                        if (isPortfolio) {
+                            val pnl = item.pnlPct ?: 0.0
+                            CompactValueCell(
+                                text = Formatters.formatSignedPercent(pnl),
+                                color = if (pnl >= 0.0) marketColors.gain else marketColors.loss,
+                                modifier = Modifier.width(pctColWidth)
+                            )
+                        }
+                        CompactValueCell(
+                            text = VolumeGainerEngine.formatCompactPercent(volPct),
+                            color = volColor,
+                            modifier = Modifier
+                                .width(metricColWidth)
+                                .testTag("tv_table_vg_cell_${item.ticker}")
+                        )
+                        CompactValueCell(
+                            text = formatCompact52WDownPercent(down52Pct),
+                            color = down52Color,
+                            modifier = Modifier
+                                .width(metricColWidth)
+                                .testTag("tv_table_52w_high_cell_${item.ticker}")
+                        )
+                        CompactValueCell(
+                            text = formatCompact52WUpPercent(up52Pct),
+                            color = up52Color,
+                            modifier = Modifier
+                                .width(metricColWidth)
+                                .testTag("tv_table_52w_low_cell_${item.ticker}")
+                        )
+                        Box(
+                            modifier = Modifier
+                                .width(tsColWidth)
+                                .clip(RoundedCornerShape(4.dp))
+                                .clickable { popoverStockSymbol = item.symbol }
+                                .padding(horizontal = 3.dp, vertical = 4.dp)
+                                .testTag("tv_table_ts_cell_${item.ticker}"),
+                            contentAlignment = Alignment.CenterEnd
                         ) {
-                            Text(
-                                text = "$tsScore ${tsRating.shortCode}",
-                                style = TabularPriceStyle.copy(fontSize = 8.0.sp, fontWeight = FontWeight.Bold),
-                                color = tsFg,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Clip,
-                                modifier = Modifier.padding(horizontal = 3.dp, vertical = 1.5.dp)
-                            )
-                        }
+                            Surface(
+                                shape = RoundedCornerShape(4.dp),
+                                color = tsBg
+                            ) {
+                                Text(
+                                    text = "$tsScore ${tsRating.shortCode}",
+                                    style = TabularPriceStyle.copy(
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        fontFeatureSettings = "tnum"
+                                    ),
+                                    color = tsFg,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Clip,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 3.dp)
+                                )
+                            }
 
-                        if (isPopoverOpen) {
-                            TableMultiTimeframeTsPopover(
-                                expanded = true,
-                                item = item,
-                                selectedTimeframe = selectedTsTimeframe,
-                                hubScores = hubScores,
-                                onSelectTimeframe = { tf ->
-                                    onSelectTsTimeframe(tf)
-                                    popoverStockSymbol = null
-                                },
-                                onOpenChart = {
-                                    popoverStockSymbol = null
-                                    onStockClick(item.symbol)
-                                },
-                                onDismiss = { popoverStockSymbol = null }
-                            )
+                            if (isPopoverOpen) {
+                                TableMultiTimeframeTsPopover(
+                                    expanded = true,
+                                    item = item,
+                                    selectedTimeframe = selectedTsTimeframe,
+                                    hubScores = hubScores,
+                                    onSelectTimeframe = { tf ->
+                                        onSelectTsTimeframe(tf)
+                                        popoverStockSymbol = null
+                                    },
+                                    onOpenChart = {
+                                        popoverStockSymbol = null
+                                        onStockClick(item.symbol)
+                                    },
+                                    onDismiss = { popoverStockSymbol = null }
+                                )
+                            }
                         }
+                        val rowScores = com.example.domain.indicator.UnifiedScoreEngine.resolve(unifiedMap, item.symbol)
+                        val rowFs = rowScores?.fsScore ?: item.fs
+                        val rowRs = rowScores?.rsScore ?: item.rs
+                        val rowFPct = rowScores?.ssSummary?.pdfQoqPct?.takeIf { it.isFinite() } ?: item.fPct
+                        val rowSs = rowScores?.ssScore ?: item.ss
+                        val rowMs = rowScores?.msScore ?: item.ms
+                        val rowMas = rowScores?.masScore ?: item.mas
+                        val rowTotal = rowScores?.totalScore ?: item.total
+                        val scoreTextStyle = TabularPriceStyle.copy(
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            fontFeatureSettings = "tnum"
+                        )
+                        AnimatedCompactScoreText(
+                            valueKey = rowFs,
+                            text = rowFs.toString(),
+                            targetColor = compactScoreColor(rowFs, marketColors),
+                            style = scoreTextStyle,
+                            modifier = Modifier
+                                .width(scoreColWidth)
+                                .padding(horizontal = 8.dp)
+                                .testTag("tv_table_fs_cell_${item.ticker}")
+                        )
+                        AnimatedCompactScoreText(
+                            valueKey = rowRs,
+                            text = rowRs?.toString() ?: "—",
+                            targetColor = rowRs?.let { compactScoreColor(it, marketColors) } ?: marketColors.subtleText,
+                            style = scoreTextStyle,
+                            modifier = Modifier
+                                .width(scoreColWidth)
+                                .padding(horizontal = 8.dp)
+                                .testTag("tv_table_rs_cell_${item.ticker}")
+                        )
+                        CompactValueCell(
+                            text = rowFPct?.let { Formatters.formatSignedPercent(it) } ?: "—",
+                            color = when {
+                                rowFPct == null -> marketColors.subtleText
+                                rowFPct >= 0.0 -> marketColors.gain
+                                else -> marketColors.loss
+                            },
+                            modifier = Modifier.width(pctColWidth)
+                        )
+                        AnimatedCompactScoreText(
+                            valueKey = rowSs,
+                            text = rowSs?.toString() ?: "—",
+                            targetColor = rowSs?.let { compactScoreColor(it, marketColors) } ?: marketColors.subtleText,
+                            style = scoreTextStyle,
+                            modifier = Modifier
+                                .width(scoreColWidth)
+                                .padding(horizontal = 8.dp)
+                                .testTag("tv_table_ss_cell_${item.ticker}")
+                        )
+                        AnimatedCompactScoreText(
+                            valueKey = rowMs,
+                            text = rowMs?.toString() ?: "—",
+                            targetColor = rowMs?.let { compactScoreColor(it, marketColors) } ?: marketColors.subtleText,
+                            style = scoreTextStyle,
+                            modifier = Modifier
+                                .width(scoreColWidth)
+                                .padding(horizontal = 8.dp)
+                                .testTag("tv_table_ms_cell_${item.ticker}")
+                        )
+                        CompactValueCell(
+                            text = rowMas?.toString() ?: "—",
+                            color = rowMas?.let { compactScoreColor(it, marketColors) } ?: marketColors.subtleText,
+                            modifier = Modifier
+                                .width(scoreColWidth)
+                                .testTag("tv_table_mas_cell_${item.ticker}")
+                        )
+                        AnimatedCompactScoreText(
+                            valueKey = rowTotal,
+                            text = rowTotal?.toString() ?: "—",
+                            targetColor = rowTotal?.let { compactScoreColor(it, marketColors) } ?: marketColors.subtleText,
+                            style = TabularPriceStyle.copy(
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFeatureSettings = "tnum"
+                            ),
+                            modifier = Modifier
+                                .width(scoreColWidth)
+                                .padding(horizontal = 8.dp)
+                                .testTag("tv_table_total_cell_${item.ticker}")
+                        )
                     }
-                    val rowScores = com.example.domain.indicator.UnifiedScoreEngine.resolve(unifiedMap, item.symbol)
-                    val rowFs = rowScores?.fsScore ?: item.fs
-                    val rowRs = rowScores?.rsScore ?: item.rs
-                    val rowFPct = rowScores?.ssSummary?.pdfQoqPct?.takeIf { it.isFinite() } ?: item.fPct
-                    val rowSs = rowScores?.ssScore ?: item.ss
-                    val rowMs = rowScores?.msScore ?: item.ms
-                    val rowMas = rowScores?.masScore ?: item.mas
-                    val rowTotal = rowScores?.totalScore ?: item.total
-                    AnimatedCompactScoreText(
-                        valueKey = rowFs,
-                        text = rowFs.toString(),
-                        targetColor = compactScoreColor(rowFs, marketColors),
-                        style = TabularPriceStyle.copy(fontSize = 8.4.sp, fontWeight = FontWeight.SemiBold),
-                        modifier = Modifier
-                            .weight(scoreWeight)
-                            .padding(end = 1.dp)
-                            .testTag("tv_table_fs_cell_${item.ticker}")
-                    )
-                    AnimatedCompactScoreText(
-                        valueKey = rowRs,
-                        text = rowRs?.toString() ?: "—",
-                        targetColor = rowRs?.let { compactScoreColor(it, marketColors) } ?: marketColors.subtleText,
-                        style = TabularPriceStyle.copy(fontSize = 8.4.sp, fontWeight = FontWeight.SemiBold),
-                        modifier = Modifier
-                            .weight(scoreWeight)
-                            .padding(end = 1.dp)
-                            .testTag("tv_table_rs_cell_${item.ticker}")
-                    )
-                    CompactValueCell(
-                        text = rowFPct?.let { Formatters.formatSignedPercent(it) } ?: "—",
-                        color = when {
-                            rowFPct == null -> marketColors.subtleText
-                            rowFPct >= 0.0 -> marketColors.gain
-                            else -> marketColors.loss
-                        },
-                        modifier = Modifier.weight(fPctWeight)
-                    )
-                    AnimatedCompactScoreText(
-                        valueKey = rowSs,
-                        text = rowSs?.toString() ?: "—",
-                        targetColor = rowSs?.let { compactScoreColor(it, marketColors) } ?: marketColors.subtleText,
-                        style = TabularPriceStyle.copy(fontSize = 8.4.sp, fontWeight = FontWeight.SemiBold),
-                        modifier = Modifier
-                            .weight(scoreWeight)
-                            .padding(end = 1.dp)
-                            .testTag("tv_table_ss_cell_${item.ticker}")
-                    )
-                    AnimatedCompactScoreText(
-                        valueKey = rowMs,
-                        text = rowMs?.toString() ?: "—",
-                        targetColor = rowMs?.let { compactScoreColor(it, marketColors) } ?: marketColors.subtleText,
-                        style = TabularPriceStyle.copy(fontSize = 8.4.sp, fontWeight = FontWeight.SemiBold),
-                        modifier = Modifier
-                            .weight(scoreWeight)
-                            .padding(end = 1.dp)
-                            .testTag("tv_table_ms_cell_${item.ticker}")
-                    )
-                    CompactValueCell(
-                        text = rowMas?.toString() ?: "—",
-                        color = rowMas?.let { compactScoreColor(it, marketColors) } ?: marketColors.subtleText,
-                        modifier = Modifier
-                            .weight(masWeight)
-                            .testTag("tv_table_mas_cell_${item.ticker}")
-                    )
-                    AnimatedCompactScoreText(
-                        valueKey = rowTotal,
-                        text = rowTotal?.toString() ?: "—",
-                        targetColor = rowTotal?.let { compactScoreColor(it, marketColors) } ?: marketColors.subtleText,
-                        style = TabularPriceStyle.copy(fontSize = 8.4.sp, fontWeight = FontWeight.Bold),
-                        modifier = Modifier
-                            .weight(totWeight)
-                            .testTag("tv_table_total_cell_${item.ticker}")
-                    )
                 }
                 HorizontalDivider(thickness = 0.5.dp, color = marketColors.cardBorder.copy(alpha = 0.45f))
             }
@@ -1471,11 +1535,14 @@ private fun CompactSortHeader(
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier
             .clickable(onClick = onClick)
-            .padding(end = 1.dp)
+            .padding(horizontal = 8.dp, vertical = 6.dp)
     ) {
         Text(
             text = label,
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.2.sp, fontWeight = FontWeight.Bold),
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Bold
+            ),
             color = if (active) MaterialTheme.colorScheme.primary else LocalMarketColors.current.subtleText,
             textAlign = TextAlign.End,
             maxLines = 1,
@@ -1486,7 +1553,7 @@ private fun CompactSortHeader(
                 imageVector = if (ascending) Icons.Rounded.ArrowDropUp else Icons.Rounded.ArrowDropDown,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(10.dp)
+                modifier = Modifier.size(13.dp)
             )
         }
     }
@@ -1507,14 +1574,14 @@ private fun CompactTwoLineSortHeader(
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier
             .clickable(onClick = onClick)
-            .padding(end = 1.dp)
+            .padding(horizontal = 4.dp, vertical = 4.dp)
     ) {
         Column(horizontalAlignment = Alignment.End) {
             Text(
                 text = topLabel,
                 style = MaterialTheme.typography.labelSmall.copy(
-                    fontSize = 7.0.sp,
-                    lineHeight = 7.5.sp,
+                    fontSize = 11.sp,
+                    lineHeight = 12.sp,
                     fontWeight = FontWeight.SemiBold
                 ),
                 color = textColor,
@@ -1525,8 +1592,8 @@ private fun CompactTwoLineSortHeader(
             Text(
                 text = bottomLabel,
                 style = MaterialTheme.typography.labelSmall.copy(
-                    fontSize = 7.4.sp,
-                    lineHeight = 8.0.sp,
+                    fontSize = 11.sp,
+                    lineHeight = 12.sp,
                     fontWeight = FontWeight.Bold
                 ),
                 color = textColor,
@@ -1540,7 +1607,7 @@ private fun CompactTwoLineSortHeader(
                 imageVector = if (ascending) Icons.Rounded.ArrowDropUp else Icons.Rounded.ArrowDropDown,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(9.dp)
+                modifier = Modifier.size(13.dp)
             )
         }
     }
@@ -1554,13 +1621,17 @@ private fun CompactValueCell(
 ) {
     Text(
         text = text,
-        style = TabularPriceStyle.copy(fontSize = 8.4.sp, fontWeight = FontWeight.SemiBold),
+        style = TabularPriceStyle.copy(
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.Medium,
+            fontFeatureSettings = "tnum"
+        ),
         color = color,
         textAlign = TextAlign.End,
         maxLines = 1,
         softWrap = false,
         overflow = TextOverflow.Clip,
-        modifier = modifier.padding(end = 1.dp)
+        modifier = modifier.padding(horizontal = 8.dp)
     )
 }
 

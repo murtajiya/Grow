@@ -1029,7 +1029,8 @@ fun IntradayPulseApp(
                                 cloudSyncRepository = cloudSyncRepository,
                                 currentUserId = currentUserId,
                                 enrichmentRepository = sharedEnrichmentRepo,
-                                swotRepository = sharedSwotRepo
+                                swotRepository = sharedSwotRepo,
+                                masterQualityRepository = appInstance?.masterQualityRepository
                             )
                         )
                         val detailState by detailViewModel.uiState.collectAsStateWithLifecycle()

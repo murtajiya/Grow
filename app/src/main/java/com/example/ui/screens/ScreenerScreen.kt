@@ -323,8 +323,10 @@ fun ScreenerScreen(
     }
 
     LaunchedEffect(uiState.actionFeedback) {
-        if (uiState.actionFeedback != null) {
-            delay(2500L)
+        val msg = uiState.actionFeedback
+        if (msg != null) {
+            val timeoutMs = if (msg.startsWith("Scan aborted:")) 5500L else 2500L
+            delay(timeoutMs)
             onClearActionFeedback()
         }
     }
@@ -2374,10 +2376,10 @@ fun ScreenerScreen(
 
         val (tvDisplayMode, onSelectTvDisplayMode) = rememberPersistedTradingViewMode(
             tabKey = "screener",
-            defaultMode = if (uiState.viewMode == ScreenerViewMode.TABLE) {
-                TradingViewDisplayMode.TABLE
-            } else {
+            defaultMode = if (uiState.viewMode == ScreenerViewMode.CARDS) {
                 TradingViewDisplayMode.CARDS
+            } else {
+                TradingViewDisplayMode.TABLE
             }
         )
 

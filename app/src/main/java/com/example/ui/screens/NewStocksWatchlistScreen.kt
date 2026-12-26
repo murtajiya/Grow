@@ -140,23 +140,6 @@ fun NewStocksWatchlistScreen(
                     }
                 }
             }
-
-            if (orderedEntries.isNotEmpty()) {
-                TextButton(
-                    onClick = onClearAll,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("clear_new_stocks_watchlist_button")
-                ) {
-                    Text(
-                        text = stringResource(R.string.clear_all),
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.error
-                    )
-                }
-            }
         }
 
         if (orderedEntries.isEmpty()) {

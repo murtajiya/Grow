@@ -723,7 +723,7 @@ fun PortfolioScreen(
         } else {
             val (viewMode, onSelectViewMode) = rememberPersistedTradingViewMode(
                 tabKey = "portfolio",
-                defaultMode = TradingViewDisplayMode.CARDS
+                defaultMode = TradingViewDisplayMode.TABLE
             )
             val multiModeItems = remember(uiState.holdings) {
                 uiState.holdings.map { it.toMultiModeStockItem() }

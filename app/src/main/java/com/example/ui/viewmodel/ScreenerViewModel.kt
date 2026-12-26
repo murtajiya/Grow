@@ -125,7 +125,7 @@ data class ScreenerUiState(
     val watchlistStocks: List<IntradayStock> = emptyList(),
     val watchlistSymbols: Set<String> = emptySet(),
     val filters: ScreenerCriteria = ScreenerCriteria(),
-    val viewMode: ScreenerViewMode = ScreenerViewMode.CARDS,
+    val viewMode: ScreenerViewMode = ScreenerViewMode.TABLE,
     val savedScreeners: List<SavedScreener> = emptyList(),
     val builtInConfigs: Map<GrowwScreenerTab, SavedScreener> = emptyMap(),
     val deletedBuiltInTabs: Set<GrowwScreenerTab> = emptySet(),
@@ -232,7 +232,7 @@ class ScreenerViewModel(
     private val filterFlow = MutableStateFlow(defaultInitialCriteria)
     val liveFilters: StateFlow<ScreenerCriteria> = filterFlow.asStateFlow()
     private val syncMetaFlow = MutableStateFlow(SyncMeta())
-    private val viewModeFlow = MutableStateFlow(ScreenerViewMode.CARDS)
+    private val viewModeFlow = MutableStateFlow(ScreenerViewMode.TABLE)
     private val activeSavedIdFlow = MutableStateFlow<String?>(null)
     private val atlasLiveSelectedFlow = MutableStateFlow(false)
     private val qualityRefreshingFlow = MutableStateFlow(false)
@@ -322,27 +322,28 @@ class ScreenerViewModel(
 
     private val newStockAlertsBundleFlow = combine(
         prefsRepository.activeScreenerNewStockAlertsEnabled.onStart { emit(false) },
-        prefsRepository.newStocksWatchlist.onStart { emit(emptyList()) },
         prefsRepository.newStockAlertHistory.onStart { emit(emptyList()) },
         prefsRepository.deletedBuiltInTabs.onStart { emit(emptySet()) }
-    ) { activeEnabled, newWatchlist, alertHistory, deletedBuiltIns ->
+    ) { activeEnabled, alertHistory, deletedBuiltIns ->
         latestDeletedBuiltInTabs = deletedBuiltIns
-        latestNewStocksWatchlistSymbols = newWatchlist
-            .sortedByDescending { it.detectedAtMillis }
+        val unifiedHistory = ScreenerNewStockAlertTracker.normalizeAndDeduplicateHistory(alertHistory)
+        val unifiedWatchlist = unifiedHistory.map { item ->
+            ScreenerNewStockAlertTracker.toDetectedWatchlistEntry(item)
+        }
+        latestNewStocksWatchlistSymbols = unifiedWatchlist
             .map { it.symbol.trim().uppercase(Locale.US) }
             .filter { it.isNotEmpty() }
             .distinct()
             .take(24)
-        latestNotificationHistorySymbols = alertHistory
-            .sortedByDescending { it.detectedAtMillis }
+        latestNotificationHistorySymbols = unifiedHistory
             .map { it.symbol.trim().uppercase(Locale.US) }
             .filter { it.isNotEmpty() }
             .distinct()
             .take(20)
         NewStockAlertsBundle(
             activeScreenerAlertsEnabled = activeEnabled,
-            newStocksWatchlist = newWatchlist,
-            newStockAlertHistory = alertHistory,
+            newStocksWatchlist = unifiedWatchlist,
+            newStockAlertHistory = unifiedHistory,
             deletedBuiltInTabs = deletedBuiltIns
         )
     }
@@ -712,6 +713,7 @@ class ScreenerViewModel(
             } catch (e: Exception) {
                 Log.w("ScreenerViewModel", "Startup state restoration error: ${e.message}")
             }
+            runCatching { prefsRepository.migrateLegacyNewStocksWatchlistIntoAlertHistory() }
             refreshMarket(timeframe = filterFlow.value.timeframe, silent = false)
         }
 
@@ -774,21 +776,25 @@ class ScreenerViewModel(
                                     didReevalFsFromCacheThisSession = true
                                     qRepo.recalculateAllCachedScores(stocks)
                                 }
-                                qRepo.runDailyScanIfNeeded(
-                                    screener = masterScreener,
-                                    stocks = stocks,
-                                    forceRefresh = false
-                                ) ?: if (runOneTimeRecalc) {
-                                    reevalNeeded = true
-                                    qRepo.reevaluateFromCache(
+                                if (stocks.size < com.example.data.repository.MasterQualityRepository.MIN_SAFE_UNIVERSE_COUNT) {
+                                    null
+                                } else {
+                                    qRepo.runDailyScanIfNeeded(
                                         screener = masterScreener,
-                                        stocks = stocks
-                                    )
-                                } else null
+                                        stocks = stocks,
+                                        forceRefresh = false
+                                    ) ?: if (runOneTimeRecalc) {
+                                        reevalNeeded = true
+                                        qRepo.reevaluateFromCache(
+                                            screener = masterScreener,
+                                            stocks = stocks
+                                        )
+                                    } else null
+                                }
                             }.getOrNull()
                             if (updated != null) {
                                 qualitySummaryFlow.value = updated
-                                if (!reevalNeeded) {
+                                if (!reevalNeeded && updated.activeCount > 1) {
                                     syncMasterQualitySymbolsToCloud(updated.lastRefreshedDate, updated.lastEvaluatedAtMillis)
                                 }
                             }
@@ -1945,7 +1951,7 @@ class ScreenerViewModel(
                         } else {
                             qualityActiveCount = remoteSymbols.size
                         }
-                    } else if (localActiveSymbols.isNotEmpty() && (remotePool == null || remoteSymbols.isEmpty() || localTs > remoteTs)) {
+                    } else if (localActiveSymbols.size > 1 && (remotePool == null || remoteSymbols.isEmpty() || localTs > remoteTs)) {
                         runCatching {
                             syncRepo.syncMasterQualityPool(
                                 userId = uid,
@@ -2708,21 +2714,29 @@ class ScreenerViewModel(
                     syncScreenerToCloud(updated, isBuiltIn = false)
                     if (isMaster) {
                         val repo = masterQualityRepository
-                        val cached = latestStocksForQuality
-                        if (repo != null && cached.isNotEmpty()) {
-                            val summary = runCatching {
-                                repo.reevaluateFromCache(updated, cached)
-                            }.getOrNull()
-                            if (summary != null) {
-                                qualitySummaryFlow.value = summary
-                                syncMasterQualitySymbolsToCloud(summary.lastRefreshedDate, summary.lastEvaluatedAtMillis)
-                                syncMetaFlow.update {
-                                    it.copy(
-                                        actionFeedback = "Saved \"$finalName\" • ${summary.activeCount} active, ${summary.removedCount} removed"
-                                    )
+                        if (repo != null) {
+                            val fullUniverse = loadFullUniverseWithPdfOverlay()
+                            when (val result = repo.reevaluateFromCacheWithResult(updated, fullUniverse)) {
+                                is com.example.data.repository.MasterQualityScanResult.Saved -> {
+                                    val summary = result.summary
+                                    qualitySummaryFlow.value = summary
+                                    if (summary.activeCount > 1) {
+                                        syncMasterQualitySymbolsToCloud(summary.lastRefreshedDate, summary.lastEvaluatedAtMillis)
+                                    }
+                                    syncMetaFlow.update {
+                                        it.copy(
+                                            actionFeedback = "Saved \"$finalName\" • ${summary.activeCount} active, ${summary.removedCount} removed"
+                                        )
+                                    }
                                 }
-                            } else {
-                                syncMetaFlow.update { it.copy(actionFeedback = "Saved \"$finalName\"") }
+                                is com.example.data.repository.MasterQualityScanResult.Aborted -> {
+                                    syncMetaFlow.update {
+                                        it.copy(actionFeedback = result.userMessage)
+                                    }
+                                }
+                                com.example.data.repository.MasterQualityScanResult.SkippedUpToDate -> {
+                                    syncMetaFlow.update { it.copy(actionFeedback = "Saved \"$finalName\"") }
+                                }
                             }
                         } else {
                             syncMetaFlow.update { it.copy(actionFeedback = "Saved \"$finalName\"") }
@@ -3921,37 +3935,58 @@ class ScreenerViewModel(
         }
     }
 
+    private suspend fun loadFullUniverseWithPdfOverlay(): List<IntradayStock> {
+        val rawFullUniverse = marketRepository.getFullUniverseSnapshot()
+        if (rawFullUniverse.isEmpty()) return emptyList()
+        val pdfMap = enrichmentRepository?.shareholdingPdfBySymbol?.value.orEmpty()
+        return if (pdfMap.isEmpty()) {
+            rawFullUniverse
+        } else {
+            rawFullUniverse.map { stock ->
+                val metric = pdfMap[StockEnrichmentRepository.tickerKey(stock.metadata.symbol)]
+                    ?: pdfMap[StockEnrichmentRepository.tickerKey(stock.metadata.ticker)]
+                if (metric != null) stock.copy(shareholdingPdf = metric) else stock
+            }
+        }
+    }
+
     fun runAndSaveMasterQualityList(forceRefresh: Boolean = true) {
         val repo = masterQualityRepository ?: return
         if (qualityRefreshingFlow.value) return
         viewModelScope.launch(Dispatchers.IO) {
             qualityRefreshingFlow.value = true
             try {
-                val stocks = latestStocksForQuality.ifEmpty {
-                    marketRepository.observeStocks().first()
-                }
-                if (stocks.isEmpty()) {
-                    syncMetaFlow.update { it.copy(actionFeedback = "No cached stocks yet — refresh market first") }
-                    return@launch
-                }
+                // ALWAYS scan the FULL Room NSE universe — never latestStocksForQuality, activeSymbols, or search filters
+                val stocks = loadFullUniverseWithPdfOverlay()
                 val masterScreener = com.example.data.repository.MasterQualityRepository
                     .resolveMasterScreener(latestSavedScreeners)
-                val summary = if (forceRefresh) {
-                    repo.runAndSaveQualityList(screener = masterScreener, stocks = stocks)
+                val result = if (forceRefresh) {
+                    repo.runAndSaveQualityListWithResult(screener = masterScreener, stocks = stocks)
                 } else {
-                    repo.runDailyScanIfNeeded(screener = masterScreener, stocks = stocks, forceRefresh = false)
+                    repo.runDailyScanIfNeededWithResult(screener = masterScreener, stocks = stocks, forceRefresh = false)
                 }
-                if (summary != null) {
-                    qualitySummaryFlow.value = summary
-                    syncMasterQualitySymbolsToCloud(summary.lastRefreshedDate, summary.lastEvaluatedAtMillis)
-                    syncMetaFlow.update {
-                        it.copy(
-                            actionFeedback = "Saved Quality list: ${summary.activeCount} active, ${summary.removedCount} removed"
-                        )
+                when (result) {
+                    is com.example.data.repository.MasterQualityScanResult.Saved -> {
+                        val summary = result.summary
+                        qualitySummaryFlow.value = summary
+                        if (summary.activeCount > 1) {
+                            syncMasterQualitySymbolsToCloud(summary.lastRefreshedDate, summary.lastEvaluatedAtMillis)
+                        }
+                        syncMetaFlow.update {
+                            it.copy(
+                                actionFeedback = "Saved Quality list: ${summary.activeCount} active, ${summary.removedCount} removed"
+                            )
+                        }
                     }
-                } else {
-                    syncMetaFlow.update {
-                        it.copy(actionFeedback = "Master Quality list already up to date for today")
+                    is com.example.data.repository.MasterQualityScanResult.Aborted -> {
+                        syncMetaFlow.update {
+                            it.copy(actionFeedback = result.userMessage)
+                        }
+                    }
+                    com.example.data.repository.MasterQualityScanResult.SkippedUpToDate -> {
+                        syncMetaFlow.update {
+                            it.copy(actionFeedback = "Master Quality list already up to date for today")
+                        }
                     }
                 }
             } catch (e: CancellationException) {
@@ -3975,6 +4010,13 @@ class ScreenerViewModel(
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
                 val activeSymbols = repo.getActiveSymbolsSet().sorted()
+                if (activeSymbols.size <= 1) {
+                    Log.w(
+                        "ScreenerViewModel",
+                        "Refusing to push collapsed Master Quality pool (${activeSymbols.size} symbols) to Firestore"
+                    )
+                    return@runCatching
+                }
                 syncRepo.syncMasterQualityPool(
                     userId = uid,
                     scanDateIst = scanDateIst,
@@ -4028,15 +4070,18 @@ class ScreenerViewModel(
     }
 
     fun removeNewDetectedStock(symbol: String) {
-        viewModelScope.launch {
-            runCatching { prefsRepository.removeNewDetectedStock(symbol) }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { prefsRepository.removeAlertHistoryEntry(symbol) }
+            val syncRepo = cloudSyncRepository
+            val uid = currentUserId
+            if (syncRepo != null && uid != null) {
+                runCatching { syncRepo.deleteAlertHistoryEntry(uid, symbol) }
+            }
         }
     }
 
     fun clearNewDetectedStocks() {
-        viewModelScope.launch {
-            runCatching { prefsRepository.clearNewDetectedStocks() }
-        }
+        // Clear action is intentionally disabled/removed from UI to prevent accidental history wipes.
     }
 
     fun markNewStockAlertRead(alertId: String) {

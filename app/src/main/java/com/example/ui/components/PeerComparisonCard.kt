@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,9 +12,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CompareArrows
@@ -68,6 +71,10 @@ fun PeerComparisonCard(
     val maxRs = peers.mapNotNull { it.returnScore }.maxOrNull()
     val maxF = peers.mapNotNull { it.fPercent }.maxOrNull()
     val maxSs = peers.mapNotNull { it.shareholdingScore }.maxOrNull()
+    val maxMs = peers.mapNotNull { it.marginScore }.maxOrNull()
+    val maxMas = peers.mapNotNull { it.masScore }.maxOrNull()
+    val maxTot = peers.mapNotNull { it.totalScore }.maxOrNull()
+    val horizontalScrollState = rememberScrollState()
 
     Surface(
         shape = RoundedCornerShape(12.dp),
@@ -112,9 +119,9 @@ fun PeerComparisonCard(
                         val subtitle = when {
                             isLoading && peers.isEmpty() -> "Loading sector peers..."
                             competitorCount > 0 && cleanSector != null ->
-                                "Ranked by FS, RS, F%, SS & TS • $competitorCount $cleanSector peers"
+                                "Ranked by TOT (TS, FS, RS, F%, SS, MS, MAS) • $competitorCount $cleanSector peers"
                             competitorCount > 0 ->
-                                "Ranked by FS, RS, F%, SS & TS • $competitorCount peers"
+                                "Ranked by TOT (TS, FS, RS, F%, SS, MS, MAS) • $competitorCount peers"
                             cleanSector != null -> "$cleanSector Sector"
                             else -> "Sector peers"
                         }
@@ -189,30 +196,49 @@ fun PeerComparisonCard(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Column(modifier = Modifier.fillMaxWidth()) {
-                                // Compact 6-column Header: Stock | TS | FS | RS | F% | SS
+                                // Pinned Stock column + horizontally scrollable TS | FS | RS | F% | SS | MS | MAS | TOT
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
-                                        .padding(horizontal = 6.dp, vertical = 4.5.dp),
+                                        .padding(vertical = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
                                         text = "Stock",
                                         style = MaterialTheme.typography.labelSmall.copy(
-                                            fontSize = 9.5.sp,
+                                            fontSize = 11.sp,
                                             fontWeight = FontWeight.Bold
                                         ),
                                         color = marketColors.subtleText,
                                         maxLines = 1,
                                         softWrap = false,
-                                        modifier = Modifier.weight(1.9f)
+                                        modifier = Modifier
+                                            .width(112.dp)
+                                            .padding(start = 8.dp, end = 6.dp)
                                     )
-                                    PeerHeaderCol("TS", Modifier.weight(0.62f))
-                                    PeerHeaderCol("FS", Modifier.weight(0.62f))
-                                    PeerHeaderCol("RS", Modifier.weight(0.62f))
-                                    PeerHeaderCol("F%", Modifier.weight(0.86f))
-                                    PeerHeaderCol("SS", Modifier.weight(0.62f))
+                                    Box(
+                                        modifier = Modifier
+                                            .width(0.75.dp)
+                                            .height(16.dp)
+                                            .background(marketColors.cardBorder.copy(alpha = 0.6f))
+                                    )
+                                    Row(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .horizontalScroll(horizontalScrollState)
+                                            .padding(horizontal = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        PeerHeaderCol("TS", Modifier.width(52.dp))
+                                        PeerHeaderCol("FS", Modifier.width(52.dp))
+                                        PeerHeaderCol("RS", Modifier.width(52.dp))
+                                        PeerHeaderCol("F%", Modifier.width(68.dp))
+                                        PeerHeaderCol("SS", Modifier.width(52.dp))
+                                        PeerHeaderCol("MS", Modifier.width(52.dp))
+                                        PeerHeaderCol("MAS", Modifier.width(52.dp))
+                                        PeerHeaderCol("TOT", Modifier.width(54.dp))
+                                    }
                                 }
 
                                 peers.forEachIndexed { index, row ->
@@ -230,15 +256,15 @@ fun PeerComparisonCard(
                                     val rowModifier = if (!row.isCurrentStock) {
                                         Modifier
                                             .fillMaxWidth()
+                                            .heightIn(min = 48.dp)
                                             .background(rowBg)
                                             .clickable { onSelectPeer(row.symbol) }
-                                            .padding(horizontal = 6.dp, vertical = 4.5.dp)
                                             .testTag("peer_row_${row.ticker.lowercase(Locale.US)}")
                                     } else {
                                         Modifier
                                             .fillMaxWidth()
+                                            .heightIn(min = 48.dp)
                                             .background(rowBg)
-                                            .padding(horizontal = 6.dp, vertical = 4.5.dp)
                                             .testTag("peer_row_current")
                                     }
 
@@ -246,11 +272,11 @@ fun PeerComparisonCard(
                                         modifier = rowModifier,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        // Stock + compact inline horizontal "Current" pill (never wraps vertically)
+                                        // Pinned Stock column + compact inline horizontal "Current" pill
                                         Column(
                                             modifier = Modifier
-                                                .weight(1.9f)
-                                                .padding(end = 4.dp)
+                                                .width(112.dp)
+                                                .padding(start = 8.dp, end = 6.dp, top = 5.dp, bottom = 5.dp)
                                         ) {
                                             Row(
                                                 verticalAlignment = Alignment.CenterVertically,
@@ -260,7 +286,7 @@ fun PeerComparisonCard(
                                                 Text(
                                                     text = row.ticker,
                                                     style = MaterialTheme.typography.labelMedium.copy(
-                                                        fontSize = 10.5.sp,
+                                                        fontSize = 11.5.sp,
                                                         fontWeight = FontWeight.Bold
                                                     ),
                                                     color = if (row.isCurrentStock) {
@@ -296,8 +322,8 @@ fun PeerComparisonCard(
                                             Text(
                                                 text = row.companyName,
                                                 style = MaterialTheme.typography.labelSmall.copy(
-                                                    fontSize = 8.5.sp,
-                                                    lineHeight = 10.sp
+                                                    fontSize = 9.sp,
+                                                    lineHeight = 11.sp
                                                 ),
                                                 color = marketColors.subtleText,
                                                 maxLines = 1,
@@ -305,41 +331,77 @@ fun PeerComparisonCard(
                                             )
                                         }
 
-                                        PeerScoreBadgeCell(
-                                            score = row.technicalScore,
-                                            isLeader = maxTs != null && row.technicalScore == maxTs && row.technicalScore >= 55,
-                                            isLoading = false,
-                                            marketColors = marketColors,
-                                            modifier = Modifier.weight(0.62f)
+                                        Box(
+                                            modifier = Modifier
+                                                .width(0.75.dp)
+                                                .height(28.dp)
+                                                .background(marketColors.cardBorder.copy(alpha = 0.6f))
                                         )
-                                        PeerScoreBadgeCell(
-                                            score = row.fundamentalScore,
-                                            isLeader = maxFs != null && row.fundamentalScore == maxFs && row.fundamentalScore >= 55,
-                                            isLoading = false,
-                                            marketColors = marketColors,
-                                            modifier = Modifier.weight(0.62f)
-                                        )
-                                        PeerScoreBadgeCell(
-                                            score = row.returnScore,
-                                            isLeader = maxRs != null && row.returnScore == maxRs && row.returnScore >= 55,
-                                            isLoading = false,
-                                            marketColors = marketColors,
-                                            modifier = Modifier.weight(0.62f)
-                                        )
-                                        PeerFPercentBadgeCell(
-                                            fPercent = row.fPercent,
-                                            isLeader = maxF != null && row.fPercent != null && row.fPercent == maxF && row.fPercent > 0.0,
-                                            isLoading = isLoading,
-                                            marketColors = marketColors,
-                                            modifier = Modifier.weight(0.86f)
-                                        )
-                                        PeerScoreBadgeCell(
-                                            score = row.shareholdingScore,
-                                            isLeader = maxSs != null && row.shareholdingScore == maxSs && row.shareholdingScore >= 55,
-                                            isLoading = isLoading,
-                                            marketColors = marketColors,
-                                            modifier = Modifier.weight(0.62f)
-                                        )
+
+                                        Row(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .horizontalScroll(horizontalScrollState)
+                                                .padding(horizontal = 4.dp, vertical = 5.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            PeerScoreBadgeCell(
+                                                score = row.technicalScore,
+                                                isLeader = maxTs != null && row.technicalScore == maxTs && row.technicalScore >= 55,
+                                                isLoading = false,
+                                                marketColors = marketColors,
+                                                modifier = Modifier.width(52.dp)
+                                            )
+                                            PeerScoreBadgeCell(
+                                                score = row.fundamentalScore,
+                                                isLeader = maxFs != null && row.fundamentalScore == maxFs && row.fundamentalScore >= 55,
+                                                isLoading = false,
+                                                marketColors = marketColors,
+                                                modifier = Modifier.width(52.dp)
+                                            )
+                                            PeerScoreBadgeCell(
+                                                score = row.returnScore,
+                                                isLeader = maxRs != null && row.returnScore == maxRs && row.returnScore >= 55,
+                                                isLoading = false,
+                                                marketColors = marketColors,
+                                                modifier = Modifier.width(52.dp)
+                                            )
+                                            PeerFPercentBadgeCell(
+                                                fPercent = row.fPercent,
+                                                isLeader = maxF != null && row.fPercent != null && row.fPercent == maxF && row.fPercent > 0.0,
+                                                isLoading = isLoading,
+                                                marketColors = marketColors,
+                                                modifier = Modifier.width(68.dp)
+                                            )
+                                            PeerScoreBadgeCell(
+                                                score = row.shareholdingScore,
+                                                isLeader = maxSs != null && row.shareholdingScore == maxSs && row.shareholdingScore >= 55,
+                                                isLoading = isLoading,
+                                                marketColors = marketColors,
+                                                modifier = Modifier.width(52.dp)
+                                            )
+                                            PeerScoreBadgeCell(
+                                                score = row.marginScore,
+                                                isLeader = maxMs != null && row.marginScore == maxMs && row.marginScore >= 55,
+                                                isLoading = isLoading,
+                                                marketColors = marketColors,
+                                                modifier = Modifier.width(52.dp)
+                                            )
+                                            PeerScoreBadgeCell(
+                                                score = row.masScore,
+                                                isLeader = maxMas != null && row.masScore == maxMas && row.masScore >= 55,
+                                                isLoading = false,
+                                                marketColors = marketColors,
+                                                modifier = Modifier.width(52.dp)
+                                            )
+                                            PeerScoreBadgeCell(
+                                                score = row.totalScore,
+                                                isLeader = maxTot != null && row.totalScore == maxTot && row.totalScore >= 55,
+                                                isLoading = false,
+                                                marketColors = marketColors,
+                                                modifier = Modifier.width(54.dp)
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -347,7 +409,7 @@ fun PeerComparisonCard(
 
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "Sorted high → low overall score • Tap a peer to view its chart",
+                            text = "Sorted high → low Total Score (TOT) • Swipe scores • Tap a peer to view its chart",
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
                             color = marketColors.subtleText
                         )
@@ -367,7 +429,7 @@ private fun PeerHeaderCol(
     Text(
         text = label,
         style = MaterialTheme.typography.labelSmall.copy(
-            fontSize = 9.5.sp,
+            fontSize = 11.sp,
             fontWeight = FontWeight.Bold
         ),
         color = marketColors.subtleText,
@@ -388,12 +450,16 @@ private fun PeerScoreBadgeCell(
 ) {
     Box(
         contentAlignment = Alignment.Center,
-        modifier = modifier.padding(horizontal = 1.dp)
+        modifier = modifier.padding(horizontal = 2.dp)
     ) {
         if (score == null) {
             Text(
                 text = if (isLoading) "…" else "—",
-                style = TabularPriceStyle.copy(fontSize = 9.5.sp, fontWeight = FontWeight.Medium),
+                style = TabularPriceStyle.copy(
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    fontFeatureSettings = "tnum"
+                ),
                 color = marketColors.subtleText,
                 maxLines = 1,
                 softWrap = false
@@ -405,20 +471,21 @@ private fun PeerScoreBadgeCell(
                 else -> marketColors.loss to marketColors.lossContainer
             }
             Surface(
-                shape = RoundedCornerShape(4.dp),
+                shape = RoundedCornerShape(5.dp),
                 color = bg,
                 border = if (isLeader) BorderStroke(0.75.dp, fg.copy(alpha = 0.65f)) else null
             ) {
                 Text(
                     text = score.toString(),
                     style = TabularPriceStyle.copy(
-                        fontSize = 9.5.sp,
-                        fontWeight = if (isLeader || score >= 65) FontWeight.ExtraBold else FontWeight.Bold
+                        fontSize = 12.sp,
+                        fontWeight = if (isLeader || score >= 65) FontWeight.ExtraBold else FontWeight.Bold,
+                        fontFeatureSettings = "tnum"
                     ),
                     color = fg,
                     maxLines = 1,
                     softWrap = false,
-                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.5.dp)
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.5.dp)
                 )
             }
         }
@@ -435,12 +502,16 @@ private fun PeerFPercentBadgeCell(
 ) {
     Box(
         contentAlignment = Alignment.Center,
-        modifier = modifier.padding(horizontal = 1.dp)
+        modifier = modifier.padding(horizontal = 2.dp)
     ) {
         if (fPercent == null || !fPercent.isFinite()) {
             Text(
                 text = if (isLoading) "…" else "—",
-                style = TabularPriceStyle.copy(fontSize = 9.5.sp, fontWeight = FontWeight.Medium),
+                style = TabularPriceStyle.copy(
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    fontFeatureSettings = "tnum"
+                ),
                 color = marketColors.subtleText,
                 maxLines = 1,
                 softWrap = false
@@ -452,20 +523,21 @@ private fun PeerFPercentBadgeCell(
             val sign = if (isPositive) "+" else ""
             val formatted = String.format(Locale.US, "%s%.1f%%", sign, fPercent)
             Surface(
-                shape = RoundedCornerShape(4.dp),
+                shape = RoundedCornerShape(5.dp),
                 color = bg,
                 border = if (isLeader) BorderStroke(0.75.dp, fg.copy(alpha = 0.65f)) else null
             ) {
                 Text(
                     text = formatted,
                     style = TabularPriceStyle.copy(
-                        fontSize = 9.sp,
-                        fontWeight = if (isLeader || isPositive) FontWeight.ExtraBold else FontWeight.Bold
+                        fontSize = 12.sp,
+                        fontWeight = if (isLeader || isPositive) FontWeight.ExtraBold else FontWeight.Bold,
+                        fontFeatureSettings = "tnum"
                     ),
                     color = fg,
                     maxLines = 1,
                     softWrap = false,
-                    modifier = Modifier.padding(horizontal = 3.5.dp, vertical = 1.5.dp)
+                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.5.dp)
                 )
             }
         }

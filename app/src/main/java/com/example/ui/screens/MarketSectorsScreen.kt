@@ -14,11 +14,14 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import com.example.util.WebViewStabilityHelper
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -26,6 +29,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -35,15 +39,20 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.FilterListOff
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SpaceDashboard
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -474,6 +483,7 @@ private fun buildSectorScreenerMatches(
     )
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MarketSectorsScreen(
     marketRepository: MarketRepository,
@@ -502,6 +512,7 @@ fun MarketSectorsScreen(
     var selectedSectorName by rememberSaveable { mutableStateOf("NIFTY BANK") }
     var selectedIndexName by rememberSaveable { mutableStateOf("NIFTY 50") }
     var lastUpdatedMillis by remember { mutableStateOf(0L) }
+    var showMatchedStocksSheet by rememberSaveable { mutableStateOf(false) }
 
     suspend fun refreshSectorsSuspend() {
         if (isRefreshing || isOffline) return
@@ -631,9 +642,7 @@ fun MarketSectorsScreen(
             } else {
                 IconButton(
                     onClick = { refreshSectors() },
-                    modifier = Modifier
-                        .size(34.dp)
-                        .testTag("market_sectors_refresh_button")
+                    modifier = Modifier.testTag("market_sectors_refresh_button")
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Refresh,
@@ -730,17 +739,17 @@ fun MarketSectorsScreen(
             }
         }
 
-        Spacer(modifier = Modifier.height(5.dp))
+        Spacer(modifier = Modifier.height(6.dp))
 
-        // Heatmap card: Sectors treemap OR grouped Broad/Market-Cap/Thematic Indices heatmap
+        // Full-height heatmap card: fills all available vertical space between toggle pills and summary bar
         Surface(
             shape = RoundedCornerShape(10.dp),
             color = MaterialTheme.colorScheme.surface,
             border = BorderStroke(1.dp, marketColors.cardBorder),
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp)
-                .height(if (activeTab == MarketHeatmapTab.SECTORS) 226.dp else 258.dp)
+                .weight(1f)
+                .padding(horizontal = 8.dp)
                 .testTag("market_sectors_d3_treemap")
         ) {
             if (activeTab == MarketHeatmapTab.SECTORS) {
@@ -750,6 +759,10 @@ fun MarketSectorsScreen(
                     selectedSectorName = selectedSectorName,
                     isDarkTheme = isDarkTheme,
                     onSelectSector = { name -> selectedSectorName = name },
+                    onOpenSectorStocks = { name ->
+                        selectedSectorName = name
+                        showMatchedStocksSheet = true
+                    },
                     modifier = Modifier.fillMaxSize()
                 )
             } else {
@@ -757,22 +770,49 @@ fun MarketSectorsScreen(
                     tiles = broadIndexTiles,
                     selectedIndexName = selectedIndexName,
                     onSelectIndex = { name -> selectedIndexName = name },
+                    onOpenIndexStocks = { name ->
+                        selectedIndexName = name
+                        showMatchedStocksSheet = true
+                    },
                     modifier = Modifier.fillMaxSize()
                 )
             }
         }
 
-        Spacer(modifier = Modifier.height(6.dp))
-
-        // Selected Sector Summary + Screener-Matched Stocks (Grow Screener + Chartink Atlas Live)
+        // Compact selected index/sector summary bar with on-demand "View Stocks (N)" button
         if (selectedTile != null) {
+            Spacer(modifier = Modifier.height(6.dp))
+            CompactSelectedTileSummaryBar(
+                tile = selectedTile,
+                matchCount = sectorScreenerMatches.size,
+                onViewStocks = { showMatchedStocksSheet = true },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp)
+                    .padding(bottom = 6.dp)
+            )
+        }
+    }
+
+    if (showMatchedStocksSheet && selectedTile != null) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showMatchedStocksSheet = false },
+            sheetState = sheetState,
+            containerColor = MaterialTheme.colorScheme.surface,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.testTag("sector_screener_modal_sheet")
+        ) {
             SelectedSectorScreenerSection(
                 tile = selectedTile,
                 matches = sectorScreenerMatches,
-                onStockClick = onStockClick,
+                onStockClick = { symbol ->
+                    showMatchedStocksSheet = false
+                    onStockClick(symbol)
+                },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f)
+                    .heightIn(min = 240.dp, max = 560.dp)
             )
         }
     }
@@ -785,6 +825,7 @@ private fun D3SectorTreemapWebView(
     selectedSectorName: String,
     isDarkTheme: Boolean,
     onSelectSector: (String) -> Unit,
+    onOpenSectorStocks: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     // Always render the pure Jetpack Compose treemap to avoid spawning a secondary Chromium
@@ -794,103 +835,322 @@ private fun D3SectorTreemapWebView(
         sizingMode = sizingMode,
         selectedSectorName = selectedSectorName,
         onSelectSector = onSelectSector,
+        onOpenSectorStocks = onOpenSectorStocks,
         modifier = modifier
     )
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun NativeComposeSectorTreemap(
     tiles: List<SectorTreemapTile>,
     sizingMode: TreemapSizingMode,
     selectedSectorName: String,
     onSelectSector: (String) -> Unit,
+    onOpenSectorStocks: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val marketColors = LocalMarketColors.current
-    val rows = remember(tiles, sizingMode) {
-        if (tiles.isEmpty()) {
-            emptyList()
-        } else {
-            val ordered = if (sizingMode == TreemapSizingMode.EQUAL) {
-                tiles
-            } else {
-                tiles.sortedByDescending { it.weightValue }
-            }
-            ordered.chunked(4)
-        }
-    }
 
-    Column(
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
-            .padding(4.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
+            .padding(5.dp)
     ) {
-        rows.forEach { rowTiles ->
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f),
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                rowTiles.forEach { tile ->
-                    val pct = tile.changePercent
-                    val isSelected = tile.name.equals(selectedSectorName, ignoreCase = true)
-                    val tileBg = when {
-                        pct == null -> MaterialTheme.colorScheme.surfaceVariant
-                        pct >= 1.5 -> marketColors.gain.copy(alpha = 0.88f)
-                        pct > 0.0 -> marketColors.gain.copy(alpha = 0.58f)
-                        pct <= -1.5 -> marketColors.loss.copy(alpha = 0.88f)
-                        pct < 0.0 -> marketColors.loss.copy(alpha = 0.58f)
-                        else -> MaterialTheme.colorScheme.surfaceVariant
-                    }
-                    val tileTextColor = if (pct != null && pct != 0.0) {
-                        androidx.compose.ui.graphics.Color.White
-                    } else {
-                        MaterialTheme.colorScheme.onSurface
-                    }
-                    val weight = if (sizingMode == TreemapSizingMode.EQUAL) {
-                        1f
-                    } else {
-                        tile.weightValue.toFloat().coerceIn(0.6f, 3.0f)
-                    }
+        val columns = if (maxWidth < 330.dp) 3 else 4
+        val rows = remember(tiles, sizingMode, columns) {
+            if (tiles.isEmpty()) {
+                emptyList()
+            } else {
+                val ordered = if (sizingMode == TreemapSizingMode.EQUAL) {
+                    tiles
+                } else {
+                    tiles.sortedByDescending { it.weightValue }
+                }
+                ordered.chunked(columns)
+            }
+        }
+        val rowCount = rows.size.coerceAtLeast(1)
+        val estimatedTileHeight = (maxHeight - (5.dp * (rowCount - 1))) / rowCount
+        val showLivePrice = estimatedTileHeight >= 80.dp
+        val titleFontSize = when {
+            estimatedTileHeight >= 96.dp -> 12.sp
+            estimatedTileHeight >= 72.dp -> 11.sp
+            else -> 10.sp
+        }
+        val pctFontSize = when {
+            estimatedTileHeight >= 96.dp -> 13.5.sp
+            estimatedTileHeight >= 72.dp -> 12.5.sp
+            else -> 11.sp
+        }
 
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = tileBg,
-                        border = if (isSelected) {
-                            BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
+        Column(
+            modifier = Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            rows.forEach { rowTiles ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    rowTiles.forEach { tile ->
+                        val pct = tile.changePercent
+                        val isSelected = tile.name.equals(selectedSectorName, ignoreCase = true)
+                        val tileBg = when {
+                            pct == null -> MaterialTheme.colorScheme.surfaceVariant
+                            pct >= 1.5 -> marketColors.gain.copy(alpha = 0.88f)
+                            pct > 0.0 -> marketColors.gain.copy(alpha = 0.58f)
+                            pct <= -1.5 -> marketColors.loss.copy(alpha = 0.88f)
+                            pct < 0.0 -> marketColors.loss.copy(alpha = 0.58f)
+                            else -> MaterialTheme.colorScheme.surfaceVariant
+                        }
+                        val tileTextColor = if (pct != null && pct != 0.0) {
+                            androidx.compose.ui.graphics.Color.White
                         } else {
-                            BorderStroke(0.5.dp, marketColors.cardBorder.copy(alpha = 0.4f))
-                        },
-                        modifier = Modifier
-                            .weight(weight)
-                            .fillMaxSize()
-                            .clickable { onSelectSector(tile.name) }
-                    ) {
-                        Column(
+                            MaterialTheme.colorScheme.onSurface
+                        }
+                        val weight = if (sizingMode == TreemapSizingMode.EQUAL) {
+                            1f
+                        } else {
+                            tile.weightValue.toFloat().coerceIn(0.65f, 2.6f)
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(7.dp),
+                            color = tileBg,
+                            border = if (isSelected) {
+                                BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
+                            } else {
+                                BorderStroke(0.5.dp, marketColors.cardBorder.copy(alpha = 0.4f))
+                            },
                             modifier = Modifier
+                                .weight(weight)
                                 .fillMaxSize()
-                                .padding(horizontal = 4.dp, vertical = 3.dp),
-                            verticalArrangement = Arrangement.Center,
-                            horizontalAlignment = Alignment.CenterHorizontally
+                                .clip(RoundedCornerShape(7.dp))
+                                .combinedClickable(
+                                    onClick = { onSelectSector(tile.name) },
+                                    onDoubleClick = { onOpenSectorStocks(tile.name) },
+                                    onLongClick = { onOpenSectorStocks(tile.name) }
+                                )
+                                .testTag("sector_tile_${tile.shortLabel}")
                         ) {
-                            Text(
-                                text = tile.shortLabel,
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
-                                ),
-                                color = tileTextColor,
-                                maxLines = 1,
-                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = pct?.let { String.format(java.util.Locale.US, "%+.2f%%", it) } ?: "—",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = tileTextColor.copy(alpha = 0.92f),
-                                maxLines = 1
-                            )
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = 5.dp, vertical = 4.dp),
+                                verticalArrangement = Arrangement.Center,
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Text(
+                                    text = tile.shortLabel,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = titleFontSize,
+                                        lineHeight = (titleFontSize.value + 2f).sp,
+                                        fontWeight = FontWeight.Bold
+                                    ),
+                                    color = tileTextColor,
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = pct?.let { String.format(Locale.US, "%+.2f%%", it) } ?: "—",
+                                    style = TabularPriceStyle.copy(
+                                        fontSize = pctFontSize,
+                                        fontWeight = FontWeight.ExtraBold
+                                    ),
+                                    color = tileTextColor.copy(alpha = 0.96f),
+                                    maxLines = 1
+                                )
+                                if (showLivePrice) {
+                                    tile.liveIndex?.price?.let { idxPrice ->
+                                        Text(
+                                            text = String.format(Locale.US, "%,.0f", idxPrice),
+                                            style = TabularPriceStyle.copy(
+                                                fontSize = 9.5.sp,
+                                                fontWeight = FontWeight.Medium
+                                            ),
+                                            color = tileTextColor.copy(alpha = 0.78f),
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun GroupedIndicesHeatmap(
+    tiles: List<SectorTreemapTile>,
+    selectedIndexName: String,
+    onSelectIndex: (String) -> Unit,
+    onOpenIndexStocks: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val marketColors = LocalMarketColors.current
+    val grouped = remember(tiles) {
+        tiles.groupBy { it.definition.groupLabel.ifBlank { "Indices" } }
+    }
+
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+    ) {
+        val groupSections = remember(grouped) {
+            grouped.entries.map { (title, list) ->
+                val chunkSize = if (list.size == 6) 3 else 4
+                title to list.chunked(chunkSize)
+            }
+        }
+        val totalTileRows = remember(groupSections) {
+            groupSections.sumOf { it.second.size }.coerceAtLeast(1)
+        }
+        val groupCount = groupSections.size
+        // Compute responsive tile height so BENCHMARK, MARKET CAP, and THEMATIC / STRATEGY all fit cleanly
+        val headerAndSpacingOverhead = (groupCount * 24.dp.value + (totalTileRows - groupCount) * 5.dp.value + 20.dp.value).dp
+        val computedTileHeight = ((maxHeight - headerAndSpacingOverhead) / totalTileRows).coerceIn(58.dp, 98.dp)
+        val fitsWithoutScroll = (computedTileHeight * totalTileRows + headerAndSpacingOverhead) <= maxHeight + 4.dp
+        val labelFontSize = if (computedTileHeight >= 70.dp) 11.sp else 10.sp
+        val pctFontSize = if (computedTileHeight >= 70.dp) 12.5.sp else 11.sp
+        val showLivePrice = computedTileHeight >= 74.dp
+
+        val scrollModifier = if (fitsWithoutScroll) {
+            Modifier.fillMaxSize()
+        } else {
+            Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+        }
+
+        Column(
+            modifier = scrollModifier.padding(6.dp),
+            verticalArrangement = Arrangement.spacedBy(if (fitsWithoutScroll) 8.dp else 7.dp)
+        ) {
+            groupSections.forEach { (groupTitle, tileRows) ->
+                Column(
+                    modifier = if (fitsWithoutScroll) {
+                        Modifier
+                            .fillMaxWidth()
+                            .weight(tileRows.size.toFloat())
+                    } else {
+                        Modifier.fillMaxWidth()
+                    },
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Text(
+                        text = groupTitle.uppercase(Locale.US),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.6.sp
+                        ),
+                        color = marketColors.subtleText,
+                        modifier = Modifier.padding(horizontal = 2.dp)
+                    )
+                    tileRows.forEach { rowTiles ->
+                        Row(
+                            modifier = if (fitsWithoutScroll) {
+                                Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f)
+                            } else {
+                                Modifier
+                                    .fillMaxWidth()
+                                    .height(computedTileHeight)
+                            },
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            rowTiles.forEach { tile ->
+                                val pct = tile.changePercent
+                                val isSelected = tile.name.equals(selectedIndexName, ignoreCase = true)
+                                val tileBg = when {
+                                    pct == null -> MaterialTheme.colorScheme.surfaceVariant
+                                    pct >= 1.5 -> marketColors.gain.copy(alpha = 0.88f)
+                                    pct > 0.0 -> marketColors.gain.copy(alpha = 0.58f)
+                                    pct <= -1.5 -> marketColors.loss.copy(alpha = 0.88f)
+                                    pct < 0.0 -> marketColors.loss.copy(alpha = 0.58f)
+                                    else -> MaterialTheme.colorScheme.surfaceVariant
+                                }
+                                val tileTextColor = if (pct != null && pct != 0.0) {
+                                    androidx.compose.ui.graphics.Color.White
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(7.dp),
+                                    color = tileBg,
+                                    border = if (isSelected) {
+                                        BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
+                                    } else {
+                                        BorderStroke(0.5.dp, marketColors.cardBorder.copy(alpha = 0.45f))
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxSize()
+                                        .clip(RoundedCornerShape(7.dp))
+                                        .combinedClickable(
+                                            onClick = { onSelectIndex(tile.name) },
+                                            onDoubleClick = { onOpenIndexStocks(tile.name) },
+                                            onLongClick = { onOpenIndexStocks(tile.name) }
+                                        )
+                                        .testTag("index_tile_${tile.shortLabel}")
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .padding(horizontal = 4.dp, vertical = 3.dp),
+                                        verticalArrangement = Arrangement.Center,
+                                        horizontalAlignment = Alignment.CenterHorizontally
+                                    ) {
+                                        Text(
+                                            text = tile.shortLabel,
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontSize = labelFontSize,
+                                                lineHeight = (labelFontSize.value + 1.5f).sp,
+                                                fontWeight = FontWeight.Bold
+                                            ),
+                                            color = tileTextColor,
+                                            textAlign = TextAlign.Center,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Spacer(modifier = Modifier.height(1.dp))
+                                        Text(
+                                            text = pct?.let { String.format(Locale.US, "%+.2f%%", it) } ?: "—",
+                                            style = TabularPriceStyle.copy(
+                                                fontSize = pctFontSize,
+                                                fontWeight = FontWeight.ExtraBold
+                                            ),
+                                            color = tileTextColor.copy(alpha = 0.96f),
+                                            maxLines = 1
+                                        )
+                                        if (showLivePrice) {
+                                            tile.liveIndex?.price?.let { idxPrice ->
+                                                Text(
+                                                    text = String.format(Locale.US, "%,.0f", idxPrice),
+                                                    style = TabularPriceStyle.copy(
+                                                        fontSize = 9.sp,
+                                                        fontWeight = FontWeight.Medium
+                                                    ),
+                                                    color = tileTextColor.copy(alpha = 0.78f),
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -900,105 +1160,117 @@ private fun NativeComposeSectorTreemap(
 }
 
 @Composable
-private fun GroupedIndicesHeatmap(
-    tiles: List<SectorTreemapTile>,
-    selectedIndexName: String,
-    onSelectIndex: (String) -> Unit,
+private fun CompactSelectedTileSummaryBar(
+    tile: SectorTreemapTile,
+    matchCount: Int,
+    onViewStocks: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val marketColors = LocalMarketColors.current
-    val grouped = remember(tiles) {
-        tiles.groupBy { it.definition.groupLabel.ifBlank { "Indices" } }
-    }
+    val pct = tile.changePercent
+    val isGain = (pct ?: 0.0) >= 0.0
+    val trendColor = if (pct == null) marketColors.subtleText else if (isGain) marketColors.gain else marketColors.loss
+    val trendBg = if (pct == null) MaterialTheme.colorScheme.surfaceVariant else if (isGain) marketColors.gainContainer else marketColors.lossContainer
 
-    Column(
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, marketColors.cardBorder),
         modifier = modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .verticalScroll(rememberScrollState())
-            .padding(6.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onViewStocks)
+            .testTag("selected_sector_detail")
     ) {
-        grouped.forEach { (groupTitle, groupTiles) ->
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 6.dp)
+            ) {
                 Text(
-                    text = groupTitle.uppercase(Locale.US),
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontSize = 9.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.5.sp
+                    text = tile.name,
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 13.sp
                     ),
-                    color = marketColors.subtleText,
-                    modifier = Modifier.padding(horizontal = 2.dp)
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
-                groupTiles.chunked(4).forEach { rowTiles ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        rowTiles.forEach { tile ->
-                            val pct = tile.changePercent
-                            val isSelected = tile.name.equals(selectedIndexName, ignoreCase = true)
-                            val tileBg = when {
-                                pct == null -> MaterialTheme.colorScheme.surfaceVariant
-                                pct >= 1.5 -> marketColors.gain.copy(alpha = 0.88f)
-                                pct > 0.0 -> marketColors.gain.copy(alpha = 0.58f)
-                                pct <= -1.5 -> marketColors.loss.copy(alpha = 0.88f)
-                                pct < 0.0 -> marketColors.loss.copy(alpha = 0.58f)
-                                else -> MaterialTheme.colorScheme.surfaceVariant
-                            }
-                            val tileTextColor = if (pct != null && pct != 0.0) {
-                                androidx.compose.ui.graphics.Color.White
-                            } else {
-                                MaterialTheme.colorScheme.onSurface
-                            }
-                            Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = tileBg,
-                                border = if (isSelected) {
-                                    BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
-                                } else {
-                                    BorderStroke(0.5.dp, marketColors.cardBorder.copy(alpha = 0.45f))
-                                },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(44.dp)
-                                    .clickable { onSelectIndex(tile.name) }
-                                    .testTag("index_tile_${tile.shortLabel}")
-                            ) {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .padding(horizontal = 3.dp, vertical = 2.dp),
-                                    verticalArrangement = Arrangement.Center,
-                                    horizontalAlignment = Alignment.CenterHorizontally
-                                ) {
-                                    Text(
-                                        text = tile.shortLabel,
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontSize = 9.sp,
-                                            fontWeight = FontWeight.Bold
-                                        ),
-                                        color = tileTextColor,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = pct?.let { String.format(Locale.US, "%+.2f%%", it) } ?: "—",
-                                        style = TabularPriceStyle.copy(
-                                            fontSize = 9.sp,
-                                            fontWeight = FontWeight.SemiBold
-                                        ),
-                                        color = tileTextColor.copy(alpha = 0.94f),
-                                        maxLines = 1
-                                    )
-                                }
-                            }
-                        }
-                        repeat((4 - rowTiles.size).coerceAtLeast(0)) {
-                            Spacer(modifier = Modifier.weight(1f))
-                        }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    tile.liveIndex?.price?.let { idxPrice ->
+                        Text(
+                            text = String.format(Locale.US, "%,.2f", idxPrice),
+                            style = TabularPriceStyle.copy(
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp
+                            ),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1
+                        )
                     }
+                    Surface(
+                        shape = RoundedCornerShape(5.dp),
+                        color = trendBg
+                    ) {
+                        val pctText = if (pct != null) {
+                            val sign = if (pct >= 0.0) "+" else ""
+                            String.format(Locale.US, "%s%.2f%%", sign, pct)
+                        } else {
+                            "—"
+                        }
+                        Text(
+                            text = pctText,
+                            style = TabularPriceStyle.copy(
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = trendColor,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                        )
+                    }
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = MaterialTheme.colorScheme.primaryContainer,
+                border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                onClick = onViewStocks,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("view_sector_stocks_button")
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    modifier = Modifier.padding(start = 10.dp, end = 6.dp, top = 7.dp, bottom = 7.dp)
+                ) {
+                    Text(
+                        text = "View Stocks ($matchCount)",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                        contentDescription = "View matched stocks",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(14.dp)
+                    )
                 }
             }
         }
@@ -1021,8 +1293,8 @@ private fun SelectedSectorScreenerSection(
 
     Column(
         modifier = modifier
-            .padding(horizontal = 10.dp)
-            .testTag("selected_sector_detail")
+            .padding(start = 12.dp, end = 12.dp, bottom = 18.dp)
+            .testTag("sector_screener_sheet_content")
     ) {
         // Compact Selected Sector Header Card
         Surface(

@@ -376,7 +376,7 @@ class UserPreferencesRepository(private val context: Context) {
     val newStockAlertHistory: Flow<List<NewStockAlertNotificationItem>> = safePrefsData.map { prefs ->
         val raw = prefs[Keys.NEW_STOCK_ALERT_HISTORY_JSON]
         val decoded = decodeNewStockAlertHistory(raw)
-        when {
+        val resolved = when {
             raw == null && fastStore.hasAlertHistory() -> fastStore.getNewStockAlertHistory()
             decoded.isEmpty() && raw == null -> fastStore.getNewStockAlertHistory()
             else -> {
@@ -384,11 +384,13 @@ class UserPreferencesRepository(private val context: Context) {
                 if (decoded.isEmpty() && cached.isNotEmpty() && raw.isNullOrBlank()) {
                     cached
                 } else {
-                    fastStore.saveNewStockAlertHistory(decoded)
                     decoded
                 }
             }
         }
+        val normalized = ScreenerNewStockAlertTracker.normalizeAndDeduplicateHistory(resolved)
+        fastStore.saveNewStockAlertHistory(normalized)
+        normalized
     }.flowOn(Dispatchers.Default)
 
     suspend fun toggleWatchlist(symbol: String) {
@@ -728,6 +730,77 @@ class UserPreferencesRepository(private val context: Context) {
         }
     }
 
+    /**
+     * One-time safe migration: promotes any entries stored only in legacy `NEW_STOCKS_WATCHLIST_JSON`
+     * (or carrying a newer `detectedAtMillis` than `newStockAlertHistory`) into the unified
+     * symbol-keyed `newStockAlertHistory` so zero detected hits are ever lost.
+     */
+    suspend fun migrateLegacyNewStocksWatchlistIntoAlertHistory(): List<NewStockAlertNotificationItem> {
+        var migratedResult: List<NewStockAlertNotificationItem> = emptyList()
+        context.dataStore.edit { prefs ->
+            val legacyWatchlist = decodeNewStocksWatchlist(prefs[Keys.NEW_STOCKS_WATCHLIST_JSON])
+                .ifEmpty { fastStore.getNewStocksWatchlist() }
+            val currentHistory = decodeNewStockAlertHistory(prefs[Keys.NEW_STOCK_ALERT_HISTORY_JSON])
+                .ifEmpty { fastStore.getNewStockAlertHistory() }
+            val currentNorm = ScreenerNewStockAlertTracker.normalizeAndDeduplicateHistory(currentHistory)
+            if (legacyWatchlist.isEmpty()) {
+                migratedResult = currentNorm
+                return@edit
+            }
+            val legacyAsHistory = legacyWatchlist.map { entry ->
+                ScreenerNewStockAlertTracker.fromDetectedWatchlistEntry(entry)
+            }
+            val merged = ScreenerNewStockAlertTracker.mergeCloudAndLocalAlertHistory(
+                local = currentNorm,
+                cloud = legacyAsHistory
+            )
+            // Keep `isRead = false` only for symbols newly introduced or strictly newer from legacy watchlist
+            val prevById = currentNorm.associateBy { it.id }
+            val finalMerged = merged.map { item ->
+                val prev = prevById[item.id]
+                if (prev != null && prev.detectedAtMillis == item.detectedAtMillis) {
+                    item.copy(isRead = prev.isRead, hitCount = maxOf(item.hitCount, prev.hitCount))
+                } else {
+                    item
+                }
+            }.sortedByDescending { it.detectedAtMillis }
+            if (finalMerged != currentNorm) {
+                prefs[Keys.NEW_STOCK_ALERT_HISTORY_JSON] = json.encodeToString(finalMerged)
+                fastStore.saveNewStockAlertHistory(finalMerged)
+            }
+            val mirroredWatchlist = finalMerged.map { ScreenerNewStockAlertTracker.toDetectedWatchlistEntry(it) }
+            prefs[Keys.NEW_STOCKS_WATCHLIST_JSON] = json.encodeToString(mirroredWatchlist)
+            fastStore.saveNewStocksWatchlist(mirroredWatchlist)
+            migratedResult = finalMerged
+        }
+        return migratedResult
+    }
+
+    suspend fun removeAlertHistoryEntry(symbol: String) {
+        val targetKey = ScreenerNewStockAlertTracker.alertHistorySymbolKey(symbol)
+        val optimisticHistory = fastStore.getNewStockAlertHistory()
+            .filterNot { ScreenerNewStockAlertTracker.alertHistorySymbolKey(it.symbol.ifBlank { it.ticker }) == targetKey }
+        fastStore.saveNewStockAlertHistory(optimisticHistory)
+        val optimisticWatchlist = fastStore.getNewStocksWatchlist()
+            .filterNot { ScreenerNewStockAlertTracker.alertHistorySymbolKey(it.symbol.ifBlank { it.ticker }) == targetKey }
+        fastStore.saveNewStocksWatchlist(optimisticWatchlist)
+        context.dataStore.edit { prefs ->
+            val currentHistory = decodeNewStockAlertHistory(prefs[Keys.NEW_STOCK_ALERT_HISTORY_JSON])
+            val updatedHistory = currentHistory.filterNot {
+                ScreenerNewStockAlertTracker.alertHistorySymbolKey(it.symbol.ifBlank { it.ticker }) == targetKey
+            }
+            prefs[Keys.NEW_STOCK_ALERT_HISTORY_JSON] = json.encodeToString(updatedHistory)
+            fastStore.saveNewStockAlertHistory(updatedHistory)
+
+            val currentWatchlist = decodeNewStocksWatchlist(prefs[Keys.NEW_STOCKS_WATCHLIST_JSON])
+            val updatedWatchlist = currentWatchlist.filterNot {
+                ScreenerNewStockAlertTracker.alertHistorySymbolKey(it.symbol.ifBlank { it.ticker }) == targetKey
+            }
+            prefs[Keys.NEW_STOCKS_WATCHLIST_JSON] = json.encodeToString(updatedWatchlist)
+            fastStore.saveNewStocksWatchlist(updatedWatchlist)
+        }
+    }
+
     suspend fun recordNewStockAlertNotifications(
         items: List<NewStockAlertNotificationItem>
     ): List<NewStockAlertNotificationItem> {
@@ -737,6 +810,8 @@ class UserPreferencesRepository(private val context: Context) {
             additions = items
         )
         fastStore.saveNewStockAlertHistory(optimisticUpdated)
+        val optimisticWatchlist = optimisticUpdated.map { ScreenerNewStockAlertTracker.toDetectedWatchlistEntry(it) }
+        fastStore.saveNewStocksWatchlist(optimisticWatchlist)
         var finalUpdated = optimisticUpdated
         context.dataStore.edit { prefs ->
             val fromDs = decodeNewStockAlertHistory(prefs[Keys.NEW_STOCK_ALERT_HISTORY_JSON])
@@ -746,11 +821,14 @@ class UserPreferencesRepository(private val context: Context) {
                 additions = items
             )
             finalUpdated = updated
+            val mirroredWatchlist = updated.map { ScreenerNewStockAlertTracker.toDetectedWatchlistEntry(it) }
             prefs[Keys.NEW_STOCK_ALERT_HISTORY_JSON] = json.encodeToString(updated)
+            prefs[Keys.NEW_STOCKS_WATCHLIST_JSON] = json.encodeToString(mirroredWatchlist)
             fastStore.saveNewStockAlertHistory(updated)
+            fastStore.saveNewStocksWatchlist(mirroredWatchlist)
         }
         val affectedKeys = items.mapTo(HashSet(items.size)) {
-            ScreenerNewStockAlertTracker.alertHistoryKey(it.screenerId, it.symbol)
+            ScreenerNewStockAlertTracker.alertHistorySymbolKey(it.symbol.ifBlank { it.ticker })
         }
         return finalUpdated.filter { it.id in affectedKeys }
     }
@@ -761,18 +839,31 @@ class UserPreferencesRepository(private val context: Context) {
         var mergedResult: List<NewStockAlertNotificationItem> = emptyList()
         context.dataStore.edit { prefs ->
             val fromDs = decodeNewStockAlertHistory(prefs[Keys.NEW_STOCK_ALERT_HISTORY_JSON])
-            val base = if (fromDs.isEmpty() && fastStore.hasAlertHistory()) {
+            val baseHistory = if (fromDs.isEmpty() && fastStore.hasAlertHistory()) {
                 fastStore.getNewStockAlertHistory()
             } else {
                 fromDs
             }
+            val legacyWatchlist = decodeNewStocksWatchlist(prefs[Keys.NEW_STOCKS_WATCHLIST_JSON])
+                .ifEmpty { fastStore.getNewStocksWatchlist() }
+            val localWithLegacy = if (legacyWatchlist.isNotEmpty()) {
+                ScreenerNewStockAlertTracker.mergeCloudAndLocalAlertHistory(
+                    local = baseHistory,
+                    cloud = legacyWatchlist.map { ScreenerNewStockAlertTracker.fromDetectedWatchlistEntry(it) }
+                )
+            } else {
+                baseHistory
+            }
             val merged = ScreenerNewStockAlertTracker.mergeCloudAndLocalAlertHistory(
-                local = base,
+                local = localWithLegacy,
                 cloud = cloudItems
             )
             mergedResult = merged
+            val mirroredWatchlist = merged.map { ScreenerNewStockAlertTracker.toDetectedWatchlistEntry(it) }
             prefs[Keys.NEW_STOCK_ALERT_HISTORY_JSON] = json.encodeToString(merged)
+            prefs[Keys.NEW_STOCKS_WATCHLIST_JSON] = json.encodeToString(mirroredWatchlist)
             fastStore.saveNewStockAlertHistory(merged)
+            fastStore.saveNewStocksWatchlist(mirroredWatchlist)
         }
         return mergedResult
     }

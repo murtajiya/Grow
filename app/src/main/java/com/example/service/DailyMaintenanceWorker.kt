@@ -70,7 +70,7 @@ class DailyMaintenanceWorker(
                 .resolveMasterScreener(savedScreeners)
             val marketRepo = app?.marketRepository
                 ?: com.example.data.repository.MarketRepository.getSharedInstance(applicationContext)
-            val cachedStocks = marketRepo.observeStocks().first()
+            val cachedStocks = marketRepo.getFullUniverseSnapshot()
             if (cachedStocks.isNotEmpty()) {
                 val masterRepo = app?.masterQualityRepository
                     ?: com.example.data.repository.MasterQualityRepository(
