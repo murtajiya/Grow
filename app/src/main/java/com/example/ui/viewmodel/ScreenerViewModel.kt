@@ -110,6 +110,7 @@ data class ScreenerUiState(
     val isOffline: Boolean = false,
     val isAutoLiveEnabled: Boolean = true,
     val autoRefreshIntervalSec: Int = 5,
+    val dataSaverEnabled: Boolean = true,
     val isAfterHoursAutoEnabled: Boolean = false,
     val isMarketOpen: Boolean = MarketHoursUtil.isIndianMarketOpen(),
     val statusMessage: String? = null,
@@ -143,7 +144,12 @@ data class ScreenerUiState(
     val isAtlasLiveSelected: Boolean = false,
     val growScreenerStocks: List<IntradayStock> = emptyList(),
     val atlasLiveSymbols: List<String> = emptyList(),
-    val atlasWidgetsBySymbol: Map<String, Set<String>> = emptyMap()
+    val atlasWidgetsBySymbol: Map<String, Set<String>> = emptyMap(),
+    val qualityUniverseActiveSymbols: Set<String> = emptySet(),
+    val qualityUniverseActiveCount: Int = 0,
+    val qualityUniverseDroppedCount: Int = 0,
+    val qualityUniverseLastScanDateIst: String = "",
+    val isRefreshingQualityList: Boolean = false
 ) {
     fun displayNameForTab(tab: GrowwScreenerTab): String =
         builtInConfigs[tab]?.name?.trim()?.takeIf { it.isNotEmpty() } ?: tab.label
@@ -158,10 +164,10 @@ data class ScreenerUiState(
         ScreenerNewStockAlertTracker.builtInAlertId(tab) in screenerAlertIds
 
     val activeSavedScreenerAlertEnabled: Boolean
-        get() = if (activeSavedScreenerId != null) {
-            activeSavedScreenerId in screenerAlertIds
-        } else {
-            isBuiltInAlertEnabled(filters.screenerTab)
+        get() = when {
+            com.example.domain.indicator.isMasterQualityScreener(activeCustomScreener) -> false
+            activeSavedScreenerId != null -> activeSavedScreenerId in screenerAlertIds
+            else -> isBuiltInAlertEnabled(filters.screenerTab)
         }
 
     val activeScreenerAlertCount: Int
@@ -169,7 +175,9 @@ data class ScreenerUiState(
             val builtInCount = GrowwScreenerTab.entries.count { tab ->
                 tab !in deletedBuiltInTabs && isBuiltInAlertEnabled(tab)
             }
-            val customCount = savedScreeners.count { it.id in screenerAlertIds }
+            val customCount = savedScreeners.count {
+                !com.example.domain.indicator.isMasterQualityScreener(it) && it.id in screenerAlertIds
+            }
             return builtInCount + customCount
         }
 
@@ -209,7 +217,8 @@ class ScreenerViewModel(
     private val marketDataCacheStore: MarketDataCacheStore? = null,
     private val searchHistoryRepository: SearchHistoryRepository? = null,
     private val enrichmentRepository: StockEnrichmentRepository? = null,
-    private val quoteHub: QuoteHub? = null
+    private val quoteHub: QuoteHub? = null,
+    private val masterQualityRepository: com.example.data.repository.MasterQualityRepository? = null
 ) : ViewModel() {
 
     private val defaultInitialCriteria: ScreenerCriteria = defaultCriteriaForTab(GrowwScreenerTab.INTRADAY)
@@ -226,6 +235,10 @@ class ScreenerViewModel(
     private val viewModeFlow = MutableStateFlow(ScreenerViewMode.CARDS)
     private val activeSavedIdFlow = MutableStateFlow<String?>(null)
     private val atlasLiveSelectedFlow = MutableStateFlow(false)
+    private val qualityRefreshingFlow = MutableStateFlow(false)
+    private val qualityActiveStocksFlow = MutableStateFlow<Map<String, com.example.data.local.QualityFundamentalStock>>(emptyMap())
+    private val qualitySummaryFlow = MutableStateFlow(com.example.data.repository.MasterQualitySummary())
+    private var latestStocksForQuality: List<IntradayStock> = emptyList()
     private var latestSavedScreeners: List<SavedScreener> = emptyList()
     private var latestBuiltInConfigs: Map<GrowwScreenerTab, SavedScreener> = emptyMap()
     private var latestDeletedBuiltInTabs: Set<GrowwScreenerTab> = emptySet()
@@ -246,6 +259,9 @@ class ScreenerViewModel(
     private var activeHydrationKey: PriceHydrationSpec? = null
     private var activePdfHydrationJob: Job? = null
     private var cloudSyncJob: Job? = null
+    private var conditionSyncJob: Job? = null
+    @Volatile
+    private var activeTableTsTimeframe: ChartTimeframe? = null
 
     private val _alertToastEvents = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val alertToastEvents: SharedFlow<String> = _alertToastEvents.asSharedFlow()
@@ -388,20 +404,35 @@ class ScreenerViewModel(
 
     private val atlasSelectionFlow = combine(
         AtlasLiveAlertStore.state,
-        atlasLiveSelectedFlow
-    ) { atlasSnapshot, atlasSelected ->
-        atlasSnapshot to atlasSelected
+        atlasLiveSelectedFlow,
+        qualityActiveStocksFlow,
+        qualitySummaryFlow,
+        qualityRefreshingFlow
+    ) { atlasSnapshot, atlasSelected, qActiveMap, qSummary, qRefreshing ->
+        AtlasAndQualityBundle(atlasSnapshot, atlasSelected, qActiveMap, qSummary, qRefreshing)
     }
 
+    private data class AtlasAndQualityBundle(
+        val atlasSnapshot: AtlasLiveSnapshot,
+        val isAtlasLiveSelected: Boolean,
+        val qualityActiveStocksBySymbol: Map<String, com.example.data.local.QualityFundamentalStock>,
+        val qualitySummary: com.example.data.repository.MasterQualitySummary,
+        val isRefreshingQuality: Boolean
+    )
+
     val uiState: StateFlow<ScreenerUiState> = combine(
-        marketAndPrefsFlow.combine(atlasSelectionFlow) { bundle, (atlasSnap, atlasSel) ->
-            bundle.copy(atlasSnapshot = atlasSnap, isAtlasLiveSelected = atlasSel)
-        },
+        marketAndPrefsFlow,
+        atlasSelectionFlow,
         filterFlow,
         syncMetaFlow,
-        viewModeFlow,
-        activeSavedIdFlow
-    ) { bundle, filters, syncMeta, viewMode, activeSavedId ->
+        combine(viewModeFlow, activeSavedIdFlow) { vm, id -> vm to id }
+    ) { bundle, aq, filters, syncMeta, (viewMode, activeSavedId) ->
+        val atlasSnapshot = aq.atlasSnapshot
+        val isAtlasLiveSelected = aq.isAtlasLiveSelected
+        val qualityActiveStocksBySymbol = aq.qualityActiveStocksBySymbol
+        val qualityActiveSymbols = qualityActiveStocksBySymbol.keys
+        val qualitySummary = aq.qualitySummary
+        val isRefreshingQuality = aq.isRefreshingQuality
         // Instant DataStore fallback: hydrate dashboard indices & stocks immediately before
         // Room or network responds so slow/intermittent connections still open instantaneously.
         val effectiveIndices = bundle.indices.ifEmpty { bundle.dataStoreIndices }
@@ -422,13 +453,28 @@ class ScreenerViewModel(
                 if (metric != null) stock.copy(shareholdingPdf = metric) else stock
             }
         }
+        latestStocksForQuality = effectiveStocks
 
         val screenerUniverseStocks = effectiveStocks.filter { MarketRepository.isInScreenerUniverse(it) }
         val universeHash = MarketRepository.computeUniverseHash(screenerUniverseStocks)
-        val evaluationStocks = if (filters.query.isNotBlank() || filters.marketCapMin == MarketCapMinFilter.ALL) {
-            effectiveStocks
-        } else {
-            screenerUniverseStocks
+        val pinnedSavedScreeners = com.example.domain.indicator.pinAndNormalizeMasterScreener(bundle.savedScreeners)
+        val activeSavedScreener = activeSavedId?.let { id -> pinnedSavedScreeners.firstOrNull { it.id == id } }
+        val activeBuiltInConfig = if (activeSavedId == null) bundle.builtInConfigs[filters.screenerTab] else null
+        val isMasterActive = com.example.domain.indicator.isMasterQualityScreener(activeSavedScreener)
+        val effectiveBasePoolMode = when {
+            isMasterActive -> com.example.domain.model.ScreenerBasePool.FULL_UNIVERSE
+            activeSavedScreener != null -> com.example.domain.model.ScreenerBasePool.normalize(activeSavedScreener.basePoolMode)
+            activeBuiltInConfig != null -> com.example.domain.model.ScreenerBasePool.normalize(activeBuiltInConfig.basePoolMode)
+            else -> com.example.domain.model.ScreenerBasePool.normalize(filters.basePoolMode)
+        }
+        val useMasterQualityPool = !isMasterActive &&
+            effectiveBasePoolMode == com.example.domain.model.ScreenerBasePool.MASTER_QUALITY
+        val evaluationStocks = when {
+            filters.query.isNotBlank() -> effectiveStocks
+            useMasterQualityPool -> com.example.data.repository.MasterQualityRepository
+                .filterAndOverlayCachedFundamentals(effectiveStocks, qualityActiveStocksBySymbol)
+            filters.marketCapMin == MarketCapMinFilter.ALL -> effectiveStocks
+            else -> screenerUniverseStocks
         }
 
         val growFiltered = runCatching {
@@ -438,8 +484,7 @@ class ScreenerViewModel(
             Log.w("ScreenerViewModel", "Screener filter evaluation error: ${err.message}")
         }.getOrElse { emptyList() }
 
-        val atlasSnapshot = bundle.atlasSnapshot
-        val filtered = if (bundle.isAtlasLiveSelected) {
+        val filtered = if (isAtlasLiveSelected) {
             if (atlasSnapshot.symbolsInOrder.isEmpty()) {
                 emptyList()
             } else {
@@ -534,6 +579,7 @@ class ScreenerViewModel(
             isOffline = syncMeta.isOffline,
             isAutoLiveEnabled = syncMeta.isAutoLiveEnabled,
             autoRefreshIntervalSec = syncMeta.autoRefreshIntervalSec,
+            dataSaverEnabled = quoteHub?.dataSaverState?.value ?: prefsRepository.getCachedDataSaverEnabledSync(),
             isAfterHoursAutoEnabled = syncMeta.isAfterHoursAutoEnabled,
             isMarketOpen = syncMeta.isMarketOpen,
             statusMessage = syncMeta.statusMessage,
@@ -552,7 +598,7 @@ class ScreenerViewModel(
             watchlistSymbols = bundle.watchlist,
             filters = filters,
             viewMode = viewMode,
-            savedScreeners = bundle.savedScreeners,
+            savedScreeners = pinnedSavedScreeners,
             builtInConfigs = bundle.builtInConfigs,
             deletedBuiltInTabs = bundle.deletedBuiltInTabs,
             activeSavedScreenerId = activeSavedId,
@@ -567,10 +613,15 @@ class ScreenerViewModel(
             activeScreenerAlertsEnabled = bundle.activeScreenerAlertsEnabled,
             newStocksWatchlist = bundle.newStocksWatchlist,
             newStockAlertHistory = bundle.newStockAlertHistory,
-            isAtlasLiveSelected = bundle.isAtlasLiveSelected,
+            isAtlasLiveSelected = isAtlasLiveSelected,
             growScreenerStocks = growFiltered,
             atlasLiveSymbols = atlasSnapshot.symbolsInOrder,
-            atlasWidgetsBySymbol = atlasSnapshot.widgetsBySymbol
+            atlasWidgetsBySymbol = atlasSnapshot.widgetsBySymbol,
+            qualityUniverseActiveSymbols = qualityActiveSymbols,
+            qualityUniverseActiveCount = qualitySummary.activeCount,
+            qualityUniverseDroppedCount = qualitySummary.removedCount,
+            qualityUniverseLastScanDateIst = qualitySummary.lastRefreshedDate,
+            isRefreshingQualityList = isRefreshingQuality
         )
     }.flowOn(Dispatchers.Default)
         .catch { e ->
@@ -593,8 +644,30 @@ class ScreenerViewModel(
                 latestBuiltInConfigs = savedBuiltIns
                 val deletedBuiltIns = prefsRepository.deletedBuiltInTabs.first()
                 latestDeletedBuiltInTabs = deletedBuiltIns
-                val savedCustomList = prefsRepository.savedScreeners.first()
+                val savedCustomList = prefsRepository.ensureMasterQualitySeeded {
+                    com.example.domain.indicator.defaultMasterQualityScreener(System.currentTimeMillis())
+                }
                 latestSavedScreeners = savedCustomList
+                val migration = prefsRepository.initializeDefaultOnAlertsIfNeeded()
+                if (migration.didMigrate) {
+                    if (migration.migratedBuiltIns.isNotEmpty()) {
+                        latestBuiltInConfigs = latestBuiltInConfigs + migration.migratedBuiltIns
+                        migration.migratedBuiltIns.forEach { (tab, cfg) ->
+                            pendingBuiltInUpserts[tab] = cfg
+                            syncScreenerToCloud(cfg, isBuiltIn = true)
+                        }
+                    }
+                    if (migration.migratedSavedScreeners.isNotEmpty()) {
+                        val migratedById = migration.migratedSavedScreeners.associateBy { it.id }
+                        latestSavedScreeners = com.example.domain.indicator.pinAndNormalizeMasterScreener(
+                            latestSavedScreeners.map { migratedById[it.id] ?: it }
+                        )
+                        migration.migratedSavedScreeners.forEach { saved ->
+                            pendingSavedUpserts[saved.id] = saved
+                            syncScreenerToCloud(saved, isBuiltIn = false)
+                        }
+                    }
+                }
                 latestWatchlistSymbols = prefsRepository.watchlistSymbols.first()
 
                 // Restore the last viewed dashboard tab / saved screener from DataStore.
@@ -641,7 +714,58 @@ class ScreenerViewModel(
         }
 
         if (cloudSyncRepository != null && currentUserId != null) {
-            startRealtimeCloudSync(cloudSyncRepository, currentUserId)
+            viewModelScope.launch {
+                com.example.GrowApplication.isAppInForegroundFlow
+                    .collect { inForeground ->
+                        if (inForeground) {
+                            startRealtimeCloudSync(cloudSyncRepository, currentUserId)
+                        } else {
+                            cloudSyncJob?.cancel()
+                            cloudSyncJob = null
+                        }
+                    }
+            }
+        }
+
+        // Observe cached Master Quality Fundamental stock pool and trigger once-per-trading-day scan
+        masterQualityRepository?.let { qRepo ->
+            viewModelScope.launch(Dispatchers.IO) {
+                qRepo.observeActiveBySymbol()
+                    .catch { e -> Log.w("ScreenerViewModel", "Master Quality active pool stream error: ${e.message}") }
+                    .collect { activeMap ->
+                        qualityActiveStocksFlow.value = activeMap
+                        quoteHub?.updateScreenerPoolSymbols(activeMap.keys)
+                    }
+            }
+            viewModelScope.launch(Dispatchers.IO) {
+                qRepo.observeSummary()
+                    .catch { e -> Log.w("ScreenerViewModel", "Master Quality summary stream error: ${e.message}") }
+                    .collect { summary -> qualitySummaryFlow.value = summary }
+            }
+            viewModelScope.launch(Dispatchers.IO) {
+                combine(
+                    marketRepository.observeStocks(),
+                    prefsRepository.savedScreeners.onStart { emit(emptyList()) }
+                ) { stocks, saved -> stocks to saved }
+                    .catch { e -> Log.w("ScreenerViewModel", "Master Quality daily scan trigger error: ${e.message}") }
+                    .collect { (stocks, saved) ->
+                        if (stocks.isNotEmpty()) {
+                            val masterScreener = com.example.data.repository.MasterQualityRepository
+                                .resolveMasterScreener(saved)
+                            val updated = runCatching {
+                                qRepo.runDailyScanIfNeeded(
+                                    screener = masterScreener,
+                                    stocks = stocks,
+                                    forceRefresh = false
+                                )
+                            }.getOrNull()
+                            if (updated != null) {
+                                qualitySummaryFlow.value = updated
+                                syncMasterQualitySymbolsToCloud(updated.lastRefreshedDate, updated.lastEvaluatedAtMillis)
+                            }
+                        }
+                    }
+            }
         }
 
         // Track portfolio and price-alert symbols so 3s live quotes trigger alerts immediately
@@ -710,9 +834,6 @@ class ScreenerViewModel(
             }
             viewModelScope.launch {
                 quoteHub.newStockAlertEvents
-                    .catch { e ->
-                        Log.w("ScreenerViewModel", "Hub alert toast stream error: ${e.message}")
-                    }
                     .collect { event ->
                         if (event.newStocks.isEmpty()) return@collect
                         if (event.screenerId != ScreenerNewStockAlertTracker.ACTIVE_SCREENER_ALERT_ID) {
@@ -796,7 +917,10 @@ class ScreenerViewModel(
                             }
                         }
                         for (saved in input.savedScreeners) {
-                            if (saved.id in input.alertIds) {
+                            if (!saved.isDeleted &&
+                                !com.example.domain.indicator.isMasterQualityScreener(saved) &&
+                                saved.id in input.alertIds
+                            ) {
                                 add(saved.id to (saved.name to saved.toCriteria()))
                             }
                         }
@@ -884,7 +1008,14 @@ class ScreenerViewModel(
                         runCatching { prefsRepository.addNewDetectedStocks(watchlistAdditions) }
                     }
                     if (historyAdditions.isNotEmpty()) {
-                        runCatching { prefsRepository.recordNewStockAlertNotifications(historyAdditions) }
+                        val updatedHistory = runCatching {
+                            prefsRepository.recordNewStockAlertNotifications(historyAdditions)
+                        }.getOrDefault(emptyList())
+                        val syncRepo = cloudSyncRepository
+                        val uid = currentUserId
+                        if (syncRepo != null && uid != null && updatedHistory.isNotEmpty()) {
+                            runCatching { syncRepo.upsertAlertHistoryEntries(uid, updatedHistory) }
+                        }
                     }
                     newStockEvents.forEach { event ->
                         _newStockAlertEvents.emit(event)
@@ -971,7 +1102,14 @@ class ScreenerViewModel(
                         detectedAtMillis = atlasEvent.detectedAtMillis
                     )
                     runCatching { prefsRepository.addNewDetectedStocks(watchlistEntries) }
-                    runCatching { prefsRepository.recordNewStockAlertNotifications(historyItems) }
+                    val updatedAtlasHistory = runCatching {
+                        prefsRepository.recordNewStockAlertNotifications(historyItems)
+                    }.getOrDefault(emptyList())
+                    val syncRepo = cloudSyncRepository
+                    val uid = currentUserId
+                    if (syncRepo != null && uid != null && updatedAtlasHistory.isNotEmpty()) {
+                        runCatching { syncRepo.upsertAlertHistoryEntries(uid, updatedAtlasHistory) }
+                    }
 
                     _newStockAlertEvents.tryEmit(
                         ScreenerNewStockEvent(
@@ -1313,14 +1451,43 @@ class ScreenerViewModel(
                         activeHydrationKey = null
                         flowOf(null)
                     } else {
-                        marketRepository.observeStocks()
-                            .map { stocks ->
-                                if (stocks.isEmpty()) return@map spec to emptyList<String>()
-                                val criteria = spec.criteriaWithoutQuery
+                        combine(
+                            marketRepository.observeStocks(),
+                            qualityActiveStocksFlow,
+                            activeSavedIdFlow
+                        ) { stocks, qualityActiveMap, activeSavedId ->
+                            if (stocks.isEmpty()) return@combine spec to emptyList<String>()
+                            val criteria = spec.criteriaWithoutQuery
+                            val activeSaved = activeSavedId?.let { id ->
+                                latestSavedScreeners.firstOrNull { it.id == id }
+                            }
+                            val activeBuiltIn = if (activeSavedId == null) {
+                                latestBuiltInConfigs[criteria.screenerTab]
+                            } else {
+                                null
+                            }
+                            val isMasterActive = com.example.domain.indicator.isMasterQualityScreener(activeSaved)
+                            val effectiveBasePool = when {
+                                isMasterActive -> com.example.domain.model.ScreenerBasePool.FULL_UNIVERSE
+                                activeSaved != null -> com.example.domain.model.ScreenerBasePool.normalize(activeSaved.basePoolMode)
+                                activeBuiltIn != null -> com.example.domain.model.ScreenerBasePool.normalize(activeBuiltIn.basePoolMode)
+                                else -> com.example.domain.model.ScreenerBasePool.normalize(criteria.basePoolMode)
+                            }
+                            val useMasterPool = !isMasterActive &&
+                                effectiveBasePool == com.example.domain.model.ScreenerBasePool.MASTER_QUALITY &&
+                                qualityActiveMap.isNotEmpty()
+
+                            val poolStocks = if (useMasterPool) {
+                                val normalizedPoolKeys = qualityActiveMap.keys
+                                stocks.filter { stock ->
+                                    val sym = stock.metadata.symbol.uppercase(Locale.US)
+                                    val baseSym = sym.substringBefore('.')
+                                    normalizedPoolKeys.contains(sym) || normalizedPoolKeys.contains(baseSym)
+                                }
+                            } else {
                                 val preferVolumeOrder = criteria.conditionConfig.isCustomized &&
                                     (criteria.conditionConfig.hasEnabledConditionType(ScreenerConditionType.VOLUME) ||
                                         criteria.conditionConfig.hasEnabledConditionType(ScreenerConditionType.VOLUME_SMA))
-
                                 val fastMatched = stocks.asSequence()
                                     .filter { ScreenerEvaluator.matchesFastPreFilter(it, criteria) }
                                     .toList()
@@ -1331,50 +1498,26 @@ class ScreenerViewModel(
                                             list
                                         }
                                     }
-
-                                val prioritized = ArrayList<IntradayStock>(20)
-                                val addedSymbols = HashSet<String>(32)
-                                for (stock in fastMatched) {
-                                    if (prioritized.size >= 20) break
-                                    if (addedSymbols.add(stock.metadata.symbol)) {
-                                        prioritized.add(stock)
-                                    }
-                                }
-                                if (prioritized.size < 14) {
-                                    for (stock in stocks) {
-                                        if (prioritized.size >= 20) break
-                                        val mcapOk = if (criteria.conditionConfig.isCustomized) {
-                                            if (criteria.conditionConfig.hasFilterGroups()) {
-                                                val mcapInst = criteria.conditionConfig.allEnabledInstances()
-                                                    .firstOrNull { it.type == ScreenerConditionType.MARKET_CAP }
-                                                mcapInst == null || ScreenerEvaluator.evaluateConditionInstance(stock, mcapInst)
-                                            } else {
-                                                ScreenerEvaluator.evaluateMarketCapGroup(stock, criteria.conditionConfig)
-                                            }
-                                        } else {
-                                            criteria.marketCapMin == MarketCapMinFilter.ALL ||
-                                                stock.metadata.marketCapCr > criteria.marketCapMin.minCrores
-                                        }
-                                        if (mcapOk && addedSymbols.add(stock.metadata.symbol)) {
-                                            prioritized.add(stock)
-                                        }
-                                    }
-                                }
-
-                                // 1m candles are fetched on stock detail open only, never in list hydration
-                                val unhydratedSymbols = prioritized.asSequence()
-                                    .filter { stock ->
-                                        val missingIntraday = spec.needsIntraday &&
-                                            stock.candlesByPriceTimeframe[com.example.domain.model.PriceIndicatorTimeframe.M5].isNullOrEmpty()
-                                        val missingDaily = spec.needsDailyOrHigher &&
-                                            (stock.candlesByPriceTimeframe[com.example.domain.model.PriceIndicatorTimeframe.D1]?.size ?: 0) < 200
-                                        missingIntraday || missingDaily
-                                    }
-                                    .map { it.metadata.symbol }
-                                    .take(20)
-                                    .toList()
-                                spec to unhydratedSymbols
+                                fastMatched.ifEmpty {
+                                    stocks.take(100)
+                                }.take(200)
                             }
+
+                            // Hydrate ALL ACTIVE stocks in the active Base Pool (even when Data Saver is ON)
+                            // so candle-based Price Indicators never silently return 0 matches.
+                            val unhydratedSymbols = poolStocks.asSequence()
+                                .filter { stock ->
+                                    val missingIntraday = spec.needsIntraday &&
+                                        (stock.candlesByPriceTimeframe[com.example.domain.model.PriceIndicatorTimeframe.M5]?.size ?: 0) < 15
+                                    val missingDaily = spec.needsDailyOrHigher &&
+                                        (stock.candlesByPriceTimeframe[com.example.domain.model.PriceIndicatorTimeframe.D1]?.size ?: 0) < 200
+                                    missingIntraday || missingDaily
+                                }
+                                .map { it.metadata.symbol }
+                                .distinct()
+                                .toList()
+                            spec to unhydratedSymbols
+                        }
                             .distinctUntilChanged()
                             .flowOn(Dispatchers.Default)
                     }
@@ -1391,16 +1534,13 @@ class ScreenerViewModel(
                     }
                     if (candidates.isEmpty() || syncMetaFlow.value.isOffline) return@collect
                     if (!com.example.GrowApplication.isActivePollingAllowed()) return@collect
-                    if (prefsRepository.getCachedDataSaverEnabledSync()) return@collect
                     if (!specChanged && activeHydrationJob?.isActive == true) {
                         return@collect
                     }
                     activeHydrationJob = viewModelScope.launch {
-                        // Debounce hydration by 1.5s after filter/tab changes
-                        delay(1_500L)
-                        if (!com.example.GrowApplication.isActivePollingAllowed() ||
-                            prefsRepository.getCachedDataSaverEnabledSync()
-                        ) {
+                        // Brief debounce after filter/tab changes; proceeds even in Data Saver for Price Indicators
+                        delay(800L)
+                        if (!com.example.GrowApplication.isActivePollingAllowed()) {
                             return@launch
                         }
                         try {
@@ -1621,6 +1761,16 @@ class ScreenerViewModel(
         startRealtimeCloudSync(syncRepo, uid, forceRefreshToken = true)
     }
 
+    private fun mergeScreenerLww(local: SavedScreener?, remote: SavedScreener?): SavedScreener? {
+        return when {
+            local == null -> remote
+            remote == null -> local
+            remote.updatedAtMillis > local.updatedAtMillis -> remote
+            local.updatedAtMillis > remote.updatedAtMillis -> local
+            else -> remote
+        }
+    }
+
     fun forceSyncNow() {
         val syncRepo = cloudSyncRepository ?: return
         val uid = currentUserId ?: return
@@ -1639,28 +1789,91 @@ class ScreenerViewModel(
                 synchronized(pendingBuiltInDeletes) { pendingBuiltInDeletes.removeAll(pulled.deletedBuiltInTabs) }
                 synchronized(pendingBuiltInRestores) { pendingBuiltInRestores.removeAll { it !in pulled.deletedBuiltInTabs } }
 
-                val mergedSavedMap = LinkedHashMap<String, SavedScreener>()
-                pulled.savedScreeners
+                val remoteSavedById = pulled.savedScreeners
                     .filterNot { it.isDeleted || it.id in pulled.deletedTabIds || it.id in pendingSavedDeletesSnap }
-                    .forEach { mergedSavedMap[it.id] = it.sanitizedForUi() }
+                    .associateBy { it.id }
+                val localSavedById = latestSavedScreeners
+                    .filterNot { it.isDeleted || it.id in pulled.deletedTabIds || it.id in pendingSavedDeletesSnap }
+                    .associateBy { it.id }
+                    .toMutableMap()
                 pendingSavedUpserts.forEach { (id, localScreener) ->
                     if (id !in pendingSavedDeletesSnap && id !in pulled.deletedTabIds) {
-                        mergedSavedMap[id] = localScreener.sanitizedForUi()
+                        val existing = localSavedById[id]
+                        if (existing == null || localScreener.updatedAtMillis >= existing.updatedAtMillis) {
+                            localSavedById[id] = localScreener
+                        }
                     }
                 }
-                val cleanedSaved = mergedSavedMap.values
-                    .distinctBy { it.id }
-                    .sortedWith(compareBy<SavedScreener>({ it.sortOrder }, { it.createdAtMillis }, { it.id }))
 
-                val mergedBuiltIns = LinkedHashMap<GrowwScreenerTab, SavedScreener>()
-                pulled.builtInConfigs.forEach { (tab, cfg) ->
+                val mergedSavedMap = LinkedHashMap<String, SavedScreener>()
+                val savedToPush = mutableListOf<SavedScreener>()
+                val allSavedIds = LinkedHashSet<String>().apply {
+                    addAll(remoteSavedById.keys)
+                    addAll(localSavedById.keys)
+                }
+                for (id in allSavedIds) {
+                    val remote = remoteSavedById[id]
+                    val local = localSavedById[id]
+                    val winner = mergeScreenerLww(local, remote)?.sanitizedForUi() ?: continue
+                    mergedSavedMap[id] = winner
+                    if (local != null && (remote == null || local.updatedAtMillis > remote.updatedAtMillis)) {
+                        savedToPush.add(local.sanitizedForUi())
+                    }
+                }
+                val cleanedSaved = com.example.domain.indicator.pinAndNormalizeMasterScreener(
+                    mergedSavedMap.values.filterNot {
+                        !com.example.domain.indicator.isMasterQualityScreener(it) &&
+                            (it.isDeleted || it.id in pulled.deletedTabIds || it.id in pendingSavedDeletesSnap)
+                    }
+                )
+
+                val localBuiltInsSnap = LinkedHashMap<GrowwScreenerTab, SavedScreener>()
+                latestBuiltInConfigs.forEach { (tab, cfg) ->
                     if (tab !in pendingBuiltInResets && tab !in reconciledDeletedBuiltIns) {
-                        mergedBuiltIns[tab] = cfg.sanitizedForUi()
+                        localBuiltInsSnap[tab] = cfg
                     }
                 }
                 pendingBuiltInUpserts.forEach { (tab, localCfg) ->
                     if (tab !in pendingBuiltInResets && tab !in reconciledDeletedBuiltIns) {
-                        mergedBuiltIns[tab] = localCfg.sanitizedForUi()
+                        val existing = localBuiltInsSnap[tab]
+                        if (existing == null || localCfg.updatedAtMillis >= existing.updatedAtMillis) {
+                            localBuiltInsSnap[tab] = localCfg
+                        }
+                    }
+                }
+
+                val mergedBuiltIns = LinkedHashMap<GrowwScreenerTab, SavedScreener>()
+                val builtInsToPush = mutableListOf<SavedScreener>()
+                val allTabs = LinkedHashSet<GrowwScreenerTab>().apply {
+                    addAll(pulled.builtInConfigs.keys)
+                    addAll(localBuiltInsSnap.keys)
+                }
+                for (tab in allTabs) {
+                    if (tab in pendingBuiltInResets || tab in reconciledDeletedBuiltIns) continue
+                    val remote = pulled.builtInConfigs[tab]
+                    val local = localBuiltInsSnap[tab]
+                    val winner = mergeScreenerLww(local, remote)?.sanitizedForUi() ?: continue
+                    mergedBuiltIns[tab] = winner
+                    if (local != null && (remote == null || local.updatedAtMillis > remote.updatedAtMillis)) {
+                        builtInsToPush.add(local.sanitizedForUi())
+                    }
+                }
+
+                // Push any newer or missing local screeners to Firestore so both devices converge immediately
+                savedToPush.forEach { screener ->
+                    runCatching {
+                        syncRepo.saveScreener(uid, screener, isBuiltIn = false)
+                        pendingSavedUpserts.remove(screener.id, screener)
+                    }.onFailure { err ->
+                        Log.w("ScreenerViewModel", "Force sync push failed for ${screener.id}: ${err.message}")
+                    }
+                }
+                builtInsToPush.forEach { cfg ->
+                    runCatching {
+                        syncRepo.saveScreener(uid, cfg, isBuiltIn = true)
+                        pendingBuiltInUpserts.remove(cfg.screenerTab, cfg)
+                    }.onFailure { err ->
+                        Log.w("ScreenerViewModel", "Force sync push failed for ${cfg.screenerTab}: ${err.message}")
                     }
                 }
 
@@ -1674,6 +1887,51 @@ class ScreenerViewModel(
                         deletedBuiltIns = reconciledDeletedBuiltIns
                     )
                 }.onFailure { if (it is CancellationException) throw it }
+                reconcileCloudAlertIds(cleanedSaved, mergedBuiltIns)
+
+                // Reconcile Master Quality ACTIVE stock list (LWW)
+                var qualityActiveCount = qualitySummaryFlow.value.activeCount
+                masterQualityRepository?.let { qRepo ->
+                    val (localDate, localTs) = qRepo.getLastScanMeta()
+                    val localActiveSymbols = qRepo.getActiveSymbolsSet().sorted()
+                    val remotePool = pulled.masterQualityPool
+                    val remoteTs = remotePool?.updatedAtMillis ?: 0L
+                    val remoteSymbols = remotePool?.activeSymbols.orEmpty()
+                    if (remoteSymbols.isNotEmpty() && (remoteTs > localTs || localActiveSymbols.isEmpty())) {
+                        val universeStocks = latestStocksForQuality.ifEmpty {
+                            runCatching { marketRepository.observeStocks().first() }.getOrDefault(emptyList())
+                        }
+                        val applied = runCatching {
+                            qRepo.applyRemoteActiveSymbols(
+                                scanDate = remotePool?.scanDate.orEmpty(),
+                                activeSymbols = remoteSymbols,
+                                remoteUpdatedAtMillis = remoteTs,
+                                universeStocks = universeStocks,
+                                forceApplyIfDifferent = true
+                            )
+                        }.getOrNull()
+                        if (applied != null) {
+                            qualitySummaryFlow.value = applied
+                            qualityActiveCount = applied.activeCount
+                        } else {
+                            qualityActiveCount = remoteSymbols.size
+                        }
+                    } else if (localActiveSymbols.isNotEmpty() && (remotePool == null || remoteSymbols.isEmpty() || localTs > remoteTs)) {
+                        runCatching {
+                            syncRepo.syncMasterQualityPool(
+                                userId = uid,
+                                scanDateIst = localDate,
+                                activeSymbols = localActiveSymbols,
+                                updatedAtMillis = localTs.takeIf { it > 0L } ?: System.currentTimeMillis()
+                            )
+                        }.onFailure { err ->
+                            Log.w("ScreenerViewModel", "Force sync Master Quality push failed: ${err.message}")
+                        }
+                        qualityActiveCount = localActiveSymbols.size
+                    } else if (localActiveSymbols.isNotEmpty()) {
+                        qualityActiveCount = localActiveSymbols.size
+                    }
+                }
 
                 val reconciledWatchlist = (pulled.watchlistSymbols + pendingAddsSnap) - pendingRemovesSnap
                 if (reconciledWatchlist.isNotEmpty() || pendingRemovesSnap.isNotEmpty() || latestWatchlistSymbols.isEmpty()) {
@@ -1688,39 +1946,75 @@ class ScreenerViewModel(
 
                 val activeId = activeSavedIdFlow.value
                 val currentFilters = filterFlow.value
-                if (activeId != null && cleanedSaved.none { it.id == activeId }) {
-                    activeSavedIdFlow.value = null
+                val activeSyncedScreener: SavedScreener? = if (activeId != null) {
+                    val activeCustom = cleanedSaved.firstOrNull { it.id == activeId }
+                    if (activeCustom != null) {
+                        val nextCriteria = activeCustom.toCriteria(query = currentFilters.query)
+                        if (nextCriteria != currentFilters) {
+                            filterFlow.value = nextCriteria
+                            if (nextCriteria.timeframe != currentFilters.timeframe) {
+                                quoteHub?.updateActiveTimeframe(nextCriteria.timeframe)
+                            }
+                        }
+                        activeCustom.tsTimeframe?.let { raw ->
+                            runCatching { ChartTimeframe.valueOf(raw) }.getOrNull()
+                        }?.let { activeTableTsTimeframe = it }
+                        activeCustom
+                    } else {
+                        activeSavedIdFlow.value = null
+                        val nextTab = GrowwScreenerTab.entries.firstOrNull { it !in reconciledDeletedBuiltIns }
+                        if (nextTab != null) {
+                            val cfg = mergedBuiltIns[nextTab]
+                            val nextCriteria = cfg?.toCriteria(query = currentFilters.query)
+                                ?: defaultCriteriaForTab(nextTab, query = currentFilters.query)
+                            filterFlow.value = nextCriteria
+                            quoteHub?.updateActiveTimeframe(nextCriteria.timeframe)
+                            cfg
+                        } else if (cleanedSaved.isNotEmpty()) {
+                            val first = cleanedSaved.first()
+                            activeSavedIdFlow.value = first.id
+                            filterFlow.value = first.toCriteria(query = currentFilters.query)
+                            quoteHub?.updateActiveTimeframe(first.timeframe)
+                            first
+                        } else null
+                    }
+                } else if (currentFilters.screenerTab in reconciledDeletedBuiltIns) {
                     val nextTab = GrowwScreenerTab.entries.firstOrNull { it !in reconciledDeletedBuiltIns }
                     if (nextTab != null) {
-                        val nextCriteria = mergedBuiltIns[nextTab]?.toCriteria(query = currentFilters.query)
+                        val cfg = mergedBuiltIns[nextTab]
+                        val nextCriteria = cfg?.toCriteria(query = currentFilters.query)
                             ?: defaultCriteriaForTab(nextTab, query = currentFilters.query)
                         filterFlow.value = nextCriteria
                         quoteHub?.updateActiveTimeframe(nextCriteria.timeframe)
+                        cfg
                     } else if (cleanedSaved.isNotEmpty()) {
                         val first = cleanedSaved.first()
                         activeSavedIdFlow.value = first.id
                         filterFlow.value = first.toCriteria(query = currentFilters.query)
                         quoteHub?.updateActiveTimeframe(first.timeframe)
-                    }
-                } else if (activeId == null && currentFilters.screenerTab in reconciledDeletedBuiltIns) {
-                    val nextTab = GrowwScreenerTab.entries.firstOrNull { it !in reconciledDeletedBuiltIns }
-                    if (nextTab != null) {
-                        val nextCriteria = mergedBuiltIns[nextTab]?.toCriteria(query = currentFilters.query)
-                            ?: defaultCriteriaForTab(nextTab, query = currentFilters.query)
+                        first
+                    } else null
+                } else {
+                    val cfg = mergedBuiltIns[currentFilters.screenerTab]
+                    val nextCriteria = cfg?.toCriteria(query = currentFilters.query)
+                        ?: defaultCriteriaForTab(currentFilters.screenerTab, query = currentFilters.query)
+                    if (nextCriteria != currentFilters) {
                         filterFlow.value = nextCriteria
-                        quoteHub?.updateActiveTimeframe(nextCriteria.timeframe)
-                    } else if (cleanedSaved.isNotEmpty()) {
-                        val first = cleanedSaved.first()
-                        activeSavedIdFlow.value = first.id
-                        filterFlow.value = first.toCriteria(query = currentFilters.query)
-                        quoteHub?.updateActiveTimeframe(first.timeframe)
+                        if (nextCriteria.timeframe != currentFilters.timeframe) {
+                            quoteHub?.updateActiveTimeframe(nextCriteria.timeframe)
+                        }
                     }
+                    cfg?.tsTimeframe?.let { raw ->
+                        runCatching { ChartTimeframe.valueOf(raw) }.getOrNull()
+                    }?.let { activeTableTsTimeframe = it }
+                    cfg
                 }
 
-                val visibleBuiltInCount = GrowwScreenerTab.entries.count { it !in reconciledDeletedBuiltIns }
-                val activeScreenerCount = visibleBuiltInCount + cleanedSaved.size
-                val universeCount = uiState.value.universeStockCount.takeIf { it > 0 } ?: uiState.value.allStocks.size
-                val summary = "Synced $activeScreenerCount screeners • $universeCount stocks"
+                val activeName = activeSyncedScreener?.name?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: filterFlow.value.screenerTab.label
+                val activeRuleCount = activeSyncedScreener?.effectiveActiveRuleCount
+                    ?: filterFlow.value.conditionConfig.enabledSectionCount()
+                val summary = "Synced: $activeName ($activeRuleCount rules) • $qualityActiveCount quality stocks"
                 syncMetaFlow.update {
                     it.copy(
                         isCloudSynced = true,
@@ -1729,7 +2023,10 @@ class ScreenerViewModel(
                         actionFeedback = summary
                     )
                 }
-                startRealtimeCloudSync(syncRepo, uid, forceRefreshToken = false)
+                _alertToastEvents.tryEmit(summary)
+                if (com.example.GrowApplication.isAppInForegroundFlow.value) {
+                    startRealtimeCloudSync(syncRepo, uid, forceRefreshToken = false)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1854,15 +2151,15 @@ class ScreenerViewModel(
                     .collect { bundle ->
                         val currentFilters = filterFlow.value
                         val activeId = activeSavedIdFlow.value
-                        val prevBaseline = if (activeId != null) {
+                        val prevActiveLocal = if (activeId != null) {
                             latestSavedScreeners.firstOrNull { it.id == activeId }
-                                ?.toCriteria(query = currentFilters.query)
                         } else {
                             latestBuiltInConfigs[currentFilters.screenerTab]
-                                ?.toCriteria(query = currentFilters.query)
-                                ?: defaultCriteriaForTab(currentFilters.screenerTab, query = currentFilters.query)
                         }
-                        val wasDirty = prevBaseline != null && currentFilters != prevBaseline
+                        val prevBaseline = prevActiveLocal?.toCriteria(query = currentFilters.query)
+                            ?: defaultCriteriaForTab(currentFilters.screenerTab, query = currentFilters.query)
+                        val prevLocalUpdatedAt = prevActiveLocal?.updatedAtMillis ?: 0L
+                        val wasDirty = currentFilters != prevBaseline
 
                         val pendingBuiltInDeletesSnap = synchronized(pendingBuiltInDeletes) { pendingBuiltInDeletes.toSet() }
                         val pendingBuiltInRestoresSnap = synchronized(pendingBuiltInRestores) { pendingBuiltInRestores.toSet() }
@@ -1872,30 +2169,70 @@ class ScreenerViewModel(
                         synchronized(pendingBuiltInDeletes) { pendingBuiltInDeletes.removeAll(bundle.deletedBuiltInTabs) }
                         synchronized(pendingBuiltInRestores) { pendingBuiltInRestores.removeAll { it !in bundle.deletedBuiltInTabs } }
 
-                        val rawCloudSaved = bundle.savedScreeners
+                        val remoteSavedById = bundle.savedScreeners
                             .filterNot { it.isDeleted || it.id in pendingSavedDeletesSnap || it.id in bundle.deletedTabIds }
                             .map { it.sanitizedForUi() }
-                        val mergedSavedMap = LinkedHashMap<String, SavedScreener>(rawCloudSaved.size + pendingSavedUpserts.size)
-                        rawCloudSaved.forEach { mergedSavedMap[it.id] = it }
+                            .associateBy { it.id }
+                        val localSavedById = latestSavedScreeners
+                            .filterNot { it.isDeleted || it.id in pendingSavedDeletesSnap || it.id in bundle.deletedTabIds }
+                            .associateBy { it.id }
+                            .toMutableMap()
                         pendingSavedUpserts.forEach { (id, localScreener) ->
                             if (id !in pendingSavedDeletesSnap && id !in bundle.deletedTabIds) {
-                                mergedSavedMap[id] = localScreener.sanitizedForUi()
+                                val remote = remoteSavedById[id]
+                                if (remote != null && remote.updatedAtMillis >= localScreener.updatedAtMillis) {
+                                    pendingSavedUpserts.remove(id, localScreener)
+                                } else {
+                                    localSavedById[id] = localScreener
+                                }
                             }
                         }
-                        val cleanedSaved = mergedSavedMap.values
-                            .distinctBy { it.id }
-                            .sortedWith(compareBy<SavedScreener>({ it.sortOrder }, { it.createdAtMillis }, { it.id }))
 
-                        val mergedBuiltIns = LinkedHashMap<GrowwScreenerTab, SavedScreener>()
-                        bundle.builtInConfigs.forEach { (tab, cfg) ->
+                        val mergedSavedMap = LinkedHashMap<String, SavedScreener>()
+                        val allSavedIds = LinkedHashSet<String>().apply {
+                            addAll(remoteSavedById.keys)
+                            addAll(localSavedById.keys)
+                        }
+                        for (id in allSavedIds) {
+                            val remote = remoteSavedById[id]
+                            val local = localSavedById[id]
+                            val winner = mergeScreenerLww(local, remote)?.sanitizedForUi() ?: continue
+                            mergedSavedMap[id] = winner
+                        }
+                        val cleanedSaved = com.example.domain.indicator.pinAndNormalizeMasterScreener(
+                            mergedSavedMap.values.filterNot {
+                                !com.example.domain.indicator.isMasterQualityScreener(it) &&
+                                    (it.isDeleted || it.id in pendingSavedDeletesSnap || it.id in bundle.deletedTabIds)
+                            }
+                        )
+
+                        val localBuiltInsByTab = LinkedHashMap<GrowwScreenerTab, SavedScreener>()
+                        latestBuiltInConfigs.forEach { (tab, cfg) ->
                             if (tab !in pendingBuiltInResets && tab !in reconciledDeletedBuiltIns) {
-                                mergedBuiltIns[tab] = cfg.sanitizedForUi()
+                                localBuiltInsByTab[tab] = cfg
                             }
                         }
                         pendingBuiltInUpserts.forEach { (tab, localCfg) ->
                             if (tab !in pendingBuiltInResets && tab !in reconciledDeletedBuiltIns) {
-                                mergedBuiltIns[tab] = localCfg.sanitizedForUi()
+                                val remote = bundle.builtInConfigs[tab]
+                                if (remote != null && remote.updatedAtMillis >= localCfg.updatedAtMillis) {
+                                    pendingBuiltInUpserts.remove(tab, localCfg)
+                                } else {
+                                    localBuiltInsByTab[tab] = localCfg
+                                }
                             }
+                        }
+
+                        val mergedBuiltIns = LinkedHashMap<GrowwScreenerTab, SavedScreener>()
+                        val allTabs = LinkedHashSet<GrowwScreenerTab>().apply {
+                            addAll(bundle.builtInConfigs.keys)
+                            addAll(localBuiltInsByTab.keys)
+                        }
+                        for (tab in allTabs) {
+                            if (tab in pendingBuiltInResets || tab in reconciledDeletedBuiltIns) continue
+                            val winner = mergeScreenerLww(localBuiltInsByTab[tab], bundle.builtInConfigs[tab])?.sanitizedForUi()
+                                ?: continue
+                            mergedBuiltIns[tab] = winner
                         }
                         val cleanedBuiltIns: Map<GrowwScreenerTab, SavedScreener> = mergedBuiltIns
 
@@ -1909,8 +2246,16 @@ class ScreenerViewModel(
                                 deletedBuiltIns = reconciledDeletedBuiltIns
                             )
                         }.onFailure { if (it is CancellationException) throw it }
+                        reconcileCloudAlertIds(cleanedSaved, cleanedBuiltIns)
 
-                        if (!wasDirty || (activeId == null && currentFilters.screenerTab in reconciledDeletedBuiltIns)) {
+                        val remoteActiveUpdatedAt = if (activeId != null) {
+                            remoteSavedById[activeId]?.updatedAtMillis ?: 0L
+                        } else {
+                            bundle.builtInConfigs[currentFilters.screenerTab]?.updatedAtMillis ?: 0L
+                        }
+                        val remoteIsStrictlyNewer = remoteActiveUpdatedAt > prevLocalUpdatedAt
+
+                        if (!wasDirty || remoteIsStrictlyNewer || (activeId == null && currentFilters.screenerTab in reconciledDeletedBuiltIns)) {
                             if (activeId != null) {
                                 val updatedCustom = cleanedSaved.firstOrNull { it.id == activeId }
                                 if (updatedCustom != null) {
@@ -1921,6 +2266,9 @@ class ScreenerViewModel(
                                             quoteHub?.updateActiveTimeframe(nextCriteria.timeframe)
                                         }
                                     }
+                                    updatedCustom.tsTimeframe?.let { raw ->
+                                        runCatching { ChartTimeframe.valueOf(raw) }.getOrNull()
+                                    }?.let { activeTableTsTimeframe = it }
                                 } else {
                                     val fallbackTab = GrowwScreenerTab.entries.firstOrNull { it !in reconciledDeletedBuiltIns }
                                     if (fallbackTab != null) {
@@ -1958,7 +2306,8 @@ class ScreenerViewModel(
                                         quoteHub?.updateActiveTimeframe(nextCriteria.timeframe)
                                     }
                                 } else {
-                                    val nextCriteria = cleanedBuiltIns[tab]
+                                    val updatedBuiltIn = cleanedBuiltIns[tab]
+                                    val nextCriteria = updatedBuiltIn
                                         ?.toCriteria(query = currentFilters.query)
                                         ?: defaultCriteriaForTab(tab, query = currentFilters.query)
                                     if (nextCriteria != currentFilters) {
@@ -1967,11 +2316,76 @@ class ScreenerViewModel(
                                             quoteHub?.updateActiveTimeframe(nextCriteria.timeframe)
                                         }
                                     }
+                                    updatedBuiltIn?.tsTimeframe?.let { raw ->
+                                        runCatching { ChartTimeframe.valueOf(raw) }.getOrNull()
+                                    }?.let { activeTableTsTimeframe = it }
                                 }
                             }
                         }
 
                         syncMetaFlow.update { it.copy(isCloudSynced = true, cloudSyncError = null) }
+                    }
+            }
+
+            masterQualityRepository?.let { qRepo ->
+                launch {
+                    syncRepo.observeMasterQualityPool(userId)
+                        .catch { error ->
+                            val firestoreErr = unwrapFirestoreError(error)
+                            if (firestoreErr == null && error is CancellationException) throw error
+                            Log.w("ScreenerVM", "Master Quality cloud sync error: ${error.message}")
+                        }
+                        .collect { remotePool ->
+                            if (remotePool == null || remotePool.activeSymbols.isEmpty()) return@collect
+                            val universeStocks = latestStocksForQuality.ifEmpty {
+                                runCatching { marketRepository.observeStocks().first() }.getOrDefault(emptyList())
+                            }
+                            val applied = runCatching {
+                                qRepo.applyRemoteActiveSymbols(
+                                    scanDate = remotePool.scanDate,
+                                    activeSymbols = remotePool.activeSymbols,
+                                    remoteUpdatedAtMillis = remotePool.updatedAtMillis,
+                                    universeStocks = universeStocks,
+                                    forceApplyIfDifferent = false
+                                )
+                            }.getOrNull()
+                            if (applied != null) {
+                                qualitySummaryFlow.value = applied
+                            }
+                        }
+                }
+            }
+
+            launch {
+                var didSeedLocalHistory = false
+                syncRepo.observeAlertHistory(userId)
+                    .catch { error ->
+                        val firestoreErr = unwrapFirestoreError(error)
+                        if (firestoreErr == null && error is CancellationException) throw error
+                        Log.w("ScreenerVM", "Alert history cloud sync error: ${error.message}")
+                    }
+                    .collect { cloudItems ->
+                        val merged = runCatching {
+                            prefsRepository.mergeNewStockAlertHistoryFromCloud(cloudItems)
+                        }.getOrNull() ?: return@collect
+                        if (!didSeedLocalHistory) {
+                            didSeedLocalHistory = true
+                            val cloudById = cloudItems.associateBy { it.id }
+                            val toPush = merged.filter { item ->
+                                val remote = cloudById[item.id]
+                                remote == null || item.detectedAtMillis > remote.detectedAtMillis
+                            }
+                            if (toPush.isNotEmpty()) {
+                                launch {
+                                    runCatching { syncRepo.upsertAlertHistoryEntries(userId, toPush) }
+                                }
+                            }
+                        }
+                        if (cloudItems.size >= com.example.notifications.ScreenerNewStockAlertTracker.MAX_ALERT_HISTORY_ITEMS) {
+                            launch {
+                                runCatching { syncRepo.pruneAlertHistoryOverflow(userId) }
+                            }
+                        }
                     }
             }
         }
@@ -1999,7 +2413,7 @@ class ScreenerViewModel(
     }
 
     fun setAutoRefreshIntervalSec(seconds: Int) {
-        val clamped = seconds.coerceIn(3, 60)
+        val clamped = seconds.coerceIn(2, 60)
         syncMetaFlow.update {
             it.copy(
                 isAutoLiveEnabled = true,
@@ -2007,8 +2421,14 @@ class ScreenerViewModel(
             )
         }
         viewModelScope.launch {
-            runCatching { prefsRepository.setGrowAutoRefreshIntervalSec(clamped) }
-                .onFailure { if (it is CancellationException) throw it }
+            runCatching {
+                prefsRepository.setGrowAutoRefreshIntervalSec(clamped)
+                if (clamped <= 3) {
+                    prefsRepository.saveDataSaverEnabled(false)
+                } else if (clamped >= 10) {
+                    prefsRepository.saveDataSaverEnabled(true)
+                }
+            }.onFailure { if (it is CancellationException) throw it }
         }
         refreshMarket(
             timeframe = filterFlow.value.timeframe,
@@ -2193,6 +2613,8 @@ class ScreenerViewModel(
     }
 
     fun saveActiveScreener(customName: String? = null) {
+        conditionSyncJob?.cancel()
+        conditionSyncJob = null
         val current = filterFlow.value.let { criteria ->
             val sanitizedCfg = criteria.conditionConfig.sanitizedNumericValues()
             val hasAdvancedConditions = sanitizedCfg.isCustomized ||
@@ -2205,7 +2627,17 @@ class ScreenerViewModel(
                 sanitizedCfg.technicalScoreEnabled ||
                 sanitizedCfg.fundamentalScoreEnabled ||
                 sanitizedCfg.priceIndicatorsEnabled
-            criteria.copy(conditionConfig = sanitizedCfg.copy(isCustomized = hasAdvancedConditions))
+            val effectiveGroups = if (hasAdvancedConditions) {
+                sanitizedCfg.toEffectiveFilterGroups()
+            } else {
+                sanitizedCfg.filterGroups
+            }
+            criteria.copy(
+                conditionConfig = sanitizedCfg.copy(
+                    isCustomized = hasAdvancedConditions,
+                    filterGroups = effectiveGroups
+                )
+            )
         }
         filterFlow.value = current
         val activeId = activeSavedIdFlow.value
@@ -2217,22 +2649,58 @@ class ScreenerViewModel(
                     val finalName = customName?.trim()?.takeIf { it.isNotEmpty() }
                         ?: existing?.name
                         ?: current.defaultSaveName()
+                    val isMaster = com.example.domain.indicator.isMasterQualityScreenerId(activeId) ||
+                        existing?.isSystemMaster == true
                     val updated = current.toSavedScreener(
                         id = activeId,
                         name = finalName,
                         createdAtMillis = existing?.createdAtMillis ?: now
                     ).copy(
-                        sortOrder = existing?.sortOrder ?: latestSavedScreeners.size,
-                        isDeleted = false
+                        sortOrder = if (isMaster) 9999 else (existing?.sortOrder ?: latestSavedScreeners.size).coerceIn(0, 9998),
+                        isDeleted = false,
+                        isSystemMaster = isMaster,
+                        canDelete = !isMaster,
+                        basePoolMode = if (isMaster) {
+                            com.example.domain.model.ScreenerBasePool.FULL_UNIVERSE
+                        } else {
+                            com.example.domain.model.ScreenerBasePool.normalize(existing?.basePoolMode ?: current.basePoolMode)
+                        },
+                        alertEnabled = if (isMaster) false else (existing?.alertEnabled ?: true),
+                        updatedAtMillis = now,
+                        tsTimeframe = activeTableTsTimeframe?.name ?: existing?.tsTimeframe
                     )
                     pendingSavedDeletes.remove(updated.id)
                     pendingSavedUpserts[updated.id] = updated
-                    latestSavedScreeners = latestSavedScreeners
-                        .filterNot { it.id == updated.id } + updated
+                    latestSavedScreeners = com.example.domain.indicator.pinAndNormalizeMasterScreener(
+                        latestSavedScreeners.filterNot { it.id == updated.id } + updated
+                    )
                     prefsRepository.saveScreener(updated)
                     runCatching { prefsRepository.saveActiveScreenerSnapshot(updated) }
                     syncScreenerToCloud(updated, isBuiltIn = false)
-                    syncMetaFlow.update { it.copy(actionFeedback = "Saved \"$finalName\"") }
+                    if (isMaster) {
+                        val repo = masterQualityRepository
+                        val cached = latestStocksForQuality
+                        if (repo != null && cached.isNotEmpty()) {
+                            val summary = runCatching {
+                                repo.reevaluateFromCache(updated, cached)
+                            }.getOrNull()
+                            if (summary != null) {
+                                qualitySummaryFlow.value = summary
+                                syncMasterQualitySymbolsToCloud(summary.lastRefreshedDate, summary.lastEvaluatedAtMillis)
+                                syncMetaFlow.update {
+                                    it.copy(
+                                        actionFeedback = "Saved \"$finalName\" • ${summary.activeCount} active, ${summary.removedCount} removed"
+                                    )
+                                }
+                            } else {
+                                syncMetaFlow.update { it.copy(actionFeedback = "Saved \"$finalName\"") }
+                            }
+                        } else {
+                            syncMetaFlow.update { it.copy(actionFeedback = "Saved \"$finalName\"") }
+                        }
+                    } else {
+                        syncMetaFlow.update { it.copy(actionFeedback = "Saved \"$finalName\"") }
+                    }
                 } else {
                     val tab = current.screenerTab
                     val existing = latestBuiltInConfigs[tab]
@@ -2244,8 +2712,14 @@ class ScreenerViewModel(
                         name = finalName,
                         createdAtMillis = existing?.createdAtMillis ?: now
                     ).copy(
-                        sortOrder = existing?.sortOrder ?: tab.ordinal,
-                        isDeleted = false
+                        sortOrder = (existing?.sortOrder ?: tab.ordinal).coerceIn(0, 9998),
+                        isDeleted = false,
+                        basePoolMode = com.example.domain.model.ScreenerBasePool.normalize(
+                            existing?.basePoolMode ?: current.basePoolMode
+                        ),
+                        alertEnabled = existing?.alertEnabled ?: (ScreenerNewStockAlertTracker.builtInAlertId(tab) in latestScreenerAlertIds),
+                        updatedAtMillis = now,
+                        tsTimeframe = activeTableTsTimeframe?.name ?: existing?.tsTimeframe
                     )
                     pendingBuiltInResets.remove(tab)
                     pendingBuiltInDeletes.remove(tab)
@@ -2282,8 +2756,13 @@ class ScreenerViewModel(
             name = cleanName,
             createdAtMillis = existing?.createdAtMillis ?: now
         ).copy(
-            sortOrder = existing?.sortOrder ?: tab.ordinal,
-            isDeleted = false
+            sortOrder = (existing?.sortOrder ?: tab.ordinal).coerceIn(0, 9998),
+            isDeleted = false,
+            basePoolMode = com.example.domain.model.ScreenerBasePool.normalize(
+                existing?.basePoolMode ?: baseCriteria.basePoolMode
+            ),
+            alertEnabled = existing?.alertEnabled ?: (ScreenerNewStockAlertTracker.builtInAlertId(tab) in latestScreenerAlertIds),
+            updatedAtMillis = now
         )
         viewModelScope.launch {
             try {
@@ -2371,7 +2850,7 @@ class ScreenerViewModel(
         }
     }
 
-    fun createNewScreenerWithDefaultGroups(name: String, enableAlert: Boolean = false) {
+    fun createNewScreenerWithDefaultGroups(name: String, enableAlert: Boolean = true) {
         val defaultCfg = defaultChartinkScreenerConditionConfig().sanitizedNumericValues()
         val base = filterFlow.value.copy(
             conditionLogic = ConditionLogic.AND,
@@ -2384,7 +2863,7 @@ class ScreenerViewModel(
         saveAsNewScreener(name = name, enableAlert = enableAlert)
     }
 
-    fun saveAsNewScreener(name: String, enableAlert: Boolean = false) {
+    fun saveAsNewScreener(name: String, enableAlert: Boolean = true) {
         val safeCurrent = filterFlow.value.let { criteria ->
             val sanitizedCfg = criteria.conditionConfig.sanitizedNumericValues()
             val hasAdvancedConditions = sanitizedCfg.isCustomized ||
@@ -2403,25 +2882,35 @@ class ScreenerViewModel(
         val cleanName = name.trim().ifEmpty { safeCurrent.defaultSaveName() }
         val now = System.currentTimeMillis()
         val id = "scr_$now"
+        val nonMasterMaxOrder = latestSavedScreeners
+            .filterNot { com.example.domain.indicator.isMasterQualityScreener(it) }
+            .maxOfOrNull { it.sortOrder } ?: 0
         val saved = safeCurrent.toSavedScreener(
             id = id,
             name = cleanName,
             createdAtMillis = now
         ).copy(
-            sortOrder = (latestSavedScreeners.maxOfOrNull { it.sortOrder } ?: -1) + 1,
-            isDeleted = false
+            sortOrder = (nonMasterMaxOrder + 1).coerceIn(0, 9998),
+            isDeleted = false,
+            isSystemMaster = false,
+            canDelete = true,
+            basePoolMode = com.example.domain.model.ScreenerBasePool.MASTER_QUALITY,
+            alertEnabled = enableAlert,
+            updatedAtMillis = now
         )
         viewModelScope.launch {
             try {
                 pendingSavedDeletes.remove(saved.id)
                 pendingSavedUpserts[saved.id] = saved
-                latestSavedScreeners = latestSavedScreeners.filterNot { it.id == saved.id } + saved
+                latestSavedScreeners = com.example.domain.indicator.pinAndNormalizeMasterScreener(
+                    latestSavedScreeners.filterNot { it.id == saved.id } + saved
+                )
                 prefsRepository.saveScreener(saved)
                 runCatching { prefsRepository.saveActiveScreenerSnapshot(saved) }
                 if (enableAlert) {
                     freshlyArmedScreenerIds.add(id)
-                    prefsRepository.setScreenerAlertEnabled(id, true)
                 }
+                prefsRepository.setScreenerAlertEnabled(id, enableAlert)
                 activeSavedIdFlow.value = id
                 syncScreenerToCloud(saved, isBuiltIn = false)
                 val feedback = if (enableAlert) {
@@ -2452,7 +2941,84 @@ class ScreenerViewModel(
         return latestSavedScreeners.firstOrNull { it.id == screenerId }?.name
     }
 
+    private suspend fun reconcileCloudAlertIds(
+        savedScreeners: List<SavedScreener>,
+        builtInConfigs: Map<GrowwScreenerTab, SavedScreener>
+    ) {
+        val masterId = com.example.domain.indicator.MASTER_QUALITY_SCREENER_ID
+        val alertIdsToEnable = linkedSetOf<String>()
+        val alertIdsToDisable = linkedSetOf<String>(masterId)
+        for (saved in savedScreeners) {
+            if (pendingSavedUpserts.containsKey(saved.id)) continue
+            if (com.example.domain.indicator.isMasterQualityScreener(saved) || saved.isDeleted) {
+                alertIdsToDisable.add(saved.id)
+            } else if (saved.alertEnabled) {
+                alertIdsToEnable.add(saved.id)
+            } else {
+                alertIdsToDisable.add(saved.id)
+            }
+        }
+        for ((tab, cfg) in builtInConfigs) {
+            if (pendingBuiltInUpserts.containsKey(tab)) continue
+            val builtInId = ScreenerNewStockAlertTracker.builtInAlertId(tab)
+            if (cfg.alertEnabled) {
+                alertIdsToEnable.add(builtInId)
+            } else {
+                alertIdsToDisable.add(builtInId)
+            }
+        }
+        runCatching {
+            prefsRepository.syncAlertIdsFromCloud(
+                alertIdsToEnable = alertIdsToEnable,
+                alertIdsToDisable = alertIdsToDisable
+            )
+        }.onFailure { if (it is CancellationException) throw it }
+    }
+
+    private suspend fun persistAndSyncScreenerAlertFlag(screenerId: String, enabled: Boolean) {
+        if (com.example.domain.indicator.isMasterQualityScreenerId(screenerId)) return
+        val builtInTab = ScreenerNewStockAlertTracker.builtInTabFromAlertId(screenerId)
+        if (builtInTab != null) {
+            val existing = latestBuiltInConfigs[builtInTab]
+            val baseCriteria = existing?.toCriteria() ?: defaultCriteriaForTab(builtInTab)
+            val updated = (existing ?: baseCriteria.toSavedScreener(
+                id = CloudSyncRepository.builtInDocId(builtInTab),
+                name = builtInTab.label,
+                createdAtMillis = System.currentTimeMillis()
+            )).copy(
+                sortOrder = (existing?.sortOrder ?: builtInTab.ordinal).coerceIn(0, 9998),
+                isDeleted = false,
+                basePoolMode = com.example.domain.model.ScreenerBasePool.normalize(
+                    existing?.basePoolMode ?: baseCriteria.basePoolMode
+                ),
+                alertEnabled = enabled,
+                updatedAtMillis = System.currentTimeMillis()
+            )
+            pendingBuiltInResets.remove(builtInTab)
+            pendingBuiltInDeletes.remove(builtInTab)
+            pendingBuiltInUpserts[builtInTab] = updated
+            latestBuiltInConfigs = latestBuiltInConfigs + (builtInTab to updated)
+            prefsRepository.saveBuiltInScreenerConfig(builtInTab, updated)
+            syncScreenerToCloud(updated, isBuiltIn = true)
+        } else {
+            val existing = latestSavedScreeners.firstOrNull { it.id == screenerId } ?: return
+            if (com.example.domain.indicator.isMasterQualityScreener(existing)) return
+            val updated = existing.copy(
+                alertEnabled = enabled,
+                updatedAtMillis = System.currentTimeMillis()
+            )
+            pendingSavedDeletes.remove(updated.id)
+            pendingSavedUpserts[updated.id] = updated
+            latestSavedScreeners = com.example.domain.indicator.pinAndNormalizeMasterScreener(
+                latestSavedScreeners.map { if (it.id == updated.id) updated else it }
+            )
+            prefsRepository.saveScreener(updated)
+            syncScreenerToCloud(updated, isBuiltIn = false)
+        }
+    }
+
     fun setSavedScreenerAlert(screenerId: String, enabled: Boolean) {
+        if (com.example.domain.indicator.isMasterQualityScreenerId(screenerId)) return
         val screenerName = resolveScreenerDisplayName(screenerId)
         viewModelScope.launch {
             try {
@@ -2462,6 +3028,7 @@ class ScreenerViewModel(
                     freshlyArmedScreenerIds.remove(screenerId)
                 }
                 prefsRepository.setScreenerAlertEnabled(screenerId, enabled)
+                persistAndSyncScreenerAlertFlag(screenerId, enabled)
                 val label = screenerName?.let { "\"$it\"" } ?: "screener"
                 val feedback = if (enabled) {
                     if (MarketHoursUtil.isIndianMarketOpen()) {
@@ -2490,6 +3057,7 @@ class ScreenerViewModel(
     }
 
     fun toggleSavedScreenerAlert(screenerId: String) {
+        if (com.example.domain.indicator.isMasterQualityScreenerId(screenerId)) return
         val screenerName = resolveScreenerDisplayName(screenerId)
         viewModelScope.launch {
             try {
@@ -2499,6 +3067,7 @@ class ScreenerViewModel(
                 } else {
                     freshlyArmedScreenerIds.remove(screenerId)
                 }
+                persistAndSyncScreenerAlertFlag(screenerId, nextEnabled)
                 val label = screenerName?.let { "\"$it\"" } ?: "screener"
                 val feedback = if (nextEnabled) {
                     if (MarketHoursUtil.isIndianMarketOpen()) {
@@ -2527,7 +3096,15 @@ class ScreenerViewModel(
     }
 
     fun deleteSavedScreener(id: String) {
-        val deletedName = latestSavedScreeners.firstOrNull { it.id == id }?.name
+        val target = latestSavedScreeners.firstOrNull { it.id == id }
+        if (com.example.domain.indicator.isMasterQualityScreenerId(id) ||
+            target?.isSystemMaster == true ||
+            target?.canDelete == false
+        ) {
+            syncMetaFlow.update { it.copy(actionFeedback = "Master Quality Screener cannot be deleted") }
+            return
+        }
+        val deletedName = target?.name
         if (activeSavedIdFlow.value == id) {
             val nextBuiltIn = GrowwScreenerTab.entries.firstOrNull { it !in latestDeletedBuiltInTabs }
             if (nextBuiltIn != null) {
@@ -2594,7 +3171,7 @@ class ScreenerViewModel(
         val syncRepo = cloudSyncRepository ?: return
         val uid = currentUserId ?: return
         val path = if (isBuiltIn) {
-            "users/$uid/tabs/${CloudSyncRepository.tabDocId(screener.screenerTab)}"
+            "users/$uid/screeners/${CloudSyncRepository.builtInDocId(screener.screenerTab)}"
         } else {
             "users/$uid/screeners/${CloudSyncRepository.sanitizeDocId(screener.id)}"
         }
@@ -2678,7 +3255,7 @@ class ScreenerViewModel(
                 if (activeId != null) {
                     val existing = latestSavedScreeners.firstOrNull { it.id == activeId }
                     if (existing != null) {
-                        val updated = existing.copy(timeframe = timeframe)
+                        val updated = existing.copy(timeframe = timeframe, updatedAtMillis = now)
                         pendingSavedDeletes.remove(updated.id)
                         pendingSavedUpserts[updated.id] = updated
                         latestSavedScreeners = latestSavedScreeners.map { if (it.id == updated.id) updated else it }
@@ -2690,13 +3267,13 @@ class ScreenerViewModel(
                     val tab = nextCriteria.screenerTab
                     val existing = latestBuiltInConfigs[tab]
                     val updated = if (existing != null) {
-                        existing.copy(timeframe = timeframe, isDeleted = false)
+                        existing.copy(timeframe = timeframe, isDeleted = false, updatedAtMillis = now)
                     } else {
                         nextCriteria.toSavedScreener(
                             id = CloudSyncRepository.builtInDocId(tab),
                             name = tab.label,
                             createdAtMillis = now
-                        ).copy(sortOrder = tab.ordinal, isDeleted = false)
+                        ).copy(sortOrder = tab.ordinal, isDeleted = false, updatedAtMillis = now)
                     }
                     pendingBuiltInResets.remove(tab)
                     pendingBuiltInDeletes.remove(tab)
@@ -2927,6 +3504,9 @@ class ScreenerViewModel(
     }
 
     fun updateConditionConfig(transform: (ScreenerConditionConfig) -> ScreenerConditionConfig) {
+        val targetSavedId = activeSavedIdFlow.value
+        val editedAtMillis = System.currentTimeMillis()
+        var nextSnapshot: ScreenerCriteria? = null
         filterFlow.update { current ->
             val updated = runCatching {
                 transform(current.conditionConfig)
@@ -2947,7 +3527,129 @@ class ScreenerViewModel(
                 minMatchCount = updated.overallMinMatchCount.coerceAtLeast(1),
                 marketCapMin = updated.marketCapMin,
                 conditionConfig = updated
-            )
+            ).also { nextSnapshot = it }
+        }
+        val snapshot = nextSnapshot ?: return
+        scheduleActiveScreenerConditionSync(
+            snapshotCriteria = snapshot,
+            targetSavedId = targetSavedId,
+            editedAtMillis = editedAtMillis
+        )
+    }
+
+    private fun scheduleActiveScreenerConditionSync(
+        snapshotCriteria: ScreenerCriteria,
+        targetSavedId: String?,
+        editedAtMillis: Long
+    ) {
+        conditionSyncJob?.cancel()
+        conditionSyncJob = viewModelScope.launch(Dispatchers.IO) {
+            delay(450L)
+            try {
+                if (targetSavedId != null) {
+                    val existing = latestSavedScreeners.firstOrNull { it.id == targetSavedId } ?: return@launch
+                    val isMaster = com.example.domain.indicator.isMasterQualityScreenerId(targetSavedId) || existing.isSystemMaster
+                    val updated = snapshotCriteria.toSavedScreener(
+                        id = existing.id,
+                        name = existing.name,
+                        createdAtMillis = existing.createdAtMillis
+                    ).copy(
+                        sortOrder = if (isMaster) 9999 else existing.sortOrder.coerceIn(0, 9998),
+                        isDeleted = false,
+                        isSystemMaster = isMaster,
+                        canDelete = !isMaster,
+                        basePoolMode = if (isMaster) {
+                            com.example.domain.model.ScreenerBasePool.FULL_UNIVERSE
+                        } else {
+                            com.example.domain.model.ScreenerBasePool.normalize(existing.basePoolMode)
+                        },
+                        alertEnabled = if (isMaster) false else existing.alertEnabled,
+                        updatedAtMillis = editedAtMillis,
+                        tsTimeframe = activeTableTsTimeframe?.name ?: existing.tsTimeframe
+                    )
+                    pendingSavedDeletes.remove(updated.id)
+                    pendingSavedUpserts[updated.id] = updated
+                    latestSavedScreeners = com.example.domain.indicator.pinAndNormalizeMasterScreener(
+                        latestSavedScreeners.map { if (it.id == updated.id) updated else it }
+                    )
+                    prefsRepository.saveScreener(updated)
+                    syncScreenerToCloud(updated, isBuiltIn = false)
+                } else {
+                    val tab = snapshotCriteria.screenerTab
+                    val existing = latestBuiltInConfigs[tab]
+                    val updated = snapshotCriteria.toSavedScreener(
+                        id = CloudSyncRepository.builtInDocId(tab),
+                        name = existing?.name?.trim()?.takeIf { it.isNotEmpty() } ?: tab.label,
+                        createdAtMillis = existing?.createdAtMillis ?: editedAtMillis
+                    ).copy(
+                        sortOrder = (existing?.sortOrder ?: tab.ordinal).coerceIn(0, 9998),
+                        isDeleted = false,
+                        basePoolMode = com.example.domain.model.ScreenerBasePool.normalize(
+                            existing?.basePoolMode ?: snapshotCriteria.basePoolMode
+                        ),
+                        alertEnabled = existing?.alertEnabled ?: (ScreenerNewStockAlertTracker.builtInAlertId(tab) in latestScreenerAlertIds),
+                        updatedAtMillis = editedAtMillis,
+                        tsTimeframe = activeTableTsTimeframe?.name ?: existing?.tsTimeframe
+                    )
+                    pendingBuiltInResets.remove(tab)
+                    pendingBuiltInDeletes.remove(tab)
+                    pendingBuiltInUpserts[tab] = updated
+                    latestBuiltInConfigs = latestBuiltInConfigs + (tab to updated)
+                    prefsRepository.saveBuiltInScreenerConfig(tab, updated)
+                    syncScreenerToCloud(updated, isBuiltIn = true)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("ScreenerViewModel", "Debounced condition sync failed: ${e.message}")
+            }
+        }
+    }
+
+    fun setTableTsTimeframe(timeframe: ChartTimeframe) {
+        if (activeTableTsTimeframe == timeframe) return
+        activeTableTsTimeframe = timeframe
+        val targetSavedId = activeSavedIdFlow.value
+        val now = System.currentTimeMillis()
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                if (targetSavedId != null) {
+                    val existing = latestSavedScreeners.firstOrNull { it.id == targetSavedId } ?: return@launch
+                    if (existing.tsTimeframe == timeframe.name) return@launch
+                    val updated = existing.copy(tsTimeframe = timeframe.name, updatedAtMillis = now)
+                    pendingSavedDeletes.remove(updated.id)
+                    pendingSavedUpserts[updated.id] = updated
+                    latestSavedScreeners = com.example.domain.indicator.pinAndNormalizeMasterScreener(
+                        latestSavedScreeners.map { if (it.id == updated.id) updated else it }
+                    )
+                    prefsRepository.saveScreener(updated)
+                    syncScreenerToCloud(updated, isBuiltIn = false)
+                } else {
+                    val tab = filterFlow.value.screenerTab
+                    val existing = latestBuiltInConfigs[tab]
+                    if (existing?.tsTimeframe == timeframe.name) return@launch
+                    val updated = (existing ?: filterFlow.value.toSavedScreener(
+                        id = CloudSyncRepository.builtInDocId(tab),
+                        name = tab.label,
+                        createdAtMillis = now
+                    )).copy(
+                        sortOrder = (existing?.sortOrder ?: tab.ordinal).coerceIn(0, 9998),
+                        isDeleted = false,
+                        tsTimeframe = timeframe.name,
+                        updatedAtMillis = now
+                    )
+                    pendingBuiltInResets.remove(tab)
+                    pendingBuiltInDeletes.remove(tab)
+                    pendingBuiltInUpserts[tab] = updated
+                    latestBuiltInConfigs = latestBuiltInConfigs + (tab to updated)
+                    prefsRepository.saveBuiltInScreenerConfig(tab, updated)
+                    syncScreenerToCloud(updated, isBuiltIn = true)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("ScreenerViewModel", "Failed to sync table TS timeframe: ${e.message}")
+            }
         }
     }
 
@@ -3081,6 +3783,23 @@ class ScreenerViewModel(
     )
 
     fun resetConditionConfig() {
+        val activeId = activeSavedIdFlow.value
+        if (com.example.domain.indicator.isMasterQualityScreenerId(activeId)) {
+            val defaults = com.example.domain.indicator.defaultMasterQualityScreener()
+            filterFlow.update { current ->
+                current.copy(
+                    timeframe = defaults.timeframe,
+                    conditionLogic = defaults.conditionLogic,
+                    conditionMatchMode = defaults.conditionMatchMode,
+                    minMatchCount = defaults.minMatchCount,
+                    marketCapMin = defaults.marketCapMin,
+                    sortOption = defaults.sortOption,
+                    conditionConfig = defaults.conditionConfig
+                )
+            }
+            syncMetaFlow.update { it.copy(actionFeedback = "Reset \"Master Quality Screener\" to defaults (tap Save)") }
+            return
+        }
         filterFlow.update { current ->
             current.copy(
                 conditionLogic = ConditionLogic.AND,
@@ -3089,6 +3808,153 @@ class ScreenerViewModel(
                 marketCapMin = MarketCapMinFilter.ABOVE_1000_CR,
                 conditionConfig = defaultChartinkScreenerConditionConfig()
             )
+        }
+    }
+
+    fun setScreenerBaseFilter(screenerId: String, useMasterQualityPool: Boolean) {
+        if (com.example.domain.indicator.isMasterQualityScreenerId(screenerId)) return
+        val nextMode = if (useMasterQualityPool) {
+            com.example.domain.model.ScreenerBasePool.MASTER_QUALITY
+        } else {
+            com.example.domain.model.ScreenerBasePool.FULL_UNIVERSE
+        }
+        val builtInTab = ScreenerNewStockAlertTracker.builtInTabFromAlertId(screenerId)
+        if (builtInTab != null) {
+            val existing = latestBuiltInConfigs[builtInTab]
+            val currentMode = com.example.domain.model.ScreenerBasePool.normalize(
+                existing?.basePoolMode ?: com.example.domain.model.ScreenerBasePool.FULL_UNIVERSE
+            )
+            if (currentMode == nextMode && existing != null) return
+            val baseCriteria = existing?.toCriteria() ?: defaultCriteriaForTab(builtInTab)
+            val updated = (existing ?: baseCriteria.toSavedScreener(
+                id = CloudSyncRepository.builtInDocId(builtInTab),
+                name = builtInTab.label,
+                createdAtMillis = System.currentTimeMillis()
+            )).copy(
+                sortOrder = (existing?.sortOrder ?: builtInTab.ordinal).coerceIn(0, 9998),
+                isDeleted = false,
+                basePoolMode = nextMode,
+                alertEnabled = existing?.alertEnabled ?: (screenerId in latestScreenerAlertIds),
+                updatedAtMillis = System.currentTimeMillis()
+            )
+            latestBuiltInConfigs = latestBuiltInConfigs + (builtInTab to updated)
+            if (activeSavedIdFlow.value == null && filterFlow.value.screenerTab == builtInTab) {
+                filterFlow.update { it.copy(basePoolMode = nextMode) }
+            }
+            viewModelScope.launch {
+                try {
+                    pendingBuiltInResets.remove(builtInTab)
+                    pendingBuiltInDeletes.remove(builtInTab)
+                    pendingBuiltInUpserts[builtInTab] = updated
+                    prefsRepository.saveBuiltInScreenerConfig(builtInTab, updated)
+                    syncScreenerToCloud(updated, isBuiltIn = true)
+                    val label = if (useMasterQualityPool) {
+                        "Base Pool: Master Quality (${qualitySummaryFlow.value.activeCount} active)"
+                    } else {
+                        "Base Pool: Full Universe"
+                    }
+                    syncMetaFlow.update { it.copy(actionFeedback = label) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w("ScreenerViewModel", "Failed to update built-in base pool: ${e.message}")
+                }
+            }
+            return
+        }
+        val existing = latestSavedScreeners.firstOrNull { it.id == screenerId } ?: return
+        if (com.example.domain.model.ScreenerBasePool.normalize(existing.basePoolMode) == nextMode) return
+        val updated = existing.copy(
+            basePoolMode = nextMode,
+            updatedAtMillis = System.currentTimeMillis()
+        )
+        latestSavedScreeners = latestSavedScreeners.map { if (it.id == screenerId) updated else it }
+        if (activeSavedIdFlow.value == screenerId) {
+            filterFlow.update { it.copy(basePoolMode = nextMode) }
+        }
+        viewModelScope.launch {
+            try {
+                pendingSavedDeletes.remove(updated.id)
+                pendingSavedUpserts[updated.id] = updated
+                prefsRepository.saveScreener(updated)
+                syncScreenerToCloud(updated, isBuiltIn = false)
+                val label = if (useMasterQualityPool) {
+                    "Base Pool: Master Quality (${qualitySummaryFlow.value.activeCount} active)"
+                } else {
+                    "Base Pool: Full Universe"
+                }
+                syncMetaFlow.update { it.copy(actionFeedback = label) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("ScreenerViewModel", "Failed to update screener base pool: ${e.message}")
+            }
+        }
+    }
+
+    fun runAndSaveMasterQualityList(forceRefresh: Boolean = true) {
+        val repo = masterQualityRepository ?: return
+        if (qualityRefreshingFlow.value) return
+        viewModelScope.launch(Dispatchers.IO) {
+            qualityRefreshingFlow.value = true
+            try {
+                val stocks = latestStocksForQuality.ifEmpty {
+                    marketRepository.observeStocks().first()
+                }
+                if (stocks.isEmpty()) {
+                    syncMetaFlow.update { it.copy(actionFeedback = "No cached stocks yet — refresh market first") }
+                    return@launch
+                }
+                val masterScreener = com.example.data.repository.MasterQualityRepository
+                    .resolveMasterScreener(latestSavedScreeners)
+                val summary = if (forceRefresh) {
+                    repo.runAndSaveQualityList(screener = masterScreener, stocks = stocks)
+                } else {
+                    repo.runDailyScanIfNeeded(screener = masterScreener, stocks = stocks, forceRefresh = false)
+                }
+                if (summary != null) {
+                    qualitySummaryFlow.value = summary
+                    syncMasterQualitySymbolsToCloud(summary.lastRefreshedDate, summary.lastEvaluatedAtMillis)
+                    syncMetaFlow.update {
+                        it.copy(
+                            actionFeedback = "Saved Quality list: ${summary.activeCount} active, ${summary.removedCount} removed"
+                        )
+                    }
+                } else {
+                    syncMetaFlow.update {
+                        it.copy(actionFeedback = "Master Quality list already up to date for today")
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("ScreenerViewModel", "Failed to run Master Quality list: ${e.message}")
+                syncMetaFlow.update { it.copy(actionFeedback = "Unable to run Master Quality scan right now") }
+            } finally {
+                qualityRefreshingFlow.value = false
+            }
+        }
+    }
+
+    private fun syncMasterQualitySymbolsToCloud(
+        scanDateIst: String,
+        updatedAtMillis: Long = System.currentTimeMillis()
+    ) {
+        val syncRepo = cloudSyncRepository ?: return
+        val uid = currentUserId ?: return
+        val repo = masterQualityRepository ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val activeSymbols = repo.getActiveSymbolsSet().sorted()
+                syncRepo.syncMasterQualityPool(
+                    userId = uid,
+                    scanDateIst = scanDateIst,
+                    activeSymbols = activeSymbols,
+                    updatedAtMillis = updatedAtMillis.takeIf { it > 0L } ?: System.currentTimeMillis()
+                )
+            }.onFailure { err ->
+                Log.w("ScreenerViewModel", "Lightweight Master Quality cloud sync skipped: ${err.message}")
+            }
         }
     }
 
@@ -3145,21 +4011,30 @@ class ScreenerViewModel(
     }
 
     fun markNewStockAlertRead(alertId: String) {
-        viewModelScope.launch {
-            runCatching { prefsRepository.markNewStockAlertRead(alertId) }
+        viewModelScope.launch(Dispatchers.IO) {
+            val updated = runCatching { prefsRepository.markNewStockAlertRead(alertId) }.getOrNull()
+            val syncRepo = cloudSyncRepository
+            val uid = currentUserId
+            if (syncRepo != null && uid != null && updated != null) {
+                runCatching { syncRepo.markAlertHistoryRead(uid, updated) }
+            }
         }
     }
 
     fun markAllNewStockAlertsRead() {
-        viewModelScope.launch {
-            runCatching { prefsRepository.markAllNewStockAlertsRead() }
+        viewModelScope.launch(Dispatchers.IO) {
+            val markedItems = runCatching { prefsRepository.markAllNewStockAlertsRead() }
+                .getOrDefault(emptyList())
+            val syncRepo = cloudSyncRepository
+            val uid = currentUserId
+            if (syncRepo != null && uid != null && markedItems.isNotEmpty()) {
+                runCatching { syncRepo.markAllAlertHistoryRead(uid, markedItems) }
+            }
         }
     }
 
     fun clearNewStockAlertHistory() {
-        viewModelScope.launch {
-            runCatching { prefsRepository.clearNewStockAlertHistory() }
-        }
+        // Clear action is intentionally disabled/removed from UI to prevent accidental history wipes.
     }
 
     fun toggleWatchlist(symbol: String) {
@@ -3440,7 +4315,8 @@ class ScreenerViewModel(
         private val marketDataCacheStore: MarketDataCacheStore? = null,
         private val searchHistoryRepository: SearchHistoryRepository? = null,
         private val enrichmentRepository: StockEnrichmentRepository? = null,
-        private val quoteHub: QuoteHub? = null
+        private val quoteHub: QuoteHub? = null,
+        private val masterQualityRepository: com.example.data.repository.MasterQualityRepository? = null
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -3452,7 +4328,8 @@ class ScreenerViewModel(
                 marketDataCacheStore = marketDataCacheStore,
                 searchHistoryRepository = searchHistoryRepository,
                 enrichmentRepository = enrichmentRepository,
-                quoteHub = quoteHub
+                quoteHub = quoteHub,
+                masterQualityRepository = masterQualityRepository
             ) as T
         }
     }

@@ -77,6 +77,7 @@ import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.ShowChart
+import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.TableChart
 import androidx.compose.material.icons.rounded.TrendingUp
 import androidx.compose.material.icons.rounded.Tune
@@ -231,7 +232,12 @@ fun ScreenerScreen(
     marketRepository: com.example.data.repository.MarketRepository? = null,
     feedStatus: com.example.data.repository.FeedStatusSnapshot? = null,
     onRetryCloudSync: (() -> Unit)? = null,
-    onForceSyncNow: (() -> Unit)? = null
+    onForceSyncNow: (() -> Unit)? = null,
+    onSetScreenerBaseFilter: (String, Boolean) -> Unit = { _, _ -> },
+    onRefreshQualityList: () -> Unit = {},
+    dataSaverEnabled: Boolean = true,
+    onToggleDataSaver: ((Boolean) -> Unit)? = null,
+    onSelectTableTsTimeframe: ((ChartTimeframe) -> Unit)? = null
 ) {
     val marketColors = LocalMarketColors.current
     val context = LocalContext.current
@@ -239,7 +245,7 @@ fun ScreenerScreen(
     var showSaveNewDialog by remember { mutableStateOf(false) }
     var saveDialogIsFreshDefault by remember { mutableStateOf(false) }
     var saveDialogName by remember { mutableStateOf("") }
-    var saveDialogEnableAlert by remember { mutableStateOf(false) }
+    var saveDialogEnableAlert by remember { mutableStateOf(true) }
     var renameBuiltInTab by remember { mutableStateOf<GrowwScreenerTab?>(null) }
     var renameBuiltInInput by remember { mutableStateOf("") }
     var pendingDeleteBuiltInTab by remember { mutableStateOf<GrowwScreenerTab?>(null) }
@@ -338,18 +344,31 @@ fun ScreenerScreen(
                 showFilterSheet = false
                 saveDialogIsFreshDefault = false
                 saveDialogName = uiState.filters.defaultSaveName()
-                saveDialogEnableAlert = false
+                saveDialogEnableAlert = true
                 showSaveNewDialog = true
             },
             onDeleteCustom = if (activeCustom != null) {
-                { onDeleteSavedScreener(activeCustom.id) }
+                if (com.example.domain.indicator.isMasterQualityScreener(activeCustom) || !activeCustom.canDelete) {
+                    null
+                } else {
+                    { onDeleteSavedScreener(activeCustom.id) }
+                }
             } else {
                 { pendingDeleteBuiltInTab = uiState.filters.screenerTab }
             },
             isAlertEnabled = uiState.activeSavedScreenerAlertEnabled,
-            onToggleAlert = activeCustom?.let { custom ->
-                { enabled -> onSetSavedScreenerAlert(custom.id, enabled) }
-            }
+            onToggleAlert = when {
+                com.example.domain.indicator.isMasterQualityScreener(activeCustom) -> null
+                activeCustom != null -> { enabled -> onSetSavedScreenerAlert(activeCustom.id, enabled) }
+                else -> { enabled ->
+                    onSetSavedScreenerAlert(
+                        ScreenerNewStockAlertTracker.builtInAlertId(uiState.filters.screenerTab),
+                        enabled
+                    )
+                }
+            },
+            isQualityFundamental = com.example.domain.indicator.isMasterQualityScreener(activeCustom),
+            isSystemMaster = com.example.domain.indicator.isMasterQualityScreener(activeCustom)
         )
     }
 
@@ -555,7 +574,9 @@ fun ScreenerScreen(
 
     if (showScreenerAlertsDialog) {
         val savedList = remember(uiState.savedScreeners) {
-            uiState.savedScreeners.distinctBy { it.id }
+            uiState.savedScreeners
+                .filterNot { com.example.domain.indicator.isMasterQualityScreener(it) }
+                .distinctBy { it.id }
         }
         AlertDialog(
             onDismissRequest = { showScreenerAlertsDialog = false },
@@ -1003,7 +1024,8 @@ fun ScreenerScreen(
                             Text(
                                 text = when {
                                     !uiState.isAutoLiveEnabled -> "PAUSED"
-                                    isAutoActive -> "LIVE ${uiState.autoRefreshIntervalSec}s"
+                                    isAutoActive && !dataSaverEnabled -> "SCALP 2.5s"
+                                    isAutoActive -> "SAVER 10s"
                                     else -> "CLOSED"
                                 },
                                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp),
@@ -1017,6 +1039,51 @@ fun ScreenerScreen(
                         expanded = showAutoRefreshMenu,
                         onDismissRequest = { showAutoRefreshMenu = false }
                     ) {
+                        if (onToggleDataSaver != null) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = if (!dataSaverEnabled) "Scalp / Live (2.5s active pool)" else "Switch to Scalp / Live (2.5s)",
+                                        fontWeight = if (!dataSaverEnabled) FontWeight.Bold else FontWeight.Normal
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = if (!dataSaverEnabled) Icons.Rounded.Check else Icons.Rounded.Bolt,
+                                        contentDescription = null,
+                                        tint = if (!dataSaverEnabled) marketColors.gain else marketColors.subtleText,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                },
+                                onClick = {
+                                    showAutoRefreshMenu = false
+                                    onToggleDataSaver(false)
+                                },
+                                modifier = Modifier.testTag("grow_mode_scalp_live")
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = if (dataSaverEnabled) "Data Saver (10s quotes)" else "Switch to Data Saver (10s)",
+                                        fontWeight = if (dataSaverEnabled) FontWeight.Bold else FontWeight.Normal
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = if (dataSaverEnabled) Icons.Rounded.Check else Icons.Rounded.CloudDone,
+                                        contentDescription = null,
+                                        tint = if (dataSaverEnabled) MaterialTheme.colorScheme.primary else marketColors.subtleText,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                },
+                                onClick = {
+                                    showAutoRefreshMenu = false
+                                    onToggleDataSaver(true)
+                                },
+                                modifier = Modifier.testTag("grow_mode_data_saver")
+                            )
+                            HorizontalDivider()
+                        }
                         listOf(2, 3, 5, 10, 15, 30).forEach { sec ->
                             val selected = uiState.isAutoLiveEnabled && uiState.autoRefreshIntervalSec == sec
                             DropdownMenuItem(
@@ -1154,14 +1221,14 @@ fun ScreenerScreen(
                         .size(26.dp)
                         .clip(CircleShape)
                         .combinedClickable(
-                            onClick = { showSyncDialog = true },
-                            onLongClick = {
+                            onClick = {
                                 if (onForceSyncNow != null) {
                                     onForceSyncNow()
                                 } else {
                                     showSyncDialog = true
                                 }
-                            }
+                            },
+                            onLongClick = { showSyncDialog = true }
                         )
                         .testTag("cloud_sync_status_button")
                 ) {
@@ -1331,8 +1398,12 @@ fun ScreenerScreen(
         }
 
         // Unified Single-Row Navigation: Built-in Tabs | Custom Screeners | + New | Preset Scanners (All Active, Top Gainers, Top Losers, Breakouts, Near Day High, Strong Buy (TS), High FS)
-        val uniqueSavedScreeners = remember(uiState.savedScreeners) {
-            uiState.savedScreeners.distinctBy { it.id }
+        val orderedSavedScreeners = remember(uiState.savedScreeners) {
+            val deduped = uiState.savedScreeners.distinctBy { it.id }
+            val (masters, customs) = deduped.partition {
+                com.example.domain.indicator.isMasterQualityScreener(it)
+            }
+            customs + masters
         }
         val visibleBuiltInTabs = remember(uiState.deletedBuiltInTabs) {
             GrowwScreenerTab.entries.filterNot { it in uiState.deletedBuiltInTabs }
@@ -1377,7 +1448,7 @@ fun ScreenerScreen(
                             horizontalArrangement = Arrangement.spacedBy(3.dp),
                             modifier = Modifier.padding(
                                 start = 7.dp,
-                                end = 2.dp
+                                end = if (selected) 2.dp else 7.dp
                             )
                         ) {
                             Icon(
@@ -1399,36 +1470,6 @@ fun ScreenerScreen(
                                         .size(5.dp)
                                         .clip(CircleShape)
                                         .background(MaterialTheme.colorScheme.primary)
-                                )
-                            }
-                            IconButton(
-                                onClick = {
-                                    if (!alertActive && !ScreenerAlertNotifier.hasNotificationPermission(context)) {
-                                        requestNotificationPermissionOrOpenSettings()
-                                    }
-                                    onToggleSavedScreenerAlert(builtInAlertId)
-                                },
-                                modifier = Modifier
-                                    .size(20.dp)
-                                    .testTag("toggle_alert_tab_${tab.name.lowercase()}")
-                            ) {
-                                Icon(
-                                    imageVector = if (alertActive) {
-                                        Icons.Rounded.NotificationsActive
-                                    } else {
-                                        Icons.Rounded.NotificationsOff
-                                    },
-                                    contentDescription = if (alertActive) {
-                                        "Disable sound alarm for $tabDisplayName"
-                                    } else {
-                                        "Enable sound alarm for $tabDisplayName"
-                                    },
-                                    tint = when {
-                                        alertActive -> marketColors.signalAmber
-                                        selected -> MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.78f)
-                                        else -> marketColors.subtleText.copy(alpha = 0.72f)
-                                    },
-                                    modifier = Modifier.size(12.dp)
                                 )
                             }
                             if (selected) {
@@ -1566,9 +1607,10 @@ fun ScreenerScreen(
                 }
             }
 
-            items(uniqueSavedScreeners, key = { it.id }) { saved ->
+            items(orderedSavedScreeners, key = { it.id }) { saved ->
                 val selected = !uiState.isAtlasLiveSelected && saved.id == uiState.activeSavedScreenerId
-                val alertActive = saved.id in uiState.screenerAlertIds
+                val isMasterChip = com.example.domain.indicator.isMasterQualityScreener(saved)
+                val alertActive = !isMasterChip && saved.id in uiState.screenerAlertIds
                 Surface(
                     shape = RoundedCornerShape(7.dp),
                     color = if (selected) {
@@ -1590,12 +1632,12 @@ fun ScreenerScreen(
                         horizontalArrangement = Arrangement.spacedBy(3.dp),
                         modifier = Modifier.padding(
                             start = 7.dp,
-                            end = 2.dp
+                            end = if (selected) 2.dp else 7.dp
                         )
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Bookmark,
-                            contentDescription = null,
+                            imageVector = if (isMasterChip) Icons.Rounded.Star else Icons.Rounded.Bookmark,
+                            contentDescription = if (isMasterChip) "Pinned Master Screener" else null,
                             tint = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(11.dp)
                         )
@@ -1606,36 +1648,6 @@ fun ScreenerScreen(
                             color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
                             maxLines = 1
                         )
-                        IconButton(
-                            onClick = {
-                                if (!alertActive && !ScreenerAlertNotifier.hasNotificationPermission(context)) {
-                                    requestNotificationPermissionOrOpenSettings()
-                                }
-                                onToggleSavedScreenerAlert(saved.id)
-                            },
-                            modifier = Modifier
-                                .size(20.dp)
-                                .testTag("toggle_alert_saved_screener_${saved.id}")
-                        ) {
-                            Icon(
-                                imageVector = if (alertActive) {
-                                    Icons.Rounded.NotificationsActive
-                                } else {
-                                    Icons.Rounded.NotificationsOff
-                                },
-                                contentDescription = if (alertActive) {
-                                    "Disable sound alarm for ${saved.name}"
-                                } else {
-                                    "Enable sound alarm for ${saved.name}"
-                                },
-                                tint = when {
-                                    alertActive -> marketColors.signalAmber
-                                    selected -> MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.78f)
-                                    else -> marketColors.subtleText.copy(alpha = 0.72f)
-                                },
-                                modifier = Modifier.size(12.dp)
-                            )
-                        }
                         if (selected) {
                             IconButton(
                                 onClick = { showFilterSheet = true },
@@ -1663,7 +1675,7 @@ fun ScreenerScreen(
                     onClick = {
                         saveDialogIsFreshDefault = true
                         saveDialogName = "My Screener ${uiState.savedScreeners.size + 1}"
-                        saveDialogEnableAlert = false
+                        saveDialogEnableAlert = true
                         showSaveNewDialog = true
                     },
                     modifier = Modifier
@@ -1988,6 +2000,180 @@ fun ScreenerScreen(
                             contentDescription = "Open screener filters",
                             modifier = Modifier.size(15.dp)
                         )
+                    }
+                }
+            }
+        }
+
+        if (!uiState.isAtlasLiveSelected) {
+            val activeCustomForBase = uiState.activeCustomScreener
+            val isMasterSelected =
+                com.example.domain.indicator.isMasterQualityScreener(activeCustomForBase)
+            Spacer(modifier = Modifier.height(3.dp))
+            if (isMasterSelected) {
+                Surface(
+                    shape = RoundedCornerShape(9.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.35f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp)
+                        .testTag("master_quality_header_strip")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 9.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "ACTIVE: ${uiState.qualityUniverseActiveCount} • REMOVED: ${uiState.qualityUniverseDroppedCount}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            val dateHint = uiState.qualityUniverseLastScanDateIst
+                                .ifBlank { "Pending daily scan" }
+                            Text(
+                                text = "Pinned Master Pool • $dateHint",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                                color = marketColors.subtleText
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(7.dp),
+                            color = MaterialTheme.colorScheme.primary,
+                            onClick = { if (!uiState.isRefreshingQualityList) onRefreshQualityList() },
+                            modifier = Modifier
+                                .height(26.dp)
+                                .testTag("run_and_save_quality_list_button")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier.padding(horizontal = 8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Refresh,
+                                    contentDescription = "Run & Save Quality List",
+                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Text(
+                                    text = if (uiState.isRefreshingQualityList) "Saving…" else "Run & Save Quality List",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimary,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                val targetBasePoolId = activeCustomForBase?.id
+                    ?: ScreenerNewStockAlertTracker.builtInAlertId(uiState.filters.screenerTab)
+                val resolvedBasePoolMode = activeCustomForBase?.basePoolMode
+                    ?: uiState.builtInConfigs[uiState.filters.screenerTab]?.basePoolMode
+                    ?: uiState.filters.basePoolMode
+                val usingQualityBase =
+                    com.example.domain.model.ScreenerBasePool.normalize(resolvedBasePoolMode) ==
+                        com.example.domain.model.ScreenerBasePool.MASTER_QUALITY
+                Surface(
+                    shape = RoundedCornerShape(9.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, marketColors.cardBorder),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp)
+                        .testTag("screener_base_filter_strip")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 9.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Base Pool:",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                            fontWeight = FontWeight.SemiBold,
+                            color = marketColors.subtleText
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(7.dp),
+                                color = if (usingQualityBase) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                                },
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (usingQualityBase) MaterialTheme.colorScheme.primary else marketColors.cardBorder
+                                ),
+                                onClick = { onSetScreenerBaseFilter(targetBasePoolId, true) },
+                                modifier = Modifier
+                                    .height(24.dp)
+                                    .testTag("base_filter_quality")
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.padding(horizontal = 8.dp)
+                                ) {
+                                    Text(
+                                        text = "Master Quality",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                        fontWeight = if (usingQualityBase) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (usingQualityBase) {
+                                            MaterialTheme.colorScheme.onPrimary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        },
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(7.dp),
+                                color = if (!usingQualityBase) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                                },
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (!usingQualityBase) MaterialTheme.colorScheme.primary else marketColors.cardBorder
+                                ),
+                                onClick = { onSetScreenerBaseFilter(targetBasePoolId, false) },
+                                modifier = Modifier
+                                    .height(24.dp)
+                                    .testTag("base_filter_full")
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.padding(horizontal = 8.dp)
+                                ) {
+                                    Text(
+                                        text = "Full Universe",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                        fontWeight = if (!usingQualityBase) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (!usingQualityBase) {
+                                            MaterialTheme.colorScheme.onPrimary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        },
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -2327,11 +2513,22 @@ fun ScreenerScreen(
             }
 
             tvDisplayMode == TradingViewDisplayMode.TABLE -> {
+                val syncedTsTimeframe = remember(
+                    uiState.activeCustomScreener?.tsTimeframe,
+                    uiState.builtInConfigs,
+                    uiState.filters.screenerTab
+                ) {
+                    val raw = uiState.activeCustomScreener?.tsTimeframe
+                        ?: uiState.builtInConfigs[uiState.filters.screenerTab]?.tsTimeframe
+                    raw?.let { runCatching { ChartTimeframe.valueOf(it) }.getOrNull() }
+                }
                 TradingViewCompactTable(
                     items = multiModeItems,
                     isPortfolio = false,
                     onStockClick = onStockClick,
                     tabKey = "screener",
+                    syncedTsTimeframe = syncedTsTimeframe,
+                    onTsTimeframeChanged = onSelectTableTsTimeframe,
                     modifier = Modifier.weight(1f)
                 )
             }

@@ -280,6 +280,11 @@ object ScannerColumns {
             "Perf.Y",
             "Perf.5Y"
         )
+
+        fun resolveIndex(activeColumns: List<String>, columnName: String, fallbackIndex: Int): Int {
+            val found = activeColumns.indexOf(columnName)
+            return if (found >= 0) found else fallbackIndex
+        }
     }
 
     object DetailMetrics {

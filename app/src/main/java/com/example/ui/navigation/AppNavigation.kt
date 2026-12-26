@@ -433,7 +433,8 @@ fun IntradayPulseApp(
             marketDataCacheStore = marketDataCacheStore,
             searchHistoryRepository = searchHistoryRepository,
             enrichmentRepository = sharedEnrichmentRepo,
-            quoteHub = quoteHub
+            quoteHub = quoteHub,
+            masterQualityRepository = appInstance?.masterQualityRepository
         )
     )
     val screenerState by screenerViewModel.uiState.collectAsStateWithLifecycle()
@@ -812,7 +813,16 @@ fun IntradayPulseApp(
                             onForceSyncNow = {
                                 screenerViewModel.forceSyncNow()
                                 portfolioViewModel.retryCloudSync()
-                            }
+                            },
+                            onSetScreenerBaseFilter = screenerViewModel::setScreenerBaseFilter,
+                            onRefreshQualityList = { screenerViewModel.runAndSaveMasterQualityList(forceRefresh = true) },
+                            dataSaverEnabled = dataSaverEnabled,
+                            onToggleDataSaver = { enabled ->
+                                appScope.launch(Dispatchers.IO) {
+                                    prefsRepository.saveDataSaverEnabled(enabled)
+                                }
+                            },
+                            onSelectTableTsTimeframe = screenerViewModel::setTableTsTimeframe
                         )
                     }
 
@@ -1175,6 +1185,10 @@ fun IntradayPulseApp(
             },
             onRetryCloudSync = {
                 screenerViewModel.retryCloudSync()
+                portfolioViewModel.retryCloudSync()
+            },
+            onForceSyncNow = {
+                screenerViewModel.forceSyncNow()
                 portfolioViewModel.retryCloudSync()
             }
         )

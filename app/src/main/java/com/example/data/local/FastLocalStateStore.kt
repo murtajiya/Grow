@@ -93,8 +93,11 @@ class FastLocalStateStore(context: Context) {
 
     fun getNewStockAlertHistory(): List<NewStockAlertNotificationItem> {
         val raw = prefs.getString(KEY_ALERT_HISTORY_JSON, null) ?: return emptyList()
-        return runCatching { json.decodeFromString<List<NewStockAlertNotificationItem>>(raw) }
-            .getOrElse { emptyList() }
+        return runCatching {
+            com.example.notifications.ScreenerNewStockAlertTracker.normalizeAndDeduplicateHistory(
+                json.decodeFromString<List<NewStockAlertNotificationItem>>(raw)
+            )
+        }.getOrElse { emptyList() }
     }
 
     fun saveNewStockAlertHistory(items: List<NewStockAlertNotificationItem>) {

@@ -364,9 +364,11 @@ object PageScripts {
     function parsePriceNum(txt) {
       if (!txt) return NaN;
       var s = String(txt).replace(/[\u20B9,\s]/g, '').replace(/Rs\.?/i, '');
-      if (s.indexOf('%') >= 0) return NaN;
-      var m = s.match(/^-?\d+(?:\.\d+)?/);
-      return m ? parseFloat(m[0]) : NaN;
+      if (!s || s.indexOf('%') >= 0 || /^[+-]/.test(s)) return NaN;
+      var m = s.match(/^(\d+(?:\.\d+)?)$/);
+      if (!m) return NaN;
+      var v = parseFloat(m[1]);
+      return isFinite(v) && v > 0 ? v : NaN;
     }
 
     function parsePercentNum(txt) {
@@ -408,9 +410,14 @@ object PageScripts {
           var headers = tbl.querySelectorAll('thead th, thead td, tr:first-child th');
           for (var h = 0; h < headers.length; h++) {
             var ht = (headers[h].textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
-            if (priceIdx < 0 && (/\b(ltp|price|close|cmp|last)\b/.test(ht))) priceIdx = h;
-            else if (chgIdx < 0 && (/%|chg|change/.test(ht))) chgIdx = h;
-            else if (volIdx < 0 && (/\b(vol|volume)\b/.test(ht))) volIdx = h;
+            // Always match %/change headers BEFORE price/close headers so "Close % chg" never maps to priceIdx
+            if (/%|chg|change|\bpct\b|\bpercent\b/.test(ht)) {
+              if (chgIdx < 0) chgIdx = h;
+            } else if (volIdx < 0 && (/\b(vol|volume)\b/.test(ht))) {
+              volIdx = h;
+            } else if (priceIdx < 0 && (/\b(ltp|price|close|cmp|last)\b/.test(ht))) {
+              priceIdx = h;
+            }
           }
 
           var rows = tbl.querySelectorAll('tbody tr, tr');
@@ -449,21 +456,34 @@ object PageScripts {
               vol = parseVolumeNum(cells[volIdx].textContent);
             }
 
-            // Heuristic fallback if Chartink widget uses unlabeled compact columns
-            if (!isFinite(price)) {
+            // Only extract unlabeled cells when unambiguously formatted (explicit currency for price, explicit % for change)
+            if (!isFinite(chg)) {
               for (var c = 1; c < cells.length && c < 8; c++) {
                 var cTxt = (cells[c].textContent || '').trim();
                 if (!cTxt) continue;
                 if (cTxt.indexOf('%') >= 0) {
-                  if (!isFinite(chg)) chg = parsePercentNum(cTxt);
-                  continue;
-                }
-                var num = parsePriceNum(cTxt);
-                if (isFinite(num) && num > 0 && num < 500000) {
-                  price = num;
+                  chg = parsePercentNum(cTxt);
                   break;
                 }
               }
+            }
+            if (!isFinite(price)) {
+              for (var cp = 1; cp < cells.length && cp < 8; cp++) {
+                var pTxt = (cells[cp].textContent || '').trim();
+                if (!pTxt || pTxt.indexOf('%') >= 0) continue;
+                if (/^(\u20B9|Rs\.?)/i.test(pTxt)) {
+                  var pNum = parsePriceNum(pTxt);
+                  if (isFinite(pNum) && pNum > 0 && pNum < 500000) {
+                    price = pNum;
+                    break;
+                  }
+                }
+              }
+            }
+
+            // Final safeguard: never emit a price equal to |% change|
+            if (isFinite(price) && isFinite(chg) && Math.abs(price - Math.abs(chg)) < 0.05) {
+              price = NaN;
             }
 
             var sigKey = (isFinite(price) ? price.toFixed(2) : 'NA') + '|' +

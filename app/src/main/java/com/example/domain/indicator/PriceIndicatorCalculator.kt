@@ -146,22 +146,24 @@ object PriceIndicatorCalculator {
                 PriceIndicatorTimeframe.D1 ->
                     stock.candlesByTimeframe[ChartTimeframe.D1].orEmpty()
                 PriceIndicatorTimeframe.W1 -> {
-                    val fullDaily = stock.candlesByPriceTimeframe[PriceIndicatorTimeframe.D1]
+                    val priceDaily = stock.candlesByPriceTimeframe[PriceIndicatorTimeframe.D1].orEmpty()
+                    val chartDaily = stock.candlesByTimeframe[ChartTimeframe.D1].orEmpty()
+                    val bestDaily = if (priceDaily.size >= chartDaily.size) priceDaily else chartDaily
                     when {
-                        fullDaily != null && fullDaily.isNotEmpty() ->
-                            TechnicalIndicators.resampleWeeklyCandles(fullDaily)
-                        else -> stock.candlesByTimeframe[ChartTimeframe.W1]
-                            ?: stock.candlesByTimeframe[ChartTimeframe.D1]
-                                ?.takeIf { it.isNotEmpty() }
-                                ?.let { TechnicalIndicators.resampleWeeklyCandles(it) }
-                            ?: emptyList()
+                        bestDaily.isNotEmpty() ->
+                            TechnicalIndicators.resampleWeeklyCandles(bestDaily)
+                        else -> stock.candlesByTimeframe[ChartTimeframe.W1].orEmpty()
                     }
                 }
                 PriceIndicatorTimeframe.MO1 -> {
-                    val baseDaily = stock.candlesByPriceTimeframe[PriceIndicatorTimeframe.D1]
-                        ?.takeIf { it.isNotEmpty() }
-                        ?: stock.candlesByTimeframe[ChartTimeframe.D1]?.takeIf { it.isNotEmpty() }
-                    baseDaily?.let { TechnicalIndicators.resampleMonthlyCandles(it) } ?: emptyList()
+                    val priceDaily = stock.candlesByPriceTimeframe[PriceIndicatorTimeframe.D1].orEmpty()
+                    val chartDaily = stock.candlesByTimeframe[ChartTimeframe.D1].orEmpty()
+                    val bestDaily = if (priceDaily.size >= chartDaily.size) priceDaily else chartDaily
+                    if (bestDaily.isNotEmpty()) {
+                        TechnicalIndicators.resampleMonthlyCandles(bestDaily)
+                    } else {
+                        emptyList()
+                    }
                 }
             }
         }
@@ -874,10 +876,14 @@ object PriceIndicatorCalculator {
     }
 
     private fun defaultReferenceTimeSec(stock: IntradayStock): Long {
+        val nowSec = System.currentTimeMillis() / 1000L
         return if (stock.lastUpdatedMillis > 0L) {
-            stock.lastUpdatedMillis / 1000L
+            val stockSec = stock.lastUpdatedMillis / 1000L
+            // Use the fresher of stock update time and wall-clock time so after-hours / next-day
+            // evaluations properly treat completed bars as size-1 and forming bars as size-2.
+            maxOf(stockSec, nowSec)
         } else {
-            System.currentTimeMillis() / 1000L
+            nowSec
         }
     }
 

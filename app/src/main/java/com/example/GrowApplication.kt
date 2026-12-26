@@ -129,6 +129,13 @@ class GrowApplication : Application(), ViewModelStoreOwner {
         MarketDataCacheStore(applicationContext)
     }
 
+    val masterQualityRepository: com.example.data.repository.MasterQualityRepository by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        com.example.data.repository.MasterQualityRepository(
+            dao = database.qualityFundamentalStockDao(),
+            prefsRepository = prefsRepository
+        )
+    }
+
     /**
      * Single app-wide quote & index hub ([MarketDataHub]) owning ONE foreground-gated 100% free
      * multi-source real-time pipeline for Screener, Portfolio, Watchlist, Sectors/Indices, Charts,
@@ -159,6 +166,7 @@ class GrowApplication : Application(), ViewModelStoreOwner {
         registerLifecycleAndScreenObservers()
         quoteHub.start()
         appInitScope.launch {
+            runCatching { marketRepository.purgeCorruptedCachedTicksAndCandlesIfNeeded(prefsRepository) }
             runCatching { com.example.data.remote.DataFreshnessPolicy.hydrateFromRoom() }
             runCatching { PriceAlertNotifier.ensureChannel(applicationContext) }
             runCatching { ScreenerAlertNotifier.ensureChannel(applicationContext) }

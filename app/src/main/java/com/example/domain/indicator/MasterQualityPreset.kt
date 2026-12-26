@@ -1,0 +1,413 @@
+package com.example.domain.indicator
+
+import com.example.domain.model.ChartTimeframe
+import com.example.domain.model.ConditionLogic
+import com.example.domain.model.ConditionMatchMode
+import com.example.domain.model.FundamentalGrowthConditionRule
+import com.example.domain.model.FundamentalGrowthMetric
+import com.example.domain.model.FundamentalQualityTier
+import com.example.domain.model.GrowwScreenerTab
+import com.example.domain.model.MarginFilterMetric
+import com.example.domain.model.MarginScoreConditionRule
+import com.example.domain.model.MarketCapConditionRule
+import com.example.domain.model.MarketCapMinFilter
+import com.example.domain.model.MovingAverageType
+import com.example.domain.model.PdfComparisonOperator
+import com.example.domain.model.PriceMaComparisonOperator
+import com.example.domain.model.PriceMaOperand
+import com.example.domain.model.PriceVsMaConditionRule
+import com.example.domain.model.ReturnPeriod
+import com.example.domain.model.ReturnPeriodConditionRule
+import com.example.domain.model.RuleComparisonOperator
+import com.example.domain.model.SavedScreener
+import com.example.domain.model.ScreenerBasePool
+import com.example.domain.model.ScreenerConditionConfig
+import com.example.domain.model.ScreenerConditionInstance
+import com.example.domain.model.ScreenerConditionType
+import com.example.domain.model.ScreenerFilterGroup
+import com.example.domain.model.ShareholdingQoqConditionRule
+import com.example.domain.model.ShareholdingQoqMetric
+import com.example.domain.model.SortOption
+import com.example.domain.model.VolumeSmaConditionRule
+
+const val MASTER_QUALITY_SCREENER_ID = "system_master_quality_screener"
+const val MASTER_QUALITY_SCREENER_NAME = "Master Quality Screener"
+const val LEGACY_QUALITY_FUNDAMENTAL_SCREENER_ID = "default_quality_fundamental"
+
+fun isMasterQualityScreenerId(id: String?): Boolean =
+    id == MASTER_QUALITY_SCREENER_ID
+
+fun isMasterQualityScreener(screener: SavedScreener?): Boolean =
+    screener != null && (screener.id == MASTER_QUALITY_SCREENER_ID || screener.isSystemMaster)
+
+fun isLegacyQualityScreenerId(id: String?): Boolean =
+    id == LEGACY_QUALITY_FUNDAMENTAL_SCREENER_ID
+
+fun normalizeMasterScreenerFlags(screener: SavedScreener): SavedScreener {
+    return if (isMasterQualityScreener(screener)) {
+        screener.copy(
+            id = MASTER_QUALITY_SCREENER_ID,
+            name = screener.name.trim().ifBlank { MASTER_QUALITY_SCREENER_NAME },
+            isSystemMaster = true,
+            canDelete = false,
+            isDeleted = false,
+            sortOrder = 9999,
+            basePoolMode = ScreenerBasePool.FULL_UNIVERSE,
+            alertEnabled = false
+        )
+    } else {
+        screener.copy(
+            isSystemMaster = false,
+            canDelete = true,
+            sortOrder = screener.sortOrder.coerceIn(0, 9998),
+            basePoolMode = ScreenerBasePool.normalize(screener.basePoolMode)
+        )
+    }
+}
+
+/**
+ * Ensures there is ALWAYS exactly ONE non-deletable [Master Quality Screener] placed at the
+ * VERY END (after all built-in and custom screeners), removes any deprecated
+ * `default_quality_fundamental` entry, and deduplicates by unique `id`.
+ */
+fun pinAndNormalizeMasterScreener(
+    screeners: List<SavedScreener>,
+    defaultCreatedAtMillis: Long = 0L
+): List<SavedScreener> {
+    val cleaned = screeners
+        .filterNot { isLegacyQualityScreenerId(it.id) || (it.isDeleted && !isMasterQualityScreener(it)) }
+        .distinctBy { it.id }
+        .map(::normalizeMasterScreenerFlags)
+
+    val master = cleaned.firstOrNull { isMasterQualityScreener(it) }
+        ?: defaultMasterQualityScreener(defaultCreatedAtMillis)
+    val others = cleaned
+        .filterNot { isMasterQualityScreener(it) }
+        .sortedWith(compareBy<SavedScreener>({ it.sortOrder }, { it.createdAtMillis }, { it.id }))
+
+    return others + listOf(master)
+}
+
+/**
+ * Default editable rules for the single non-deletable [Master Quality Screener]:
+ *
+ * Group 1 — Base Universe (`Match ALL / AND`):
+ *   - 1. Market Cap: `MCap > ₹800 Cr` AND `MCap < ₹350000 Cr`
+ *   - 13. Volume SMA(n) > n: `Daily Vol SMA(5) > 50000`
+ *
+ * Group 2 — Fundamental, Margin, Shareholding & Daily Trend (`ANY N` — `2/5`):
+ *   - 4. Fundamental Score (FS): `Very Good & Excellent`, `Match Any 3` of:
+ *       QoQ > 5%, QOQ (YoY) > 10%, TTM > 10%, YoY > 10%
+ *   - 10. Shareholding QoQ (FII, DII, PR, F%): `At least N = 2/4` of:
+ *       QoQ FII% >= 0%, QoQ DII% >= 0%, QoQ PR% >= 0%, F% (P+F+D) >= 0%
+ *   - 11. Multi-Period Returns (RS): `At least N = 3/6` active of:
+ *       1D% > 0% (unchecked), 1W% > 2%, 1M% > 10%, 3M% > 10%, 6M% > 10%, 1Y% > 10%, 5Y% > 250%
+ *   - 12. Margin Score (MS): `At least N = 4/5` of:
+ *       MS > 60, OPM% > 15%, NPM% > 10%, EBITDA% > 18%, Δ% > 0%
+ *   - 7. Price / Moving Average (Daily Trend): `Match Any 6 (6/8)` of:
+ *       Daily Close > EMA 5 / 10 / 20 / 30 / 50 / 100 / 150 / 200
+ */
+fun defaultMasterQualityFilterGroups(): List<ScreenerFilterGroup> = listOf(
+    ScreenerFilterGroup(
+        groupId = "mq_grp_1_base",
+        title = "Base Universe",
+        matchMode = ConditionMatchMode.ALL,
+        minPassN = 1,
+        conditions = listOf(
+            ScreenerConditionInstance(
+                instanceId = "mq_inst_mcap",
+                type = ScreenerConditionType.MARKET_CAP,
+                enabled = true,
+                labelHint = "₹800 Cr – ₹3.5L Cr",
+                marketCapMatchMode = ConditionMatchMode.ALL,
+                marketCapMinMatchCount = 2,
+                marketCapRules = listOf(
+                    MarketCapConditionRule(
+                        id = "mq_mcap_min",
+                        operator = RuleComparisonOperator.GREATER_THAN,
+                        minCr = 800.0,
+                        maxCr = 350_000.0,
+                        joinOperator = ConditionLogic.AND,
+                        enabled = true
+                    ),
+                    MarketCapConditionRule(
+                        id = "mq_mcap_max",
+                        operator = RuleComparisonOperator.LESS_THAN,
+                        minCr = 350_000.0,
+                        maxCr = 350_000.0,
+                        joinOperator = ConditionLogic.AND,
+                        enabled = true
+                    )
+                )
+            ),
+            ScreenerConditionInstance(
+                instanceId = "mq_inst_vol_sma",
+                type = ScreenerConditionType.VOLUME_SMA,
+                enabled = true,
+                labelHint = "Daily Vol SMA(5) > 50k",
+                volumeSmaMatchMode = ConditionMatchMode.ALL,
+                volumeSmaMinMatchCount = 1,
+                volumeSmaRules = listOf(
+                    VolumeSmaConditionRule(
+                        id = "mq_vol_sma_5",
+                        timeframe = ChartTimeframe.D1,
+                        smaPeriod = 5,
+                        operator = RuleComparisonOperator.GREATER_THAN,
+                        thresholdVolume = 50_000.0,
+                        joinOperator = ConditionLogic.AND,
+                        enabled = true
+                    )
+                )
+            )
+        )
+    ),
+    ScreenerFilterGroup(
+        groupId = "mq_grp_2_quality",
+        title = "Fundamental, Margin, Shareholding & Daily Trend",
+        matchMode = ConditionMatchMode.AT_LEAST_N,
+        minPassN = 2,
+        conditions = listOf(
+            ScreenerConditionInstance(
+                instanceId = "mq_inst_fs",
+                type = ScreenerConditionType.FUNDAMENTAL_SCORE,
+                enabled = true,
+                labelHint = "Very Good & Excellent • Any 3",
+                fundamentalTiers = listOf(
+                    FundamentalQualityTier.VERY_GOOD,
+                    FundamentalQualityTier.EXCELLENT
+                ),
+                fundamentalInnerJoin = ConditionLogic.OR,
+                fundamentalMatchMode = ConditionMatchMode.ANY,
+                fundamentalMinMatchCount = 1,
+                fundamentalGrowthMatchMode = ConditionMatchMode.AT_LEAST_N,
+                fundamentalGrowthMinMatchCount = 3,
+                fundamentalGrowthRules = listOf(
+                    FundamentalGrowthConditionRule(
+                        id = "mq_fg_qoq",
+                        metric = FundamentalGrowthMetric.QOQ,
+                        minGrowthPercent = 5.0,
+                        enabled = true,
+                        operator = RuleComparisonOperator.GREATER_THAN,
+                        joinOperator = ConditionLogic.OR
+                    ),
+                    FundamentalGrowthConditionRule(
+                        id = "mq_fg_qoq_yoy",
+                        metric = FundamentalGrowthMetric.QOQ_YOY,
+                        minGrowthPercent = 10.0,
+                        enabled = true,
+                        operator = RuleComparisonOperator.GREATER_THAN,
+                        joinOperator = ConditionLogic.OR
+                    ),
+                    FundamentalGrowthConditionRule(
+                        id = "mq_fg_ttm",
+                        metric = FundamentalGrowthMetric.TTM,
+                        minGrowthPercent = 10.0,
+                        enabled = true,
+                        operator = RuleComparisonOperator.GREATER_THAN,
+                        joinOperator = ConditionLogic.OR
+                    ),
+                    FundamentalGrowthConditionRule(
+                        id = "mq_fg_yoy",
+                        metric = FundamentalGrowthMetric.YOY,
+                        minGrowthPercent = 10.0,
+                        enabled = true,
+                        operator = RuleComparisonOperator.GREATER_THAN,
+                        joinOperator = ConditionLogic.OR
+                    )
+                )
+            ),
+            ScreenerConditionInstance(
+                instanceId = "mq_inst_sh",
+                type = ScreenerConditionType.SHAREHOLDING_QOQ,
+                enabled = true,
+                labelHint = "Any 2/4",
+                shareholdingQoqMatchMode = ConditionMatchMode.AT_LEAST_N,
+                shareholdingQoqMinMatchCount = 2,
+                shareholdingPdfOperator = PdfComparisonOperator.GREATER_THAN_OR_EQUAL,
+                shareholdingPdfThresholdPct = 0.0,
+                shareholdingQoqRules = listOf(
+                    ShareholdingQoqConditionRule(
+                        id = "mq_sh_fii",
+                        metric = ShareholdingQoqMetric.FII_QOQ,
+                        operator = PdfComparisonOperator.GREATER_THAN_OR_EQUAL,
+                        thresholdPct = 0.0,
+                        enabled = true
+                    ),
+                    ShareholdingQoqConditionRule(
+                        id = "mq_sh_dii",
+                        metric = ShareholdingQoqMetric.DII_QOQ,
+                        operator = PdfComparisonOperator.GREATER_THAN_OR_EQUAL,
+                        thresholdPct = 0.0,
+                        enabled = true
+                    ),
+                    ShareholdingQoqConditionRule(
+                        id = "mq_sh_pr",
+                        metric = ShareholdingQoqMetric.PROMOTER_QOQ,
+                        operator = PdfComparisonOperator.GREATER_THAN_OR_EQUAL,
+                        thresholdPct = 0.0,
+                        enabled = true
+                    ),
+                    ShareholdingQoqConditionRule(
+                        id = "mq_sh_f_pct",
+                        metric = ShareholdingQoqMetric.PDF_F_PCT,
+                        operator = PdfComparisonOperator.GREATER_THAN_OR_EQUAL,
+                        thresholdPct = 0.0,
+                        enabled = true
+                    )
+                )
+            ),
+            ScreenerConditionInstance(
+                instanceId = "mq_inst_ret",
+                type = ScreenerConditionType.RETURN_PERIODS,
+                enabled = true,
+                labelHint = "Any 3/6 active",
+                returnPeriodMatchMode = ConditionMatchMode.AT_LEAST_N,
+                returnPeriodMinMatchCount = 3,
+                returnPeriodRules = listOf(
+                    ReturnPeriodConditionRule(
+                        id = "mq_ret_1d",
+                        period = ReturnPeriod.D1,
+                        operator = RuleComparisonOperator.GREATER_THAN,
+                        thresholdPercent = 0.0,
+                        enabled = false
+                    ),
+                    ReturnPeriodConditionRule(
+                        id = "mq_ret_1w",
+                        period = ReturnPeriod.W1,
+                        operator = RuleComparisonOperator.GREATER_THAN,
+                        thresholdPercent = 2.0,
+                        enabled = true
+                    ),
+                    ReturnPeriodConditionRule(
+                        id = "mq_ret_1m",
+                        period = ReturnPeriod.M1,
+                        operator = RuleComparisonOperator.GREATER_THAN,
+                        thresholdPercent = 10.0,
+                        enabled = true
+                    ),
+                    ReturnPeriodConditionRule(
+                        id = "mq_ret_3m",
+                        period = ReturnPeriod.M3,
+                        operator = RuleComparisonOperator.GREATER_THAN,
+                        thresholdPercent = 10.0,
+                        enabled = true
+                    ),
+                    ReturnPeriodConditionRule(
+                        id = "mq_ret_6m",
+                        period = ReturnPeriod.M6,
+                        operator = RuleComparisonOperator.GREATER_THAN,
+                        thresholdPercent = 10.0,
+                        enabled = true
+                    ),
+                    ReturnPeriodConditionRule(
+                        id = "mq_ret_1y",
+                        period = ReturnPeriod.Y1,
+                        operator = RuleComparisonOperator.GREATER_THAN,
+                        thresholdPercent = 10.0,
+                        enabled = true
+                    ),
+                    ReturnPeriodConditionRule(
+                        id = "mq_ret_5y",
+                        period = ReturnPeriod.Y5,
+                        operator = RuleComparisonOperator.GREATER_THAN,
+                        thresholdPercent = 250.0,
+                        enabled = true
+                    )
+                )
+            ),
+            ScreenerConditionInstance(
+                instanceId = "mq_inst_ms",
+                type = ScreenerConditionType.MARGIN_SCORE,
+                enabled = true,
+                labelHint = "Any 4/5",
+                marginScoreMatchMode = ConditionMatchMode.AT_LEAST_N,
+                marginScoreMinMatchCount = 4,
+                marginScoreRules = listOf(
+                    MarginScoreConditionRule(
+                        id = "mq_ms_score",
+                        metric = MarginFilterMetric.MARGIN_SCORE,
+                        operator = RuleComparisonOperator.GREATER_THAN,
+                        threshold = 60.0,
+                        enabled = true
+                    ),
+                    MarginScoreConditionRule(
+                        id = "mq_ms_opm",
+                        metric = MarginFilterMetric.OPM_PCT,
+                        operator = RuleComparisonOperator.GREATER_THAN,
+                        threshold = 15.0,
+                        enabled = true
+                    ),
+                    MarginScoreConditionRule(
+                        id = "mq_ms_npm",
+                        metric = MarginFilterMetric.NPM_PCT,
+                        operator = RuleComparisonOperator.GREATER_THAN,
+                        threshold = 10.0,
+                        enabled = true
+                    ),
+                    MarginScoreConditionRule(
+                        id = "mq_ms_ebitda",
+                        metric = MarginFilterMetric.EBITDA_PCT,
+                        operator = RuleComparisonOperator.GREATER_THAN,
+                        threshold = 18.0,
+                        enabled = true
+                    ),
+                    MarginScoreConditionRule(
+                        id = "mq_ms_delta",
+                        metric = MarginFilterMetric.MARGIN_DELTA_PCT,
+                        operator = RuleComparisonOperator.GREATER_THAN,
+                        threshold = 0.0,
+                        enabled = true
+                    )
+                )
+            ),
+            ScreenerConditionInstance(
+                instanceId = "mq_inst_pma_daily",
+                type = ScreenerConditionType.PRICE_VS_MA,
+                enabled = true,
+                labelHint = "Daily Trend • Any 6/8",
+                priceVsMaMatchMode = ConditionMatchMode.AT_LEAST_N,
+                priceVsMaMinMatchCount = 6,
+                priceVsMaRules = listOf(5, 10, 20, 30, 50, 100, 150, 200).map { period ->
+                    PriceVsMaConditionRule(
+                        id = "mq_pma_d1_ema_$period",
+                        timeframe = ChartTimeframe.D1,
+                        maType = MovingAverageType.EMA,
+                        period = period,
+                        leftOperand = PriceMaOperand.CURRENT_CLOSE,
+                        rightOperand = PriceMaOperand.CURRENT_MA,
+                        joinOperator = ConditionLogic.OR,
+                        enabled = true,
+                        operator = RuleComparisonOperator.GREATER_THAN,
+                        multiplier = 1.0,
+                        comparisonOp = PriceMaComparisonOperator.GT
+                    )
+                }
+            )
+        )
+    )
+)
+
+fun defaultMasterQualityConditionConfig(): ScreenerConditionConfig = ScreenerConditionConfig(
+    isCustomized = true,
+    filterGroups = defaultMasterQualityFilterGroups()
+)
+
+fun defaultMasterQualityScreener(createdAtMillis: Long = 0L): SavedScreener = SavedScreener(
+    id = MASTER_QUALITY_SCREENER_ID,
+    name = MASTER_QUALITY_SCREENER_NAME,
+    screenerTab = GrowwScreenerTab.INTRADAY,
+    timeframe = ChartTimeframe.D1,
+    conditionLogic = ConditionLogic.AND,
+    marketCapMin = MarketCapMinFilter.ALL,
+    sortOption = SortOption.FUND_SCORE_DESC,
+    conditionConfig = defaultMasterQualityConditionConfig(),
+    createdAtMillis = createdAtMillis,
+    conditionMatchMode = ConditionMatchMode.ALL,
+    minMatchCount = 1,
+    sortOrder = 9999,
+    isDeleted = false,
+    isSystemMaster = true,
+    canDelete = false,
+    basePoolMode = ScreenerBasePool.FULL_UNIVERSE,
+    alertEnabled = false
+)

@@ -80,7 +80,10 @@ class ScreenerAlertWorker(
                     }
                 }
                 for (saved in savedScreeners) {
-                    if (saved.id in alertIds) {
+                    if (!saved.isDeleted &&
+                        !com.example.domain.indicator.isMasterQualityScreener(saved) &&
+                        saved.id in alertIds
+                    ) {
                         add(MonitoredTarget(saved.id, saved.name, saved.toCriteria()))
                     }
                 }
@@ -163,7 +166,12 @@ class ScreenerAlertWorker(
                         prefs.addNewDetectedStocks(allWatchlistAdditions)
                     }
                     if (allHistoryAdditions.isNotEmpty()) {
-                        prefs.recordNewStockAlertNotifications(allHistoryAdditions)
+                        val updatedHistory = prefs.recordNewStockAlertNotifications(allHistoryAdditions)
+                        val uid = com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid
+                        val syncRepo = com.example.GrowApplication.from(applicationContext)?.cloudSyncRepository
+                        if (uid != null && syncRepo != null && updatedHistory.isNotEmpty()) {
+                            runCatching { syncRepo.upsertAlertHistoryEntries(uid, updatedHistory) }
+                        }
                     }
                     if (baselinesChanged) {
                         val validIds = monitoredTargets.mapTo(HashSet()) { it.id }

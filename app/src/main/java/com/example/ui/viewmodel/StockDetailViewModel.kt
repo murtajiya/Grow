@@ -580,6 +580,14 @@ class StockDetailViewModel(
                 val period = snapshot.selectedPeriod ?: continue
                 val customInterval = snapshot.selectedInterval
                 if (customInterval != null) {
+                    val isD1LocalResampled = period == ChartPeriodTimeframe.D1 &&
+                        (customInterval == ChartCandleInterval.M10 ||
+                            customInterval == ChartCandleInterval.M15 ||
+                            customInterval == ChartCandleInterval.M30)
+                    if (isD1LocalResampled) {
+                        // Resampled locally from 5m; live QuoteHub ticks patch the final candle in RAM.
+                        continue
+                    }
                     if (customInterval.isIntraday) {
                         val key = marketRepository.chartIntervalCacheKey(period, customInterval)
                         marketRepository.fetchChartForInterval(symbol, period, customInterval, forceRefresh = true)
@@ -633,14 +641,12 @@ class StockDetailViewModel(
                 ?: researchFlow.value.deepFinancialData?.metrics?.beta
                 ?: snapshot?.technicals?.beta
                 ?: MultiTimeframeTechnicalCalculator.getCachedBeta(symbol)
+            // Zero-waste multi-timeframe fetch:
+            // Fetch 5m (range=5d) ONCE + 1D (range=1y) ONCE (skip 1m auto-fetch on open!).
+            // Locally derive 10m, 15m, 30m, 1h from 5m and 1W from 1D on Dispatchers.Default.
             val specs = listOf(
-                Triple("1m", ChartPeriodTimeframe.D1, ChartCandleInterval.M1),
-                Triple("5m", ChartPeriodTimeframe.W1, ChartCandleInterval.M5),
-                Triple("15m", ChartPeriodTimeframe.W1, ChartCandleInterval.M15),
-                Triple("30m", ChartPeriodTimeframe.M1, ChartCandleInterval.M30),
-                Triple("1h", ChartPeriodTimeframe.M3, ChartCandleInterval.H1),
-                Triple("1D", ChartPeriodTimeframe.Y1, ChartCandleInterval.D1),
-                Triple("1W", ChartPeriodTimeframe.Y5, ChartCandleInterval.W1)
+                Triple("5m", ChartPeriodTimeframe.D1, ChartCandleInterval.M5),
+                Triple("1D", ChartPeriodTimeframe.Y1, ChartCandleInterval.D1)
             )
             val fetchedByLabel = HashMap<String, Pair<TimeframeTechnicalSummary?, List<OhlcCandle>>>(8)
             val jobs = specs.map { (label, period, interval) ->
@@ -683,27 +689,52 @@ class StockDetailViewModel(
                     fetchedByLabel[label] = summary to candles
                 }
             }
-            // Derive 10m consensus directly from fetched 5m candles on Dispatchers.Default (zero extra HTTP call)
+            // Derive 10m, 15m, 30m, 1h locally from 5m (range=5d) and 1W locally from 1D (0 extra HTTP calls)
+            val dailyBars = fetchedByLabel["1D"]?.second.orEmpty()
             val bars5m = fetchedByLabel["5m"]?.second.orEmpty()
-            val summary10m = if (bars5m.isNotEmpty()) {
-                withContext(Dispatchers.Default) {
-                    runCatching {
-                        val bars10m = TechnicalIndicators.resampleIntradayCandles(bars5m, 600L)
-                        MultiTimeframeTechnicalCalculator.evaluate(
-                            timeframeLabel = "10m",
-                            rawCandles = bars10m,
-                            includeVwap = true,
-                            symbol = symbol,
-                            livePriceOverride = livePrice,
-                            beta = resolvedBeta
-                        )
-                    }.getOrNull()
+            withContext(Dispatchers.Default) {
+                if (bars5m.isNotEmpty()) {
+                    val derivedIntraday = listOf(
+                        "10m" to 600L,
+                        "15m" to 900L,
+                        "30m" to 1800L,
+                        "1h" to 3600L
+                    )
+                    for ((tfLabel, bucketSec) in derivedIntraday) {
+                        val resampled = TechnicalIndicators.resampleIntradayCandles(bars5m, bucketSec)
+                        if (resampled.isNotEmpty()) {
+                            runCatching {
+                                MultiTimeframeTechnicalCalculator.evaluate(
+                                    timeframeLabel = tfLabel,
+                                    rawCandles = resampled,
+                                    includeVwap = true,
+                                    symbol = symbol,
+                                    livePriceOverride = livePrice,
+                                    beta = resolvedBeta
+                                )
+                            }.getOrNull()?.let { summary ->
+                                fetchedByLabel[tfLabel] = summary to emptyList()
+                            }
+                        }
+                    }
                 }
-            } else {
-                null
-            }
-            if (summary10m != null) {
-                fetchedByLabel["10m"] = summary10m to emptyList()
+                if (dailyBars.size >= 5) {
+                    val weeklyBars = TechnicalIndicators.resampleWeeklyCandles(dailyBars)
+                    if (weeklyBars.isNotEmpty()) {
+                        runCatching {
+                            MultiTimeframeTechnicalCalculator.evaluate(
+                                timeframeLabel = "1W",
+                                rawCandles = weeklyBars,
+                                includeVwap = false,
+                                symbol = symbol,
+                                livePriceOverride = livePrice,
+                                beta = resolvedBeta
+                            )
+                        }.getOrNull()?.let { summary ->
+                            fetchedByLabel["1W"] = summary to emptyList()
+                        }
+                    }
+                }
             }
 
             val results = LinkedHashMap<String, TimeframeTechnicalSummary>(8)
@@ -1202,13 +1233,17 @@ class StockDetailViewModel(
                 }
             }
 
-            // 3. Batch preload immediate neighbor periods for snappy switching
-            val all = ChartPeriodTimeframe.entries
-            val idx = all.indexOf(period)
-            val neighbors = listOfNotNull(all.getOrNull(idx - 1), all.getOrNull(idx + 1))
-            if (neighbors.isNotEmpty()) {
-                launch {
-                    runCatching { marketRepository.preloadChartTimeframesBatch(symbol, neighbors) }
+            // 3. Batch preload immediate neighbor periods only for non-1D views
+            // (On 1D, the single 5m range=5d fetch already covers 1W locally with zero extra requests.)
+            if (period != ChartPeriodTimeframe.D1) {
+                val all = ChartPeriodTimeframe.entries
+                val idx = all.indexOf(period)
+                val neighbors = listOfNotNull(all.getOrNull(idx - 1), all.getOrNull(idx + 1))
+                    .filter { it != ChartPeriodTimeframe.D1 }
+                if (neighbors.isNotEmpty()) {
+                    launch {
+                        runCatching { marketRepository.preloadChartTimeframesBatch(symbol, neighbors) }
+                    }
                 }
             }
         }
@@ -1242,6 +1277,33 @@ class StockDetailViewModel(
                 )
             }
             return
+        }
+
+        // On 1D, resample 10m / 15m / 30m STRICTLY in RAM from the single cached 5m (range=5d) bars:
+        // zero extra network requests when switching between 5m / 10m / 15m / 30m!
+        val isLocalD1Resample = period == ChartPeriodTimeframe.D1 &&
+            (interval == ChartCandleInterval.M10 ||
+                interval == ChartCandleInterval.M15 ||
+                interval == ChartCandleInterval.M30)
+        val base5mForD1 = currentState.periodCandles[ChartPeriodTimeframe.D1]
+        if (isLocalD1Resample && !base5mForD1.isNullOrEmpty()) {
+            intervalLoadJob?.cancel()
+            val resampled = TechnicalIndicators.resampleIntradayCandles(base5mForD1, interval.bucketSeconds)
+            if (resampled.isNotEmpty()) {
+                controlsFlow.update { state ->
+                    state.copy(
+                        selectedInterval = interval,
+                        intervalCandles = state.intervalCandles + (key to resampled),
+                        intervalPrevClose = state.periodPrevClose[ChartPeriodTimeframe.D1]?.let {
+                            state.intervalPrevClose + (key to it)
+                        } ?: state.intervalPrevClose,
+                        intervalFromCache = state.intervalFromCache + (key to true),
+                        chartError = null,
+                        pendingTrendlineStart = null
+                    )
+                }
+                return
+            }
         }
 
         // If interval is not yet in memory, try instant exact OHLC aggregation from any finer genuine series in memory

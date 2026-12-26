@@ -68,7 +68,8 @@ fun AppSettingsDialog(
     onToggleLiveBackgroundSync: ((Boolean) -> Unit)? = null,
     dataSaverEnabled: Boolean = true,
     onToggleDataSaver: ((Boolean) -> Unit)? = null,
-    onRetryCloudSync: (() -> Unit)? = null
+    onRetryCloudSync: (() -> Unit)? = null,
+    onForceSyncNow: (() -> Unit)? = null
 ) {
     val marketColors = LocalMarketColors.current
     val dataUsage by DataUsageTracker.snapshot.collectAsStateWithLifecycle()
@@ -264,16 +265,16 @@ fun AppSettingsDialog(
                                     )
                                     Column {
                                         Text(
-                                            text = "Data saver",
+                                            text = if (dataSaverEnabled) "Data saver (10s)" else "Scalp / Live (2.5s)",
                                             style = MaterialTheme.typography.bodyMedium,
                                             fontWeight = FontWeight.SemiBold
                                         )
                                         val mbLastHour = String.format(Locale.US, "%.2f MB/hr", dataUsage.totalMbLastHour)
                                         Text(
                                             text = if (dataSaverEnabled) {
-                                                "ON • 10s quotes, 60s WebView, no sweeps ($mbLastHour)"
+                                                "Saver ON • 10s quotes, 60s WebView, no sweeps ($mbLastHour)"
                                             } else {
-                                                "Live mode • 3s quotes, 90s sweeps ($mbLastHour)"
+                                                "Scalp / Live • 2.5s active pool quotes, 90s sweeps ($mbLastHour)"
                                             },
                                             style = MaterialTheme.typography.labelSmall,
                                             color = marketColors.subtleText
@@ -430,6 +431,24 @@ fun AppSettingsDialog(
                                         Spacer(modifier = Modifier.width(6.dp))
                                         Text("Retry Sync")
                                     }
+                                }
+                            }
+                            if (onForceSyncNow != null && !userEmail.isNullOrBlank()) {
+                                Spacer(modifier = Modifier.height(6.dp))
+                                OutlinedButton(
+                                    onClick = onForceSyncNow,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("settings_sync_now_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CloudSync,
+                                        contentDescription = "Sync now",
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Sync Now")
                                 }
                             }
                         }

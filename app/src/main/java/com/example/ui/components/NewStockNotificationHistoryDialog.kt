@@ -64,6 +64,9 @@ fun NewStockNotificationHistoryDialog(
     onDismiss: () -> Unit
 ) {
     val marketColors = LocalMarketColors.current
+    val sortedHistory = remember(history) {
+        ScreenerNewStockAlertTracker.normalizeAndDeduplicateHistory(history)
+    }
     val liveBySymbol = remember(allStocks) {
         allStocks.associateBy { it.metadata.symbol.uppercase(Locale.US) }
     }
@@ -196,7 +199,7 @@ fun NewStockNotificationHistoryDialog(
                     }
                 }
 
-                if (history.isEmpty()) {
+                if (sortedHistory.isEmpty()) {
                     Surface(
                         shape = RoundedCornerShape(10.dp),
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
@@ -219,7 +222,7 @@ fun NewStockNotificationHistoryDialog(
                             .heightIn(max = 320.dp)
                             .testTag("notification_history_list")
                     ) {
-                        items(history, key = { it.id }) { item ->
+                        items(sortedHistory, key = { it.id }) { item ->
                             val symUpper = item.symbol.uppercase(Locale.US)
                             val normTicker = ExchangeDeduplicator.normalizeTicker(item.ticker, item.symbol)
                             val liveStock = liveBySymbol[symUpper] ?: liveByTicker[normTicker]
@@ -332,8 +335,9 @@ fun NewStockNotificationHistoryDialog(
                                                 tint = marketColors.subtleText,
                                                 modifier = Modifier.size(11.dp)
                                             )
+                                            val hitSuffix = if (item.hitCount > 1) " • ${item.hitCount}x" else ""
                                             Text(
-                                                text = "$detectedText • ${item.screenerName}",
+                                                text = "$detectedText • ${item.screenerName}$hitSuffix",
                                                 style = TabularPriceStyle.copy(fontSize = 9.5.sp),
                                                 color = marketColors.subtleText,
                                                 maxLines = 1,
@@ -368,24 +372,11 @@ fun NewStockNotificationHistoryDialog(
             }
         },
         confirmButton = {
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (history.isNotEmpty()) {
-                    TextButton(
-                        onClick = onClearHistory,
-                        modifier = Modifier.testTag("clear_notification_history_button")
-                    ) {
-                        Text(
-                            text = stringResource(R.string.clear_all),
-                            color = MaterialTheme.colorScheme.error
-                        )
-                    }
-                }
-                TextButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.testTag("close_notification_history_dialog")
-                ) {
-                    Text("Done")
-                }
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("close_notification_history_dialog")
+            ) {
+                Text("Done")
             }
         },
         dismissButton = {

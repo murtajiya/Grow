@@ -1,0 +1,643 @@
+package com.example.data.repository
+
+import android.util.Log
+import com.example.data.local.QualityFundamentalStock
+import com.example.data.local.QualityFundamentalStockDao
+import com.example.data.local.QualityStockStatus
+import com.example.data.local.UserPreferencesRepository
+import com.example.data.remote.CandleMergeUtil
+import com.example.data.remote.DataFreshnessPolicy
+import com.example.data.remote.DataTier
+import com.example.domain.indicator.FinancialAnalysisCalculator
+import com.example.domain.indicator.MASTER_QUALITY_SCREENER_ID
+import com.example.domain.indicator.ScreenerEvaluator
+import com.example.domain.indicator.ShareholdingScoreCalculator
+import com.example.domain.indicator.defaultMasterQualityScreener
+import com.example.domain.indicator.toCriteria
+import com.example.domain.model.IntradayStock
+import com.example.domain.model.MarginScoreRating
+import com.example.domain.model.ReturnScoreRating
+import com.example.domain.model.SavedScreener
+import com.example.domain.model.ScoreRating
+import com.example.domain.model.ShareholdingPdfMetric
+import com.example.util.MarketHoursUtil
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.util.Date
+import java.util.Locale
+
+data class MasterQualitySummary(
+    val activeCount: Int = 0,
+    val removedCount: Int = 0,
+    val lastRefreshedDate: String = "",
+    val lastEvaluatedAtMillis: Long = 0L
+)
+
+/**
+ * Daily cache repository for the single non-deletable [Master Quality Screener].
+ *
+ * - Runs automatically once per trading day (before 09:15 IST or on first launch when
+ *   `lastMasterScanDate != todayIst`), respecting [DataFreshnessPolicy] (Tier 3/4).
+ * - Supports manual runs via [runAndSaveQualityList].
+ * - Saves every passing stock and ALL static/fundamental metrics into Room table
+ *   `quality_fundamental_stocks`, marking previously `ACTIVE` stocks that now fail as `REMOVED`.
+ * - Supplies cached fundamental metrics directly to Stage 2 custom screeners via
+ *   [overlayCachedFundamentals] so live market hours only refresh Tier 1 price/volume fields.
+ */
+class MasterQualityRepository(
+    private val dao: QualityFundamentalStockDao,
+    private val prefsRepository: UserPreferencesRepository
+) {
+    private val scanMutex = Mutex()
+
+    fun observeAll(): Flow<List<QualityFundamentalStock>> = dao.observeAll()
+
+    fun observeActive(): Flow<List<QualityFundamentalStock>> = dao.observeActive()
+
+    fun observeActiveBySymbol(): Flow<Map<String, QualityFundamentalStock>> = dao.observeActive()
+        .map { rows ->
+            val map = HashMap<String, QualityFundamentalStock>(rows.size * 2)
+            for (row in rows) {
+                map[normalizeSymbol(row.symbol)] = row
+            }
+            map
+        }
+
+    fun observeActiveSymbols(): Flow<Set<String>> = dao.observeActiveSymbols()
+        .map { list -> list.mapTo(HashSet(list.size * 2)) { normalizeSymbol(it) } }
+
+    fun observeSummary(): Flow<MasterQualitySummary> = dao.observeAll()
+        .map { rows ->
+            MasterQualitySummary(
+                activeCount = rows.count { it.status == QualityStockStatus.ACTIVE },
+                removedCount = rows.count { it.status == QualityStockStatus.REMOVED },
+                lastRefreshedDate = rows.maxOfOrNull { it.lastRefreshedDate }.orEmpty(),
+                lastEvaluatedAtMillis = rows.maxOfOrNull { it.evaluatedAtMillis } ?: 0L
+            )
+        }
+
+    suspend fun getActiveBySymbolMap(): Map<String, QualityFundamentalStock> = withContext(Dispatchers.IO) {
+        val rows = dao.getActive()
+        HashMap<String, QualityFundamentalStock>(rows.size * 2).apply {
+            for (row in rows) {
+                put(normalizeSymbol(row.symbol), row)
+            }
+        }
+    }
+
+    suspend fun getActiveSymbolsSet(): Set<String> = withContext(Dispatchers.IO) {
+        dao.getActiveSymbols().mapTo(HashSet()) { normalizeSymbol(it) }
+    }
+
+    suspend fun getLastScanMeta(): Pair<String, Long> = withContext(Dispatchers.IO) {
+        val date = runCatching { prefsRepository.getLastMasterScanDate() }.getOrDefault("")
+        val prefTs = runCatching { prefsRepository.getLastMasterScanUpdatedAt() }.getOrDefault(0L)
+        if (prefTs > 0L) {
+            return@withContext date to prefTs
+        }
+        val rows = runCatching { dao.getAll() }.getOrDefault(emptyList())
+        val maxTs = rows.maxOfOrNull { it.evaluatedAtMillis } ?: 0L
+        val resolvedDate = date.ifBlank { rows.maxOfOrNull { it.lastRefreshedDate }.orEmpty() }
+        resolvedDate to maxTs
+    }
+
+    /**
+     * Applies a remote `users/{uid}/master_quality/latest` activeSymbols list to local Room
+     * when [remoteUpdatedAtMillis] is newer than the local scan timestamp (Last-Write-Wins).
+     * Returns the updated [MasterQualitySummary], or `null` if skipped as stale/duplicate.
+     */
+    suspend fun applyRemoteActiveSymbols(
+        scanDate: String,
+        activeSymbols: List<String>,
+        remoteUpdatedAtMillis: Long,
+        universeStocks: List<IntradayStock>,
+        forceApplyIfDifferent: Boolean = false
+    ): MasterQualitySummary? = withContext(Dispatchers.IO) {
+        scanMutex.withLock {
+            val cleanRemoteList = activeSymbols
+                .map { normalizeSymbol(it) }
+                .filter { it.isNotEmpty() }
+                .distinct()
+            if (cleanRemoteList.isEmpty()) return@withLock null
+
+            val (_, localUpdatedAt) = run {
+                val prefTs = runCatching { prefsRepository.getLastMasterScanUpdatedAt() }.getOrDefault(0L)
+                if (prefTs > 0L) "" to prefTs
+                else {
+                    val existingMax = runCatching { dao.getAll().maxOfOrNull { it.evaluatedAtMillis } ?: 0L }.getOrDefault(0L)
+                    "" to existingMax
+                }
+            }
+            val remoteTickerSet = cleanRemoteList.mapTo(HashSet(cleanRemoteList.size * 2)) { it.substringBefore('.') }
+            val existingRows = runCatching { dao.getAll() }.getOrDefault(emptyList())
+            val localActiveTickers = existingRows
+                .filter { it.status == QualityStockStatus.ACTIVE }
+                .mapTo(HashSet()) { normalizeSymbol(it.symbol).substringBefore('.') }
+
+            val isNewer = remoteUpdatedAtMillis > localUpdatedAt
+            val localEmpty = localActiveTickers.isEmpty()
+            if (!isNewer && !localEmpty && !(forceApplyIfDifferent && remoteTickerSet != localActiveTickers && remoteUpdatedAtMillis >= localUpdatedAt)) {
+                return@withLock null
+            }
+
+            val stockBySymbol = HashMap<String, IntradayStock>(universeStocks.size * 2)
+            val stockByTicker = HashMap<String, IntradayStock>(universeStocks.size * 2)
+            for (s in universeStocks) {
+                val symNorm = normalizeSymbol(s.metadata.symbol)
+                stockBySymbol[symNorm] = s
+                val tickerNorm = symNorm.substringBefore('.')
+                if (tickerNorm !in stockByTicker || symNorm.endsWith(".NS")) {
+                    stockByTicker[tickerNorm] = s
+                }
+            }
+
+            val existingByTicker = HashMap<String, QualityFundamentalStock>(existingRows.size * 2)
+            for (row in existingRows) {
+                val t = normalizeSymbol(row.symbol).substringBefore('.')
+                if (t !in existingByTicker || row.symbol.endsWith(".NS", ignoreCase = true)) {
+                    existingByTicker[t] = row
+                }
+            }
+
+            val effectiveDate = scanDate.ifBlank { formatIstDate(remoteUpdatedAtMillis.takeIf { it > 0L } ?: System.currentTimeMillis()) }
+            val effectiveTs = remoteUpdatedAtMillis.takeIf { it > 0L } ?: System.currentTimeMillis()
+            val merged = LinkedHashMap<String, QualityFundamentalStock>()
+
+            for (raw in cleanRemoteList) {
+                val ticker = raw.substringBefore('.')
+                val existing = existingByTicker[ticker]
+                val matchedStock = stockBySymbol[raw] ?: stockByTicker[ticker]
+                val entry = when {
+                    existing != null -> existing.copy(
+                        status = QualityStockStatus.ACTIVE,
+                        lastRefreshedDate = effectiveDate,
+                        evaluatedAtMillis = effectiveTs
+                    )
+                    matchedStock != null -> matchedStock.toQualityFundamentalStock(
+                        status = QualityStockStatus.ACTIVE,
+                        evaluatedAtMillis = effectiveTs,
+                        lastRefreshedDate = effectiveDate
+                    )
+                    else -> {
+                        val symbolKey = if (raw.contains('.')) raw else "$ticker.NS"
+                        createRemoteStubEntry(
+                            symbol = symbolKey,
+                            ticker = ticker,
+                            scanDate = effectiveDate,
+                            evaluatedAtMillis = effectiveTs
+                        )
+                    }
+                }
+                merged[normalizeSymbol(entry.symbol)] = entry
+            }
+
+            for (existing in existingRows) {
+                val ticker = normalizeSymbol(existing.symbol).substringBefore('.')
+                if (ticker !in remoteTickerSet) {
+                    val norm = normalizeSymbol(existing.symbol)
+                    if (norm !in merged) {
+                        merged[norm] = existing.copy(
+                            status = QualityStockStatus.REMOVED,
+                            lastRefreshedDate = effectiveDate,
+                            evaluatedAtMillis = effectiveTs
+                        )
+                    }
+                }
+            }
+
+            if (merged.isNotEmpty()) {
+                dao.upsertAll(merged.values.toList())
+            }
+            runCatching { prefsRepository.setLastMasterScanMeta(effectiveDate, effectiveTs) }
+            runCatching {
+                DataFreshnessPolicy.markFetched(MASTER_QUALITY_FRESHNESS_KEY, DataTier.TIER_3_DAILY, effectiveTs)
+                DataFreshnessPolicy.markFetched(MASTER_QUALITY_FRESHNESS_KEY, DataTier.TIER_4_QUARTERLY, effectiveTs)
+            }
+
+            MasterQualitySummary(
+                activeCount = merged.values.count { it.status == QualityStockStatus.ACTIVE },
+                removedCount = merged.values.count { it.status == QualityStockStatus.REMOVED },
+                lastRefreshedDate = effectiveDate,
+                lastEvaluatedAtMillis = effectiveTs
+            )
+        }
+    }
+
+    suspend fun runDailyScanIfNeeded(
+        screener: SavedScreener,
+        stocks: List<IntradayStock>,
+        nowMillis: Long = System.currentTimeMillis(),
+        forceRefresh: Boolean = false
+    ): MasterQualitySummary? = withContext(Dispatchers.IO) {
+        if (stocks.isEmpty()) return@withContext null
+        val todayIst = formatIstDate(nowMillis)
+        val lastScanDate = runCatching { prefsRepository.getLastMasterScanDate() }.getOrDefault("")
+        val existingCount = runCatching { dao.countActive() + dao.countRemoved() }.getOrDefault(0)
+        val tier3Due = DataFreshnessPolicy.shouldFetch(
+            symbol = MASTER_QUALITY_FRESHNESS_KEY,
+            tier = DataTier.TIER_3_DAILY,
+            nowMillis = nowMillis,
+            forceRefresh = forceRefresh
+        )
+        val shouldRun = forceRefresh ||
+            lastScanDate != todayIst ||
+            existingCount == 0 ||
+            tier3Due
+
+        if (!shouldRun) return@withContext null
+        evaluateAndPersist(
+            screener = screener,
+            stocks = stocks,
+            scanDateIst = todayIst,
+            nowMillis = nowMillis,
+            markFreshness = true
+        )
+    }
+
+    suspend fun runAndSaveQualityList(
+        screener: SavedScreener,
+        stocks: List<IntradayStock>,
+        nowMillis: Long = System.currentTimeMillis()
+    ): MasterQualitySummary? = runDailyScanIfNeeded(
+        screener = screener,
+        stocks = stocks,
+        nowMillis = nowMillis,
+        forceRefresh = true
+    )
+
+    suspend fun reevaluateFromCache(
+        screener: SavedScreener,
+        stocks: List<IntradayStock>,
+        nowMillis: Long = System.currentTimeMillis()
+    ): MasterQualitySummary? = withContext(Dispatchers.IO) {
+        if (stocks.isEmpty()) return@withContext null
+        val todayIst = formatIstDate(nowMillis)
+        evaluateAndPersist(
+            screener = screener,
+            stocks = stocks,
+            scanDateIst = todayIst,
+            nowMillis = nowMillis,
+            markFreshness = false
+        )
+    }
+
+    suspend fun evaluateAndPersist(
+        screener: SavedScreener,
+        stocks: List<IntradayStock>,
+        scanDateIst: String,
+        nowMillis: Long = System.currentTimeMillis(),
+        markFreshness: Boolean = true
+    ): MasterQualitySummary = scanMutex.withLock {
+        val criteria = screener.toCriteria(query = "")
+        val passingStocks = runCatching {
+            ScreenerEvaluator.filterAndSort(stocks, criteria, alreadyDeduplicated = true)
+        }.getOrElse { err ->
+            Log.w(TAG, "Master Quality evaluation failed: ${err.message}")
+            emptyList()
+        }
+
+        val existingRows = runCatching { dao.getAll() }.getOrDefault(emptyList())
+        val stockBySymbol = HashMap<String, IntradayStock>(stocks.size)
+        for (stock in stocks) {
+            stockBySymbol[normalizeSymbol(stock.metadata.symbol)] = stock
+        }
+        val passingSymbols = passingStocks.mapTo(HashSet(passingStocks.size)) {
+            normalizeSymbol(it.metadata.symbol)
+        }
+
+        val merged = computeMergedEntries(
+            existingEntries = existingRows,
+            passingStocks = passingStocks,
+            stockBySymbol = stockBySymbol,
+            passingSymbols = passingSymbols,
+            scanDateIst = scanDateIst,
+            nowMillis = nowMillis
+        )
+
+        if (merged.isNotEmpty()) {
+            dao.upsertAll(merged)
+        }
+
+        if (markFreshness) {
+            runCatching { prefsRepository.setLastMasterScanMeta(scanDateIst, nowMillis) }
+            runCatching {
+                DataFreshnessPolicy.markFetched(MASTER_QUALITY_FRESHNESS_KEY, DataTier.TIER_3_DAILY, nowMillis)
+                DataFreshnessPolicy.markFetched(MASTER_QUALITY_FRESHNESS_KEY, DataTier.TIER_4_QUARTERLY, nowMillis)
+            }
+        } else {
+            runCatching { prefsRepository.setLastMasterScanMeta(scanDateIst, nowMillis) }
+        }
+
+        MasterQualitySummary(
+            activeCount = merged.count { it.status == QualityStockStatus.ACTIVE },
+            removedCount = merged.count { it.status == QualityStockStatus.REMOVED },
+            lastRefreshedDate = scanDateIst,
+            lastEvaluatedAtMillis = nowMillis
+        )
+    }
+
+    companion object {
+        private const val TAG = "MasterQualityRepo"
+        const val MASTER_QUALITY_FRESHNESS_KEY = "__MASTER_QUALITY_UNIVERSE__"
+
+        fun formatIstDate(epochMillis: Long = System.currentTimeMillis()): String =
+            MarketHoursUtil.istDateFormat("yyyy-MM-dd").format(Date(epochMillis))
+
+        fun normalizeSymbol(symbol: String): String =
+            symbol.trim().uppercase(Locale.US)
+
+        /**
+         * Pure transition helper:
+         * - Passing stocks are stored/updated with [QualityStockStatus.ACTIVE].
+         * - Previously saved stocks that fail after a daily scan are retained with
+         *   [QualityStockStatus.REMOVED] so custom screeners exclude them cleanly.
+         */
+        fun computeMergedEntries(
+            existingEntries: List<QualityFundamentalStock>,
+            passingStocks: List<IntradayStock>,
+            stockBySymbol: Map<String, IntradayStock>,
+            passingSymbols: Set<String>,
+            scanDateIst: String,
+            nowMillis: Long
+        ): List<QualityFundamentalStock> {
+            val result = LinkedHashMap<String, QualityFundamentalStock>()
+
+            for (stock in passingStocks) {
+                val norm = normalizeSymbol(stock.metadata.symbol)
+                result[norm] = stock.toQualityFundamentalStock(
+                    status = QualityStockStatus.ACTIVE,
+                    evaluatedAtMillis = nowMillis,
+                    lastRefreshedDate = scanDateIst
+                )
+            }
+
+            for (existing in existingEntries) {
+                val norm = normalizeSymbol(existing.symbol)
+                if (norm !in passingSymbols) {
+                    val refreshed = stockBySymbol[norm]
+                    result[norm] = refreshed?.toQualityFundamentalStock(
+                        status = QualityStockStatus.REMOVED,
+                        evaluatedAtMillis = nowMillis,
+                        lastRefreshedDate = scanDateIst
+                    ) ?: existing.copy(
+                        status = QualityStockStatus.REMOVED,
+                        evaluatedAtMillis = nowMillis,
+                        lastRefreshedDate = scanDateIst
+                    )
+                }
+            }
+
+            return result.values.toList()
+        }
+
+        /**
+         * Filters [liveStocks] to active rows in [cachedBySymbol] and overlays their cached static,
+         * fundamental, margin, shareholding, and return fields onto the live Tier 1 price/volume quote.
+         * Valuation ratios (`peRatio`, `marketCapCr`) are recomputed locally from `lastPrice`.
+         */
+        fun filterAndOverlayCachedFundamentals(
+            liveStocks: List<IntradayStock>,
+            cachedBySymbol: Map<String, QualityFundamentalStock>
+        ): List<IntradayStock> {
+            if (cachedBySymbol.isEmpty()) return emptyList()
+            val out = ArrayList<IntradayStock>(cachedBySymbol.size.coerceAtMost(liveStocks.size))
+            for (stock in liveStocks) {
+                val cached = cachedBySymbol[normalizeSymbol(stock.metadata.symbol)] ?: continue
+                if (cached.status != QualityStockStatus.ACTIVE) continue
+                out.add(overlayCachedFundamentals(stock, cached))
+            }
+            return out
+        }
+
+        fun overlayCachedFundamentals(
+            live: IntradayStock,
+            cached: QualityFundamentalStock
+        ): IntradayStock {
+            val localPe = CandleMergeUtil.computeLocalPe(
+                price = live.lastPrice,
+                eps = cached.eps,
+                fallbackPe = cached.pe
+            )
+            val localMcapCr = CandleMergeUtil.computeLocalMarketCapCr(
+                price = live.lastPrice,
+                sharesOutstanding = cached.sharesOutstanding,
+                fallbackMarketCapCr = cached.marketCapCr
+            )
+            val curFunds = live.metadata.fundamentals
+            val nextFunds = curFunds.copy(
+                peRatio = localPe,
+                roePct = cached.roe,
+                roicPct = cached.roce ?: curFunds.roicPct,
+                qoqGrowthPct = cached.qoqGrowthPct,
+                qoqYoyGrowthPct = cached.qoqYoyGrowthPct,
+                ttmGrowthPct = cached.ttmGrowthPct,
+                yoyGrowthPct = cached.yoyGrowthPct,
+                salesYoyGrowthPct = cached.salesGrowth ?: curFunds.salesYoyGrowthPct,
+                profitYoyGrowthPct = cached.profitGrowth ?: curFunds.profitYoyGrowthPct,
+                operatingMarginPct = cached.opm ?: curFunds.operatingMarginPct,
+                netMarginPct = cached.npm ?: curFunds.netMarginPct,
+                ebitdaMarginPct = cached.ebitda ?: curFunds.ebitdaMarginPct
+            )
+            val nextMetadata = live.metadata.copy(
+                companyName = cached.companyName.ifBlank { live.metadata.companyName },
+                sector = cached.sector.ifBlank { live.metadata.sector },
+                marketCapCr = localMcapCr,
+                fundamentals = nextFunds
+            )
+            val nextFundamentalSummary = live.fundamentalSummary.copy(
+                metrics = nextFunds,
+                fundamentalScore = cached.fsScore,
+                fundamentalRating = scoreToFundamentalRating(cached.fsScore)
+            )
+            val nextMarginSummary = live.marginSummary.copy(
+                score = cached.msScore,
+                rating = scoreToMarginRating(cached.msScore),
+                opmPct = cached.opm ?: live.marginSummary.opmPct,
+                npmPct = cached.npm ?: live.marginSummary.npmPct,
+                ebitdaMarginPct = cached.ebitda ?: live.marginSummary.ebitdaMarginPct,
+                marginDeltaPct = cached.marginDeltaPct ?: live.marginSummary.marginDeltaPct,
+                hasData = true
+            )
+            val nextReturnSummary = live.returnSummary.copy(
+                return1D = live.changePercent,
+                return1W = cached.return1W ?: live.returnSummary.return1W,
+                return1M = cached.return1M ?: live.returnSummary.return1M,
+                return3M = cached.return3M ?: live.returnSummary.return3M,
+                return6M = cached.return6M ?: live.returnSummary.return6M,
+                return1Y = cached.return1Y ?: live.returnSummary.return1Y,
+                return5Y = cached.return5Y ?: live.returnSummary.return5Y,
+                returnScore = cached.rsScore,
+                rating = scoreToReturnRating(cached.rsScore),
+                hasAnyMultiPeriodData = listOf(
+                    cached.return1W, cached.return1M, cached.return3M,
+                    cached.return6M, cached.return1Y, cached.return5Y
+                ).any { it != null } || live.returnSummary.hasAnyMultiPeriodData
+            )
+            val nextPdf = live.shareholdingPdf ?: if (
+                cached.pdfLatestPct != null ||
+                cached.promoterHolding != null ||
+                cached.fiiHolding != null ||
+                cached.diiHolding != null
+            ) {
+                ShareholdingPdfMetric(
+                    latestPdfPct = cached.pdfLatestPct ?: 0.0,
+                    previousPdfPct = (cached.pdfLatestPct ?: 0.0) - (cached.pdfQoqPct ?: 0.0),
+                    qoqChangePct = cached.pdfQoqPct ?: 0.0,
+                    promoterLatestPct = cached.promoterHolding,
+                    fiiLatestPct = cached.fiiHolding,
+                    diiLatestPct = cached.diiHolding,
+                    promoterQoqPct = cached.promoterQoqPct,
+                    fiiQoqPct = cached.fiiQoqPct,
+                    diiQoqPct = cached.diiQoqPct,
+                    fetchedAtMillis = cached.evaluatedAtMillis
+                )
+            } else {
+                null
+            }
+            return live.copy(
+                metadata = nextMetadata,
+                fundamentalSummary = nextFundamentalSummary,
+                marginSummary = nextMarginSummary,
+                returnSummary = nextReturnSummary,
+                shareholdingPdf = nextPdf
+            )
+        }
+
+        private fun scoreToFundamentalRating(score: Int): ScoreRating = when {
+            score >= 75 -> ScoreRating.STRONG_BUY
+            score >= 60 -> ScoreRating.BUY
+            score >= 45 -> ScoreRating.NEUTRAL
+            score >= 30 -> ScoreRating.SELL
+            else -> ScoreRating.STRONG_SELL
+        }
+
+        private fun scoreToMarginRating(score: Int): MarginScoreRating = when {
+            score >= 75 -> MarginScoreRating.STRONG
+            score >= 60 -> MarginScoreRating.GOOD
+            score >= 40 -> MarginScoreRating.MODERATE
+            else -> MarginScoreRating.WEAK
+        }
+
+        private fun scoreToReturnRating(score: Int): ReturnScoreRating = when {
+            score >= 65 -> ReturnScoreRating.STRONG
+            score >= 40 -> ReturnScoreRating.MODERATE
+            else -> ReturnScoreRating.WEAK
+        }
+
+        private fun IntradayStock.toQualityFundamentalStock(
+            status: String,
+            evaluatedAtMillis: Long,
+            lastRefreshedDate: String
+        ): QualityFundamentalStock {
+            val funds = metadata.fundamentals
+            val pdf = shareholdingPdf
+            val ss = pdf?.let { ShareholdingScoreCalculator.evaluate(it).score }
+            val derivedEps = funds.peRatio.takeIf { it.isFinite() && it > 0.0 && it < 1000.0 && lastPrice > 0.0 }
+                ?.let { lastPrice / it }
+            val derivedShares = if (metadata.marketCapCr > 0L && lastPrice > 0.0) {
+                (metadata.marketCapCr.toDouble() * 10_000_000.0) / lastPrice
+            } else null
+
+            return QualityFundamentalStock(
+                symbol = normalizeSymbol(metadata.symbol),
+                ticker = metadata.ticker,
+                companyName = metadata.companyName,
+                sector = metadata.sector,
+                marketCapCr = metadata.marketCapCr,
+                pe = funds.peRatio,
+                eps = derivedEps,
+                sharesOutstanding = derivedShares,
+                roe = funds.roePct,
+                roce = funds.roicPct,
+                salesGrowth = funds.salesYoyGrowthPct ?: funds.salesTtmGrowthPct,
+                profitGrowth = funds.profitYoyGrowthPct ?: funds.profitTtmGrowthPct,
+                qoqGrowthPct = funds.qoqGrowthPct,
+                qoqYoyGrowthPct = funds.qoqYoyGrowthPct,
+                ttmGrowthPct = funds.ttmGrowthPct,
+                yoyGrowthPct = funds.yoyGrowthPct,
+                opm = funds.operatingMarginPct ?: marginSummary.opmPct,
+                npm = funds.netMarginPct ?: marginSummary.npmPct,
+                ebitda = funds.ebitdaMarginPct ?: marginSummary.ebitdaMarginPct,
+                marginDeltaPct = marginSummary.marginDeltaPct,
+                promoterHolding = pdf?.promoterLatestPct,
+                fiiHolding = pdf?.fiiLatestPct,
+                diiHolding = pdf?.diiLatestPct,
+                promoterQoqPct = pdf?.promoterQoqPct,
+                fiiQoqPct = pdf?.fiiQoqPct,
+                diiQoqPct = pdf?.diiQoqPct,
+                pdfLatestPct = pdf?.latestPdfPct,
+                pdfQoqPct = pdf?.qoqChangePct,
+                return1W = returnSummary.return1W,
+                return1M = returnSummary.return1M,
+                return3M = returnSummary.return3M,
+                return6M = returnSummary.return6M,
+                return1Y = returnSummary.return1Y,
+                return5Y = returnSummary.return5Y,
+                fsScore = fundamentalSummary.fundamentalScore,
+                rsScore = returnSummary.returnScore,
+                msScore = marginSummary.score,
+                ssScore = ss,
+                lastRefreshedDate = lastRefreshedDate,
+                evaluatedAtMillis = evaluatedAtMillis,
+                status = status
+            )
+        }
+
+        private fun createRemoteStubEntry(
+            symbol: String,
+            ticker: String,
+            scanDate: String,
+            evaluatedAtMillis: Long
+        ): QualityFundamentalStock = QualityFundamentalStock(
+            symbol = symbol,
+            ticker = ticker,
+            companyName = ticker,
+            sector = "",
+            marketCapCr = 0L,
+            pe = 0.0,
+            eps = null,
+            sharesOutstanding = null,
+            roe = 0.0,
+            roce = null,
+            salesGrowth = null,
+            profitGrowth = null,
+            qoqGrowthPct = 0.0,
+            qoqYoyGrowthPct = 0.0,
+            ttmGrowthPct = 0.0,
+            yoyGrowthPct = 0.0,
+            opm = null,
+            npm = null,
+            ebitda = null,
+            marginDeltaPct = null,
+            promoterHolding = null,
+            fiiHolding = null,
+            diiHolding = null,
+            promoterQoqPct = null,
+            fiiQoqPct = null,
+            diiQoqPct = null,
+            pdfLatestPct = null,
+            pdfQoqPct = null,
+            return1W = null,
+            return1M = null,
+            return3M = null,
+            return6M = null,
+            return1Y = null,
+            return5Y = null,
+            fsScore = 50,
+            rsScore = 50,
+            msScore = 50,
+            ssScore = null,
+            lastRefreshedDate = scanDate,
+            evaluatedAtMillis = evaluatedAtMillis,
+            status = QualityStockStatus.ACTIVE
+        )
+
+        fun resolveMasterScreener(savedScreeners: List<SavedScreener>): SavedScreener =
+            savedScreeners.firstOrNull { it.id == MASTER_QUALITY_SCREENER_ID || it.isSystemMaster }
+                ?: defaultMasterQualityScreener()
+    }
+}

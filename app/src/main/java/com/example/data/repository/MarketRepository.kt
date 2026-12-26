@@ -131,6 +131,7 @@ class MarketRepository(
     }
     private val inFlightChartRequests = ConcurrentHashMap<String, CompletableDeferred<Result<PeriodChartData>>>()
     private val candles1mCache = ConcurrentHashMap<String, Pair<Long, List<OhlcCandle>>>()
+    private val session5mFetchedDateBySymbol = ConcurrentHashMap<String, String>()
     private val resolvedYahooSymbolCache = ConcurrentHashMap<String, String>()
 
     private data class IndexFeedMeta(
@@ -719,33 +720,14 @@ class MarketRepository(
                 (fullScanFresh || priorityQuoteOnly || fullScanCoolingDown || scannerRateLimited)
 
             if (canUseFastLiveQuotes) {
-                val fastMerged = if (!scannerRateLimited) {
-                    if (priorityQuoteOnly) {
-                        scanPriorityLiveQuoteUpdates(
-                            timeframe = timeframe,
-                            existingBySymbol = existingBySymbol,
-                            prioritySymbols = prioritySymbols,
-                            nowMillis = now
-                        )
-                    } else {
-                        scanFastLiveQuoteUpdates(
-                            timeframe = timeframe,
-                            existingBySymbol = existingBySymbol,
-                            nowMillis = now
-                        )
-                    }
-                } else {
-                    emptyList()
-                }
+                // Strict source separation: live Tier 1/2 quotes come EXCLUSIVELY from non-TradingView
+                // sources (NSE Direct batch + Yahoo Finance v7 + per-symbol live quote cascade).
+                // Never overwrite live UI prices with 15-minute-delayed TradingView /india/scan data.
                 val nseBulkMap = nseBulkDeferred?.await().orEmpty()
 
                 val workingMap = HashMap<String, StockSnapshotEntity>(existingBySymbol.size * 2)
                 workingMap.putAll(existingBySymbol)
-                val touchedSymbols = HashSet<String>(fastMerged.size + nseBulkMap.size + prioritySymbols.size + 16)
-                for (entity in fastMerged) {
-                    workingMap[entity.symbol] = entity
-                    touchedSymbols.add(entity.symbol)
-                }
+                val touchedSymbols = HashSet<String>(nseBulkMap.size + prioritySymbols.size + 16)
                 for ((sym, rtEntity) in nseBulkMap) {
                     val base = workingMap[sym] ?: rtEntity
                     val rtQuote = realTimeQuotesBySymbol[sym]
@@ -845,7 +827,46 @@ class MarketRepository(
                         val keepCandles = fresh.symbol in candleKeepSymbols
                         val carryMaBits = fresh.maBitsD1 == 0L && existing.maBitsD1 != 0L
                         val carryExtFunds = fresh.salesTtmGrowthPct == null && existing.salesTtmGrowthPct != null
+                        // Strict source separation: TradingView full scan refreshes ONLY fundamentals,
+                        // static metadata, returns, and indicator snapshots. Never overwrite existing
+                        // live LTP / Day% / OHLC / Volume / VWAP with 15-min-delayed TradingView values.
+                        val preserveLivePrice = existing.lastPrice > 0.0 && existing.lastPrice.isFinite()
+                        val keptPrice = if (preserveLivePrice) existing.lastPrice else fresh.lastPrice
+                        val keptPrevClose = if (preserveLivePrice && existing.previousClose > 0.0) existing.previousClose else fresh.previousClose
+                        val keptOpen = if (preserveLivePrice && existing.openPrice > 0.0) existing.openPrice else fresh.openPrice
+                        val keptHigh = if (preserveLivePrice && existing.dayHigh > 0.0) existing.dayHigh else fresh.dayHigh
+                        val keptLow = if (preserveLivePrice && existing.dayLow > 0.0) existing.dayLow else fresh.dayLow
+                        val keptVol = if (preserveLivePrice && existing.volume > 0L) existing.volume else fresh.volume
+                        val keptVwap = if (preserveLivePrice && existing.vwap > 0.0) existing.vwap else fresh.vwap
+                        val keptW52High = if (preserveLivePrice) max(existing.week52High, fresh.week52High) else fresh.week52High
+                        val keptW52Low = if (preserveLivePrice && existing.week52Low > 0.0) min(existing.week52Low, fresh.week52Low.takeIf { it > 0.0 } ?: existing.week52Low) else fresh.week52Low
+                        val recomputedPe = if (preserveLivePrice) {
+                            CandleMergeUtil.computeLocalPe(keptPrice, fresh.eps ?: existing.eps, fresh.peRatio)
+                        } else {
+                            fresh.peRatio
+                        }
+                        val recomputedMcapCr = if (preserveLivePrice) {
+                            CandleMergeUtil.computeLocalMarketCapCr(
+                                price = keptPrice,
+                                sharesOutstanding = fresh.sharesOutstanding ?: existing.sharesOutstanding,
+                                fallbackMarketCapCr = fresh.marketCapCr.takeIf { it > 0L } ?: existing.marketCapCr
+                            )
+                        } else {
+                            fresh.marketCapCr
+                        }
                         fresh.copy(
+                            lastPrice = keptPrice,
+                            previousClose = keptPrevClose,
+                            openPrice = keptOpen,
+                            dayHigh = keptHigh,
+                            dayLow = keptLow,
+                            week52High = keptW52High,
+                            week52Low = keptW52Low,
+                            volume = keptVol,
+                            vwap = keptVwap,
+                            peRatio = recomputedPe,
+                            marketCapCr = recomputedMcapCr,
+                            lastUpdatedMillis = if (preserveLivePrice) max(existing.lastUpdatedMillis, now) else now,
                             candlesJson = if (keepCandles) existing.candlesJson else "[]",
                             intradayCandlesJson = if (keepCandles) existing.intradayCandlesJson else "[]",
                             dailyCandlesJson = if (keepCandles) existing.dailyCandlesJson else "[]",
@@ -964,26 +985,13 @@ class MarketRepository(
                 return@withLock MarketSyncResult.LiveSuccess
             }
 
-            // If full 144-column scan failed but we have cached universe rows, try the single-request
-            // lightweight live quote sweep, then overlay real-time direct NSE / Yahoo live quotes.
+            // If full fundamental scan failed but we have cached universe rows, refresh live prices
+            // STRICTLY from non-TradingView sources (NSE Direct batch + Yahoo Finance v7 + per-symbol).
             if (existingBySymbol.isNotEmpty()) {
                 val nseBulkMap = nseBulkDeferred?.await().orEmpty()
-                val fastRescue = if (System.currentTimeMillis() >= scannerRateLimitUntilMillis) {
-                    scanFastLiveQuoteUpdates(
-                        timeframe = timeframe,
-                        existingBySymbol = existingBySymbol,
-                        nowMillis = now
-                    )
-                } else {
-                    emptyList()
-                }
                 val workingMap = HashMap<String, StockSnapshotEntity>(existingBySymbol.size * 2)
                 workingMap.putAll(existingBySymbol)
-                val touched = HashSet<String>(fastRescue.size + nseBulkMap.size + prioritySymbols.size + 16)
-                for (entity in fastRescue) {
-                    workingMap[entity.symbol] = entity
-                    touched.add(entity.symbol)
-                }
+                val touched = HashSet<String>(nseBulkMap.size + prioritySymbols.size + 16)
                 for ((sym, rtEntity) in nseBulkMap) {
                     val base = workingMap[sym] ?: rtEntity
                     val rtQuote = realTimeQuotesBySymbol[sym]
@@ -1209,7 +1217,7 @@ class MarketRepository(
                             }
                         }.getOrNull()?.data.orEmpty()
                         rows.mapNotNull { row ->
-                            row.toStockSnapshotEntity(timeframe, now)
+                            row.toStockSnapshotEntity(timeframe, now, ScannerColumns.all)
                         }
                     }
                 }
@@ -1533,7 +1541,14 @@ class MarketRepository(
         }
 
         val tvRows = tvDirectDeferred?.await().orEmpty() + tvTextDeferred.await()
-        val tvEntities = tvRows.mapNotNull { it.toStockSnapshotEntity(timeframe, nowMillis) }
+        val tvEntities = tvRows.mapNotNull { row ->
+            val colsForRow = if (row.d != null && row.d.size == ScannerColumns.all.size) {
+                ScannerColumns.all
+            } else {
+                ScannerColumns.baseColumns
+            }
+            row.toStockSnapshotEntity(timeframe, nowMillis, colsForRow)
+        }
         val yahooHints = yahooSearchDeferred.await()
         val nseHints = nseSearchDeferred.await()
 
@@ -1595,7 +1610,12 @@ class MarketRepository(
                         )?.data.orEmpty()
                 }.orEmpty()
                 for (row in extraTvRows) {
-                    val entity = row.toStockSnapshotEntity(timeframe, nowMillis) ?: continue
+                    val colsForRow = if (row.d != null && row.d.size == ScannerColumns.all.size) {
+                        ScannerColumns.all
+                    } else {
+                        ScannerColumns.baseColumns
+                    }
+                    val entity = row.toStockSnapshotEntity(timeframe, nowMillis, colsForRow) ?: continue
                     resolvedBySymbol[entity.symbol] = entity
                 }
             }
@@ -2172,38 +2192,10 @@ class MarketRepository(
                     updatedBySymbol[sym] = enriched
                 }
 
-                // 2. Secondary: TradingView India Scanner Batch API (for missing symbols / technicals)
+                // 2. Fast Lane Fallback: Yahoo Finance v7 batch (query1/query2 + crumb)
+                // Strict source separation: TradingView /india/scan is NEVER polled in the live
+                // fast lane because free TradingView NSE quotes are 15 minutes delayed.
                 var missingTargets = resolvedTargets.filterTo(LinkedHashSet()) { it !in updatedBySymbol }
-                val tvDue = missingTargets.isNotEmpty() &&
-                    System.currentTimeMillis() >= scannerRateLimitUntilMillis &&
-                    (forceRefresh || (now - lastScannerFastFallbackMillis) >= 15_000L)
-                if (tvDue) {
-                    lastScannerFastFallbackMillis = now
-                    val tvEntities = runCatching {
-                        withTimeoutOrNull(4_500L) {
-                            scanPriorityLiveQuoteUpdates(
-                                timeframe = timeframe,
-                                existingBySymbol = existingBySymbol,
-                                prioritySymbols = missingTargets,
-                                nowMillis = now
-                            )
-                        }.orEmpty()
-                    }.getOrDefault(emptyList())
-                    for (tvEntity in tvEntities) {
-                        val sym = tvEntity.symbol
-                        if (sym !in resolvedTargets) continue
-                        val base = existingBySymbol[sym] ?: continue
-                        val existingRt = realTimeQuotesBySymbol[sym]
-                        // Prefer fresher real-time quote if already newer than TradingView scan
-                        if (existingRt != null && (now - existingRt.fetchedAtMillis) < REALTIME_QUOTE_PROTECT_MS) {
-                            continue
-                        }
-                        updatedBySymbol[sym] = tvEntity
-                        missingTargets.remove(sym)
-                    }
-                }
-
-                // 3. Fast Lane Fallback: Yahoo Finance v7 batch (query1/query2 + crumb) for any symbol missed or delayed
                 val yahooTargets = resolvedTargets.filterTo(LinkedHashSet()) { sym ->
                     val current = updatedBySymbol[sym]
                     val rt = realTimeQuotesBySymbol[sym]
@@ -2339,9 +2331,33 @@ class MarketRepository(
                 else -> continue
             }
             val existing = existingBySymbol[resolvedSym] ?: continue
+            val refPrevClose = existing.previousClose.takeIf { it.isFinite() && it > 0.0 }
+                ?: existing.lastPrice.takeIf { it.isFinite() && it > 0.0 }
+                ?: 0.0
+            if (!isLiveTickPriceSane(
+                    tickPrice = ltp,
+                    referencePrevClose = refPrevClose,
+                    referenceVwap = existing.vwap.takeIf { it.isFinite() && it > 0.0 },
+                    changePct = tick.changePercent,
+                    symbolForLog = resolvedSym
+                )
+            ) {
+                continue
+            }
+            val derivedPrevClose = tick.changePercent
+                ?.takeIf { it.isFinite() && it > -99.9 }
+                ?.let { (ltp / (1.0 + it / 100.0)).coerceAtLeast(0.01) }
             val prevClose = when {
-                tick.changePercent != null && tick.changePercent.isFinite() && tick.changePercent > -99.9 ->
-                    (ltp / (1.0 + tick.changePercent / 100.0)).coerceAtLeast(0.01)
+                existing.previousClose > 0.0 && existing.previousClose.isFinite() -> {
+                    if (derivedPrevClose != null &&
+                        kotlin.math.abs(derivedPrevClose - existing.previousClose) / existing.previousClose <= 0.25
+                    ) {
+                        derivedPrevClose
+                    } else {
+                        existing.previousClose
+                    }
+                }
+                derivedPrevClose != null -> derivedPrevClose
                 else -> existing.previousClose
             }
             val effVol = tick.volume?.takeIf { it > 0L }?.let { max(it, existing.volume) } ?: existing.volume
@@ -2352,10 +2368,10 @@ class MarketRepository(
                 previousClose = prevClose,
                 openPrice = existing.openPrice,
                 dayHigh = max(existing.dayHigh, ltp),
-                dayLow = min(existing.dayLow, ltp).coerceAtLeast(0.01),
+                dayLow = min(existing.dayLow.takeIf { it > 0.0 } ?: ltp, ltp).coerceAtLeast(0.01),
                 volume = effVol,
                 week52High = max(existing.week52High, ltp),
-                week52Low = min(existing.week52Low, ltp).coerceAtLeast(0.01),
+                week52Low = min(existing.week52Low.takeIf { it > 0.0 } ?: ltp, ltp).coerceAtLeast(0.01),
                 vwap = null,
                 fetchedAtMillis = now,
                 source = tick.source,
@@ -3219,6 +3235,7 @@ class MarketRepository(
         // Never download 144 columns (ScannerColumns.all) repeatedly for list/universe scans.
         // Only run ScannerColumns.all when cache is empty or >24h old; otherwise use LiveFast.
         val allowFullColumnScan = entitiesBySymbolCache.isEmpty() ||
+            entitiesBySymbolCache.size < 500 ||
             DataFreshnessPolicy.shouldFetch(
                 symbol = DataFreshnessPolicy.UNIVERSE_KEY,
                 tier = DataTier.TIER_4_QUARTERLY,
@@ -3281,13 +3298,18 @@ class MarketRepository(
         if (firstRows.isEmpty()) return emptyList()
 
         val totalAvailable = (firstResponse.totalCount ?: firstRows.size).coerceAtMost(maxRowsToScan)
-        val firstEntities = firstRows.mapNotNull { it.toStockSnapshotEntity(timeframe, nowMillis) }
+        val firstEntities = firstRows.mapNotNull { it.toStockSnapshotEntity(timeframe, nowMillis, activeColumns) }
             .filter { isInDefaultMarketCapUniverse(it.marketCapCr) }
 
-        val reachedBelowMinCap = firstRows.lastOrNull()?.d
-            ?.num(ScannerColumns.MARKET_CAP_BASIC)
-            ?.let { it > 0.0 && it < DEFAULT_SCAN_MIN_MARKET_CAP_INR.toDouble() }
-            ?: false
+        val mcapColIdx = activeColumns.indexOf("market_cap_basic")
+        val reachedBelowMinCap = if (mcapColIdx >= 0) {
+            firstRows.lastOrNull()?.d
+                ?.num(mcapColIdx)
+                ?.let { it > 0.0 && it < DEFAULT_SCAN_MIN_MARKET_CAP_INR.toDouble() }
+                ?: false
+        } else {
+            false
+        }
 
         if (totalAvailable <= firstPageSize || firstRows.size < firstPageSize || reachedBelowMinCap) {
             return ExchangeDeduplicator.deduplicateEntities(firstEntities)
@@ -3336,7 +3358,14 @@ class MarketRepository(
                             )
                         } else null
                         val chunkEntities = resp?.data.orEmpty()
-                            .mapNotNull { it.toStockSnapshotEntity(timeframe, nowMillis) }
+                            .mapNotNull {
+                                val colsForResp = if (it.d != null && activeColumns != ScannerColumns.baseColumns && it.d.size == ScannerColumns.baseColumns.size) {
+                                    ScannerColumns.baseColumns
+                                } else {
+                                    activeColumns
+                                }
+                                it.toStockSnapshotEntity(timeframe, nowMillis, colsForResp)
+                            }
                             .filter { isInDefaultMarketCapUniverse(it.marketCapCr) }
                         if (onChunkReady != null && chunkEntities.isNotEmpty()) {
                             runCatching { onChunkReady(ExchangeDeduplicator.deduplicateEntities(chunkEntities)) }
@@ -3523,7 +3552,13 @@ class MarketRepository(
         }
 
         val updatedEntities = (firstRows + remainingRows).mapNotNull { row ->
-            mergeFastLiveRow(row, existingBySymbol, timeframe, nowMillis)
+            mergeFastLiveRow(
+                row = row,
+                existingBySymbol = existingBySymbol,
+                timeframe = timeframe,
+                nowMillis = nowMillis,
+                activeColumns = activeColumns
+            )
         }
         return ExchangeDeduplicator.deduplicateEntities(updatedEntities)
     }
@@ -3696,6 +3731,8 @@ class MarketRepository(
                     .url(url)
                     .header("Accept", "application/json, text/plain, */*")
                     .header("Referer", "https://www.nseindia.com/market-data/live-equity-market")
+                    .header("Cache-Control", "no-cache, no-store, max-age=0")
+                    .header("Pragma", "no-cache")
                     .build()
                 client.newCall(req).execute().use { resp ->
                     if (resp.code == 401 || resp.code == 403) {
@@ -3832,6 +3869,8 @@ class MarketRepository(
                     val req = Request.Builder()
                         .url(url)
                         .header("Accept", "application/json, text/plain, */*")
+                        .header("Cache-Control", "no-cache, no-store, max-age=0")
+                        .header("Pragma", "no-cache")
                         .build()
                     client.newCall(req).execute().use { resp ->
                         if (resp.code == 401 || resp.code == 403) {
@@ -4199,16 +4238,20 @@ class MarketRepository(
         existingBySymbol: Map<String, StockSnapshotEntity>,
         timeframe: ChartTimeframe,
         nowMillis: Long,
-        preserveExistingTimeframe: Boolean = false
+        preserveExistingTimeframe: Boolean = false,
+        activeColumns: List<String> = ScannerColumns.LiveFast.columns
     ): StockSnapshotEntity? {
         val cols = row.d ?: return null
-        val rawExchange = (cols.str(ScannerColumns.LiveFast.EXCHANGE)
+        val colIndex = activeColumns.withIndex().associate { it.value to it.index }
+        fun idx(name: String): Int = colIndex[name] ?: -1
+
+        val rawExchange = (cols.str(idx("exchange"))
             ?: row.s?.substringBefore(':', missingDelimiterValue = ""))
             ?.trim()?.uppercase()
             ?: return null
         if (rawExchange != "NSE" && rawExchange != "BSE") return null
 
-        val ticker = (cols.str(ScannerColumns.LiveFast.NAME)
+        val ticker = (cols.str(idx("name"))
             ?: row.s?.substringAfter(':', missingDelimiterValue = ""))
             ?.trim()?.uppercase()
             ?.takeIf { it.isNotEmpty() }
@@ -4218,27 +4261,48 @@ class MarketRepository(
         val symbol = "$ticker.$symbolSuffix"
         val existing = existingBySymbol[symbol] ?: return null
 
-        val lastPrice = cols.num(ScannerColumns.LiveFast.CLOSE)?.takeIf { it > 0.0 } ?: return null
-        val changePct = cols.num(ScannerColumns.LiveFast.CHANGE_PCT) ?: 0.0
-        val prevClose = if (changePct > -99.9) {
-            (lastPrice / (1.0 + (changePct / 100.0))).coerceAtLeast(0.01)
+        // Strict source separation: TradingView free NSE data is 15-min delayed.
+        // Never overwrite existing live price / Day% / OHLC / Volume with TradingView values;
+        // only update delayed technical indicators & multi-horizon returns.
+        val hasExistingLivePrice = existing.lastPrice.isFinite() && existing.lastPrice > 0.0
+        val tvClose = cols.num(idx("close"))?.takeIf { it.isFinite() && it > 0.0 }
+        val tvChangePct = cols.num(idx("change"))?.takeIf { it.isFinite() }
+
+        val lastPrice: Double
+        val prevClose: Double
+        val openPrice: Double
+        val dayHigh: Double
+        val dayLow: Double
+        val volume: Long
+        val weekAvgVol: Long
+        if (hasExistingLivePrice) {
+            lastPrice = existing.lastPrice
+            prevClose = existing.previousClose
+            openPrice = existing.openPrice
+            dayHigh = existing.dayHigh
+            dayLow = existing.dayLow
+            volume = existing.volume
+            weekAvgVol = existing.weekAvgVolume
         } else {
-            existing.previousClose
+            lastPrice = tvClose ?: return null
+            val changePct = tvChangePct ?: 0.0
+            prevClose = if (changePct > -99.9) {
+                (lastPrice / (1.0 + (changePct / 100.0))).coerceAtLeast(0.01)
+            } else {
+                lastPrice
+            }
+            openPrice = cols.num(idx("open"))?.takeIf { it.isFinite() && it > 0.0 } ?: prevClose
+            dayHigh = cols.num(idx("high"))?.takeIf { it.isFinite() && it > 0.0 } ?: max(lastPrice, openPrice)
+            dayLow = cols.num(idx("low"))?.takeIf { it.isFinite() && it > 0.0 } ?: min(lastPrice, openPrice)
+            volume = cols.num(idx("volume"))?.toLong()?.coerceAtLeast(0L) ?: 0L
+            val relVol10d = cols.num(idx("relative_volume_10d_calc"))?.takeIf { it > 0.0 }
+            weekAvgVol = when {
+                relVol10d != null && relVol10d > 0.02 && volume > 0L ->
+                    (volume.toDouble() / relVol10d).roundToLong().coerceAtLeast(1L)
+                else -> existing.weekAvgVolume
+            }
         }
-        val openPrice = cols.num(ScannerColumns.LiveFast.OPEN)?.takeIf { it > 0.0 } ?: existing.openPrice
-        val dayHigh = cols.num(ScannerColumns.LiveFast.HIGH)?.takeIf { it > 0.0 } ?: max(lastPrice, existing.dayHigh)
-        val dayLow = cols.num(ScannerColumns.LiveFast.LOW)?.takeIf { it > 0.0 } ?: min(lastPrice, existing.dayLow)
-        val volume = cols.num(ScannerColumns.LiveFast.VOLUME)?.toLong()?.coerceAtLeast(0L) ?: existing.volume
-        if (CandleMergeUtil.isQuoteUnchanged(existing.lastPrice, existing.volume, lastPrice, volume)) {
-            // Skip Room write and state emission when price + volume are unchanged
-            return null
-        }
-        val relVol10d = cols.num(ScannerColumns.LiveFast.REL_VOL_10D)?.takeIf { it > 0.0 }
-        val weekAvgVol = when {
-            relVol10d != null && relVol10d > 0.02 && volume > 0L ->
-                (volume.toDouble() / relVol10d).roundToLong().coerceAtLeast(1L)
-            else -> existing.weekAvgVolume
-        }
+
         val localPe = CandleMergeUtil.computeLocalPe(lastPrice, existing.eps, existing.peRatio)
         val localMarketCapCr = CandleMergeUtil.computeLocalMarketCapCr(
             price = lastPrice,
@@ -4253,36 +4317,38 @@ class MarketRepository(
             dayHigh = dayHigh,
             dayLow = dayLow,
             week52High = max(existing.week52High, max(dayHigh, lastPrice)),
-            week52Low = min(existing.week52Low, min(dayLow, lastPrice)).coerceAtLeast(0.01),
+            week52Low = min(existing.week52Low.takeIf { it > 0.0 } ?: dayLow, min(dayLow, lastPrice)).coerceAtLeast(0.01),
             volume = volume,
             weekAvgVolume = weekAvgVol,
             marketCapCr = localMarketCapCr,
             peRatio = localPe,
             lastUpdatedMillis = nowMillis,
-            rsi14 = cols.num(ScannerColumns.LiveFast.RSI) ?: existing.rsi14,
-            macdLine = cols.num(ScannerColumns.LiveFast.MACD_LINE) ?: existing.macdLine,
-            macdSignal = cols.num(ScannerColumns.LiveFast.MACD_SIGNAL) ?: existing.macdSignal,
-            vwap = cols.num(ScannerColumns.LiveFast.VWAP) ?: ((dayHigh + dayLow + lastPrice) / 3.0),
-            ema20 = cols.num(ScannerColumns.LiveFast.EMA20) ?: existing.ema20,
-            ema50 = cols.num(ScannerColumns.LiveFast.EMA50) ?: existing.ema50,
-            recAllDaily = cols.num(ScannerColumns.LiveFast.REC_ALL_DAILY) ?: existing.recAllDaily,
-            recAll1m = cols.num(ScannerColumns.LiveFast.REC_ALL_1M) ?: existing.recAll1m,
-            recAll5m = cols.num(ScannerColumns.LiveFast.REC_ALL_5M) ?: existing.recAll5m,
-            recAll15m = cols.num(ScannerColumns.LiveFast.REC_ALL_15M) ?: existing.recAll15m,
-            recAll30m = cols.num(ScannerColumns.LiveFast.REC_ALL_30M) ?: existing.recAll30m,
-            recAll1h = cols.num(ScannerColumns.LiveFast.REC_ALL_1H) ?: existing.recAll1h,
-            recAll1w = cols.num(ScannerColumns.LiveFast.REC_ALL_1W) ?: existing.recAll1w,
+            rsi14 = cols.num(idx("RSI")) ?: existing.rsi14,
+            macdLine = cols.num(idx("MACD.macd")) ?: existing.macdLine,
+            macdSignal = cols.num(idx("MACD.signal")) ?: existing.macdSignal,
+            vwap = existing.vwap.takeIf { it.isFinite() && it > 0.0 }
+                ?: cols.num(idx("VWAP"))?.takeIf { it.isFinite() && it > 0.0 }
+                ?: ((dayHigh + dayLow + lastPrice) / 3.0),
+            ema20 = cols.num(idx("EMA20")) ?: existing.ema20,
+            ema50 = cols.num(idx("EMA50")) ?: existing.ema50,
+            recAllDaily = cols.num(idx("Recommend.All")) ?: existing.recAllDaily,
+            recAll1m = cols.num(idx("Recommend.All|1")) ?: existing.recAll1m,
+            recAll5m = cols.num(idx("Recommend.All|5")) ?: existing.recAll5m,
+            recAll15m = cols.num(idx("Recommend.All|15")) ?: existing.recAll15m,
+            recAll30m = cols.num(idx("Recommend.All|30")) ?: existing.recAll30m,
+            recAll1h = cols.num(idx("Recommend.All|60")) ?: existing.recAll1h,
+            recAll1w = cols.num(idx("Recommend.All|1W")) ?: existing.recAll1w,
             activeTimeframeName = if (preserveExistingTimeframe && existing.activeTimeframeName.isNotBlank()) {
                 existing.activeTimeframeName
             } else {
                 timeframe.name
             },
-            perf1wPct = cols.num(ScannerColumns.LiveFast.PERF_1W) ?: existing.perf1wPct,
-            perf1mPct = cols.num(ScannerColumns.LiveFast.PERF_1M) ?: existing.perf1mPct,
-            perf3mPct = cols.num(ScannerColumns.LiveFast.PERF_3M) ?: existing.perf3mPct,
-            perf6mPct = cols.num(ScannerColumns.LiveFast.PERF_6M) ?: existing.perf6mPct,
-            perf1yPct = cols.num(ScannerColumns.LiveFast.PERF_1Y) ?: existing.perf1yPct,
-            perf5yPct = cols.num(ScannerColumns.LiveFast.PERF_5Y) ?: existing.perf5yPct
+            perf1wPct = cols.num(idx("Perf.W")) ?: existing.perf1wPct,
+            perf1mPct = cols.num(idx("Perf.1M")) ?: existing.perf1mPct,
+            perf3mPct = cols.num(idx("Perf.3M")) ?: existing.perf3mPct,
+            perf6mPct = cols.num(idx("Perf.6M")) ?: existing.perf6mPct,
+            perf1yPct = cols.num(idx("Perf.Y")) ?: existing.perf1yPct,
+            perf5yPct = cols.num(idx("Perf.5Y")) ?: existing.perf5yPct
         )
         return applyRealTimeProtection(merged, nowMillis)
     }
@@ -4290,51 +4356,56 @@ class MarketRepository(
     internal fun parseScannerRows(
         rows: List<TradingViewScanRow>,
         timeframe: ChartTimeframe,
-        nowMillis: Long
+        nowMillis: Long,
+        activeColumns: List<String> = ScannerColumns.all
     ): List<StockSnapshotEntity> {
-        val rawEntities = rows.mapNotNull { it.toStockSnapshotEntity(timeframe, nowMillis) }
+        val rawEntities = rows.mapNotNull { it.toStockSnapshotEntity(timeframe, nowMillis, activeColumns) }
         return ExchangeDeduplicator.deduplicateEntities(rawEntities)
     }
 
     private fun TradingViewScanRow.toStockSnapshotEntity(
         timeframe: ChartTimeframe,
-        nowMillis: Long
+        nowMillis: Long,
+        activeColumns: List<String> = ScannerColumns.all
     ): StockSnapshotEntity? {
         val cols = d ?: return null
-        val rawExchange = (cols.str(ScannerColumns.EXCHANGE)
+        val colIndex = activeColumns.withIndex().associate { it.value to it.index }
+        fun idx(name: String): Int = colIndex[name] ?: -1
+
+        val rawExchange = (cols.str(idx("exchange"))
             ?: s?.substringBefore(':', missingDelimiterValue = ""))
             ?.trim()?.uppercase()
             ?: return null
         if (rawExchange != "NSE" && rawExchange != "BSE") return null
 
-        val ticker = (cols.str(ScannerColumns.NAME)
+        val ticker = (cols.str(idx("name"))
             ?: s?.substringAfter(':', missingDelimiterValue = ""))
             ?.trim()?.uppercase()
             ?.takeIf { it.isNotEmpty() }
             ?: return null
 
-        val lastPrice = cols.num(ScannerColumns.CLOSE)?.takeIf { it > 0.0 } ?: return null
-        val changePct = cols.num(ScannerColumns.CHANGE_PCT) ?: 0.0
+        val lastPrice = cols.num(idx("close"))?.takeIf { it.isFinite() && it > 0.0 } ?: return null
+        val changePct = cols.num(idx("change"))?.takeIf { it.isFinite() } ?: 0.0
         val prevClose = if (changePct > -99.9) {
             (lastPrice / (1.0 + (changePct / 100.0))).coerceAtLeast(0.01)
         } else {
             lastPrice
         }
 
-        val openPrice = cols.num(ScannerColumns.OPEN)?.takeIf { it > 0.0 } ?: prevClose
-        val dayHigh = cols.num(ScannerColumns.HIGH)?.takeIf { it > 0.0 } ?: max(openPrice, lastPrice)
-        val dayLow = cols.num(ScannerColumns.LOW)?.takeIf { it > 0.0 } ?: min(openPrice, lastPrice)
-        val w52High = max(cols.num(ScannerColumns.PRICE_52W_HIGH) ?: dayHigh, max(dayHigh, lastPrice))
+        val openPrice = cols.num(idx("open"))?.takeIf { it.isFinite() && it > 0.0 } ?: prevClose
+        val dayHigh = cols.num(idx("high"))?.takeIf { it.isFinite() && it > 0.0 } ?: max(openPrice, lastPrice)
+        val dayLow = cols.num(idx("low"))?.takeIf { it.isFinite() && it > 0.0 } ?: min(openPrice, lastPrice)
+        val w52High = max(cols.num(idx("price_52_week_high")) ?: dayHigh, max(dayHigh, lastPrice))
         val w52Low = min(
-            cols.num(ScannerColumns.PRICE_52W_LOW)?.takeIf { it > 0.0 } ?: dayLow,
+            cols.num(idx("price_52_week_low"))?.takeIf { it > 0.0 } ?: dayLow,
             min(dayLow, lastPrice)
         ).coerceAtLeast(0.01)
 
-        val volume = cols.num(ScannerColumns.VOLUME)?.toLong()?.coerceAtLeast(0L) ?: 0L
-        val avgVol10d = cols.num(ScannerColumns.AVG_VOL_10D)?.toLong()?.coerceAtLeast(0L) ?: 0L
-        val avgVol30d = cols.num(ScannerColumns.AVG_VOL_30D)?.toLong()?.coerceAtLeast(0L) ?: 0L
-        val vol1W = cols.num(ScannerColumns.VOL_1W)?.toLong()?.coerceAtLeast(0L) ?: 0L
-        val relVol10d = cols.num(ScannerColumns.REL_VOL_10D)?.takeIf { it > 0.0 }
+        val volume = cols.num(idx("volume"))?.toLong()?.coerceAtLeast(0L) ?: 0L
+        val avgVol10d = cols.num(idx("average_volume_10d_calc"))?.toLong()?.coerceAtLeast(0L) ?: 0L
+        val avgVol30d = cols.num(idx("average_volume_30d_calc"))?.toLong()?.coerceAtLeast(0L) ?: 0L
+        val vol1W = cols.num(idx("volume|1W"))?.toLong()?.coerceAtLeast(0L) ?: 0L
+        val relVol10d = cols.num(idx("relative_volume_10d_calc"))?.takeIf { it > 0.0 }
 
         val dailyWeekAvgVol = when {
             vol1W > 0L -> (vol1W / 5L).coerceAtLeast(1L)
@@ -4363,49 +4434,49 @@ class MarketRepository(
         val curatedMeta = MarketUniverse.findMetadata(symbol)
             ?: MarketUniverse.findMetadata("$ticker.NS")
 
-        val marketCapBasic = cols.num(ScannerColumns.MARKET_CAP_BASIC)
+        val marketCapBasic = cols.num(idx("market_cap_basic"))
         val marketCapCr = marketCapBasic
             ?.takeIf { it > 0.0 }
             ?.let { (it / 10_000_000.0).roundToLong().coerceAtLeast(0L) }
             ?: curatedMeta?.marketCapCr
             ?: 0L
 
-        val companyName = cols.str(ScannerColumns.DESCRIPTION)?.trim()?.takeIf { it.isNotEmpty() }
+        val companyName = cols.str(idx("description"))?.trim()?.takeIf { it.isNotEmpty() }
             ?: curatedMeta?.companyName
             ?: ticker
-        val sector = curatedMeta?.sector ?: normalizeSector(cols.str(ScannerColumns.SECTOR))
+        val sector = curatedMeta?.sector ?: normalizeSector(cols.str(idx("sector")))
 
-        val peRatio = cols.num(ScannerColumns.PE_TTM)?.takeIf { it > 0.0 && it < 1000.0 }
+        val peRatio = cols.num(idx("price_earnings_ttm"))?.takeIf { it > 0.0 && it < 1000.0 }
             ?: curatedMeta?.fundamentals?.peRatio
             ?: 22.0
-        val roePct = cols.num(ScannerColumns.ROE)
+        val roePct = cols.num(idx("return_on_equity"))
             ?: curatedMeta?.fundamentals?.roePct
             ?: 14.0
-        val revYoyTtm = cols.num(ScannerColumns.REV_YOY_TTM)
-        val epsYoyTtm = cols.num(ScannerColumns.EPS_YOY_TTM)
-        val epsYoyFq = cols.num(ScannerColumns.EPS_YOY_FQ)
-        val epsQoqFq = cols.num(ScannerColumns.EPS_QOQ_FQ)
+        val revYoyTtm = cols.num(idx("total_revenue_yoy_growth_ttm"))
+        val epsYoyTtm = cols.num(idx("earnings_per_share_diluted_yoy_growth_ttm"))
+        val epsYoyFq = cols.num(idx("earnings_per_share_diluted_yoy_growth_fq"))
+        val epsQoqFq = cols.num(idx("earnings_per_share_diluted_qoq_growth_fq"))
 
-        val salesQoqFq = cols.num(ScannerColumns.SALES_QOQ_FQ)
-        val salesYoyFq = cols.num(ScannerColumns.SALES_YOY_FQ)
-        val salesYoyFy = cols.num(ScannerColumns.SALES_YOY_FY)
-        val profitQoqFq = cols.num(ScannerColumns.PROFIT_QOQ_FQ)
-        val profitYoyFq = cols.num(ScannerColumns.PROFIT_YOY_FQ)
-        val profitYoyTtm = cols.num(ScannerColumns.PROFIT_YOY_TTM)
-        val profitYoyFy = cols.num(ScannerColumns.PROFIT_YOY_FY)
-        val epsYoyFy = cols.num(ScannerColumns.EPS_YOY_FY)
-        val ebitdaQoqFq = cols.num(ScannerColumns.EBITDA_QOQ_FQ)
-        val ebitdaYoyFq = cols.num(ScannerColumns.EBITDA_YOY_FQ)
-        val ebitdaYoyTtm = cols.num(ScannerColumns.EBITDA_YOY_TTM)
-        val ebitdaYoyFy = cols.num(ScannerColumns.EBITDA_YOY_FY)
+        val salesQoqFq = cols.num(idx("total_revenue_qoq_growth_fq"))
+        val salesYoyFq = cols.num(idx("total_revenue_yoy_growth_fq"))
+        val salesYoyFy = cols.num(idx("total_revenue_yoy_growth_fy"))
+        val profitQoqFq = cols.num(idx("net_income_qoq_growth_fq"))
+        val profitYoyFq = cols.num(idx("net_income_yoy_growth_fq"))
+        val profitYoyTtm = cols.num(idx("net_income_yoy_growth_ttm"))
+        val profitYoyFy = cols.num(idx("net_income_yoy_growth_fy"))
+        val epsYoyFy = cols.num(idx("earnings_per_share_diluted_yoy_growth_fy"))
+        val ebitdaQoqFq = cols.num(idx("ebitda_qoq_growth_fq"))
+        val ebitdaYoyFq = cols.num(idx("ebitda_yoy_growth_fq"))
+        val ebitdaYoyTtm = cols.num(idx("ebitda_yoy_growth_ttm"))
+        val ebitdaYoyFy = cols.num(idx("ebitda_yoy_growth_fy"))
 
-        val roicPct = cols.num(ScannerColumns.ROIC)
-        val debtToEquity = cols.num(ScannerColumns.DEBT_TO_EQUITY)
-        val operatingMarginPct = cols.num(ScannerColumns.OPERATING_MARGIN_TTM)
-        val netMarginPct = cols.num(ScannerColumns.NET_MARGIN_TTM)
-        val ebitdaRaw = cols.num(ScannerColumns.EBITDA)
-        val totalRevenue = cols.num(ScannerColumns.TOTAL_REVENUE)
-        val beta1y = cols.num(ScannerColumns.BETA_1Y)?.takeIf { it.isFinite() }
+        val roicPct = cols.num(idx("return_on_invested_capital"))
+        val debtToEquity = cols.num(idx("debt_to_equity"))
+        val operatingMarginPct = cols.num(idx("operating_margin_ttm"))
+        val netMarginPct = cols.num(idx("net_margin_ttm"))
+        val ebitdaRaw = cols.num(idx("ebitda"))
+        val totalRevenue = cols.num(idx("total_revenue"))
+        val beta1y = cols.num(idx("beta_1_year"))?.takeIf { it.isFinite() }
         if (beta1y != null) {
             MultiTimeframeTechnicalCalculator.putCachedBeta(symbol, beta1y)
         }
@@ -4455,32 +4526,32 @@ class MarketRepository(
             dailyWeekAvgVolume = dailyWeekAvgVol,
             fifteenDayAvgVolume = fifteenDayAvgVol,
             oneMonthAvgVolume = oneMonthAvgVol,
-            rsi14 = cols.num(ScannerColumns.RSI) ?: 50.0,
-            macdLine = cols.num(ScannerColumns.MACD_LINE) ?: 0.0,
-            macdSignal = cols.num(ScannerColumns.MACD_SIGNAL) ?: 0.0,
-            vwap = cols.num(ScannerColumns.VWAP) ?: ((dayHigh + dayLow + lastPrice) / 3.0),
-            ema20 = cols.num(ScannerColumns.EMA20) ?: lastPrice,
-            ema50 = cols.num(ScannerColumns.EMA50) ?: lastPrice,
+            rsi14 = cols.num(idx("RSI")) ?: 50.0,
+            macdLine = cols.num(idx("MACD.macd")) ?: 0.0,
+            macdSignal = cols.num(idx("MACD.signal")) ?: 0.0,
+            vwap = cols.num(idx("VWAP")) ?: ((dayHigh + dayLow + lastPrice) / 3.0),
+            ema20 = cols.num(idx("EMA20")) ?: lastPrice,
+            ema50 = cols.num(idx("EMA50")) ?: lastPrice,
             peRatio = peRatio,
             roePct = roePct,
             qoqGrowthPct = qoqGrowthPct,
             qoqYoyGrowthPct = qoqYoyGrowthPct,
             ttmGrowthPct = ttmGrowthPct,
             yoyGrowthPct = yoyGrowthPct,
-            recAllDaily = cols.num(ScannerColumns.REC_ALL_DAILY),
-            recAll1m = cols.num(ScannerColumns.REC_ALL_1M),
-            recAll5m = cols.num(ScannerColumns.REC_ALL_5M),
-            recAll15m = cols.num(ScannerColumns.REC_ALL_15M),
-            recAll30m = cols.num(ScannerColumns.REC_ALL_30M),
-            recAll1h = cols.num(ScannerColumns.REC_ALL_1H),
-            recAll1w = cols.num(ScannerColumns.REC_ALL_1W),
+            recAllDaily = cols.num(idx("Recommend.All")),
+            recAll1m = cols.num(idx("Recommend.All|1")),
+            recAll5m = cols.num(idx("Recommend.All|5")),
+            recAll15m = cols.num(idx("Recommend.All|15")),
+            recAll30m = cols.num(idx("Recommend.All|30")),
+            recAll1h = cols.num(idx("Recommend.All|60")),
+            recAll1w = cols.num(idx("Recommend.All|1W")),
             activeTimeframeName = timeframe.name,
-            maBitsD1 = encodeScannerMaBitmask(cols, tfOrderIndex = 0, close = lastPrice),
-            maBits5m = encodeScannerMaBitmask(cols, tfOrderIndex = 1, close = lastPrice),
-            maBits15m = encodeScannerMaBitmask(cols, tfOrderIndex = 2, close = lastPrice),
-            maBits30m = encodeScannerMaBitmask(cols, tfOrderIndex = 3, close = lastPrice),
-            maBits1h = encodeScannerMaBitmask(cols, tfOrderIndex = 4, close = lastPrice),
-            maBitsW1 = encodeScannerMaBitmask(cols, tfOrderIndex = 5, close = lastPrice),
+            maBitsD1 = encodeScannerMaBitmask(cols, tfOrderIndex = 0, close = lastPrice, colIndex = colIndex),
+            maBits5m = encodeScannerMaBitmask(cols, tfOrderIndex = 1, close = lastPrice, colIndex = colIndex),
+            maBits15m = encodeScannerMaBitmask(cols, tfOrderIndex = 2, close = lastPrice, colIndex = colIndex),
+            maBits30m = encodeScannerMaBitmask(cols, tfOrderIndex = 3, close = lastPrice, colIndex = colIndex),
+            maBits1h = encodeScannerMaBitmask(cols, tfOrderIndex = 4, close = lastPrice, colIndex = colIndex),
+            maBitsW1 = encodeScannerMaBitmask(cols, tfOrderIndex = 5, close = lastPrice, colIndex = colIndex),
             salesQoqGrowthPct = salesQoqFq,
             salesQoqYoyGrowthPct = salesYoyFq,
             salesTtmGrowthPct = revYoyTtm,
@@ -4502,12 +4573,12 @@ class MarketRepository(
             operatingMarginPct = operatingMarginPct,
             netMarginPct = netMarginPct,
             ebitdaMarginPct = ebitdaMarginPct,
-            perf1wPct = cols.num(ScannerColumns.PERF_1W),
-            perf1mPct = cols.num(ScannerColumns.PERF_1M),
-            perf3mPct = cols.num(ScannerColumns.PERF_3M),
-            perf6mPct = cols.num(ScannerColumns.PERF_6M),
-            perf1yPct = cols.num(ScannerColumns.PERF_1Y),
-            perf5yPct = cols.num(ScannerColumns.PERF_5Y),
+            perf1wPct = cols.num(idx("Perf.W")),
+            perf1mPct = cols.num(idx("Perf.1M")),
+            perf3mPct = cols.num(idx("Perf.3M")),
+            perf6mPct = cols.num(idx("Perf.6M")),
+            perf1yPct = cols.num(idx("Perf.Y")),
+            perf5yPct = cols.num(idx("Perf.5Y")),
             eps = peRatio.takeIf { it.isFinite() && it > 0.0 && it < 1000.0 }?.let { lastPrice / it },
             sharesOutstanding = marketCapBasic?.takeIf { it.isFinite() && it > 0.0 && lastPrice > 0.0 }?.let { it / lastPrice }
         )
@@ -4516,10 +4587,18 @@ class MarketRepository(
     private fun encodeScannerMaBitmask(
         cols: List<Any?>,
         tfOrderIndex: Int,
-        close: Double
+        close: Double,
+        colIndex: Map<String, Int> = emptyMap()
     ): Long {
-        val start = ScannerColumns.maBlockStart(tfOrderIndex)
         val count = ScannerColumns.maPeriods.size
+        val suffix = ScannerColumns.maTimeframeSuffixes.getOrNull(tfOrderIndex) ?: return 0L
+        if (colIndex.isNotEmpty()) {
+            val emas = ScannerColumns.maPeriods.map { p -> cols.num(colIndex["EMA$p$suffix"] ?: -1) }
+            val smas = ScannerColumns.maPeriods.map { p -> cols.num(colIndex["SMA$p$suffix"] ?: -1) }
+            if (emas.all { it == null } && smas.all { it == null }) return 0L
+            return MovingAverageBitmask.encode(close = close, emas = emas, smas = smas)
+        }
+        val start = ScannerColumns.maBlockStart(tfOrderIndex)
         if (cols.size < start + count * 2) return 0L
         val emas = List(count) { i -> cols.num(start + i) }
         val smas = List(count) { i -> cols.num(start + count + i) }
@@ -4635,54 +4714,76 @@ class MarketRepository(
             return@withContext
         }
 
-        // Max 20 symbols per pass, at most once per symbol per tier TTL/trading day
-        val workList = symbols.distinct().take(20).mapNotNull { sym ->
+        val todayIstDay = com.example.util.MarketHoursUtil.istEpochDay(nowSec)
+        val marketOpenNow = com.example.util.MarketHoursUtil.isIndianMarketOpen(nowMillis)
+        val intradayBucketSec = 5L * 60L
+
+        // Hydrate ALL active pool symbols in waves of 10, skipping symbols already hydrated today (1D)
+        // or within the current 5m bar (intraday). Never reuse dailySyncedMillis for intraday freshness.
+        val workList = symbols.distinct().mapNotNull { sym ->
             val entity = existingBySymbol[sym] ?: return@mapNotNull null
-            val need5m = needsIntraday && (
-                entity.intradayCandlesJson.length <= 4 ||
-                    DataFreshnessPolicy.shouldFetch(
-                        symbol = entity.symbol,
-                        tier = DataTier.TIER_2_INTRADAY,
-                        nowMillis = nowMillis,
-                        lastFetchedOverride = entity.dailySyncedMillis
-                    )
+            val existing5m = if (needsIntraday && entity.intradayCandlesJson.length > 4) {
+                runCatching { decodeCandles(entity.intradayCandlesJson) }.getOrDefault(emptyList())
+            } else {
+                emptyList()
+            }
+            val last5mSec = existing5m.lastOrNull()?.timestampSec ?: 0L
+            val last5mDay = if (last5mSec > 0L) com.example.util.MarketHoursUtil.istEpochDay(last5mSec) else -1L
+            val is5mFresh = existing5m.size >= 15 && when {
+                !marketOpenNow -> last5mDay >= com.example.util.MarketHoursUtil.istEpochDay(
+                    DataFreshnessPolicy.latestPassedDailyCloseMillis(nowMillis) / 1000L
                 )
-            val need1d = needsDailyOrHigher && (
-                entity.dailyCandlesJson.length <= 4 ||
-                    !hasAtLeastCandles(entity.dailyCandlesJson, 200) ||
-                    DataFreshnessPolicy.shouldFetch(
-                        symbol = entity.symbol,
-                        tier = DataTier.TIER_3_DAILY,
-                        nowMillis = nowMillis,
-                        lastFetchedOverride = entity.dailySyncedMillis
-                    )
+                else -> {
+                    val last5mBucket = last5mSec / intradayBucketSec
+                    val nowBucket = nowSec / intradayBucketSec
+                    last5mDay == todayIstDay && last5mBucket >= nowBucket &&
+                        !DataFreshnessPolicy.shouldFetch(
+                            symbol = entity.symbol,
+                            tier = DataTier.TIER_2_INTRADAY,
+                            nowMillis = nowMillis
+                        )
+                }
+            }
+            val need5m = needsIntraday && !is5mFresh
+
+            val existing1d = if (needsDailyOrHigher && entity.dailyCandlesJson.length > 4) {
+                runCatching { decodeCandles(entity.dailyCandlesJson) }.getOrDefault(emptyList())
+            } else {
+                emptyList()
+            }
+            val last1dSec = existing1d.lastOrNull()?.timestampSec ?: 0L
+            val is1dFresh = existing1d.size >= 200 &&
+                last1dSec > 0L &&
+                !DataFreshnessPolicy.shouldFetch(
+                    symbol = entity.symbol,
+                    tier = DataTier.TIER_3_DAILY,
+                    nowMillis = nowMillis,
+                    lastFetchedOverride = DataFreshnessPolicy.getLastFetchedMillis(entity.symbol, DataTier.TIER_3_DAILY)
+                        .takeIf { it > 0L }
                 )
-            if (!need5m && !need1d) null else Triple(entity, need5m, need1d)
+            val need1d = needsDailyOrHigher && !is1dFresh
+
+            if (!need5m && !need1d) null else Triple(entity, need5m to existing5m, need1d to existing1d)
         }
         if (workList.isEmpty()) return@withContext
 
-        val semaphore = Semaphore(6)
-        val waves = workList.chunked(6)
+        val semaphore = Semaphore(10)
+        val waves = workList.chunked(10)
         for (chunk in waves) {
             val updatedBatch = try {
                 coroutineScope {
-                    chunk.map { (entity, fetch5m, fetch1d) ->
+                    chunk.map { (entity, intradayPair, dailyPair) ->
+                        val (fetch5m, existing5m) = intradayPair
+                        val (fetch1d, existing1d) = dailyPair
                         async {
                             semaphore.withPermit {
                                 try {
                                     val reqNow = System.currentTimeMillis()
-                                    val existing5m = if (fetch5m && entity.intradayCandlesJson.length > 4) {
-                                        runCatching { decodeCandles(entity.intradayCandlesJson) }.getOrDefault(emptyList())
-                                    } else emptyList()
-                                    val existing1d = if (fetch1d && entity.dailyCandlesJson.length > 4) {
-                                        runCatching { decodeCandles(entity.dailyCandlesJson) }.getOrDefault(emptyList())
-                                    } else emptyList()
-
                                     val d5m = if (fetch5m) {
                                         val range5m = CandleMergeUtil.selectIntradayRange(
                                             existingCount = existing5m.size,
                                             lastTimestampSec = existing5m.lastOrNull()?.timestampSec ?: 0L,
-                                            nowSec = nowSec
+                                            nowSec = reqNow / 1000L
                                         )
                                         async {
                                             fetchChartWithFallback(
@@ -4697,7 +4798,7 @@ class MarketRepository(
                                             existingCount = existing1d.size,
                                             lastTimestampSec = existing1d.lastOrNull()?.timestampSec ?: 0L,
                                             needsDeepHistory = needsDeepHistory,
-                                            nowSec = nowSec
+                                            nowSec = reqNow / 1000L
                                         )
                                         async {
                                             fetchChartWithFallback(
@@ -4713,7 +4814,7 @@ class MarketRepository(
                                     if (bars5m.isEmpty() && bars1d.isEmpty()) return@withPermit null
 
                                     val merged5m = if (bars5m.isNotEmpty()) {
-                                        CandleMergeUtil.mergeIncremental(existing5m, bars5m, maxBars = 240)
+                                        CandleMergeUtil.mergeIncremental(existing5m, bars5m, maxBars = 375)
                                     } else existing5m
                                     val merged1d = if (bars1d.isNotEmpty()) {
                                         CandleMergeUtil.mergeIncremental(existing1d, bars1d, maxBars = 260)
@@ -4896,6 +4997,52 @@ class MarketRepository(
         loaded
     }
 
+    private fun currentIstDateKey(nowMillis: Long = System.currentTimeMillis()): String {
+        val cal = java.util.Calendar.getInstance(com.example.util.MarketHoursUtil.IST_TIME_ZONE).apply {
+            timeInMillis = nowMillis
+        }
+        return String.format(
+            Locale.US,
+            "%04d-%02d-%02d",
+            cal.get(java.util.Calendar.YEAR),
+            cal.get(java.util.Calendar.MONTH) + 1,
+            cal.get(java.util.Calendar.DAY_OF_MONTH)
+        )
+    }
+
+    /**
+     * Reads already-cached `1D` candles strictly from RAM / Room (`cached_chart_candles` and
+     * `stock_snapshots.dailyCandlesJson`) with ZERO network requests, for Daily/Weekly S/R overlays.
+     */
+    suspend fun getCachedDailyCandlesForSr(symbol: String): List<OhlcCandle> = withContext(Dispatchers.IO) {
+        val candidatePeriodKeys = listOf(
+            ChartPeriodTimeframe.Y1.name,
+            ChartPeriodTimeframe.M6.name,
+            ChartPeriodTimeframe.M3.name,
+            ChartPeriodTimeframe.Y5.name,
+            "${ChartPeriodTimeframe.Y1.name}__${ChartCandleInterval.D1.name}",
+            "${ChartPeriodTimeframe.M3.name}__${ChartCandleInterval.D1.name}"
+        )
+        for (pk in candidatePeriodKeys) {
+            val mem = synchronized(chartCacheLock) { chartPeriodCache["$symbol|$pk"] }
+            if (mem != null && mem.candles.size >= 5) return@withContext mem.candles
+        }
+        val cacheDao = offlineCacheDao
+        if (cacheDao != null) {
+            for (pk in candidatePeriodKeys) {
+                val entity = runCatching { cacheDao.getChartCandles(symbol, pk) }.getOrNull() ?: continue
+                val decoded = runCatching { decodeCandles(entity.candlesCompact) }.getOrNull().orEmpty()
+                if (decoded.size >= 5) return@withContext decoded
+            }
+        }
+        val snap = entitiesBySymbolCache[symbol] ?: runCatching { dao.getStocksBySymbols(listOf(symbol)).firstOrNull() }.getOrNull()
+        val snapDaily = snap?.dailyCandlesJson?.takeIf { it.length > 4 }?.let { raw ->
+            runCatching { decodeCandles(raw) }.getOrNull().orEmpty()
+        }.orEmpty()
+        if (snapDaily.size >= 5) return@withContext snapDaily
+        emptyList()
+    }
+
     suspend fun fetchChartForPeriod(
         symbol: String,
         period: ChartPeriodTimeframe,
@@ -4904,9 +5051,13 @@ class MarketRepository(
         val key = "$symbol|${period.name}"
         val now = System.currentTimeMillis()
         val ttl = chartTtlMillis(period)
+        val todayKey = currentIstDateKey(now)
+        val fetchedToday5m = period == ChartPeriodTimeframe.D1 && session5mFetchedDateBySymbol[symbol] == todayKey
 
         val mem = synchronized(chartCacheLock) { chartPeriodCache[key] }
-        if (!forceRefresh && mem != null && mem.candles.isNotEmpty() && (now - mem.fetchedAtMillis) <= ttl) {
+        if (!forceRefresh && mem != null && mem.candles.isNotEmpty() &&
+            (fetchedToday5m || (now - mem.fetchedAtMillis) <= ttl)
+        ) {
             return@withContext Result.success(mem)
         }
 
@@ -4934,6 +5085,9 @@ class MarketRepository(
             val networkResult = fetchChartPeriodFromNetwork(symbol, period, now)
             val finalResult = if (networkResult.isSuccess) {
                 val data = networkResult.getOrThrow()
+                if (period == ChartPeriodTimeframe.D1 && data.candles.isNotEmpty()) {
+                    session5mFetchedDateBySymbol[symbol] = todayKey
+                }
                 synchronized(chartCacheLock) { chartPeriodCache[key] = data }
                 offlineCacheDao?.upsertChartCandles(listOf(data.toEntity(symbol)))
                 Result.success(data)
@@ -5075,6 +5229,34 @@ class MarketRepository(
             return@withContext Result.success(freshFromRoom)
         }
 
+        // Single-fetch + local resampling for 1D chart intervals (5m, 10m, 15m, 30m):
+        // Reuse the single cached 5m (range=5d) series and resample locally in RAM with zero extra HTTP calls.
+        val isD1IntradayBand = period == ChartPeriodTimeframe.D1 &&
+            (interval == ChartCandleInterval.M5 ||
+                interval == ChartCandleInterval.M10 ||
+                interval == ChartCandleInterval.M15 ||
+                interval == ChartCandleInterval.M30)
+        if (isD1IntradayBand) {
+            val base5mResult = fetchChartForPeriod(
+                symbol = symbol,
+                period = ChartPeriodTimeframe.D1,
+                forceRefresh = forceRefresh && interval == ChartCandleInterval.M5
+            )
+            if (base5mResult.isSuccess) {
+                val base = base5mResult.getOrThrow()
+                val resampledCandles = if (interval == ChartCandleInterval.M5) {
+                    base.candles
+                } else {
+                    TechnicalIndicators.resampleIntradayCandles(base.candles, interval.bucketSeconds)
+                }
+                if (resampledCandles.isNotEmpty()) {
+                    val derived = base.copy(candles = resampledCandles)
+                    synchronized(chartCacheLock) { chartPeriodCache[key] = derived }
+                    return@withContext Result.success(derived)
+                }
+            }
+        }
+
         val deferred = CompletableDeferred<Result<PeriodChartData>>()
         val existing = inFlightChartRequests.putIfAbsent(key, deferred)
         if (existing != null) {
@@ -5093,8 +5275,15 @@ class MarketRepository(
             )
             val finalResult = if (networkResult.isSuccess) {
                 val rawData = networkResult.getOrThrow()
-                val data = if (interval == ChartCandleInterval.M10 && rawData.candles.isNotEmpty()) {
-                    rawData.copy(candles = TechnicalIndicators.resampleIntradayCandles(rawData.candles, 600L))
+                val data = if (
+                    (interval == ChartCandleInterval.M10 ||
+                        interval == ChartCandleInterval.M15 ||
+                        interval == ChartCandleInterval.M30) &&
+                    rawData.candles.isNotEmpty()
+                ) {
+                    rawData.copy(
+                        candles = TechnicalIndicators.resampleIntradayCandles(rawData.candles, interval.bucketSeconds)
+                    )
                 } else {
                     rawData
                 }
@@ -6325,6 +6514,140 @@ class MarketRepository(
         else -> raw.trim().substringBefore(' ').take(12)
     }
 
+    /**
+     * One-time startup purge removing corrupted cached live ticks and candle tail bars
+     * (e.g., % change accidentally written as LTP such as `₹14.90 (+14.90%)` vs VWAP `₹659.56`).
+     */
+    suspend fun purgeCorruptedCachedTicksAndCandlesIfNeeded(
+        prefsRepository: com.example.data.local.UserPreferencesRepository
+    ): Int = withContext(Dispatchers.IO) {
+        if (prefsRepository.isCorruptedTicksPurgedV1()) return@withContext 0
+        var repairedCount = 0
+        val purgedSymbols = HashSet<String>()
+
+        runCatching {
+            val allStocks = dao.getAllStocksOnce()
+            val repairedRows = ArrayList<StockSnapshotEntity>()
+            for (row in allStocks) {
+                var changed = false
+                var mainRaw = row.candlesJson
+                var intraRaw = row.intradayCandlesJson
+                var dailyRaw = row.dailyCandlesJson
+                var lastCleanCandleClose: Double? = null
+
+                fun cleanRaw(raw: String): String {
+                    if (raw.length <= 4) return raw
+                    val decoded = runCatching { decodeCandles(raw) }.getOrNull() ?: return raw
+                    if (decoded.isEmpty()) return raw
+                    val cleaned = stripCorruptedTailCandles(decoded)
+                    cleaned.lastOrNull()?.close?.takeIf { it.isFinite() && it > 0.0 }?.let { c ->
+                        if (lastCleanCandleClose == null) lastCleanCandleClose = c
+                    }
+                    return if (cleaned !== decoded) {
+                        changed = true
+                        encodeCompactCandles(cleaned)
+                    } else {
+                        raw
+                    }
+                }
+
+                intraRaw = cleanRaw(intraRaw)
+                mainRaw = cleanRaw(mainRaw)
+                dailyRaw = cleanRaw(dailyRaw)
+
+                val refPrice = lastCleanCandleClose
+                    ?: row.vwap.takeIf { it.isFinite() && it > 0.0 }
+                    ?: row.ema20.takeIf { it.isFinite() && it > 0.0 }
+                    ?: row.ema50.takeIf { it.isFinite() && it > 0.0 }
+
+                val priceCorrupted = !row.lastPrice.isFinite() ||
+                    row.lastPrice <= 0.0 ||
+                    (refPrice != null && refPrice > 0.0 &&
+                        kotlin.math.abs(row.lastPrice - refPrice) / refPrice > 0.35)
+
+                val lowCorrupted = refPrice != null && refPrice > 0.0 &&
+                    row.dayLow > 0.0 &&
+                    kotlin.math.abs(row.dayLow - refPrice) / refPrice > 0.35 &&
+                    row.dayHigh > 0.0 &&
+                    kotlin.math.abs(row.dayHigh - refPrice) / refPrice <= 0.35
+
+                if (priceCorrupted || lowCorrupted || changed) {
+                    val safePrice = if (priceCorrupted && refPrice != null && refPrice > 0.0) refPrice else row.lastPrice
+                    val safePrev = if (priceCorrupted && refPrice != null && refPrice > 0.0) refPrice else row.previousClose
+                    val safeLow = if (priceCorrupted || lowCorrupted) {
+                        if (refPrice != null && refPrice > 0.0) min(row.dayHigh.takeIf { it > 0.0 } ?: refPrice, refPrice) else row.dayLow
+                    } else {
+                        row.dayLow
+                    }
+                    val safeW52Low = if (priceCorrupted && row.week52Low > 0.0 && refPrice != null && refPrice > 0.0 &&
+                        kotlin.math.abs(row.week52Low - refPrice) / refPrice > 0.50
+                    ) {
+                        safeLow
+                    } else {
+                        row.week52Low
+                    }
+                    repairedRows.add(
+                        row.copy(
+                            lastPrice = safePrice,
+                            previousClose = safePrev,
+                            dayLow = safeLow,
+                            week52Low = safeW52Low,
+                            candlesJson = mainRaw,
+                            intradayCandlesJson = intraRaw,
+                            dailyCandlesJson = dailyRaw,
+                            dailySyncedMillis = if (priceCorrupted) 0L else row.dailySyncedMillis
+                        )
+                    )
+                    purgedSymbols.add(row.symbol.uppercase(Locale.US))
+                    repairedCount++
+                }
+            }
+            if (repairedRows.isNotEmpty()) {
+                repairedRows.chunked(250).forEach { batch ->
+                    runCatching { dao.upsertStocks(batch) }
+                }
+            }
+        }
+
+        runCatching {
+            val cacheDao = offlineCacheDao ?: return@runCatching
+            val allChartRows = cacheDao.getAllChartCandlesOnce()
+            for (chartRow in allChartRows) {
+                val decoded = runCatching { decodeCandles(chartRow.candlesCompact) }.getOrNull() ?: continue
+                val cleaned = stripCorruptedTailCandles(decoded)
+                if (cleaned !== decoded || cleaned.isEmpty()) {
+                    runCatching { cacheDao.deleteChartCandles(chartRow.symbol, chartRow.periodKey) }
+                    purgedSymbols.add(chartRow.symbol.uppercase(Locale.US))
+                    repairedCount++
+                }
+            }
+        }
+
+        // Purge corrupted symbols from all in-memory caches so fresh real-time quotes/candles reload
+        for (sym in purgedSymbols) {
+            realTimeQuotesBySymbol.remove(sym)
+            fastSymbolCache.remove(sym)
+            entitiesBySymbolCache.remove(sym)
+            synchronized(cacheLock) {
+                domainCache.remove(sym)
+            }
+            synchronized(chartCacheLock) {
+                val prefix = "$sym|"
+                chartPeriodCache.keys.removeAll { it.startsWith(prefix, ignoreCase = true) }
+            }
+        }
+        if (purgedSymbols.isNotEmpty()) {
+            Log.w(
+                "MarketRepository",
+                "Purged $repairedCount corrupted cached tick/candle records for symbols=${purgedSymbols.take(20)}"
+            )
+            entitiesCacheHydrated = false
+            loadExistingBySymbol()
+        }
+        prefsRepository.setCorruptedTicksPurgedV1(true)
+        repairedCount
+    }
+
     private fun patchCachedChartsWithLiveQuote(
         symbol: String,
         livePrice: Double,
@@ -6390,6 +6713,99 @@ class MarketRepository(
         }
 
         /**
+         * Validates that an incoming live tick price is physically plausible and not a mis-parsed
+         * `% change` column or corrupted outlier before writing it into RAM/Room/candles.
+         */
+        internal fun isLiveTickPriceSane(
+            tickPrice: Double,
+            referencePrevClose: Double,
+            referenceVwap: Double? = null,
+            changePct: Double? = null,
+            symbolForLog: String = ""
+        ): Boolean {
+            if (!tickPrice.isFinite() || tickPrice <= 0.0) {
+                runCatching { Log.w("MarketRepository", "Rejected non-positive tick for $symbolForLog: price=$tickPrice") }
+                return false
+            }
+            if (changePct != null && changePct.isFinite() &&
+                kotlin.math.abs(tickPrice - kotlin.math.abs(changePct)) < 0.05 &&
+                referencePrevClose > 0.0 &&
+                kotlin.math.abs(tickPrice - referencePrevClose) / referencePrevClose > 0.20
+            ) {
+                runCatching {
+                    Log.w(
+                        "MarketRepository",
+                        "Rejected %change-as-price tick for $symbolForLog: price=$tickPrice changePct=$changePct ref=$referencePrevClose"
+                    )
+                }
+                return false
+            }
+            if (referencePrevClose.isFinite() && referencePrevClose > 0.0 &&
+                kotlin.math.abs(tickPrice - referencePrevClose) / referencePrevClose > 0.35
+            ) {
+                runCatching {
+                    Log.w(
+                        "MarketRepository",
+                        "Rejected >35% outlier tick for $symbolForLog: price=$tickPrice prevClose=$referencePrevClose"
+                    )
+                }
+                return false
+            }
+            if (referenceVwap != null && referenceVwap.isFinite() && referenceVwap > 0.0 &&
+                kotlin.math.abs(tickPrice - referenceVwap) / referenceVwap > 0.45
+            ) {
+                runCatching {
+                    Log.w(
+                        "MarketRepository",
+                        "Rejected >45% VWAP-outlier tick for $symbolForLog: price=$tickPrice vwap=$referenceVwap"
+                    )
+                }
+                return false
+            }
+            return true
+        }
+
+        /**
+         * Strips corrupted trailing candle bars (or repairs an outlier low wick) caused by prior
+         * bad live tick injection (e.g., `O 663.20 H 671.85 L 14.90 C 14.90`).
+         */
+        internal fun stripCorruptedTailCandles(candles: List<OhlcCandle>): List<OhlcCandle> {
+            if (candles.isEmpty()) return candles
+            var endIdx = candles.size
+            while (endIdx >= 2) {
+                val last = candles[endIdx - 1]
+                val prev = candles[endIdx - 2]
+                val badClose = !last.close.isFinite() || last.close <= 0.0
+                val badJump = prev.close.isFinite() && prev.close > 0.0 &&
+                    kotlin.math.abs(last.close - prev.close) / prev.close > 0.35
+                val badBarDrop = last.open.isFinite() && last.open > 0.0 &&
+                    last.low.isFinite() && last.low > 0.0 &&
+                    kotlin.math.abs(last.low - last.open) / last.open > 0.35 &&
+                    kotlin.math.abs(last.close - last.open) / last.open > 0.35
+                if (badClose || badJump || badBarDrop) {
+                    endIdx--
+                } else {
+                    break
+                }
+            }
+            val sliced = if (endIdx < candles.size) candles.subList(0, endIdx).toMutableList() else null
+            val targetLast = (sliced?.lastOrNull() ?: candles.last())
+            val anchor = min(
+                targetLast.open.takeIf { it.isFinite() && it > 0.0 } ?: targetLast.close,
+                targetLast.close.takeIf { it.isFinite() && it > 0.0 } ?: targetLast.open
+            )
+            val needsLowRepair = anchor > 0.0 && targetLast.low > 0.0 &&
+                kotlin.math.abs(targetLast.low - anchor) / anchor > 0.35
+            if (sliced == null && !needsLowRepair) return candles
+            val result = sliced ?: candles.toMutableList()
+            if (needsLowRepair && result.isNotEmpty()) {
+                val last = result.last()
+                result[result.lastIndex] = last.copy(low = anchor)
+            }
+            return result
+        }
+
+        /**
          * Delta / incremental candle update: patches ONLY the rightmost active OHLC candle
          * (or rolls over to a new bar when crossing an interval bucket boundary) from a live
          * quote tick without re-downloading full historical OHLC series.
@@ -6403,6 +6819,17 @@ class MarketRepository(
         ): List<OhlcCandle> {
             if (candles.isEmpty() || !livePrice.isFinite() || livePrice <= 0.0) return candles
             val last = candles.last()
+            val prevBarClose = if (candles.size >= 2) candles[candles.size - 2].close else 0.0
+            val refClose = last.close.takeIf { it.isFinite() && it > 0.0 } ?: prevBarClose
+            if (refClose > 0.0 && kotlin.math.abs(livePrice - refClose) / refClose > 0.35) {
+                runCatching {
+                    Log.w(
+                        "MarketRepository",
+                        "Skipped patchCandlesWithLiveQuote >35% outlier: livePrice=$livePrice refClose=$refClose"
+                    )
+                }
+                return candles
+            }
             val bucketSec = intervalSeconds.coerceAtLeast(60L)
             val nowSec = nowMillis / 1000L
             val alignedBucket = (nowSec / bucketSec) * bucketSec
@@ -6455,11 +6882,11 @@ class MarketRepository(
         private const val FULL_SCAN_RETRY_COOLDOWN_MS = 25_000L
         private const val YAHOO_FALLBACK_COOLDOWN_MS = 60_000L
         private const val REALTIME_QUOTE_PROTECT_MS = 120_000L
-        private const val REALTIME_NSE_BULK_MIN_INTERVAL_MS = 3_000L
-        private const val REALTIME_PRIORITY_CACHE_TTL_MS = 3_000L
+        private const val REALTIME_NSE_BULK_MIN_INTERVAL_MS = 2_500L
+        private const val REALTIME_PRIORITY_CACHE_TTL_MS = 2_500L
         private const val YAHOO_CRUMB_TTL_MS = 25L * 60L * 1000L
         private const val PROMOTED_FAST_LANE_TTL_MS = 5L * 60L * 1000L
-        private const val FAST_LANE_MAX_SYMBOLS = 120
+        private const val FAST_LANE_MAX_SYMBOLS = 220
         private const val YAHOO_V7_BATCH_CHUNK_SIZE = 50
         private const val CANDLE_RETENTION_MAX_AGE_MS = 24L * 60L * 60L * 1000L
         private const val MAX_RETAINED_CANDLE_STOCKS = 60

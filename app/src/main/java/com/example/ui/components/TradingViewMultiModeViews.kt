@@ -112,6 +112,9 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import com.example.GrowApplication
+import com.example.util.MarketHoursUtil
+import kotlinx.coroutines.flow.first
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToLong
@@ -310,21 +313,30 @@ fun rememberPersistedTradingViewMode(
 @Composable
 private fun rememberPersistedTableTsTimeframe(
     tabKey: String,
-    defaultTimeframe: ChartTimeframe = ChartTimeframe.M15
+    defaultTimeframe: ChartTimeframe = ChartTimeframe.M15,
+    syncedTsTimeframe: ChartTimeframe? = null,
+    onTsTimeframeChanged: ((ChartTimeframe) -> Unit)? = null
 ): Pair<ChartTimeframe, (ChartTimeframe) -> Unit> {
     val context = LocalContext.current
     val store = remember(context) { FastLocalStateStore(context.applicationContext) }
     var timeframe by remember(tabKey) {
-        val savedName = store.getTableTsTimeframe(tabKey)
+        val savedName = syncedTsTimeframe?.name ?: store.getTableTsTimeframe(tabKey)
         val resolved = savedName?.let {
             runCatching { ChartTimeframe.valueOf(it) }.getOrNull()
         } ?: defaultTimeframe
         mutableStateOf(resolved)
     }
-    val onSelect: (ChartTimeframe) -> Unit = remember(tabKey, store) {
+    LaunchedEffect(syncedTsTimeframe, tabKey) {
+        if (syncedTsTimeframe != null && syncedTsTimeframe != timeframe) {
+            timeframe = syncedTsTimeframe
+            store.saveTableTsTimeframe(tabKey, syncedTsTimeframe.name)
+        }
+    }
+    val onSelect: (ChartTimeframe) -> Unit = remember(tabKey, store, onTsTimeframeChanged) {
         { next ->
             timeframe = next
             store.saveTableTsTimeframe(tabKey, next.name)
+            onTsTimeframeChanged?.invoke(next)
         }
     }
     return timeframe to onSelect
@@ -689,7 +701,9 @@ fun TradingViewCompactTable(
     isPortfolio: Boolean,
     onStockClick: (String) -> Unit,
     modifier: Modifier = Modifier,
-    tabKey: String = if (isPortfolio) "portfolio" else "screener"
+    tabKey: String = if (isPortfolio) "portfolio" else "screener",
+    syncedTsTimeframe: ChartTimeframe? = null,
+    onTsTimeframeChanged: ((ChartTimeframe) -> Unit)? = null
 ) {
     val marketColors = LocalMarketColors.current
     val listState = rememberLazyListState()
@@ -697,7 +711,9 @@ fun TradingViewCompactTable(
     var sortAsc by rememberSaveable { mutableStateOf(false) }
     val (selectedTsTimeframe, onSelectTsTimeframe) = rememberPersistedTableTsTimeframe(
         tabKey = tabKey,
-        defaultTimeframe = ChartTimeframe.M15
+        defaultTimeframe = ChartTimeframe.M15,
+        syncedTsTimeframe = syncedTsTimeframe,
+        onTsTimeframeChanged = onTsTimeframeChanged
     )
     val (selectedVgMetric, onSelectVgMetric) = rememberPersistedTableVgMetric(
         tabKey = tabKey,
@@ -1466,6 +1482,7 @@ private data class CachedChartSeries(
     val ema200: List<Double?> = emptyList(),
     val cross20_50: EmaCrossDetection = EmaCrossDetection(null, null),
     val cross50_200: EmaCrossDetection = EmaCrossDetection(null, null),
+    val visibleCross20_50List: List<Pair<Int, Boolean>> = emptyList(),
     val supportResistance: SupportResistanceOverlay = SupportResistanceOverlay()
 )
 
@@ -1544,13 +1561,39 @@ private fun detectEmaCross(
     return EmaCrossDetection(signal = alignment, visibleCrossIndex = null)
 }
 
+private fun detectVisibleCrossovers(
+    visibleFast: List<Double?>,
+    visibleSlow: List<Double?>,
+    maxCount: Int = 3
+): List<Pair<Int, Boolean>> {
+    val size = minOf(visibleFast.size, visibleSlow.size)
+    if (size < 3) return emptyList()
+    val out = ArrayList<Pair<Int, Boolean>>(6)
+    for (i in 1 until size) {
+        val pF = visibleFast[i - 1]
+        val pS = visibleSlow[i - 1]
+        val cF = visibleFast[i]
+        val cS = visibleSlow[i]
+        if (pF == null || pS == null || cF == null || cS == null) continue
+        if (!pF.isFinite() || !pS.isFinite() || !cF.isFinite() || !cS.isFinite()) continue
+        if (pF <= 0.0 || pS <= 0.0 || cF <= 0.0 || cS <= 0.0) continue
+        if (pF <= pS && cF > cS) {
+            out.add(i to true)
+        } else if (pF >= pS && cF < cS) {
+            out.add(i to false)
+        }
+    }
+    return out.takeLast(maxCount)
+}
+
 private fun buildCachedChartSeries(
     rawCandles: List<OhlcCandle>,
     includeEmaOverlays: Boolean,
-    visibleCount: Int = 70,
+    visibleCount: Int = 75,
     symbol: String = "",
     timeframeLabel: String = "",
-    referencePrice: Double? = null
+    referencePrice: Double? = null,
+    dailyCandlesForSr: List<OhlcCandle> = emptyList()
 ): CachedChartSeries {
     val valid = rawCandles.filter {
         it.open.isFinite() && it.high.isFinite() && it.low.isFinite() && it.close.isFinite() && it.high >= it.low
@@ -1558,13 +1601,25 @@ private fun buildCachedChartSeries(
     if (valid.isEmpty()) return CachedChartSeries(emptyList())
     val visibleStart = (valid.size - visibleCount).coerceAtLeast(0)
     val visibleCandles = valid.subList(visibleStart, valid.size)
-    val srOverlay = SupportResistanceEngine.computeCached(
-        symbol = symbol,
-        timeframeLabel = timeframeLabel,
-        candles = valid,
-        referencePrice = referencePrice,
-        lookbackCount = 110
-    )
+    val dailyWeeklySr = if (dailyCandlesForSr.size >= 3) {
+        SupportResistanceEngine.computeDailyWeekly(
+            dailyCandles = dailyCandlesForSr,
+            referencePrice = referencePrice ?: valid.lastOrNull()?.close
+        )
+    } else {
+        SupportResistanceOverlay()
+    }
+    val srOverlay = if (!dailyWeeklySr.isEmpty) {
+        dailyWeeklySr
+    } else {
+        SupportResistanceEngine.computeCached(
+            symbol = symbol,
+            timeframeLabel = timeframeLabel,
+            candles = valid,
+            referencePrice = referencePrice,
+            lookbackCount = 110
+        )
+    }
     if (!includeEmaOverlays) {
         return CachedChartSeries(candles = visibleCandles, supportResistance = srOverlay)
     }
@@ -1581,16 +1636,19 @@ private fun buildCachedChartSeries(
         ema200 = visEma200,
         cross20_50 = detectEmaCross(visEma20, visEma50),
         cross50_200 = detectEmaCross(visEma50, visEma200),
+        visibleCross20_50List = detectVisibleCrossovers(visEma20, visEma50, maxCount = 3),
         supportResistance = srOverlay
     )
 }
 
 /**
  * Mode 2: Edge-to-Edge Live Wide Charts View (`Candle` | `Line` | `Area`, `EMA 20/50` |
- * `EMA 50/200` | `Both`, and `5m`, `15m`, `30m`, `1h`, `1D`).
- * Fetches real live OHLCV candles from [MarketRepository] asynchronously ONLY for stocks currently
- * visible in the LazyColumn viewport and computes all EMA & crossover math strictly on
- * [Dispatchers.Default] so scrolling stays 60fps smooth with 100% live market data.
+ * `EMA 50/200` | `Both`, `S/R`, and `5m` (default), `10m`, `15m`, `30m`).
+ * Single-fetch + local resampling: fetches real live `5m` (`range=5d`) OHLCV candles from
+ * [MarketRepository] at most once per symbol per IST session ONLY for stocks currently visible
+ * in the LazyColumn viewport, then resamples `10m`, `15m`, and `30m` locally in RAM on
+ * [Dispatchers.Default] with zero extra network calls. Daily/Weekly S/R levels are derived
+ * strictly from already-cached `1D` Room/RAM candles (0 extra network bytes).
  */
 @Composable
 fun TradingViewWideChartsList(
@@ -1604,17 +1662,33 @@ fun TradingViewWideChartsList(
     val marketColors = LocalMarketColors.current
     val uniqueItems = remember(items) { items.distinctBy { it.symbol } }
     val listState = rememberLazyListState()
+    val allowedIntradayTfs = remember {
+        listOf(
+            MultiChartTimeframeOption.M5,
+            MultiChartTimeframeOption.M10,
+            MultiChartTimeframeOption.M15,
+            MultiChartTimeframeOption.M30
+        )
+    }
     var chartType by rememberSaveable { mutableStateOf(MultiChartDrawType.CANDLE) }
-    var selectedTf by rememberSaveable { mutableStateOf(MultiChartTimeframeOption.M15) }
+    var selectedTf by rememberSaveable("charts_view_tf_v2") { mutableStateOf(MultiChartTimeframeOption.M5) }
+    if (selectedTf !in allowedIntradayTfs) {
+        selectedTf = MultiChartTimeframeOption.M5
+    }
     var emaMode by rememberSaveable { mutableStateOf(MultiChartEmaOverlayMode.EMA_20_50) }
     var showSupportResistance by rememberSaveable("charts_sr_enabled") { mutableStateOf(true) }
 
     val hubScores by TechnicalScoreHub.scores.collectAsStateWithLifecycle()
 
-    // Cache fetched live candles + aligned EMA 20/50/200 series keyed by "SYMBOL|TF|EMA"
+    // Base single-fetch 5m (range=5d) cache per symbol + zero-network cached 1D candles for S/R
+    val base5mCache = remember { mutableStateMapOf<String, List<OhlcCandle>>() }
+    val dailySrCache = remember { mutableStateMapOf<String, List<OhlcCandle>>() }
+    // Derived resampled candles + aligned EMA 20/50/200 + S/R series keyed by "SYMBOL|TF|EMA"
     val candlesCache = remember { mutableStateMapOf<String, CachedChartSeries>() }
     val initialSeriesCache = remember { mutableStateMapOf<String, CachedChartSeries>() }
     val fetchSemaphore = remember { Semaphore(6) }
+
+    val visibleBarCount = if (selectedTf == MultiChartTimeframeOption.M5) 75 else 70
 
     // Pre-compute initial seed candles (if already available in memory) strictly on Dispatchers.Default
     LaunchedEffect(uniqueItems, showEma50And200) {
@@ -1627,20 +1701,63 @@ fun TradingViewWideChartsList(
                 "${item.symbol}|$showEma50And200" to buildCachedChartSeries(
                     rawCandles = item.initialCandles,
                     includeEmaOverlays = showEma50And200,
-                    visibleCount = 70,
+                    visibleCount = 75,
                     symbol = item.symbol,
                     timeframeLabel = "SEED",
-                    referencePrice = item.ltp.takeIf { it > 0.0 }
+                    referencePrice = item.ltp.takeIf { it > 0.0 },
+                    dailyCandlesForSr = dailySrCache[item.symbol].orEmpty()
                 )
             }
         }
         initialSeriesCache.putAll(computedMap)
     }
 
-    // Fetch real live OHLCV candles strictly for visible viewport items (+ 2 prefetch buffer)
+    // Re-derive selected 5m / 10m / 15m / 30m series purely locally from base5mCache (ZERO extra network calls!)
+    LaunchedEffect(uniqueItems, selectedTf, showEma50And200, base5mCache.size, dailySrCache.size) {
+        if (base5mCache.isEmpty()) return@LaunchedEffect
+        val pendingDerive = uniqueItems.filter { item ->
+            val cacheKey = "${item.symbol}|${selectedTf.label}|$showEma50And200"
+            base5mCache.containsKey(item.symbol) && !candlesCache.containsKey(cacheKey)
+        }
+        if (pendingDerive.isEmpty()) return@LaunchedEffect
+        val derivedMap = withContext(Dispatchers.Default) {
+            pendingDerive.mapNotNull { item ->
+                val raw5m = base5mCache[item.symbol] ?: return@mapNotNull null
+                val resampled = if (selectedTf == MultiChartTimeframeOption.M5) {
+                    raw5m
+                } else {
+                    TechnicalIndicators.resampleIntradayCandles(raw5m, selectedTf.bucketSeconds)
+                }
+                if (resampled.size < 2) return@mapNotNull null
+                val cacheKey = "${item.symbol}|${selectedTf.label}|$showEma50And200"
+                val computed = buildCachedChartSeries(
+                    rawCandles = resampled,
+                    includeEmaOverlays = showEma50And200,
+                    visibleCount = visibleBarCount,
+                    symbol = item.symbol,
+                    timeframeLabel = selectedTf.label,
+                    referencePrice = item.ltp.takeIf { it > 0.0 },
+                    dailyCandlesForSr = dailySrCache[item.symbol].orEmpty()
+                )
+                TechnicalScoreHub.updateForCandles(
+                    symbol = item.symbol,
+                    timeframeLabel = selectedTf.label,
+                    candles = resampled,
+                    livePrice = item.ltp.takeIf { it > 0.0 },
+                    includeVwap = true
+                )
+                cacheKey to computed
+            }.toMap()
+        }
+        if (derivedMap.isNotEmpty()) {
+            candlesCache.putAll(derivedMap)
+        }
+    }
+
+    // Fetch real live 5m (range=5d) OHLCV candles AT MOST ONCE per symbol per IST session
+    // strictly for visible viewport items (+ 2 prefetch buffer). Pause when app is backgrounded/screen off.
     LaunchedEffect(uniqueItems, selectedTf, marketRepository, showEma50And200) {
         if (marketRepository == null || uniqueItems.isEmpty()) return@LaunchedEffect
-        val targetPeriod = if (showEma50And200) selectedTf.emaPeriod else selectedTf.period
         snapshotFlow {
             val info = listState.layoutInfo
             val first = (info.visibleItemsInfo.firstOrNull()?.index ?: 0).coerceAtLeast(0)
@@ -1651,11 +1768,14 @@ fun TradingViewWideChartsList(
         }
             .distinctUntilChanged()
             .collect { range ->
+                if (!GrowApplication.isActivePollingAllowed()) {
+                    GrowApplication.isActivePollingAllowedFlow.first { it }
+                }
                 val toFetch = ArrayList<MultiModeStockItem>()
                 for (idx in range) {
                     val item = uniqueItems.getOrNull(idx) ?: continue
                     val cacheKey = "${item.symbol}|${selectedTf.label}|$showEma50And200"
-                    if (!candlesCache.containsKey(cacheKey)) {
+                    if (!base5mCache.containsKey(item.symbol) || !candlesCache.containsKey(cacheKey)) {
                         toFetch.add(item)
                     }
                 }
@@ -1672,32 +1792,63 @@ fun TradingViewWideChartsList(
                                         item.exchange.equals("BSE", ignoreCase = true) -> "${item.symbol}.BO"
                                         else -> "${item.symbol}.NS"
                                     }
-                                    var result = runCatching {
-                                        marketRepository.fetchChartForInterval(
-                                            symbol = querySymbol,
-                                            period = targetPeriod,
-                                            interval = selectedTf.interval,
-                                            forceRefresh = false
-                                        )
-                                    }.getOrElse { e ->
-                                        if (e is CancellationException) throw e
-                                        Result.failure(e)
+                                    val altSymbol = when {
+                                        querySymbol.endsWith(".NS", ignoreCase = true) ->
+                                            "${querySymbol.substringBeforeLast('.')}.BO"
+                                        querySymbol.endsWith(".BO", ignoreCase = true) ->
+                                            "${querySymbol.substringBeforeLast('.')}.NS"
+                                        else -> null
                                     }
-                                    // Fallback to alternate exchange suffix when a watchlist stock fails on primary suffix
-                                    if (result.isFailure || result.getOrNull()?.candles.isNullOrEmpty()) {
-                                        val altSymbol = when {
-                                            querySymbol.endsWith(".NS", ignoreCase = true) ->
-                                                "${querySymbol.substringBeforeLast('.')}.BO"
-                                            querySymbol.endsWith(".BO", ignoreCase = true) ->
-                                                "${querySymbol.substringBeforeLast('.')}.NS"
-                                            else -> null
+
+                                    // 1. Zero-network hydration of cached 1D candles for Daily/Weekly S/R
+                                    val cachedDaily = dailySrCache[item.symbol] ?: run {
+                                        val fromQuery = runCatching {
+                                            marketRepository.getCachedDailyCandlesForSr(querySymbol)
+                                        }.getOrDefault(emptyList())
+                                        val fromPlain = if (fromQuery.size < 3 && querySymbol != item.symbol) {
+                                            runCatching {
+                                                marketRepository.getCachedDailyCandlesForSr(item.symbol)
+                                            }.getOrDefault(emptyList())
+                                        } else {
+                                            emptyList()
                                         }
-                                        if (altSymbol != null) {
+                                        val fromAlt = if (fromQuery.size < 3 && fromPlain.size < 3 && altSymbol != null) {
+                                            runCatching {
+                                                marketRepository.getCachedDailyCandlesForSr(altSymbol)
+                                            }.getOrDefault(emptyList())
+                                        } else {
+                                            emptyList()
+                                        }
+                                        (fromQuery.takeIf { it.size >= 3 }
+                                            ?: fromPlain.takeIf { it.size >= 3 }
+                                            ?: fromAlt).orEmpty()
+                                    }
+                                    if (cachedDaily.size >= 3 && !dailySrCache.containsKey(item.symbol)) {
+                                        withContext(Dispatchers.Main) {
+                                            dailySrCache[item.symbol] = cachedDaily
+                                        }
+                                    }
+
+                                    // 2. Single 5m (range=5d) fetch per symbol per IST session (zero extra calls on 10m/15m/30m switch)
+                                    val existing5m = base5mCache[item.symbol]
+                                    val raw5mCandles = if (!existing5m.isNullOrEmpty()) {
+                                        existing5m
+                                    } else {
+                                        var result = runCatching {
+                                            marketRepository.fetchChartForPeriod(
+                                                symbol = querySymbol,
+                                                period = ChartPeriodTimeframe.D1,
+                                                forceRefresh = false
+                                            )
+                                        }.getOrElse { e ->
+                                            if (e is CancellationException) throw e
+                                            Result.failure(e)
+                                        }
+                                        if ((result.isFailure || result.getOrNull()?.candles.isNullOrEmpty()) && altSymbol != null) {
                                             val fallback = runCatching {
-                                                marketRepository.fetchChartForInterval(
+                                                marketRepository.fetchChartForPeriod(
                                                     symbol = altSymbol,
-                                                    period = targetPeriod,
-                                                    interval = selectedTf.interval,
+                                                    period = ChartPeriodTimeframe.D1,
                                                     forceRefresh = false
                                                 )
                                             }.getOrElse { e ->
@@ -1708,36 +1859,44 @@ fun TradingViewWideChartsList(
                                                 result = fallback
                                             }
                                         }
-                                    }
-                                    result.onSuccess { data ->
-                                        if (data.candles.isNotEmpty()) {
-                                            val computed = withContext(Dispatchers.Default) {
-                                                buildCachedChartSeries(
-                                                    rawCandles = data.candles,
-                                                    includeEmaOverlays = showEma50And200,
-                                                    visibleCount = 70,
-                                                    symbol = item.symbol,
-                                                    timeframeLabel = selectedTf.label,
-                                                    referencePrice = item.ltp.takeIf { it > 0.0 }
-                                                )
+                                        val fetched = result.getOrNull()?.candles.orEmpty()
+                                        if (fetched.isNotEmpty()) {
+                                            withContext(Dispatchers.Main) {
+                                                base5mCache[item.symbol] = fetched
                                             }
+                                        }
+                                        fetched
+                                    }
+
+                                    if (raw5mCandles.size >= 2) {
+                                        val computedBundle = withContext(Dispatchers.Default) {
+                                            val resampled = if (selectedTf == MultiChartTimeframeOption.M5) {
+                                                raw5mCandles
+                                            } else {
+                                                TechnicalIndicators.resampleIntradayCandles(raw5mCandles, selectedTf.bucketSeconds)
+                                            }
+                                            if (resampled.size < 2) return@withContext null
+                                            val computed = buildCachedChartSeries(
+                                                rawCandles = resampled,
+                                                includeEmaOverlays = showEma50And200,
+                                                visibleCount = visibleBarCount,
+                                                symbol = item.symbol,
+                                                timeframeLabel = selectedTf.label,
+                                                referencePrice = item.ltp.takeIf { it > 0.0 },
+                                                dailyCandlesForSr = cachedDaily
+                                            )
                                             TechnicalScoreHub.updateForCandles(
                                                 symbol = item.symbol,
                                                 timeframeLabel = selectedTf.label,
-                                                candles = data.candles,
+                                                candles = resampled,
                                                 livePrice = item.ltp.takeIf { it > 0.0 },
-                                                includeVwap = selectedTf != MultiChartTimeframeOption.D1 &&
-                                                    selectedTf != MultiChartTimeframeOption.W1
+                                                includeVwap = true
                                             )
-                                            if (selectedTf == MultiChartTimeframeOption.D1) {
-                                                VolumeGainerEngine.updateForDailyCandles(
-                                                    symbol = item.symbol,
-                                                    dailyCandles = data.candles,
-                                                    liveVolume = item.currentVolume
-                                                )
-                                            }
+                                            computed
+                                        }
+                                        if (computedBundle != null) {
                                             withContext(Dispatchers.Main) {
-                                                candlesCache[cacheKey] = computed
+                                                candlesCache[cacheKey] = computedBundle
                                             }
                                         }
                                     }
@@ -1793,8 +1952,8 @@ fun TradingViewWideChartsList(
                 }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                MultiChartTimeframeOption.entries.forEach { tf ->
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                allowedIntradayTfs.forEach { tf ->
                     val active = selectedTf == tf
                     Surface(
                         shape = RoundedCornerShape(6.dp),
@@ -1810,11 +1969,13 @@ fun TradingViewWideChartsList(
                         Text(
                             text = tf.label,
                             style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 9.5.sp,
+                                fontSize = 10.sp,
                                 fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
                             ),
                             color = if (active) marketColors.gain else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                         )
                     }
                 }
@@ -1929,7 +2090,9 @@ fun TradingViewWideChartsList(
                     ?: initialSeriesCache["${item.symbol}|$showEma50And200"]
                     ?: CachedChartSeries(candles = item.initialCandles.takeLast(70))
                 val liveCandles = remember(chartSeries.candles, item.ltp, selectedTf.bucketSeconds) {
-                    if (chartSeries.candles.isNotEmpty() && item.ltp.isFinite() && item.ltp > 0.0) {
+                    if (chartSeries.candles.isNotEmpty() && item.ltp.isFinite() && item.ltp > 0.0 &&
+                        MarketHoursUtil.isIndianMarketOpen() && GrowApplication.isActivePollingAllowed()
+                    ) {
                         MarketRepository.patchCandlesWithLiveQuote(
                             candles = chartSeries.candles,
                             livePrice = item.ltp,
@@ -2044,6 +2207,7 @@ fun TradingViewWideChartsList(
                                 supportResistance = activeSr,
                                 crossoverIndex = activeCross.visibleCrossIndex,
                                 crossoverIsBullish = activeCross.signal?.isBullish,
+                                ema20_50CrossMarkers = if (showEma20 && showEma50) chartSeries.visibleCross20_50List else emptyList(),
                                 chartType = chartType,
                                 gainColor = marketColors.gain,
                                 lossColor = marketColors.loss,
@@ -2128,6 +2292,7 @@ private fun WideLiveMiniChartCanvas(
     supportResistance: SupportResistanceOverlay? = null,
     crossoverIndex: Int? = null,
     crossoverIsBullish: Boolean? = null,
+    ema20_50CrossMarkers: List<Pair<Int, Boolean>> = emptyList(),
     chartType: MultiChartDrawType,
     gainColor: Color,
     lossColor: Color,
@@ -2140,11 +2305,19 @@ private fun WideLiveMiniChartCanvas(
 ) {
     val density = LocalDensity.current
     val dashedEffect = remember { PathEffect.dashPathEffect(floatArrayOf(10f, 7f), 0f) }
+    val weeklyDashedEffect = remember { PathEffect.dashPathEffect(floatArrayOf(16f, 6f), 0f) }
     val labelTextPaint = remember(density) {
         android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
             textSize = with(density) { 8.5.sp.toPx() }
             typeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
             textAlign = android.graphics.Paint.Align.RIGHT
+        }
+    }
+    val crossTagPaint = remember(density) {
+        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = with(density) { 7.5.sp.toPx() }
+            typeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
+            textAlign = android.graphics.Paint.Align.CENTER
         }
     }
     val labelBgPaint = remember {
@@ -2160,9 +2333,13 @@ private fun WideLiveMiniChartCanvas(
     val labelPadHPx = remember(density) { with(density) { 4.dp.toPx() } }
     val labelPadVPx = remember(density) { with(density) { 2.dp.toPx() } }
     val labelCornerPx = remember(density) { with(density) { 3.dp.toPx() } }
+    val crossTriRadiusPx = remember(density) { with(density) { 4.dp.toPx() } }
     val rightInsetPx = remember(density, supportResistance) {
         if (supportResistance != null && (supportResistance.supports.isNotEmpty() || supportResistance.resistances.isNotEmpty())) {
-            with(density) { 54.dp.toPx() }
+            val hasPrefixed = (supportResistance.supports + supportResistance.resistances).any {
+                it.label.startsWith("D-") || it.label.startsWith("W-")
+            }
+            with(density) { if (hasPrefixed) 64.dp.toPx() else 54.dp.toPx() }
         } else {
             0f
         }
@@ -2297,13 +2474,18 @@ private fun WideLiveMiniChartCanvas(
             val orderedLevels = srLevels.sortedBy { priceToY(it.price) }
             for (lv in orderedLevels) {
                 val lineY = priceToY(lv.price)
-                val lineColor = if (lv.isResistance) lossColor.copy(alpha = 0.78f) else gainColor.copy(alpha = 0.78f)
+                val isWeeklyLevel = lv.label.startsWith("W-")
+                val lineColor = if (lv.isResistance) {
+                    lossColor.copy(alpha = if (isWeeklyLevel) 0.90f else 0.76f)
+                } else {
+                    gainColor.copy(alpha = if (isWeeklyLevel) 0.90f else 0.76f)
+                }
                 drawLine(
                     color = lineColor,
                     start = Offset(0f, lineY),
                     end = Offset(w, lineY),
-                    strokeWidth = 1.4f,
-                    pathEffect = dashedEffect
+                    strokeWidth = if (isWeeklyLevel) 2.0f else 1.35f,
+                    pathEffect = if (isWeeklyLevel) weeklyDashedEffect else dashedEffect
                 )
 
                 var labelY = lineY
@@ -2376,8 +2558,46 @@ private fun WideLiveMiniChartCanvas(
         drawEmaOverlay(ema50, ema50Color)
         drawEmaOverlay(ema20, ema20Color)
 
-        // Subtle crossover highlight dot when a visible crossover occurred inside the chart window
-        if (crossoverIndex != null && crossoverIsBullish != null && crossoverIndex in candles.indices) {
+        // Crisp EMA 20 / EMA 50 Golden Cross (GC) / Death Cross (DC) triangle markers
+        if (ema20_50CrossMarkers.isNotEmpty()) {
+            ema20_50CrossMarkers.forEach { (idx, isGolden) ->
+                if (idx !in candles.indices) return@forEach
+                val crossPrice = ema20.getOrNull(idx)
+                    ?: ema50.getOrNull(idx)
+                    ?: candles[idx].close
+                if (!crossPrice.isFinite()) return@forEach
+                val cx = idx * stepX + stepX / 2f
+                val cy = priceToY(crossPrice).coerceIn(crossTriRadiusPx * 2.5f, (h - crossTriRadiusPx * 2.5f).coerceAtLeast(crossTriRadiusPx * 2.5f))
+                val markerColor = if (isGolden) gainColor else lossColor
+                val r = crossTriRadiusPx
+                val tri = Path().apply {
+                    if (isGolden) {
+                        moveTo(cx, cy - r * 1.25f)
+                        lineTo(cx - r * 0.95f, cy + r * 0.65f)
+                        lineTo(cx + r * 0.95f, cy + r * 0.65f)
+                    } else {
+                        moveTo(cx, cy + r * 1.25f)
+                        lineTo(cx - r * 0.95f, cy - r * 0.65f)
+                        lineTo(cx + r * 0.95f, cy - r * 0.65f)
+                    }
+                    close()
+                }
+                drawPath(path = tri, color = markerColor)
+                val tag = if (isGolden) "GC" else "DC"
+                drawIntoCanvas { canvas ->
+                    crossTagPaint.color = if (isGolden) gainArgb else lossArgb
+                    val fm = crossTagPaint.fontMetrics
+                    val clampedX = cx.coerceIn(14f, (plotW - 14f).coerceAtLeast(14f))
+                    val baseline = if (isGolden) {
+                        (cy - r * 1.45f - fm.descent).coerceAtLeast(-fm.ascent + 1f)
+                    } else {
+                        (cy + r * 1.45f - fm.ascent).coerceAtMost(h - fm.descent - 1f)
+                    }
+                    canvas.nativeCanvas.drawText(tag, clampedX, baseline, crossTagPaint)
+                }
+            }
+        } else if (crossoverIndex != null && crossoverIsBullish != null && crossoverIndex in candles.indices) {
+            // Fallback subtle crossover highlight dot for EMA 50/200 mode
             val crossPrice = ema50.getOrNull(crossoverIndex)
                 ?: ema20.getOrNull(crossoverIndex)
                 ?: candles[crossoverIndex].close

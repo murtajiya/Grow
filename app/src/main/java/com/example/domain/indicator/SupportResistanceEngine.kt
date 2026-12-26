@@ -306,4 +306,145 @@ object SupportResistanceEngine {
             resistances = selectTopLevels(isResistance = true, prefix = "R")
         )
     }
+
+    /**
+     * Derives Daily (`D-R1`, `D-R2`, `D-S1`, `D-S2`, prev-day H/L) and Weekly (`W-R1`, `W-S1`,
+     * prev-week H/L & swing pivots) Support/Resistance levels strictly from already-cached `1D`
+     * Room candles (`1W` derived locally via [TechnicalIndicators.resampleWeeklyCandles]) with
+     * zero extra network calls.
+     */
+    suspend fun getOrComputeDailyWeekly(
+        symbol: String,
+        dailyCandles: List<OhlcCandle>,
+        referencePrice: Double? = null
+    ): SupportResistanceOverlay {
+        if (dailyCandles.size < 3) return SupportResistanceOverlay()
+        val effRef = referencePrice?.takeIf { it.isFinite() && it > 0.0 }
+            ?: dailyCandles.lastOrNull()?.close?.takeIf { it.isFinite() && it > 0.0 }
+            ?: return SupportResistanceOverlay()
+        val key = buildCacheKey(symbol, "DW", dailyCandles, effRef)
+        cache[key]?.let { return it }
+        return withContext(Dispatchers.Default) {
+            cache[key]?.let { return@withContext it }
+            val computed = computeDailyWeekly(dailyCandles = dailyCandles, referencePrice = effRef)
+            putCached(key, computed)
+            computed
+        }
+    }
+
+    fun computeDailyWeekly(
+        dailyCandles: List<OhlcCandle>,
+        referencePrice: Double? = null
+    ): SupportResistanceOverlay {
+        if (dailyCandles.size < 3) return SupportResistanceOverlay()
+        val ltp = referencePrice?.takeIf { it.isFinite() && it > 0.0 }
+            ?: dailyCandles.lastOrNull()?.close?.takeIf { it.isFinite() && it > 0.0 }
+            ?: return SupportResistanceOverlay()
+
+        val sortedDaily = dailyCandles
+            .filter { it.high.isFinite() && it.low.isFinite() && it.close.isFinite() && it.high > 0.0 && it.low > 0.0 }
+            .sortedBy { it.timestampSec }
+        if (sortedDaily.size < 2) return SupportResistanceOverlay()
+
+        // Previous completed daily bar (skip final bar if it represents today's live session)
+        val prevDay = sortedDaily[sortedDaily.size - 2]
+        val dailySr = if (sortedDaily.size >= 12) {
+            compute(candles = sortedDaily, referencePrice = ltp, lookbackCount = 90)
+        } else {
+            SupportResistanceOverlay()
+        }
+
+        val weeklyCandles = TechnicalIndicators.resampleWeeklyCandles(sortedDaily)
+        val prevWeek = if (weeklyCandles.size >= 2) weeklyCandles[weeklyCandles.size - 2] else null
+        val weeklySr = if (weeklyCandles.size >= 12) {
+            compute(candles = weeklyCandles, referencePrice = ltp, lookbackCount = 52)
+        } else {
+            SupportResistanceOverlay()
+        }
+
+        val dedupTol = ltp * 0.0035
+
+        fun pickSide(
+            isResistance: Boolean,
+            dailyPivotLevels: List<SupportResistanceLevel>,
+            weeklyPivotLevels: List<SupportResistanceLevel>,
+            prevDayExtreme: Double?,
+            prevWeekExtreme: Double?
+        ): List<SupportResistanceLevel> {
+            fun fitsSide(p: Double): Boolean =
+                p.isFinite() && p > 0.0 && if (isResistance) p > ltp * 1.001 else p < ltp * 0.999
+
+            val rawDaily = ArrayList<SupportResistanceLevel>(4)
+            if (prevDayExtreme != null && fitsSide(prevDayExtreme)) {
+                rawDaily.add(
+                    SupportResistanceLevel(
+                        label = if (isResistance) "D-R1" else "D-S1",
+                        price = prevDayExtreme,
+                        touches = 2,
+                        isResistance = isResistance,
+                        score = 180.0
+                    )
+                )
+            }
+            for (lv in dailyPivotLevels) {
+                if (fitsSide(lv.price) && rawDaily.none { abs(it.price - lv.price) < dedupTol }) {
+                    rawDaily.add(lv)
+                }
+            }
+            val dailyOrdered = (if (isResistance) rawDaily.sortedBy { it.price } else rawDaily.sortedByDescending { it.price })
+                .take(2)
+                .mapIndexed { idx, lv ->
+                    val prefix = if (isResistance) "D-R" else "D-S"
+                    lv.copy(label = "$prefix${idx + 1}")
+                }
+
+            val rawWeekly = ArrayList<SupportResistanceLevel>(3)
+            if (prevWeekExtreme != null && fitsSide(prevWeekExtreme)) {
+                rawWeekly.add(
+                    SupportResistanceLevel(
+                        label = if (isResistance) "W-R1" else "W-S1",
+                        price = prevWeekExtreme,
+                        touches = 3,
+                        isResistance = isResistance,
+                        score = 240.0
+                    )
+                )
+            }
+            for (lv in weeklyPivotLevels) {
+                if (fitsSide(lv.price) && rawWeekly.none { abs(it.price - lv.price) < dedupTol }) {
+                    rawWeekly.add(lv)
+                }
+            }
+            val weeklyOrdered = (if (isResistance) rawWeekly.sortedBy { it.price } else rawWeekly.sortedByDescending { it.price })
+                .filter { w -> dailyOrdered.none { d -> abs(d.price - w.price) < dedupTol } }
+                .take(1)
+                .mapIndexed { idx, lv ->
+                    val prefix = if (isResistance) "W-R" else "W-S"
+                    lv.copy(label = "$prefix${idx + 1}")
+                }
+
+            return if (isResistance) {
+                (dailyOrdered + weeklyOrdered).sortedBy { it.price }
+            } else {
+                (dailyOrdered + weeklyOrdered).sortedByDescending { it.price }
+            }
+        }
+
+        return SupportResistanceOverlay(
+            resistances = pickSide(
+                isResistance = true,
+                dailyPivotLevels = dailySr.resistances,
+                weeklyPivotLevels = weeklySr.resistances,
+                prevDayExtreme = prevDay.high,
+                prevWeekExtreme = prevWeek?.high
+            ),
+            supports = pickSide(
+                isResistance = false,
+                dailyPivotLevels = dailySr.supports,
+                weeklyPivotLevels = weeklySr.supports,
+                prevDayExtreme = prevDay.low,
+                prevWeekExtreme = prevWeek?.low
+            )
+        )
+    }
 }

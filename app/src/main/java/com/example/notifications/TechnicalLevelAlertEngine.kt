@@ -290,17 +290,19 @@ object TechnicalLevelAlertEngine {
 
     fun toHistoryItems(events: List<TechnicalLevelCrossEvent>): List<NewStockAlertNotificationItem> =
         events.map { ev ->
+            val screenerId = "tech_${ev.levelName.lowercase(Locale.US)}_${ev.direction.name.lowercase(Locale.US)}"
             NewStockAlertNotificationItem(
-                id = "tech_${ev.symbol.uppercase(Locale.US)}_${ev.levelName}_${ev.direction.name}_${ev.detectedAtMillis}",
+                id = ScreenerNewStockAlertTracker.alertHistoryKey(screenerId, ev.symbol),
                 symbol = ev.symbol,
                 ticker = ev.ticker,
                 companyName = ev.companyName,
-                screenerId = "technical_levels",
+                screenerId = screenerId,
                 screenerName = "${ev.direction.arrow} ${ev.direction.label} ${ev.levelName} (₹${Formatters.formatNumber(ev.levelPrice)})",
                 detectedPrice = ev.currentPrice,
                 detectedChangePercent = ev.changePercent,
                 detectedAtMillis = ev.detectedAtMillis,
-                isRead = false
+                isRead = false,
+                hitCount = 1
             )
         }
 }

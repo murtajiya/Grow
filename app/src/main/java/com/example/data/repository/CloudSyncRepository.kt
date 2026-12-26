@@ -104,12 +104,19 @@ data class SyncedScreenersBundle(
     val deletedTabIds: Set<String> = emptySet()
 )
 
+data class RemoteMasterQualityPool(
+    val scanDate: String = "",
+    val updatedAtMillis: Long = 0L,
+    val activeSymbols: List<String> = emptyList()
+)
+
 data class ForceSyncResult(
     val savedScreeners: List<SavedScreener> = emptyList(),
     val builtInConfigs: Map<GrowwScreenerTab, SavedScreener> = emptyMap(),
     val deletedBuiltInTabs: Set<GrowwScreenerTab> = emptySet(),
     val deletedTabIds: Set<String> = emptySet(),
-    val watchlistSymbols: Set<String> = emptySet()
+    val watchlistSymbols: Set<String> = emptySet(),
+    val masterQualityPool: RemoteMasterQualityPool? = null
 )
 
 data class CloudUserSnapshot(
@@ -251,8 +258,14 @@ class CloudSyncRepository private constructor(
     private fun tabsCollection(userId: String) =
         userDoc(userId).collection("tabs")
 
+    private fun masterQualityDoc(userId: String) =
+        userDoc(userId).collection("master_quality").document("latest")
+
     private fun alertsCollection(userId: String) =
         userDoc(userId).collection("alerts")
+
+    private fun alertHistoryCollection(userId: String) =
+        userDoc(userId).collection("alert_history")
 
     private fun portfolioCollection(userId: String) =
         userDoc(userId).collection("portfolio")
@@ -327,6 +340,8 @@ class CloudSyncRepository private constructor(
     private val screenerCreatedAtCache = ConcurrentHashMap<String, Timestamp>()
     private val tabCreatedAtCache = ConcurrentHashMap<String, Timestamp>()
     private val alertCreatedAtCache = ConcurrentHashMap<String, Timestamp>()
+    private val alertHistoryCreatedAtCache = ConcurrentHashMap<String, Timestamp>()
+    private val masterQualityCreatedAtCache = ConcurrentHashMap<String, Timestamp>()
     private val seededUserIdsCache = ConcurrentHashMap.newKeySet<String>()
 
     private fun watchlistCacheKey(userId: String, docId: String): String = "$userId/$docId"
@@ -334,6 +349,7 @@ class CloudSyncRepository private constructor(
     private fun screenerCacheKey(userId: String, docId: String): String = "$userId/$docId"
     private fun tabCacheKey(userId: String, docId: String): String = "$userId/$docId"
     private fun alertCacheKey(userId: String, docId: String): String = "$userId/$docId"
+    private fun alertHistoryCacheKey(userId: String, docId: String): String = "$userId/$docId"
 
     private suspend fun commitBatchOpsInChunks(ops: List<(WriteBatch) -> Unit>) {
         if (ops.isEmpty()) return
@@ -489,13 +505,20 @@ class CloudSyncRepository private constructor(
                     if (tab !in allDeletedBuiltIns) mergedBuiltIns[tab] = cfg
                 }
                 syncedTabs.forEach { (tab, cfg) ->
-                    if (tab !in allDeletedBuiltIns) mergedBuiltIns[tab] = cfg
+                    if (tab !in allDeletedBuiltIns) {
+                        val existing = mergedBuiltIns[tab]
+                        if (existing == null || cfg.updatedAtMillis > existing.updatedAtMillis) {
+                            mergedBuiltIns[tab] = cfg
+                        }
+                    }
                 }
 
-                val activeSaved = savedById.values
-                    .filterNot { it.isDeleted || it.id in allDeletedIds || sanitizeDocId(it.id) in allDeletedIds }
-                    .distinctBy { it.id }
-                    .sortedWith(compareBy<SavedScreener>({ it.sortOrder }, { it.createdAtMillis }, { it.id }))
+                val activeSaved = com.example.domain.indicator.pinAndNormalizeMasterScreener(
+                    savedById.values.filterNot {
+                        !com.example.domain.indicator.isMasterQualityScreener(it) &&
+                            (it.isDeleted || it.id in allDeletedIds || sanitizeDocId(it.id) in allDeletedIds)
+                    }
+                )
 
                 SyncedScreenersBundle(
                     savedScreeners = activeSaved,
@@ -608,6 +631,201 @@ class CloudSyncRepository private constructor(
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.DELETE, docRef.path)
             throw CloudPathException(docRef.path, e)
+        }
+    }
+
+    fun observeAlertHistory(
+        userId: String,
+        limit: Long = com.example.notifications.ScreenerNewStockAlertTracker.MAX_ALERT_HISTORY_ITEMS.toLong()
+    ): Flow<List<com.example.notifications.NewStockAlertNotificationItem>> = flow {
+        if (shouldSkipFirestoreNetwork()) return@flow
+        if (!awaitValidAuthUser(userId)) return@flow
+        runCatching { db.enableNetwork() }
+        emitAll(
+            alertHistoryCollection(userId)
+                .orderBy("lastHitTimestamp", Query.Direction.DESCENDING)
+                .limit(limit.coerceIn(1L, 200L))
+                .snapshots()
+                .map { snapshot ->
+                    markFirestoreHealthy()
+                    snapshot.documents.mapNotNull { doc ->
+                        doc.getTimestamp("createdAt")?.let { ts ->
+                            alertHistoryCreatedAtCache[alertHistoryCacheKey(userId, doc.id)] = ts
+                        }
+                        doc.toAlertHistoryItemOrNull()
+                    }
+                }
+                .catch { err ->
+                    if (err is CancellationException) throw err
+                    if (isDnsOrConnectivityError(err)) {
+                        tripFirestoreNetworkBackoff(err, "alert_history")
+                    } else {
+                        throw CloudPathException("users/$userId/alert_history", err)
+                    }
+                }
+        )
+    }.flowOn(Dispatchers.IO)
+
+    suspend fun upsertAlertHistoryEntries(
+        userId: String,
+        items: List<com.example.notifications.NewStockAlertNotificationItem>
+    ) = withContext(Dispatchers.IO) {
+        if (userId.isBlank() || items.isEmpty()) return@withContext
+        if (shouldSkipFirestoreNetwork()) return@withContext
+        if (!awaitValidAuthUser(userId)) return@withContext
+        val normalized = com.example.notifications.ScreenerNewStockAlertTracker
+            .normalizeAndDeduplicateHistory(items)
+        for (item in normalized) {
+            val docId = sanitizeDocId(
+                com.example.notifications.ScreenerNewStockAlertTracker.alertHistoryKey(
+                    item.screenerId,
+                    item.symbol
+                )
+            )
+            val docRef = alertHistoryCollection(userId).document(docId)
+            val cacheKey = alertHistoryCacheKey(userId, docId)
+            try {
+                val knownCreatedAt = alertHistoryCreatedAtCache[cacheKey]
+                    ?: runCatching { docRef.get(Source.CACHE).await() }
+                        .getOrNull()
+                        ?.takeIf { it.exists() }
+                        ?.getTimestamp("createdAt")
+                        ?.also { alertHistoryCreatedAtCache[cacheKey] = it }
+
+                val baseFields = item.toAlertHistoryFirestoreMap(userId, docId)
+                val payload = if (knownCreatedAt != null) {
+                    baseFields
+                } else {
+                    baseFields + ("createdAt" to FieldValue.serverTimestamp())
+                }
+                try {
+                    docRef.set(payload, SetOptions.merge()).await()
+                } catch (setErr: Exception) {
+                    if (setErr is CancellationException) throw setErr
+                    if (knownCreatedAt == null &&
+                        unwrapFirestoreError(setErr)?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED
+                    ) {
+                        val serverSnap = runCatching { docRef.get(Source.SERVER).await() }.getOrNull()
+                        if (serverSnap?.exists() == true) {
+                            serverSnap.getTimestamp("createdAt")?.let { alertHistoryCreatedAtCache[cacheKey] = it }
+                            docRef.set(baseFields, SetOptions.merge()).await()
+                        } else {
+                            throw setErr
+                        }
+                    } else {
+                        throw setErr
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (isDnsOrConnectivityError(e)) {
+                    tripFirestoreNetworkBackoff(e, "alert_history_upsert")
+                    return@withContext
+                }
+                Log.w(TAG, "Failed to sync alert history $docId: ${e.message}")
+            }
+        }
+        markFirestoreHealthy()
+    }
+
+    suspend fun markAlertHistoryRead(
+        userId: String,
+        item: com.example.notifications.NewStockAlertNotificationItem
+    ) = withContext(Dispatchers.IO) {
+        if (userId.isBlank()) return@withContext
+        if (shouldSkipFirestoreNetwork()) return@withContext
+        if (!awaitValidAuthUser(userId)) return@withContext
+        val docId = sanitizeDocId(
+            com.example.notifications.ScreenerNewStockAlertTracker.alertHistoryKey(
+                item.screenerId,
+                item.symbol
+            )
+        )
+        val docRef = alertHistoryCollection(userId).document(docId)
+        try {
+            docRef.set(
+                mapOf(
+                    "isRead" to true,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                ),
+                SetOptions.merge()
+            ).await()
+            markFirestoreHealthy()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (unwrapFirestoreError(e)?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                upsertAlertHistoryEntries(userId, listOf(item.copy(isRead = true)))
+            } else if (isDnsOrConnectivityError(e)) {
+                tripFirestoreNetworkBackoff(e, "alert_history_read")
+            } else {
+                Log.w(TAG, "Failed to mark alert history read $docId: ${e.message}")
+            }
+        }
+    }
+
+    suspend fun markAllAlertHistoryRead(
+        userId: String,
+        items: List<com.example.notifications.NewStockAlertNotificationItem>
+    ) = withContext(Dispatchers.IO) {
+        if (userId.isBlank() || items.isEmpty()) return@withContext
+        if (shouldSkipFirestoreNetwork()) return@withContext
+        if (!awaitValidAuthUser(userId)) return@withContext
+        val ops: List<(WriteBatch) -> Unit> = items.map { item ->
+            val docId = sanitizeDocId(
+                com.example.notifications.ScreenerNewStockAlertTracker.alertHistoryKey(
+                    item.screenerId,
+                    item.symbol
+                )
+            )
+            val docRef = alertHistoryCollection(userId).document(docId)
+            val patch = mapOf(
+                "isRead" to true,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            val op: (WriteBatch) -> Unit = { batch -> batch.set(docRef, patch, SetOptions.merge()) }
+            op
+        }
+        try {
+            commitBatchOpsInChunks(ops)
+            markFirestoreHealthy()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (isDnsOrConnectivityError(e)) {
+                tripFirestoreNetworkBackoff(e, "alert_history_mark_all")
+            } else {
+                Log.w(TAG, "Batch mark-all-read fallback to upsert: ${e.message}")
+                upsertAlertHistoryEntries(userId, items.map { it.copy(isRead = true) })
+            }
+        }
+    }
+
+    suspend fun pruneAlertHistoryOverflow(
+        userId: String,
+        maxItems: Int = com.example.notifications.ScreenerNewStockAlertTracker.MAX_ALERT_HISTORY_ITEMS
+    ) = withContext(Dispatchers.IO) {
+        if (userId.isBlank() || shouldSkipFirestoreNetwork()) return@withContext
+        if (!awaitValidAuthUser(userId)) return@withContext
+        try {
+            val snap = alertHistoryCollection(userId)
+                .orderBy("lastHitTimestamp", Query.Direction.DESCENDING)
+                .limit(250L)
+                .get(Source.SERVER)
+                .await()
+            if (snap.documents.size <= maxItems) return@withContext
+            val toDelete = snap.documents.drop(maxItems)
+            val ops: List<(WriteBatch) -> Unit> = toDelete.map { doc ->
+                alertHistoryCreatedAtCache.remove(alertHistoryCacheKey(userId, doc.id))
+                val op: (WriteBatch) -> Unit = { batch -> batch.delete(doc.reference) }
+                op
+            }
+            commitBatchOpsInChunks(ops)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Alert history overflow pruning skipped: ${e.message}")
         }
     }
 
@@ -985,15 +1203,19 @@ class CloudSyncRepository private constructor(
             }
 
             if (localBuiltIns.isNotEmpty()) {
-                val existingTabs = tabsCollection(userId).limit(1).get(Source.SERVER).await()
-                if (existingTabs.isEmpty) {
-                    for ((tab, config) in localBuiltIns) {
-                        if (tab.name in deletedIdsOnServer || tabDocId(tab) in deletedIdsOnServer || builtInDocId(tab) in deletedIdsOnServer) {
-                            continue
-                        }
-                        val tabId = tabDocId(tab)
-                        val ref = tabsCollection(userId).document(tabId)
-                        val payload = config.copy(sortOrder = tab.ordinal, isDeleted = false).toFirestoreMap(
+                for ((tab, config) in localBuiltIns) {
+                    if (tab.name in deletedIdsOnServer || tabDocId(tab) in deletedIdsOnServer || builtInDocId(tab) in deletedIdsOnServer) {
+                        continue
+                    }
+                    val docId = builtInDocId(tab)
+                    val ref = screenersCollection(userId).document(docId)
+                    val existingDoc = runCatching { ref.get(Source.SERVER).await() }.getOrNull()
+                    if (existingDoc == null || !existingDoc.exists()) {
+                        val payload = config.copy(
+                            id = docId,
+                            sortOrder = tab.ordinal,
+                            isDeleted = false
+                        ).toFirestoreMap(
                             userId = userId,
                             isBuiltIn = true,
                             includeCreatedAt = true
@@ -1106,54 +1328,61 @@ class CloudSyncRepository private constructor(
         screener: SavedScreener,
         isBuiltIn: Boolean
     ) = withContext(Dispatchers.IO) {
-        val collectionRef = if (isBuiltIn) tabsCollection(userId) else screenersCollection(userId)
-        val docId = if (isBuiltIn) {
-            tabDocId(screener.screenerTab)
+        val stableId = if (isBuiltIn) {
+            builtInDocId(screener.screenerTab)
         } else {
             sanitizeDocId(screener.id)
         }
-        val docRef = collectionRef.document(docId)
+        val stampedScreener = screener.copy(
+            id = if (isBuiltIn) builtInDocId(screener.screenerTab) else screener.id,
+            updatedAtMillis = screener.updatedAtMillis.takeIf { it > 0L } ?: System.currentTimeMillis()
+        )
+        val docRef = screenersCollection(userId).document(stableId)
         if (!awaitValidAuthUser(userId)) {
             throw CloudPathException(
                 docRef.path,
                 IllegalStateException("Google Sign-In session is not ready.")
             )
         }
-        val cacheMap = if (isBuiltIn) tabCreatedAtCache else screenerCreatedAtCache
-        val cacheKey = if (isBuiltIn) tabCacheKey(userId, docId) else screenerCacheKey(userId, docId)
+        val cacheKey = screenerCacheKey(userId, stableId)
         try {
-            val cachedCreatedAt = cacheMap[cacheKey]
+            val cachedCreatedAt = screenerCreatedAtCache[cacheKey]
                 ?: runCatching { docRef.get(Source.CACHE).await() }
                     .getOrNull()
                     ?.takeIf { it.exists() }
                     ?.getTimestamp("createdAt")
-                    ?.also { cacheMap[cacheKey] = it }
+                    ?.also { screenerCreatedAtCache[cacheKey] = it }
+                ?: runCatching { docRef.get(Source.SERVER).await() }
+                    .getOrNull()
+                    ?.takeIf { it.exists() }
+                    ?.getTimestamp("createdAt")
+                    ?.also { screenerCreatedAtCache[cacheKey] = it }
 
-            val payload = screener.toFirestoreMap(
+            val payload = stampedScreener.toFirestoreMap(
                 userId = userId,
                 isBuiltIn = isBuiltIn,
-                includeCreatedAt = cachedCreatedAt == null
+                includeCreatedAt = true,
+                existingCreatedAt = cachedCreatedAt
             )
+            // Hard overwrite (no SetOptions.merge()) so stale nested conditionConfig/filterGroups keys are removed.
             try {
-                docRef.set(payload, SetOptions.merge()).await()
+                docRef.set(payload).await()
             } catch (setErr: Exception) {
                 if (setErr is CancellationException) throw setErr
-                if (cachedCreatedAt == null &&
-                    unwrapFirestoreError(setErr)?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED
-                ) {
+                if (unwrapFirestoreError(setErr)?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
                     val serverCreatedAt = runCatching { docRef.get(Source.SERVER).await() }
                         .getOrNull()
                         ?.takeIf { it.exists() }
                         ?.getTimestamp("createdAt")
-                        ?.also { cacheMap[cacheKey] = it }
-                    if (serverCreatedAt != null) {
+                        ?.also { screenerCreatedAtCache[cacheKey] = it }
+                    if (serverCreatedAt != null && serverCreatedAt != cachedCreatedAt) {
                         docRef.set(
-                            screener.toFirestoreMap(
+                            stampedScreener.toFirestoreMap(
                                 userId = userId,
                                 isBuiltIn = isBuiltIn,
-                                includeCreatedAt = false
-                            ),
-                            SetOptions.merge()
+                                includeCreatedAt = true,
+                                existingCreatedAt = serverCreatedAt
+                            )
                         ).await()
                     } else {
                         throw setErr
@@ -1165,10 +1394,10 @@ class CloudSyncRepository private constructor(
             if (isBuiltIn) {
                 removeIdsFromDeletedTabs(
                     userId,
-                    listOf(screener.screenerTab.name, tabDocId(screener.screenerTab), builtInDocId(screener.screenerTab))
+                    listOf(stampedScreener.screenerTab.name, tabDocId(stampedScreener.screenerTab), stableId)
                 )
             } else {
-                removeIdsFromDeletedTabs(userId, listOf(screener.id, docId))
+                removeIdsFromDeletedTabs(userId, listOf(stampedScreener.id, stableId))
             }
         } catch (e: CancellationException) {
             throw e
@@ -1237,6 +1466,10 @@ class CloudSyncRepository private constructor(
 
     suspend fun deleteScreener(userId: String, screenerId: String) = withContext(Dispatchers.IO) {
         val docId = sanitizeDocId(screenerId)
+        if (com.example.domain.indicator.isMasterQualityScreenerId(screenerId)) {
+            Log.w(TAG, "Ignoring attempt to delete non-deletable Master Quality Screener")
+            return@withContext
+        }
         val docRef = screenersCollection(userId).document(docId)
         if (!awaitValidAuthUser(userId)) {
             throw CloudPathException(
@@ -1311,6 +1544,100 @@ class CloudSyncRepository private constructor(
         }
     }
 
+    /**
+     * Lightweight real-time sync of ONLY the daily Master Quality active NSE ticker list,
+     * scan date, and LWW updatedAtMillis at `users/{uid}/master_quality/latest`.
+     * Never pushes candles or live ticks.
+     */
+    suspend fun syncMasterQualityPool(
+        userId: String,
+        scanDateIst: String,
+        activeSymbols: List<String>,
+        updatedAtMillis: Long = System.currentTimeMillis()
+    ) = withContext(Dispatchers.IO) {
+        if (shouldSkipFirestoreNetwork()) return@withContext
+        val docRef = masterQualityDoc(userId)
+        if (!awaitValidAuthUser(userId)) return@withContext
+        val cleanTickers = activeSymbols
+            .map { it.substringBefore('.').trim().uppercase(Locale.US) }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .sorted()
+            .take(3000)
+        try {
+            val cachedCreatedAt = masterQualityCreatedAtCache[userId]
+                ?: runCatching { docRef.get(Source.CACHE).await() }
+                    .getOrNull()
+                    ?.takeIf { it.exists() }
+                    ?.getTimestamp("createdAt")
+                    ?.also { masterQualityCreatedAtCache[userId] = it }
+            val basePayload = mutableMapOf<String, Any>(
+                "userId" to userId,
+                "scanDate" to scanDateIst.take(32),
+                "activeSymbols" to cleanTickers,
+                "updatedAtMillis" to updatedAtMillis.coerceAtLeast(0L),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (cachedCreatedAt == null) {
+                basePayload["createdAt"] = FieldValue.serverTimestamp()
+            }
+            try {
+                docRef.set(basePayload, SetOptions.merge()).await()
+            } catch (setErr: Exception) {
+                if (setErr is CancellationException) throw setErr
+                if (cachedCreatedAt == null &&
+                    unwrapFirestoreError(setErr)?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED
+                ) {
+                    val serverCreatedAt = runCatching { docRef.get(Source.SERVER).await() }
+                        .getOrNull()
+                        ?.takeIf { it.exists() }
+                        ?.getTimestamp("createdAt")
+                        ?.also { masterQualityCreatedAtCache[userId] = it }
+                    if (serverCreatedAt != null) {
+                        basePayload.remove("createdAt")
+                        docRef.set(basePayload, SetOptions.merge()).await()
+                    } else {
+                        throw setErr
+                    }
+                } else {
+                    throw setErr
+                }
+            }
+            markFirestoreHealthy()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docRef.path)
+            Log.w(TAG, "syncMasterQualityPool failed: ${e.message}")
+        }
+    }
+
+    fun observeMasterQualityPool(userId: String): Flow<RemoteMasterQualityPool?> = flow {
+        if (shouldSkipFirestoreNetwork()) return@flow
+        if (!awaitValidAuthUser(userId)) {
+            Log.w(TAG, "Skipping master_quality listener: valid auth token unavailable for $userId")
+            return@flow
+        }
+        runCatching { db.enableNetwork() }
+        emitAll(
+            masterQualityDoc(userId)
+                .snapshots()
+                .map { snapshot ->
+                    markFirestoreHealthy()
+                    snapshot.getTimestamp("createdAt")?.let { masterQualityCreatedAtCache[userId] = it }
+                    snapshot.toRemoteMasterQualityPoolOrNull()
+                }
+                .catch { err ->
+                    if (err is CancellationException) throw err
+                    if (isDnsOrConnectivityError(err)) {
+                        tripFirestoreNetworkBackoff(err, "master_quality")
+                    } else {
+                        throw CloudPathException("users/$userId/master_quality/latest", err)
+                    }
+                }
+        )
+    }.flowOn(Dispatchers.IO)
+
     suspend fun restoreAllBuiltInScreeners(userId: String) = withContext(Dispatchers.IO) {
         if (!awaitValidAuthUser(userId)) {
             throw CloudPathException(
@@ -1362,11 +1689,16 @@ class CloudSyncRepository private constructor(
             val watchlistDef = async {
                 runCatching { watchlistCollection(userId).limit(MAX_LIVE_WATCHLIST_DOCS).get(Source.SERVER).await() }.getOrNull()
             }
+            val masterQualityDef = async {
+                runCatching { masterQualityDoc(userId).get(Source.SERVER).await() }.getOrNull()
+            }
 
             val screenerSnap = screenersDef.await()
             val tabsSnap = tabsDef.await()
             val deletedSnap = deletedDef.await()
             val watchlistSnap = watchlistDef.await()
+            val masterQualitySnap = masterQualityDef.await()
+            masterQualitySnap?.getTimestamp("createdAt")?.let { masterQualityCreatedAtCache[userId] = it }
             markFirestoreHealthy()
 
             val allDeletedIds = LinkedHashSet<String>()
@@ -1420,12 +1752,21 @@ class CloudSyncRepository private constructor(
 
             val mergedBuiltIns = LinkedHashMap<GrowwScreenerTab, SavedScreener>()
             legacyBuiltIns.forEach { (tab, cfg) -> if (tab !in allDeletedBuiltIns) mergedBuiltIns[tab] = cfg }
-            syncedTabs.forEach { (tab, cfg) -> if (tab !in allDeletedBuiltIns) mergedBuiltIns[tab] = cfg }
+            syncedTabs.forEach { (tab, cfg) ->
+                if (tab !in allDeletedBuiltIns) {
+                    val existing = mergedBuiltIns[tab]
+                    if (existing == null || cfg.updatedAtMillis > existing.updatedAtMillis) {
+                        mergedBuiltIns[tab] = cfg
+                    }
+                }
+            }
 
-            val activeSaved = savedById.values
-                .filterNot { it.isDeleted || it.id in allDeletedIds || sanitizeDocId(it.id) in allDeletedIds }
-                .distinctBy { it.id }
-                .sortedWith(compareBy<SavedScreener>({ it.sortOrder }, { it.createdAtMillis }, { it.id }))
+            val activeSaved = com.example.domain.indicator.pinAndNormalizeMasterScreener(
+                savedById.values.filterNot {
+                    !com.example.domain.indicator.isMasterQualityScreener(it) &&
+                        (it.isDeleted || it.id in allDeletedIds || sanitizeDocId(it.id) in allDeletedIds)
+                }
+            )
 
             val watchlist = watchlistSnap?.documents.orEmpty().mapNotNull { doc ->
                 doc.getTimestamp("createdAt")?.let { ts ->
@@ -1439,7 +1780,8 @@ class CloudSyncRepository private constructor(
                 builtInConfigs = mergedBuiltIns,
                 deletedBuiltInTabs = allDeletedBuiltIns,
                 deletedTabIds = allDeletedIds,
-                watchlistSymbols = watchlist
+                watchlistSymbols = watchlist,
+                masterQualityPool = masterQualitySnap?.toRemoteMasterQualityPoolOrNull()
             )
         }
     }
@@ -1780,10 +2122,32 @@ private fun DocumentSnapshot.toStockPriceAlertOrNull(): StockPriceAlert? {
 private fun SavedScreener.toFirestoreMap(
     userId: String,
     isBuiltIn: Boolean,
-    includeCreatedAt: Boolean
+    includeCreatedAt: Boolean,
+    existingCreatedAt: Timestamp? = null
 ): Map<String, Any> {
+    val resolvedBasePool = com.example.domain.model.ScreenerBasePool.normalize(basePoolMode)
+    val effectiveGroups = conditionConfig.toEffectiveFilterGroups().take(25)
+    val normalizedConfig = if (conditionConfig.filterGroups.isEmpty() && conditionConfig.isCustomized) {
+        conditionConfig.copy(filterGroups = effectiveGroups)
+    } else {
+        conditionConfig
+    }
+    val serializedConditionGroupsJson = try {
+        cloudScreenerJson.encodeToString(
+            ListSerializer(ScreenerFilterGroup.serializer()),
+            effectiveGroups
+        )
+    } catch (e: Exception) {
+        Log.e("CloudSyncRepository", "Failed to encode conditionGroupsJson for $name: ${e.message}", e)
+        "[]"
+    }.take(195_000)
+    val activeGroupCount = effectiveGroups.count { g -> g.conditions.any { it.enabled } }
+        .takeIf { it > 0 } ?: effectiveGroups.size
+    val activeRuleCount = normalizedConfig.enabledSectionCount().coerceIn(0, 500)
+    val effectiveUpdatedAtMillis = updatedAtMillis.takeIf { it > 0L } ?: System.currentTimeMillis()
     return buildMap {
         put("userId", userId)
+        put("id", id.trim().take(128).ifEmpty { if (isBuiltIn) CloudSyncRepository.builtInDocId(screenerTab) else screenerTab.name })
         put("name", name.trim().take(80).ifEmpty { screenerTab.label })
         put("isBuiltIn", isBuiltIn)
         put("screenerTab", screenerTab.name)
@@ -1805,12 +2169,22 @@ private fun SavedScreener.toFirestoreMap(
         put("selectedTsRatings", selectedTsRatings.take(10).map { it.name })
         put("selectedFsRatings", selectedFsRatings.take(10).map { it.name })
         put("sortOption", sortOption.name)
-        put("conditionConfig", conditionConfig.toFirestoreMap())
-        put("sortOrder", sortOrder.coerceIn(0, 10_000))
-        put("isDeleted", isDeleted)
+        put("conditionConfig", normalizedConfig.toFirestoreMap(overrideFilterGroups = effectiveGroups))
+        put("conditionGroupsJson", serializedConditionGroupsJson)
+        put("groupCount", activeGroupCount.coerceIn(0, 50))
+        put("activeRuleCount", activeRuleCount)
+        tsTimeframe?.trim()?.takeIf { it.isNotEmpty() }?.let { put("tsTimeframe", it.take(16)) }
+        put("sortOrder", if (isSystemMaster) 9999 else sortOrder.coerceIn(0, 9998))
+        put("isDeleted", if (isSystemMaster) false else isDeleted)
+        put("isSystemMaster", isSystemMaster)
+        put("canDelete", if (isSystemMaster) false else canDelete)
+        put("basePool", resolvedBasePool)
+        put("basePoolMode", resolvedBasePool)
+        put("alertEnabled", if (isSystemMaster) false else alertEnabled)
         put("createdAtMillis", createdAtMillis.coerceAtLeast(0L))
+        put("updatedAtMillis", effectiveUpdatedAtMillis)
         if (includeCreatedAt) {
-            put("createdAt", FieldValue.serverTimestamp())
+            put("createdAt", existingCreatedAt ?: FieldValue.serverTimestamp())
         }
         put("updatedAt", FieldValue.serverTimestamp())
     }
@@ -1818,14 +2192,16 @@ private fun SavedScreener.toFirestoreMap(
 
 private val cloudScreenerJson = Json {
     ignoreUnknownKeys = true
-    encodeDefaults = false
+    encodeDefaults = true
     coerceInputValues = true
 }
 
 private fun Double.safeFirestoreDouble(fallback: Double): Double =
     if (this.isFinite()) this else fallback
 
-private fun ScreenerConditionConfig.toFirestoreMap(): Map<String, Any> {
+private fun ScreenerConditionConfig.toFirestoreMap(
+    overrideFilterGroups: List<ScreenerFilterGroup>? = null
+): Map<String, Any> {
     val serializedVolumeRules = volumeRules.take(20).map { rule ->
         buildMap<String, Any> {
             put("id", rule.id)
@@ -2107,13 +2483,16 @@ private fun ScreenerConditionConfig.toFirestoreMap(): Map<String, Any> {
         )
         put(
             "filterGroups",
-            filterGroups.take(25).map { group ->
-                val encodedConditions = runCatching {
+            (overrideFilterGroups ?: filterGroups).take(25).map { group ->
+                val encodedConditions = try {
                     cloudScreenerJson.encodeToString(
                         ListSerializer(ScreenerConditionInstance.serializer()),
                         group.conditions.take(40)
                     )
-                }.getOrDefault("[]")
+                } catch (e: Exception) {
+                    Log.e("CloudSyncRepository", "Failed to encode group conditions for ${group.groupId}: ${e.message}", e)
+                    "[]"
+                }
                 mapOf(
                     "groupId" to group.groupId,
                     "title" to group.title.take(120),
@@ -2126,14 +2505,65 @@ private fun ScreenerConditionConfig.toFirestoreMap(): Map<String, Any> {
     }
 }
 
+private fun DocumentSnapshot.toRemoteMasterQualityPoolOrNull(): RemoteMasterQualityPool? {
+    if (!exists()) return null
+    val data = data ?: return null
+    val symbols = stringList(data["activeSymbols"])
+    val scanDate = (data["scanDate"] as? String).orEmpty().trim()
+    val clientTs = (data["updatedAtMillis"] as? Number)?.toLong() ?: 0L
+    val serverTs = getTimestamp("updatedAt")?.toDate()?.time ?: 0L
+    val effectiveTs = maxOf(clientTs, serverTs)
+    if (symbols.isEmpty()) return null
+    return RemoteMasterQualityPool(
+        scanDate = scanDate,
+        updatedAtMillis = effectiveTs,
+        activeSymbols = symbols
+    )
+}
+
 private fun DocumentSnapshot.toSavedScreenerOrNull(): SavedScreener? {
     val data = data ?: return null
     val tab = enumOrDefault(data["screenerTab"] as? String, GrowwScreenerTab.INTRADAY)
+    val resolvedId = (data["id"] as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: id
     val name = (data["name"] as? String)?.takeIf { it.isNotBlank() } ?: tab.label
     val conditionMap = data["conditionConfig"] as? Map<*, *>
+    var parsedConditionConfig = conditionMap?.toScreenerConditionConfig() ?: ScreenerConditionConfig()
+    val topLevelGroupsJson = data["conditionGroupsJson"] as? String
+    if (!topLevelGroupsJson.isNullOrBlank()) {
+        val decodedGroups = runCatching {
+            cloudScreenerJson.decodeFromString(
+                ListSerializer(ScreenerFilterGroup.serializer()),
+                topLevelGroupsJson
+            )
+        }.onFailure { err ->
+            Log.e("CloudSyncRepository", "Failed to decode conditionGroupsJson for $name: ${err.message}")
+        }.getOrDefault(emptyList())
+        if (decodedGroups.isNotEmpty()) {
+            // Top-level conditionGroupsJson is the authoritative full serialized group state.
+            parsedConditionConfig = parsedConditionConfig.copy(
+                isCustomized = true,
+                filterGroups = decodedGroups
+            )
+        }
+    }
+
+    val effectiveIsMaster = ((data["isSystemMaster"] as? Boolean) ?: false) ||
+        resolvedId == com.example.domain.indicator.MASTER_QUALITY_SCREENER_ID ||
+        id == com.example.domain.indicator.MASTER_QUALITY_SCREENER_ID
+    val resolvedSortOrder = if (effectiveIsMaster) 9999 else ((data["sortOrder"] as? Number)?.toInt() ?: 0).coerceIn(0, 9998)
+    val resolvedIsDeleted = if (effectiveIsMaster) false else ((data["isDeleted"] as? Boolean) ?: false)
+    val resolvedCanDelete = if (effectiveIsMaster) false else ((data["canDelete"] as? Boolean) ?: true)
+    val resolvedAlertEnabled = if (effectiveIsMaster) false else ((data["alertEnabled"] as? Boolean) ?: true)
+    val resolvedBasePool = com.example.domain.model.ScreenerBasePool.normalize(
+        (data["basePool"] as? String)?.takeIf { it.isNotBlank() } ?: (data["basePoolMode"] as? String)
+    )
+    val resolvedTsTimeframe = (data["tsTimeframe"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+    val clientUpdatedAt = (data["updatedAtMillis"] as? Number)?.toLong() ?: 0L
+    val serverUpdatedAt = getTimestamp("updatedAt")?.toDate()?.time ?: 0L
+    val resolvedUpdatedAt = if (clientUpdatedAt > 0L) clientUpdatedAt else serverUpdatedAt
 
     return SavedScreener(
-        id = id,
+        id = resolvedId,
         name = name,
         screenerTab = tab,
         timeframe = enumOrDefault(data["timeframe"] as? String, ChartTimeframe.M5),
@@ -2151,13 +2581,19 @@ private fun DocumentSnapshot.toSavedScreenerOrNull(): SavedScreener? {
         selectedTsRatings = stringList(data["selectedTsRatings"]).mapNotNull { enumOrNull<ScoreRating>(it) },
         selectedFsRatings = stringList(data["selectedFsRatings"]).mapNotNull { enumOrNull<ScoreRating>(it) },
         sortOption = enumOrDefault(data["sortOption"] as? String, SortOption.CHANGE_DESC),
-        conditionConfig = conditionMap?.toScreenerConditionConfig() ?: ScreenerConditionConfig(),
+        conditionConfig = parsedConditionConfig,
         createdAtMillis = (data["createdAtMillis"] as? Number)?.toLong() ?: 0L,
         conditionMatchMode = enumOrDefault(data["conditionMatchMode"] as? String, ConditionMatchMode.ALL),
         minMatchCount = ((data["minMatchCount"] as? Number)?.toInt() ?: 1).coerceAtLeast(1),
         selectedPriceRanges = stringList(data["selectedPriceRanges"]).mapNotNull { enumOrNull<PriceRangeFilter>(it) },
-        sortOrder = ((data["sortOrder"] as? Number)?.toInt() ?: 0).coerceIn(0, 10_000),
-        isDeleted = (data["isDeleted"] as? Boolean) ?: false
+        sortOrder = resolvedSortOrder,
+        isDeleted = resolvedIsDeleted,
+        isSystemMaster = effectiveIsMaster,
+        canDelete = resolvedCanDelete,
+        basePoolMode = resolvedBasePool,
+        alertEnabled = resolvedAlertEnabled,
+        updatedAtMillis = resolvedUpdatedAt,
+        tsTimeframe = resolvedTsTimeframe
     )
 }
 
@@ -2509,4 +2945,64 @@ private inline fun <reified T : Enum<T>> enumOrNull(name: String?): T? {
 
 private inline fun <reified T : Enum<T>> enumOrDefault(name: String?, default: T): T {
     return enumOrNull<T>(name) ?: default
+}
+
+private fun com.example.notifications.NewStockAlertNotificationItem.toAlertHistoryFirestoreMap(
+    userId: String,
+    alertKey: String
+): Map<String, Any> {
+    val safeSymbol = symbol.trim().take(32).ifEmpty { "UNKNOWN" }
+    val safeTicker = ticker.trim().take(32).ifEmpty { safeSymbol.substringBefore('.') }
+    val safeCompany = companyName.trim().take(120).ifEmpty { safeTicker }
+    val safeExchange = exchange.trim().take(16).ifEmpty { "NSE" }
+    val safeScreenerId = screenerId.trim().take(96).ifEmpty { "screener" }
+    val safeScreenerName = screenerName.trim().take(120).ifEmpty { "Screener" }
+    val safePrice = detectedPrice.safeFirestoreDouble(0.0).coerceAtLeast(0.0)
+    val safeChangePct = detectedChangePercent.safeFirestoreDouble(0.0).coerceIn(-1000.0, 10000.0)
+    return mapOf(
+        "userId" to userId,
+        "alertKey" to alertKey,
+        "symbol" to safeSymbol,
+        "ticker" to safeTicker,
+        "companyName" to safeCompany,
+        "exchange" to safeExchange,
+        "screenerId" to safeScreenerId,
+        "screenerName" to safeScreenerName,
+        "lastHitTimestamp" to detectedAtMillis.coerceAtLeast(0L),
+        "hitCount" to hitCount.coerceIn(1, 1_000_000),
+        "price" to safePrice,
+        "changePct" to safeChangePct,
+        "isRead" to isRead,
+        "updatedAt" to FieldValue.serverTimestamp()
+    )
+}
+
+private fun DocumentSnapshot.toAlertHistoryItemOrNull(): com.example.notifications.NewStockAlertNotificationItem? {
+    val map = data ?: return null
+    val symbol = (map["symbol"] as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val screenerId = (map["screenerId"] as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: "screener"
+    val key = com.example.notifications.ScreenerNewStockAlertTracker.alertHistoryKey(screenerId, symbol)
+    val ticker = (map["ticker"] as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: symbol.substringBefore('.')
+    val companyName = (map["companyName"] as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: ticker
+    val exchange = (map["exchange"] as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: "NSE"
+    val screenerName = (map["screenerName"] as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: "Screener"
+    val lastHitTimestamp = (map["lastHitTimestamp"] as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L
+    val hitCount = (map["hitCount"] as? Number)?.toInt()?.coerceIn(1, 1_000_000) ?: 1
+    val price = (map["price"] as? Number)?.toDouble()?.safeFirestoreDouble(0.0)?.coerceAtLeast(0.0) ?: 0.0
+    val changePct = (map["changePct"] as? Number)?.toDouble()?.safeFirestoreDouble(0.0) ?: 0.0
+    val isRead = (map["isRead"] as? Boolean) ?: false
+    return com.example.notifications.NewStockAlertNotificationItem(
+        id = key,
+        symbol = symbol,
+        ticker = ticker,
+        companyName = companyName,
+        exchange = exchange,
+        screenerId = screenerId,
+        screenerName = screenerName,
+        detectedAtMillis = lastHitTimestamp,
+        detectedPrice = price,
+        detectedChangePercent = changePct,
+        isRead = isRead,
+        hitCount = hitCount
+    )
 }

@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -101,6 +102,9 @@ class UserPreferencesRepository(private val context: Context) {
         val GROW_AUTO_REFRESH_INTERVAL_SEC = intPreferencesKey("grow_auto_refresh_interval_sec")
         val GROW_AUTO_REFRESH_AFTER_HOURS = booleanPreferencesKey("grow_auto_refresh_after_hours")
         val SCREENER_ALERT_IDS = stringSetPreferencesKey("screener_alert_ids")
+        val MANUALLY_DISABLED_ALERT_IDS = stringSetPreferencesKey("manually_disabled_screener_alert_ids")
+        val ALERTS_DEFAULT_ON_INITIALIZED_V1 = booleanPreferencesKey("alerts_default_on_initialized_v1")
+        val ALERTS_DEFAULT_ON_INITIALIZED_V2 = booleanPreferencesKey("alerts_default_on_initialized_v2")
         val ACTIVE_SCREENER_NEW_STOCK_ALERTS = booleanPreferencesKey("active_screener_new_stock_alerts")
         val ACTIVE_SCREENER_SNAPSHOT_JSON = stringPreferencesKey("active_screener_snapshot_json")
         val SCREENER_ALERT_SEEN_BASELINES_JSON = stringPreferencesKey("screener_alert_seen_baselines_json")
@@ -108,6 +112,10 @@ class UserPreferencesRepository(private val context: Context) {
         val NEW_STOCK_ALERT_HISTORY_JSON = stringPreferencesKey("new_stock_alert_history_json")
         val LIVE_BACKGROUND_SYNC_ENABLED = booleanPreferencesKey("live_background_sync_enabled")
         val DATA_SAVER_ENABLED = booleanPreferencesKey("data_saver_enabled")
+        val LAST_MASTER_SCAN_DATE = stringPreferencesKey("last_master_scan_date")
+        val LAST_MASTER_SCAN_UPDATED_AT = longPreferencesKey("last_master_scan_updated_at")
+        val MASTER_QUALITY_SEEDED = booleanPreferencesKey("master_quality_seeded")
+        val CORRUPTED_TICKS_PURGED_V1 = booleanPreferencesKey("corrupted_ticks_purged_v1")
     }
 
     val watchlistSymbols: Flow<Set<String>> = safePrefsData.map { prefs ->
@@ -172,6 +180,91 @@ class UserPreferencesRepository(private val context: Context) {
         context.dataStore.edit { prefs ->
             prefs[Keys.DATA_SAVER_ENABLED] = enabled
         }
+    }
+
+    val lastMasterScanDate: Flow<String> = safePrefsData.map { prefs ->
+        prefs[Keys.LAST_MASTER_SCAN_DATE].orEmpty()
+    }
+
+    suspend fun getLastMasterScanDate(): String {
+        var result = ""
+        context.dataStore.edit { prefs ->
+            result = prefs[Keys.LAST_MASTER_SCAN_DATE].orEmpty()
+        }
+        return result
+    }
+
+    suspend fun setLastMasterScanDate(dateIst: String) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.LAST_MASTER_SCAN_DATE] = dateIst
+        }
+    }
+
+    suspend fun getLastMasterScanUpdatedAt(): Long {
+        var result = 0L
+        context.dataStore.edit { prefs ->
+            result = prefs[Keys.LAST_MASTER_SCAN_UPDATED_AT] ?: 0L
+        }
+        return result
+    }
+
+    suspend fun setLastMasterScanMeta(dateIst: String, updatedAtMillis: Long) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.LAST_MASTER_SCAN_DATE] = dateIst
+            prefs[Keys.LAST_MASTER_SCAN_UPDATED_AT] = updatedAtMillis.coerceAtLeast(0L)
+        }
+    }
+
+    suspend fun isCorruptedTicksPurgedV1(): Boolean {
+        var result = false
+        context.dataStore.edit { prefs ->
+            result = prefs[Keys.CORRUPTED_TICKS_PURGED_V1] == true
+        }
+        return result
+    }
+
+    suspend fun setCorruptedTicksPurgedV1(purged: Boolean) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.CORRUPTED_TICKS_PURGED_V1] = purged
+        }
+    }
+
+    /**
+     * Removes any deprecated `default_quality_fundamental` screener and guarantees EXACTLY ONE
+     * non-deletable `Master Quality Screener` pinned at index 0.
+     * Existing user custom screeners retain their saved `basePoolMode` without resetting.
+     */
+    suspend fun ensureMasterQualitySeeded(
+        defaultScreenerProvider: () -> SavedScreener
+    ): List<SavedScreener> {
+        var result: List<SavedScreener> = emptyList()
+        context.dataStore.edit { prefs ->
+            val existing = decodeSavedScreeners(prefs[Keys.SAVED_SCREENERS_JSON])
+            val normalized = com.example.domain.indicator.pinAndNormalizeMasterScreener(
+                screeners = existing,
+                defaultCreatedAtMillis = System.currentTimeMillis()
+            )
+            val needsSeedUpdate = normalized != existing || prefs[Keys.MASTER_QUALITY_SEEDED] != true
+            val masterId = com.example.domain.indicator.MASTER_QUALITY_SCREENER_ID
+            val currentAlerts = prefs[Keys.SCREENER_ALERT_IDS] ?: emptySet()
+            if (masterId in currentAlerts) {
+                prefs[Keys.SCREENER_ALERT_IDS] = currentAlerts - masterId
+            }
+            if (needsSeedUpdate) {
+                val withProvided = if (normalized.any { com.example.domain.indicator.isMasterQualityScreener(it) }) {
+                    normalized
+                } else {
+                    normalized + listOf(defaultScreenerProvider())
+                }
+                prefs[Keys.SAVED_SCREENERS_JSON] = json.encodeToString(withProvided)
+                prefs[Keys.MASTER_QUALITY_SEEDED] = true
+                fastStore.saveSavedScreeners(withProvided)
+                result = withProvided
+            } else {
+                result = existing
+            }
+        }
+        return result
     }
 
     val chartStyle: Flow<ChartStyle> = safePrefsData.map { prefs ->
@@ -243,7 +336,11 @@ class UserPreferencesRepository(private val context: Context) {
     }
 
     val screenerAlertIds: Flow<Set<String>> = safePrefsData.map { prefs ->
-        prefs[Keys.SCREENER_ALERT_IDS] ?: emptySet()
+        (prefs[Keys.SCREENER_ALERT_IDS] ?: emptySet()) - com.example.domain.indicator.MASTER_QUALITY_SCREENER_ID
+    }
+
+    val manuallyDisabledAlertIds: Flow<Set<String>> = safePrefsData.map { prefs ->
+        prefs[Keys.MANUALLY_DISABLED_ALERT_IDS] ?: emptySet()
     }
 
     val activeScreenerNewStockAlertsEnabled: Flow<Boolean> = safePrefsData.map { prefs ->
@@ -391,22 +488,27 @@ class UserPreferencesRepository(private val context: Context) {
     }
 
     suspend fun saveScreener(screener: SavedScreener) {
+        val safe = com.example.domain.indicator.normalizeMasterScreenerFlags(screener)
         context.dataStore.edit { prefs ->
             val existing = decodeSavedScreeners(prefs[Keys.SAVED_SCREENERS_JSON])
-            val idx = existing.indexOfFirst { it.id == screener.id }
+            val idx = existing.indexOfFirst { it.id == safe.id }
             val updated = if (idx >= 0) {
-                existing.toMutableList().apply { set(idx, screener) }
+                existing.toMutableList().apply { set(idx, safe) }
             } else {
-                existing + screener
+                existing + safe
             }
-            prefs[Keys.SAVED_SCREENERS_JSON] = json.encodeToString(updated)
-            fastStore.saveSavedScreeners(updated)
+            val pinned = com.example.domain.indicator.pinAndNormalizeMasterScreener(updated)
+            prefs[Keys.SAVED_SCREENERS_JSON] = json.encodeToString(pinned)
+            fastStore.saveSavedScreeners(pinned)
         }
     }
 
     suspend fun deleteSavedScreener(id: String) {
+        if (com.example.domain.indicator.isMasterQualityScreenerId(id)) return
         context.dataStore.edit { prefs ->
             val existing = decodeSavedScreeners(prefs[Keys.SAVED_SCREENERS_JSON])
+            val target = existing.firstOrNull { it.id == id }
+            if (target != null && (target.isSystemMaster || !target.canDelete)) return@edit
             val updated = existing.filterNot { it.id == id }
             prefs[Keys.SAVED_SCREENERS_JSON] = json.encodeToString(updated)
             fastStore.saveSavedScreeners(updated)
@@ -414,29 +516,157 @@ class UserPreferencesRepository(private val context: Context) {
             if (id in currentAlerts) {
                 prefs[Keys.SCREENER_ALERT_IDS] = currentAlerts - id
             }
+            val currentDisabled = prefs[Keys.MANUALLY_DISABLED_ALERT_IDS] ?: emptySet()
+            if (id in currentDisabled) {
+                prefs[Keys.MANUALLY_DISABLED_ALERT_IDS] = currentDisabled - id
+            }
+        }
+    }
+
+    data class DefaultOnAlertMigrationResult(
+        val didMigrate: Boolean = false,
+        val migratedBuiltIns: Map<GrowwScreenerTab, SavedScreener> = emptyMap(),
+        val migratedSavedScreeners: List<SavedScreener> = emptyList()
+    )
+
+    suspend fun initializeDefaultOnAlertsIfNeeded(): DefaultOnAlertMigrationResult {
+        val masterId = com.example.domain.indicator.MASTER_QUALITY_SCREENER_ID
+        var result = DefaultOnAlertMigrationResult()
+        context.dataStore.edit { prefs ->
+            val currentAlerts = (prefs[Keys.SCREENER_ALERT_IDS] ?: emptySet()) - masterId
+            if (prefs[Keys.ALERTS_DEFAULT_ON_INITIALIZED_V2] == true) {
+                if (prefs[Keys.SCREENER_ALERT_IDS]?.contains(masterId) == true) {
+                    prefs[Keys.SCREENER_ALERT_IDS] = currentAlerts
+                }
+                return@edit
+            }
+            val deletedTabs = prefs[Keys.DELETED_BUILT_IN_TABS].orEmpty()
+                .mapNotNull { runCatching { GrowwScreenerTab.valueOf(it) }.getOrNull() }
+                .toSet()
+            val builtInConfigs = decodeBuiltInConfigs(prefs[Keys.BUILT_IN_CONFIGS_JSON])
+            val savedScreeners = decodeSavedScreeners(prefs[Keys.SAVED_SCREENERS_JSON])
+
+            val defaultOnIds = linkedSetOf<String>()
+            val migratedBuiltIns = linkedMapOf<GrowwScreenerTab, SavedScreener>()
+            for (tab in GrowwScreenerTab.entries) {
+                if (tab in deletedTabs) continue
+                defaultOnIds.add(ScreenerNewStockAlertTracker.builtInAlertId(tab))
+            }
+            for ((tab, cfg) in builtInConfigs) {
+                if (!cfg.alertEnabled) {
+                    migratedBuiltIns[tab] = cfg.copy(alertEnabled = true)
+                } else {
+                    migratedBuiltIns[tab] = cfg
+                }
+            }
+            if (migratedBuiltIns.isNotEmpty()) {
+                prefs[Keys.BUILT_IN_CONFIGS_JSON] = json.encodeToString(
+                    migratedBuiltIns.mapKeys { it.key.name }
+                )
+                fastStore.saveBuiltInConfigs(migratedBuiltIns)
+            }
+
+            val migratedSaved = ArrayList<SavedScreener>(savedScreeners.size)
+            val changedSaved = ArrayList<SavedScreener>()
+            for (saved in savedScreeners) {
+                val isMaster = com.example.domain.indicator.isMasterQualityScreener(saved)
+                val normalized = when {
+                    isMaster -> saved.copy(alertEnabled = false)
+                    saved.isDeleted -> saved
+                    !saved.alertEnabled -> saved.copy(alertEnabled = true).also { changedSaved.add(it) }
+                    else -> saved
+                }
+                migratedSaved.add(normalized)
+                if (!saved.isDeleted && !isMaster) {
+                    defaultOnIds.add(saved.id)
+                }
+            }
+            val pinnedSaved = com.example.domain.indicator.pinAndNormalizeMasterScreener(migratedSaved)
+            if (pinnedSaved.isNotEmpty()) {
+                prefs[Keys.SAVED_SCREENERS_JSON] = json.encodeToString(pinnedSaved)
+                fastStore.saveSavedScreeners(pinnedSaved)
+            }
+
+            val nextAlerts = (currentAlerts + defaultOnIds) - masterId
+            prefs[Keys.SCREENER_ALERT_IDS] = nextAlerts
+            // One-time V2 migration clears previously accidentally-toggled-off entries;
+            // all future manual OFF choices in Edit Screen Settings persist and sync.
+            prefs[Keys.MANUALLY_DISABLED_ALERT_IDS] = emptySet()
+            prefs[Keys.ALERTS_DEFAULT_ON_INITIALIZED_V1] = true
+            prefs[Keys.ALERTS_DEFAULT_ON_INITIALIZED_V2] = true
+
+            result = DefaultOnAlertMigrationResult(
+                didMigrate = true,
+                migratedBuiltIns = migratedBuiltIns.filter { (tab, cfg) ->
+                    builtInConfigs[tab]?.alertEnabled == false && cfg.alertEnabled
+                },
+                migratedSavedScreeners = changedSaved
+            )
+        }
+        return result
+    }
+
+    suspend fun syncAlertIdsFromCloud(
+        alertIdsToEnable: Set<String>,
+        alertIdsToDisable: Set<String>
+    ) {
+        val masterId = com.example.domain.indicator.MASTER_QUALITY_SCREENER_ID
+        val safeEnable = alertIdsToEnable - masterId
+        val safeDisable = alertIdsToDisable + masterId
+        context.dataStore.edit { prefs ->
+            val currentAlerts = prefs[Keys.SCREENER_ALERT_IDS] ?: emptySet()
+            val currentDisabled = prefs[Keys.MANUALLY_DISABLED_ALERT_IDS] ?: emptySet()
+            val nextAlerts = ((currentAlerts - safeDisable) + safeEnable) - masterId
+            val nextDisabled = ((currentDisabled - safeEnable) + alertIdsToDisable) - masterId
+            if (nextAlerts != currentAlerts) {
+                prefs[Keys.SCREENER_ALERT_IDS] = nextAlerts
+            }
+            if (nextDisabled != currentDisabled) {
+                prefs[Keys.MANUALLY_DISABLED_ALERT_IDS] = nextDisabled
+            }
         }
     }
 
     suspend fun setScreenerAlertEnabled(screenerId: String, enabled: Boolean) {
+        val isMaster = com.example.domain.indicator.isMasterQualityScreenerId(screenerId)
+        val effectiveEnabled = if (isMaster) false else enabled
         context.dataStore.edit { prefs ->
             val current = prefs[Keys.SCREENER_ALERT_IDS] ?: emptySet()
-            prefs[Keys.SCREENER_ALERT_IDS] = if (enabled) {
+            val disabled = prefs[Keys.MANUALLY_DISABLED_ALERT_IDS] ?: emptySet()
+            prefs[Keys.SCREENER_ALERT_IDS] = if (effectiveEnabled) {
                 current + screenerId
             } else {
                 current - screenerId
+            }
+            if (!isMaster) {
+                prefs[Keys.MANUALLY_DISABLED_ALERT_IDS] = if (effectiveEnabled) {
+                    disabled - screenerId
+                } else {
+                    disabled + screenerId
+                }
             }
         }
     }
 
     suspend fun toggleScreenerAlert(screenerId: String): Boolean {
+        if (com.example.domain.indicator.isMasterQualityScreenerId(screenerId)) {
+            setScreenerAlertEnabled(screenerId, false)
+            return false
+        }
         var nextEnabled = false
         context.dataStore.edit { prefs ->
             val current = prefs[Keys.SCREENER_ALERT_IDS] ?: emptySet()
+            val disabled = prefs[Keys.MANUALLY_DISABLED_ALERT_IDS] ?: emptySet()
             nextEnabled = screenerId !in current
             prefs[Keys.SCREENER_ALERT_IDS] = if (nextEnabled) {
                 current + screenerId
             } else {
                 current - screenerId
+            }
+            prefs[Keys.MANUALLY_DISABLED_ALERT_IDS] = if (nextEnabled) {
+                disabled - screenerId
+            } else {
+                disabled + screenerId
             }
         }
         return nextEnabled
@@ -498,13 +728,16 @@ class UserPreferencesRepository(private val context: Context) {
         }
     }
 
-    suspend fun recordNewStockAlertNotifications(items: List<NewStockAlertNotificationItem>) {
-        if (items.isEmpty()) return
+    suspend fun recordNewStockAlertNotifications(
+        items: List<NewStockAlertNotificationItem>
+    ): List<NewStockAlertNotificationItem> {
+        if (items.isEmpty()) return emptyList()
         val optimisticUpdated = ScreenerNewStockAlertTracker.appendNotificationHistory(
             existing = fastStore.getNewStockAlertHistory(),
             additions = items
         )
         fastStore.saveNewStockAlertHistory(optimisticUpdated)
+        var finalUpdated = optimisticUpdated
         context.dataStore.edit { prefs ->
             val fromDs = decodeNewStockAlertHistory(prefs[Keys.NEW_STOCK_ALERT_HISTORY_JSON])
             val base = if (fromDs.isEmpty()) fastStore.getNewStockAlertHistory() else fromDs
@@ -512,41 +745,88 @@ class UserPreferencesRepository(private val context: Context) {
                 existing = base,
                 additions = items
             )
+            finalUpdated = updated
             prefs[Keys.NEW_STOCK_ALERT_HISTORY_JSON] = json.encodeToString(updated)
             fastStore.saveNewStockAlertHistory(updated)
         }
+        val affectedKeys = items.mapTo(HashSet(items.size)) {
+            ScreenerNewStockAlertTracker.alertHistoryKey(it.screenerId, it.symbol)
+        }
+        return finalUpdated.filter { it.id in affectedKeys }
     }
 
-    suspend fun markNewStockAlertRead(alertId: String) {
-        val optimistic = fastStore.getNewStockAlertHistory().map { item ->
+    suspend fun mergeNewStockAlertHistoryFromCloud(
+        cloudItems: List<NewStockAlertNotificationItem>
+    ): List<NewStockAlertNotificationItem> {
+        var mergedResult: List<NewStockAlertNotificationItem> = emptyList()
+        context.dataStore.edit { prefs ->
+            val fromDs = decodeNewStockAlertHistory(prefs[Keys.NEW_STOCK_ALERT_HISTORY_JSON])
+            val base = if (fromDs.isEmpty() && fastStore.hasAlertHistory()) {
+                fastStore.getNewStockAlertHistory()
+            } else {
+                fromDs
+            }
+            val merged = ScreenerNewStockAlertTracker.mergeCloudAndLocalAlertHistory(
+                local = base,
+                cloud = cloudItems
+            )
+            mergedResult = merged
+            prefs[Keys.NEW_STOCK_ALERT_HISTORY_JSON] = json.encodeToString(merged)
+            fastStore.saveNewStockAlertHistory(merged)
+        }
+        return mergedResult
+    }
+
+    suspend fun markNewStockAlertRead(alertId: String): NewStockAlertNotificationItem? {
+        val optimistic = ScreenerNewStockAlertTracker.normalizeAndDeduplicateHistory(
+            fastStore.getNewStockAlertHistory()
+        ).map { item ->
             if (item.id == alertId && !item.isRead) item.copy(isRead = true) else item
         }
         fastStore.saveNewStockAlertHistory(optimistic)
+        var updatedItem: NewStockAlertNotificationItem? = null
         context.dataStore.edit { prefs ->
             val current = decodeNewStockAlertHistory(prefs[Keys.NEW_STOCK_ALERT_HISTORY_JSON])
             val base = if (current.isEmpty()) optimistic else current
             val updated = base.map { item ->
-                if (item.id == alertId && !item.isRead) item.copy(isRead = true) else item
+                if (item.id == alertId) {
+                    val next = if (!item.isRead) item.copy(isRead = true) else item
+                    updatedItem = next
+                    next
+                } else {
+                    item
+                }
             }
             prefs[Keys.NEW_STOCK_ALERT_HISTORY_JSON] = json.encodeToString(updated)
             fastStore.saveNewStockAlertHistory(updated)
         }
+        return updatedItem
     }
 
-    suspend fun markAllNewStockAlertsRead() {
-        val optimistic = fastStore.getNewStockAlertHistory().map { item ->
+    suspend fun markAllNewStockAlertsRead(): List<NewStockAlertNotificationItem> {
+        val optimistic = ScreenerNewStockAlertTracker.normalizeAndDeduplicateHistory(
+            fastStore.getNewStockAlertHistory()
+        ).map { item ->
             if (!item.isRead) item.copy(isRead = true) else item
         }
         fastStore.saveNewStockAlertHistory(optimistic)
+        val markedItems = ArrayList<NewStockAlertNotificationItem>()
         context.dataStore.edit { prefs ->
             val current = decodeNewStockAlertHistory(prefs[Keys.NEW_STOCK_ALERT_HISTORY_JSON])
             val base = if (current.isEmpty()) optimistic else current
             val updated = base.map { item ->
-                if (!item.isRead) item.copy(isRead = true) else item
+                if (!item.isRead) {
+                    val next = item.copy(isRead = true)
+                    markedItems.add(next)
+                    next
+                } else {
+                    item
+                }
             }
             prefs[Keys.NEW_STOCK_ALERT_HISTORY_JSON] = json.encodeToString(updated)
             fastStore.saveNewStockAlertHistory(updated)
         }
+        return markedItems
     }
 
     suspend fun clearNewStockAlertHistory() {
@@ -621,9 +901,10 @@ class UserPreferencesRepository(private val context: Context) {
         builtIns: Map<GrowwScreenerTab, SavedScreener>,
         deletedBuiltIns: Set<GrowwScreenerTab>
     ) {
-        val dedupedSaved = saved.filterNot { it.isDeleted }
-            .distinctBy { it.id }
-            .sortedWith(compareBy<SavedScreener>({ it.sortOrder }, { it.createdAtMillis }, { it.id }))
+        val dedupedSaved = com.example.domain.indicator.pinAndNormalizeMasterScreener(
+            saved.filterNot { it.isDeleted && !com.example.domain.indicator.isMasterQualityScreener(it) }
+                .distinctBy { it.id }
+        )
         fastStore.saveSavedScreeners(dedupedSaved)
         fastStore.saveBuiltInConfigs(builtIns)
         context.dataStore.edit { prefs ->
@@ -701,7 +982,7 @@ class UserPreferencesRepository(private val context: Context) {
             prefs[Keys.GROW_AUTO_REFRESH_ENABLED] = growAutoRefreshEnabled
             prefs[Keys.GROW_AUTO_REFRESH_INTERVAL_SEC] = growAutoRefreshIntervalSec.coerceIn(2, 60)
             prefs[Keys.GROW_AUTO_REFRESH_AFTER_HOURS] = growAutoRefreshAfterHours
-            prefs[Keys.SCREENER_ALERT_IDS] = screenerAlertIds
+            prefs[Keys.SCREENER_ALERT_IDS] = screenerAlertIds - com.example.domain.indicator.MASTER_QUALITY_SCREENER_ID
             prefs[Keys.ACTIVE_SCREENER_NEW_STOCK_ALERTS] = activeScreenerNewStockAlertsEnabled
             prefs[Keys.PRICE_ALERTS_JSON] = json.encodeToString(priceAlerts)
         }
@@ -870,8 +1151,9 @@ class UserPreferencesRepository(private val context: Context) {
     private fun decodeNewStockAlertHistory(raw: String?): List<NewStockAlertNotificationItem> {
         if (raw.isNullOrBlank()) return emptyList()
         return runCatching {
-            json.decodeFromString<List<NewStockAlertNotificationItem>>(raw)
-                .sortedByDescending { it.detectedAtMillis }
+            ScreenerNewStockAlertTracker.normalizeAndDeduplicateHistory(
+                json.decodeFromString<List<NewStockAlertNotificationItem>>(raw)
+            )
         }.getOrDefault(emptyList())
     }
 

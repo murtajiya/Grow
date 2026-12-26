@@ -235,9 +235,26 @@
           "type": "string",
           "description": "Firebase Auth UID of the owner."
         },
+        "id": {
+          "type": "string",
+          "description": "Stable screener identifier."
+        },
         "name": {
           "type": "string",
           "description": "Display name of the screener."
+        },
+        "basePool": {
+          "type": "string",
+          "enum": ["MASTER_QUALITY", "FULL_UNIVERSE"],
+          "description": "Base stock pool evaluated by this screener."
+        },
+        "conditionGroupsJson": {
+          "type": "string",
+          "description": "Serialized JSON array of nested Chartink-style filter groups."
+        },
+        "updatedAtMillis": {
+          "type": "integer",
+          "description": "Client Last-Write-Wins modification timestamp in epoch millis."
         },
         "isBuiltIn": {
           "type": "boolean",
@@ -404,6 +421,40 @@
         }
       },
       "required": ["userId", "symbol", "quantity", "avgBuyPrice", "addedAtMillis", "createdAt"]
+    },
+    "MasterQualityPool": {
+      "title": "MasterQualityPool",
+      "description": "Daily active symbol list produced by Master Quality Screener for lightweight cross-device parity.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner."
+        },
+        "scanDate": {
+          "type": "string",
+          "description": "IST scan date in YYYY-MM-DD format."
+        },
+        "activeSymbols": {
+          "type": "array",
+          "description": "List of passing NSE ticker strings."
+        },
+        "updatedAtMillis": {
+          "type": "integer",
+          "description": "Client Last-Write-Wins epoch millisecond timestamp."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when updated."
+        }
+      },
+      "required": ["userId", "scanDate", "activeSymbols", "updatedAtMillis", "createdAt"]
     }
   },
   "firestore": {
@@ -426,6 +477,10 @@
     "/users/{userId}/screeners/{screenerId}": {
       "schema": { "$ref": "#/entities/SyncedScreener" },
       "description": "All built-in tab overrides and custom saved screeners synced in real time across devices."
+    },
+    "/users/{userId}/master_quality/{docId}": {
+      "schema": { "$ref": "#/entities/MasterQualityPool" },
+      "description": "Daily Master Quality active NSE ticker list synced across devices."
     },
     "/users/{userId}/chartink_watchlist/{itemId}": {
       "schema": { "$ref": "#/entities/UserWatchlistItem" },

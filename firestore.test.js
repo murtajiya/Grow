@@ -837,3 +837,124 @@ test("Owner tabs, meta/syncState, and alerts: merge updates preserve createdAt a
   await assertSucceeds(alertRef.delete());
 });
 
+test("Screeners and tabs validate alertEnabled, basePoolMode, isSystemMaster, and canDelete", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const scrRef = aliceDb.collection("users").doc(ALICE_UID).collection("screeners").doc("scr_quality_flags");
+  const tabRef = aliceDb.collection("users").doc(ALICE_UID).collection("tabs").doc("mtf_most_traded");
+
+  // Valid custom screener with Master Quality base pool and alertEnabled
+  await assertSucceeds(
+    scrRef.set(
+      validScreenerPayload(ALICE_UID, {
+        isSystemMaster: false,
+        canDelete: true,
+        basePoolMode: "MASTER_QUALITY",
+        alertEnabled: true,
+      })
+    )
+  );
+  // Valid merge update turning alertEnabled OFF
+  await assertSucceeds(
+    scrRef.set({ alertEnabled: false, updatedAt: recentTimestamp(200) }, { merge: true })
+  );
+  // Reject invalid basePoolMode enum
+  await assertFails(
+    scrRef.set({ basePoolMode: "INVALID_POOL", updatedAt: recentTimestamp(100) }, { merge: true })
+  );
+  // Reject non-boolean alertEnabled
+  await assertFails(
+    scrRef.set({ alertEnabled: "yes", updatedAt: recentTimestamp(100) }, { merge: true })
+  );
+  // Reject non-boolean isSystemMaster / canDelete
+  await assertFails(
+    scrRef.set({ isSystemMaster: "true", updatedAt: recentTimestamp(100) }, { merge: true })
+  );
+  await assertFails(
+    scrRef.set({ canDelete: 1, updatedAt: recentTimestamp(100) }, { merge: true })
+  );
+
+  // Valid built-in tab with FULL_UNIVERSE and alertEnabled
+  await assertSucceeds(
+    tabRef.set(
+      validScreenerPayload(ALICE_UID, {
+        name: "MTF Most Traded",
+        isBuiltIn: true,
+        screenerTab: "MTF_MOST_TRADED",
+        basePoolMode: "FULL_UNIVERSE",
+        alertEnabled: true,
+      })
+    )
+  );
+  await assertSucceeds(
+    tabRef.set({ basePoolMode: "MASTER_QUALITY", alertEnabled: false, updatedAt: recentTimestamp(150) }, { merge: true })
+  );
+  await assertFails(
+    tabRef.set({ basePoolMode: "BAD_VALUE", updatedAt: recentTimestamp(100) }, { merge: true })
+  );
+
+  await assertSucceeds(scrRef.delete());
+  await assertSucceeds(tabRef.delete());
+});
+
+test("Alert history: owner deduplicated upsert, mark read, bounds checks, and cross-user isolation", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const key = "builtin_intraday__RELIANCE.NS";
+  const histRef = aliceDb.collection("users").doc(ALICE_UID).collection("alert_history").doc(key);
+
+  await assertSucceeds(
+    histRef.set({
+      userId: ALICE_UID,
+      alertKey: key,
+      symbol: "RELIANCE.NS",
+      ticker: "RELIANCE",
+      companyName: "Reliance Industries",
+      exchange: "NSE",
+      screenerId: "builtin_intraday",
+      screenerName: "Intraday",
+      lastHitTimestamp: 1700000100000,
+      hitCount: 1,
+      price: 2950.5,
+      changePct: 2.35,
+      isRead: false,
+      createdAt: recentTimestamp(5000),
+      updatedAt: recentTimestamp(1000),
+    })
+  );
+
+  // Re-hit merge update preserves createdAt and bumps hitCount/timestamp/price
+  await assertSucceeds(
+    histRef.set(
+      {
+        lastHitTimestamp: 1700000900000,
+        hitCount: 2,
+        price: 2975.0,
+        changePct: 3.1,
+        isRead: false,
+        updatedAt: recentTimestamp(500),
+      },
+      { merge: true }
+    )
+  );
+
+  // Mark read merge update
+  await assertSucceeds(
+    histRef.set({ isRead: true, updatedAt: recentTimestamp(200) }, { merge: true })
+  );
+
+  // Invalid hitCount (< 1) or negative price denied
+  await assertFails(
+    histRef.set({ hitCount: 0, updatedAt: recentTimestamp(100) }, { merge: true })
+  );
+  await assertFails(
+    histRef.set({ price: -1, updatedAt: recentTimestamp(100) }, { merge: true })
+  );
+
+  // Cross-user and unauthenticated denied
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("alert_history").doc(key).get());
+  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("alert_history").doc(key).get());
+
+  await assertSucceeds(histRef.delete());
+});
+

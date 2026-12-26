@@ -296,8 +296,19 @@ service cloud.firestore {
              isValidConditionConfigMap(data.conditionConfig) &&
              data.createdAtMillis is int &&
              data.createdAtMillis >= 0 &&
+             (!('id' in data) || (data.id is string && data.id.size() >= 1 && data.id.size() <= 96)) &&
+             (!('updatedAtMillis' in data) || (data.updatedAtMillis is int && data.updatedAtMillis >= 0)) &&
              (!('sortOrder' in data) || (data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 10000)) &&
              (!('isDeleted' in data) || data.isDeleted is bool) &&
+             (!('isSystemMaster' in data) || data.isSystemMaster is bool) &&
+             (!('canDelete' in data) || data.canDelete is bool) &&
+             (!('basePool' in data) || data.basePool in ['MASTER_QUALITY', 'FULL_UNIVERSE']) &&
+             (!('basePoolMode' in data) || data.basePoolMode in ['MASTER_QUALITY', 'FULL_UNIVERSE']) &&
+             (!('conditionGroupsJson' in data) || (data.conditionGroupsJson is string && data.conditionGroupsJson.size() <= 200000)) &&
+             (!('groupCount' in data) || (data.groupCount is int && data.groupCount >= 0 && data.groupCount <= 50)) &&
+             (!('activeRuleCount' in data) || (data.activeRuleCount is int && data.activeRuleCount >= 0 && data.activeRuleCount <= 500)) &&
+             (!('tsTimeframe' in data) || (data.tsTimeframe is string && data.tsTimeframe.size() <= 16)) &&
+             (!('alertEnabled' in data) || data.alertEnabled is bool) &&
              data.createdAt is timestamp &&
              (!('updatedAt' in data) || (data.updatedAt is timestamp && data.updatedAt <= request.time));
     }
@@ -489,14 +500,28 @@ service cloud.firestore {
 
     function hasOnlyScreenerKeys(data) {
       return data.keys().hasOnly([
-        'userId', 'name', 'isBuiltIn', 'screenerTab', 'timeframe',
+        'userId', 'id', 'name', 'isBuiltIn', 'screenerTab', 'timeframe',
         'conditionLogic', 'conditionMatchMode', 'minMatchCount',
         'marketCapMin', 'selectedPresets', 'selectedCaps',
         'selectedSectors', 'selectedPriceRanges', 'selectedRsiZones', 'selectedMacdFilters',
         'selectedChanges', 'selectedVolWeekAvgs', 'selected52WHighs',
         'selected52WLows', 'selectedTsRatings', 'selectedFsRatings',
-        'sortOption', 'conditionConfig', 'sortOrder', 'isDeleted', 'createdAtMillis', 'createdAt', 'updatedAt'
+        'sortOption', 'conditionConfig', 'conditionGroupsJson', 'groupCount', 'activeRuleCount', 'tsTimeframe', 'sortOrder', 'isDeleted',
+        'isSystemMaster', 'canDelete', 'basePool', 'basePoolMode', 'alertEnabled',
+        'createdAtMillis', 'updatedAtMillis', 'createdAt', 'updatedAt'
       ]);
+    }
+
+    function isValidMasterQualityPool(data, userId) {
+      return data.userId == userId &&
+             data.scanDate is string &&
+             data.scanDate.size() <= 32 &&
+             data.activeSymbols is list &&
+             data.activeSymbols.size() <= 3000 &&
+             data.updatedAtMillis is int &&
+             data.updatedAtMillis >= 0 &&
+             data.createdAt is timestamp &&
+             (!('updatedAt' in data) || (data.updatedAt is timestamp && data.updatedAt <= request.time));
     }
 
     function isValidPriceAlert(data, userId) {
@@ -520,6 +545,41 @@ service cloud.firestore {
              (!('triggeredAtMillis' in data) || (data.triggeredAtMillis is int && data.triggeredAtMillis >= 0)) &&
              data.createdAtMillis is int &&
              data.createdAtMillis >= 0 &&
+             data.createdAt is timestamp &&
+             (!('updatedAt' in data) || (data.updatedAt is timestamp && data.updatedAt <= request.time));
+    }
+
+    function isValidAlertHistory(data, userId) {
+      return data.userId == userId &&
+             data.alertKey is string &&
+             data.alertKey.size() >= 1 &&
+             data.alertKey.size() <= 128 &&
+             data.symbol is string &&
+             data.symbol.size() >= 1 &&
+             data.symbol.size() <= 32 &&
+             data.ticker is string &&
+             data.ticker.size() <= 32 &&
+             data.companyName is string &&
+             data.companyName.size() <= 120 &&
+             data.exchange is string &&
+             data.exchange.size() <= 16 &&
+             data.screenerId is string &&
+             data.screenerId.size() >= 1 &&
+             data.screenerId.size() <= 96 &&
+             data.screenerName is string &&
+             data.screenerName.size() >= 1 &&
+             data.screenerName.size() <= 120 &&
+             data.lastHitTimestamp is int &&
+             data.lastHitTimestamp >= 0 &&
+             data.hitCount is int &&
+             data.hitCount >= 1 &&
+             data.hitCount <= 1000000 &&
+             data.price is number &&
+             data.price >= 0 &&
+             data.changePct is number &&
+             data.changePct >= -1000 &&
+             data.changePct <= 10000 &&
+             data.isRead is bool &&
              data.createdAt is timestamp &&
              (!('updatedAt' in data) || (data.updatedAt is timestamp && data.updatedAt <= request.time));
     }
@@ -609,6 +669,36 @@ service cloud.firestore {
       allow delete: if isOwner(userId) && isValidId(docId);
     }
 
+    match /users/{userId}/master_quality/{docId} {
+      allow get: if isOwner(userId) && isValidId(docId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(docId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'scanDate', 'activeSymbols', 'updatedAtMillis', 'createdAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'scanDate', 'activeSymbols', 'updatedAtMillis', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().createdAt <= request.time &&
+                       isValidMasterQualityPool(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(docId) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'scanDate', 'activeSymbols', 'updatedAtMillis', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidMasterQualityPool(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'scanDate', 'activeSymbols', 'updatedAtMillis', 'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(docId);
+    }
+
     match /users/{userId}/alerts/{alertId} {
       allow get: if isOwner(userId) && isValidId(alertId);
       allow list: if isOwner(userId);
@@ -648,6 +738,44 @@ service cloud.firestore {
                        ]);
 
       allow delete: if isOwner(userId) && isValidId(alertId);
+    }
+
+    match /users/{userId}/alert_history/{alertKey} {
+      allow get: if isOwner(userId) && isValidId(alertKey);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(alertKey) &&
+                       incoming().keys().hasAll([
+                         'userId', 'alertKey', 'symbol', 'ticker', 'companyName',
+                         'exchange', 'screenerId', 'screenerName', 'lastHitTimestamp',
+                         'hitCount', 'price', 'changePct', 'isRead', 'createdAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'alertKey', 'symbol', 'ticker', 'companyName',
+                         'exchange', 'screenerId', 'screenerName', 'lastHitTimestamp',
+                         'hitCount', 'price', 'changePct', 'isRead', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().createdAt <= request.time &&
+                       isValidAlertHistory(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(alertKey) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'alertKey', 'symbol', 'ticker', 'companyName',
+                         'exchange', 'screenerId', 'screenerName', 'lastHitTimestamp',
+                         'hitCount', 'price', 'changePct', 'isRead', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidAlertHistory(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'symbol', 'ticker', 'companyName', 'exchange',
+                         'screenerId', 'screenerName', 'lastHitTimestamp',
+                         'hitCount', 'price', 'changePct', 'isRead', 'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(alertKey);
     }
   }
 }

@@ -596,6 +596,13 @@ class ChartinkAtlasWebViewHost(
                     if (!price.isFinite() || price <= 0.0 || price > 1_000_000.0) return
                     val rawChange = obj.optDouble("changePct", Double.NaN)
                     val cleanChange = rawChange.takeIf { it.isFinite() && it in -100.0..500.0 }
+                    if (cleanChange != null && kotlin.math.abs(price - kotlin.math.abs(cleanChange)) < 0.05) {
+                        android.util.Log.w(
+                            "ChartinkLiveTickBridge",
+                            "Dropped suspected %change-as-price tick for $cleanTicker: price=$price changePct=$cleanChange"
+                        )
+                        return
+                    }
                     val rawVol = obj.optLong("volume", -1L)
                     val cleanVol = rawVol.takeIf { it > 0L && it <= 10_000_000_000L }
                     parsedTicks.add(
@@ -661,13 +668,30 @@ class ChartinkAtlasWebViewHost(
         ) {
             try {
                 val cleanTicker = sanitizeTickerSymbol(rawSymbol) ?: return
-                val price = rawPrice?.replace(",", "")?.replace("₹", "")?.trim()?.toDoubleOrNull()
+                val trimmedRawPrice = rawPrice?.trim().orEmpty()
+                val looksLikePrice = trimmedRawPrice.isNotEmpty() &&
+                    !trimmedRawPrice.contains('%') &&
+                    !trimmedRawPrice.startsWith("+") &&
+                    !trimmedRawPrice.startsWith("-")
+                val price = if (looksLikePrice) {
+                    trimmedRawPrice.replace(",", "").replace("₹", "").trim().toDoubleOrNull()
+                } else {
+                    null
+                }
                 val cleanChange = rawChangePct?.replace("%", "")?.replace(",", "")?.trim()?.toDoubleOrNull()
                     ?.takeIf { it.isFinite() && it in -100.0..500.0 }
                 val cleanVol = rawVolume?.replace(",", "")?.trim()?.toDoubleOrNull()
                     ?.takeIf { it.isFinite() && it > 0.0 && it <= 10_000_000_000.0 }
                     ?.toLong()
-                val tick = if (price != null && price.isFinite() && price > 0.0 && price <= 1_000_000.0) {
+                val priceMatchesChange = price != null && cleanChange != null &&
+                    kotlin.math.abs(price - kotlin.math.abs(cleanChange)) < 0.05
+                if (priceMatchesChange) {
+                    android.util.Log.w(
+                        "ChartinkLiveTickBridge",
+                        "Dropped suspected %change-as-price tick for $cleanTicker: price=$price changePct=$cleanChange"
+                    )
+                }
+                val tick = if (price != null && !priceMatchesChange && price.isFinite() && price > 0.0 && price <= 1_000_000.0) {
                     LiveMarketTick(
                         symbol = "$cleanTicker.NS",
                         lastPrice = price,

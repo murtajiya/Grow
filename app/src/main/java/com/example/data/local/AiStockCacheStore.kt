@@ -4,6 +4,8 @@ import android.content.Context
 import android.util.Log
 import com.example.domain.model.AiFundamentalAnalysis
 import com.example.domain.model.AiStockAnalysis
+import com.example.domain.model.StockActionVerdict
+import com.example.domain.model.normalizeStockActionVerdict
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -78,12 +80,14 @@ class AiStockCacheStore private constructor(
 
     suspend fun getFreshStockAnalysis(
         symbol: String,
-        nowMillis: Long = System.currentTimeMillis()
+        nowMillis: Long = System.currentTimeMillis(),
+        maxAgeMillis: Long? = null
     ): AiStockAnalysis? {
         ensureLoaded()
         val key = normalizeKey(symbol)
         val entry = stockEntries[key] ?: return null
-        return if ((nowMillis - entry.generatedAtMillis) in 0L until CACHE_TTL_MS) entry else null
+        val ttlMs = maxAgeMillis ?: ttlForMode(entry.analysisMode)
+        return if ((nowMillis - entry.generatedAtMillis) in 0L until ttlMs) entry else null
     }
 
     suspend fun getAllFreshStockAnalyses(
@@ -92,7 +96,8 @@ class AiStockCacheStore private constructor(
         ensureLoaded()
         return buildMap {
             for (entry in stockEntries.values) {
-                if ((nowMillis - entry.generatedAtMillis) in 0L until CACHE_TTL_MS) {
+                val ttlMs = ttlForMode(entry.analysisMode)
+                if ((nowMillis - entry.generatedAtMillis) in 0L until ttlMs) {
                     put(entry.symbol, entry)
                 }
             }
@@ -175,6 +180,11 @@ class AiStockCacheStore private constructor(
     private fun encodeStockAnalysis(item: AiStockAnalysis): JSONObject = JSONObject().apply {
         put("symbol", item.symbol)
         put("stance", item.stance)
+        put("action", item.action)
+        put("confidence", item.confidence)
+        put("reason", item.reason)
+        put("risk", item.risk)
+        put("analysisMode", item.analysisMode)
         put("headline", item.headline)
         put("technicalSummary", item.technicalSummary)
         put("timeframeHighlights", JSONArray(item.timeframeHighlights))
@@ -188,9 +198,15 @@ class AiStockCacheStore private constructor(
     private fun decodeStockAnalysis(obj: JSONObject): AiStockAnalysis? {
         val symbol = obj.optString("symbol", "").trim()
         if (symbol.isEmpty()) return null
+        val rawStance = obj.optString("stance", "Hold").ifBlank { "Hold" }
+        val normalizedAction = (
+            normalizeStockActionVerdict(obj.optString("action", ""))
+                ?: normalizeStockActionVerdict(rawStance)
+                ?: StockActionVerdict.HOLD
+            ).label
         return AiStockAnalysis(
             symbol = symbol,
-            stance = obj.optString("stance", "Neutral / Hold"),
+            stance = rawStance,
             headline = obj.optString("headline", ""),
             technicalSummary = obj.optString("technicalSummary", ""),
             timeframeHighlights = obj.optJsonStringList("timeframeHighlights"),
@@ -198,7 +214,12 @@ class AiStockCacheStore private constructor(
             growthDrivers = obj.optJsonStringList("growthDrivers"),
             keyRisks = obj.optJsonStringList("keyRisks"),
             actionPlan = obj.optString("actionPlan", ""),
-            generatedAtMillis = obj.optLong("generatedAtMillis", 0L)
+            generatedAtMillis = obj.optLong("generatedAtMillis", 0L),
+            action = normalizedAction,
+            confidence = obj.optString("confidence", "").trim(),
+            reason = obj.optString("reason", "").trim(),
+            risk = obj.optString("risk", "").trim(),
+            analysisMode = obj.optString("analysisMode", "Swing").ifBlank { "Swing" }
         )
     }
 
@@ -242,6 +263,10 @@ class AiStockCacheStore private constructor(
         private const val FUNDAMENTAL_CACHE_FILE_NAME = "ai_fundamental_analysis_cache_v1.json"
         private const val MAX_CACHED_ENTRIES = 120
         const val CACHE_TTL_MS = 24L * 60L * 60L * 1000L
+        const val INTRADAY_CACHE_TTL_MS = 15L * 60L * 1000L
+
+        fun ttlForMode(mode: String?): Long =
+            if (mode.equals("Intraday", ignoreCase = true)) INTRADAY_CACHE_TTL_MS else CACHE_TTL_MS
 
         @Volatile
         private var sharedInstance: AiStockCacheStore? = null

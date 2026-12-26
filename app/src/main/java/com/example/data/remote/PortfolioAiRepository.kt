@@ -8,10 +8,13 @@ import com.example.domain.model.ChartTimeframe
 import com.example.domain.model.CorporateAnnouncement
 import com.example.domain.model.IntradayStock
 import com.example.domain.model.NewsSentimentSummary
+import com.example.domain.indicator.ShareholdingScoreCalculator
 import com.example.domain.model.PortfolioHolding
+import com.example.domain.model.StockActionVerdict
 import com.example.domain.model.StockDeepFinancialData
 import com.example.domain.model.StockSwotAnalysis
 import com.example.domain.model.SwotFinding
+import com.example.domain.model.normalizeStockActionVerdict
 import com.google.firebase.Firebase
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.Schema
@@ -85,9 +88,27 @@ class PortfolioAiRepository internal constructor(
     private val stockAnalysisSchema by lazy {
         Schema.obj(
             properties = mapOf(
+                "action" to Schema.enumeration(
+                    values = listOf("Strong Buy", "Buy", "Hold", "Sell", "Strong Sell"),
+                    description = "Unified actionable verdict grounded in FS, TS, RS, SS, and SWOT balance. Never return Neutral."
+                ),
+                "confidence" to Schema.enumeration(
+                    values = listOf("High", "Medium", "Low"),
+                    description = "Confidence level based on signal alignment and data completeness"
+                ),
+                "reason" to Schema.string(description = "Concise one-line rationale referencing FS, TS, RS, SS, and SWOT balance"),
+                "risk" to Schema.string(description = "Concise one-line primary risk or invalidation trigger"),
+                "swotCounts" to Schema.obj(
+                    properties = mapOf(
+                        "s" to Schema.integer(description = "Estimated count of verified strengths"),
+                        "w" to Schema.integer(description = "Estimated count of verified weaknesses"),
+                        "o" to Schema.integer(description = "Estimated count of verified opportunities"),
+                        "t" to Schema.integer(description = "Estimated count of verified threats")
+                    )
+                ),
                 "stance" to Schema.enumeration(
                     values = listOf("Strong Bullish", "Bullish", "Neutral / Hold", "Caution / Weak", "Bearish"),
-                    description = "Overall AI investment and momentum stance"
+                    description = "Overall AI investment and momentum stance aligned with action"
                 ),
                 "headline" to Schema.string(description = "Concise one-line verdict referencing TS and FS alignment"),
                 "technicalSummary" to Schema.string(description = "Multi-timeframe Technical Score analysis across intraday (1m, 5m, 15m, 30m, 1H) and positional (Daily, Weekly) plus RSI, MACD, VWAP"),
@@ -105,7 +126,8 @@ class PortfolioAiRepository internal constructor(
                     description = "2 to 3 key risks, valuation concerns, or conflicting timeframe signals"
                 ),
                 "actionPlan" to Schema.string(description = "Concise key levels (VWAP, Pivots, 52W High/Low) and monitoring plan for the holding")
-            )
+            ),
+            optionalProperties = listOf("stance", "confidence", "reason", "risk", "swotCounts")
         )
     }
 
@@ -252,9 +274,14 @@ class PortfolioAiRepository internal constructor(
                 contextLabel = "Stock AI analysis (${stock.metadata.symbol})"
             )
             val analysis = withContext(Dispatchers.Default) {
+                val rawAction = json.optString("action", "").trim()
+                val rawStance = json.optString("stance", "").trim()
+                val verdict = normalizeStockActionVerdict(rawAction)
+                    ?: normalizeStockActionVerdict(rawStance)
+                    ?: StockActionVerdict.HOLD
                 AiStockAnalysis(
                     symbol = stock.metadata.symbol,
-                    stance = json.optString("stance", "Neutral / Hold").ifBlank { "Neutral / Hold" },
+                    stance = rawStance.ifBlank { verdict.label },
                     headline = json.optString("headline", "").trim(),
                     technicalSummary = json.optString("technicalSummary", "").trim(),
                     timeframeHighlights = json.optStringList("timeframeHighlights"),
@@ -262,7 +289,12 @@ class PortfolioAiRepository internal constructor(
                     growthDrivers = json.optStringList("growthDrivers"),
                     keyRisks = json.optStringList("keyRisks"),
                     actionPlan = json.optString("actionPlan", "").trim(),
-                    generatedAtMillis = clockMillis()
+                    generatedAtMillis = clockMillis(),
+                    action = verdict.label,
+                    confidence = json.optString("confidence", "").trim(),
+                    reason = json.optString("reason", "").trim(),
+                    risk = json.optString("risk", "").trim(),
+                    analysisMode = "Swing"
                 )
             }
             if (analysis.headline.isBlank() &&
@@ -321,9 +353,14 @@ class PortfolioAiRepository internal constructor(
                 contextLabel = "Chartink Stock AI analysis (${stock.symbol})"
             )
             val analysis = withContext(Dispatchers.Default) {
+                val rawAction = json.optString("action", "").trim()
+                val rawStance = json.optString("stance", "").trim()
+                val verdict = normalizeStockActionVerdict(rawAction)
+                    ?: normalizeStockActionVerdict(rawStance)
+                    ?: StockActionVerdict.HOLD
                 AiStockAnalysis(
                     symbol = stock.symbol,
-                    stance = json.optString("stance", "Neutral / Hold").ifBlank { "Neutral / Hold" },
+                    stance = rawStance.ifBlank { verdict.label },
                     headline = json.optString("headline", "").trim(),
                     technicalSummary = json.optString("technicalSummary", "").trim(),
                     timeframeHighlights = json.optStringList("timeframeHighlights"),
@@ -331,7 +368,12 @@ class PortfolioAiRepository internal constructor(
                     growthDrivers = json.optStringList("growthDrivers"),
                     keyRisks = json.optStringList("keyRisks"),
                     actionPlan = json.optString("actionPlan", "").trim(),
-                    generatedAtMillis = clockMillis()
+                    generatedAtMillis = clockMillis(),
+                    action = verdict.label,
+                    confidence = json.optString("confidence", "").trim(),
+                    reason = json.optString("reason", "").trim(),
+                    risk = json.optString("risk", "").trim(),
+                    analysisMode = "Swing"
                 )
             }
             if (analysis.headline.isBlank() &&
@@ -635,15 +677,30 @@ class PortfolioAiRepository internal constructor(
             "Latest Relevant News:\n- No recent verified company headlines returned."
         }
 
+        val rs = stock.returnSummary
+        val rsLine = if (rs.hasAnyMultiPeriodData) {
+            "Return Score (RS): ${rs.returnScore}/100 (${rs.rating.label})"
+        } else {
+            "Return Score (RS): N/A"
+        }
+        val ss = ShareholdingScoreCalculator.evaluate(stock.shareholdingPdf)
+        val ssLine = if (ss.hasData) {
+            "Shareholding Score (SS): ${ss.score}/100 (${ss.rating.label})"
+        } else {
+            "Shareholding Score (SS): N/A"
+        }
+
         return """
             Analyze this Indian NSE/BSE portfolio stock strictly from the verified quantitative metrics, latest news, and corporate actions below. Cover company fundamentals, technical indicators, latest relevant news, corporate actions, key strengths, risks, and actionable key levels.
             STRICT GROUNDING: Never fabricate financial figures, earnings numbers, news headlines, or corporate actions. If any data block is unavailable, omit unsupported claims.
+            ACTION VERDICT RULE: Set "action" to EXACTLY ONE of "Strong Buy", "Buy", "Hold", "Sell", or "Strong Sell" (never "Neutral"), combining FS, TS, RS, SS, and net SWOT balance ((S + O) - (W + T)): >=75 Strong Buy, 60-74 Buy, 40-59 Hold, 25-39 Sell, <25 Strong Sell. Also return "confidence" ("High"|"Medium"|"Low"), concise 1-line "reason", concise 1-line "risk", and "swotCounts" (s, w, o, t).
 
             Stock: ${m.ticker} (${m.companyName}) | Exchange: ${m.exchange} | Sector: ${m.sector} | Cap: ${m.marketCapCategory.label} (₹${m.marketCapCr} Cr)
             Price: ₹${String.format(Locale.US, "%.2f", stock.lastPrice)} (${String.format(Locale.US, "%+.2f", stock.changePercent)}%) | PrevClose: ₹${String.format(Locale.US, "%.2f", stock.previousClose)}
             $positionLine
             52W Range: Low ₹${String.format(Locale.US, "%.2f", stock.week52Low)} (+${String.format(Locale.US, "%.1f", stock.upFrom52WLowPercent)}% from low) .. High ₹${String.format(Locale.US, "%.2f", stock.week52High)} (${String.format(Locale.US, "%.1f", stock.downFrom52WHighPercent)}% from high)
             Volume: ${stock.volume} (vs 1D ago: ${stock.oneDayAgoVolume}, vs 1W avg: ${stock.dailyWeekAvgVolume}, vs 15D avg: ${stock.fifteenDayAvgVolume}, vs 1M avg: ${stock.oneMonthAvgVolume})
+            Composite Inputs: $rsLine | $ssLine
 
             Technical Score (TradingView Consensus):
             - Active Signal: ${ts.primarySignal.label}
@@ -1052,7 +1109,7 @@ class PortfolioAiRepository internal constructor(
         }
 
         private const val STOCK_SYSTEM_INSTRUCTION =
-            "You are an equity research analyst for Indian NSE/BSE stocks. Provide concise, objective decision-support grounded strictly in the provided technical indicators (TS across 1m-Weekly, RSI, MACD, VWAP, Pivots), financial growth (Sales, Profit, EPS, EBITDA), valuation, strengths, and risks. Never fabricate numbers or provide guaranteed return claims."
+            "You are an equity research analyst for Indian NSE/BSE stocks. Provide concise, objective decision-support grounded strictly in the provided technical indicators (TS across 1m-Weekly, RSI, MACD, VWAP, Pivots), financial growth (Sales, Profit, EPS, EBITDA), Return Score (RS), Shareholding Score (SS), valuation, strengths, and risks. Always return an actionable rating in \"action\" (Strong Buy, Buy, Hold, Sell, or Strong Sell — never Neutral). Never fabricate numbers or provide guaranteed return claims."
 
         private const val PORTFOLIO_SYSTEM_INSTRUCTION =
             "You are an Indian equity portfolio analyst. Synthesize the portfolio's aggregate holdings, sector/cap allocation, multi-timeframe Technical Scores (TS), Fundamental Scores (FS), financial growth trends, strengths, and watchouts strictly from the supplied quantitative metrics."

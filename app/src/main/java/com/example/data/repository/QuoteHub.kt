@@ -228,6 +228,9 @@ class QuoteHub(
     private var visibleScreenerSymbols: Set<String> = emptySet()
 
     @Volatile
+    private var screenerPoolSymbols: Set<String> = emptySet()
+
+    @Volatile
     private var activeTimeframe: ChartTimeframe = ChartTimeframe.M5
 
     @Volatile
@@ -664,7 +667,10 @@ class QuoteHub(
                         }
                     }
                     for (saved in savedScreeners) {
-                        if (!saved.isDeleted && saved.id in alertIds) {
+                        if (!saved.isDeleted &&
+                            !com.example.domain.indicator.isMasterQualityScreener(saved) &&
+                            saved.id in alertIds
+                        ) {
                             add(saved.id to (saved.name to saved.toCriteria()))
                         }
                     }
@@ -680,9 +686,34 @@ class QuoteHub(
                     val historyAdditions = ArrayList<NewStockAlertNotificationItem>()
                     val eventsToEmit = ArrayList<HubScreenerAlertEvent>()
 
+                    val needsMasterPool = monitoredTargets.any { (id, nameAndCriteria) ->
+                        id != com.example.domain.indicator.MASTER_QUALITY_SCREENER_ID &&
+                            nameAndCriteria.second.basePoolMode == com.example.domain.model.ScreenerBasePool.MASTER_QUALITY
+                    }
+                    val masterQualityMap = if (needsMasterPool) {
+                        runCatching {
+                            GrowApplication.from(appContext)
+                                ?.masterQualityRepository
+                                ?.getActiveBySymbolMap()
+                        }.getOrNull().orEmpty()
+                    } else {
+                        emptyMap()
+                    }
+                    val masterQualityEvalPool = if (needsMasterPool && masterQualityMap.isNotEmpty()) {
+                        MasterQualityRepository.filterAndOverlayCachedFundamentals(stocks, masterQualityMap)
+                    } else {
+                        emptyList()
+                    }
                     for ((screenerId, nameAndCriteria) in monitoredTargets) {
                         val (screenerName, criteria) = nameAndCriteria
-                        val evalPool = if (criteria.marketCapMin == MarketCapMinFilter.ALL) stocks else universeStocks
+                        val evalPool = when {
+                            screenerId != com.example.domain.indicator.MASTER_QUALITY_SCREENER_ID &&
+                                criteria.basePoolMode == com.example.domain.model.ScreenerBasePool.MASTER_QUALITY -> {
+                                masterQualityEvalPool
+                            }
+                            criteria.marketCapMin == MarketCapMinFilter.ALL -> stocks
+                            else -> universeStocks
+                        }
                         val matches = runCatching {
                             ScreenerEvaluator.filterAndSort(evalPool, criteria, alreadyDeduplicated = true)
                         }.getOrElse { emptyList() }
@@ -747,7 +778,14 @@ class QuoteHub(
                         runCatching { prefsRepository.addNewDetectedStocks(watchlistAdditions) }
                     }
                     if (historyAdditions.isNotEmpty()) {
-                        runCatching { prefsRepository.recordNewStockAlertNotifications(historyAdditions) }
+                        val updatedHistory = runCatching {
+                            prefsRepository.recordNewStockAlertNotifications(historyAdditions)
+                        }.getOrDefault(emptyList())
+                        val uid = com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid
+                        val syncRepo = GrowApplication.from(appContext)?.cloudSyncRepository
+                        if (uid != null && syncRepo != null && updatedHistory.isNotEmpty()) {
+                            runCatching { syncRepo.upsertAlertHistoryEntries(uid, updatedHistory) }
+                        }
                     }
                     eventsToEmit.forEach { _newStockAlertEvents.tryEmit(it) }
                 }
@@ -886,6 +924,24 @@ class QuoteHub(
                 if (vol != null && vol > 0L) liveVols[sym] = vol
             }
             VolumeGainerEngine.ensureDailyHistory(clean, liveVols)
+        }
+    }
+
+    /**
+     * Registers the active Stage-1 `Master Quality` pool symbols for low-latency Scalp/Live
+     * polling when the Screener tab is open during market hours.
+     */
+    fun updateScreenerPoolSymbols(symbols: Collection<String>) {
+        val clean = LinkedHashSet<String>(symbols.size.coerceAtMost(SCALP_POOL_MAX_SYMBOLS) * 2)
+        for (raw in symbols) {
+            val sym = raw.trim().uppercase(Locale.US)
+            if (sym.isNotEmpty()) clean.add(sym)
+            if (clean.size >= SCALP_POOL_MAX_SYMBOLS) break
+        }
+        val changed = clean != screenerPoolSymbols
+        screenerPoolSymbols = clean
+        if (changed && !dataSaverEnabled && activeTab == ActiveTab.SCREENER && MarketHoursUtil.isIndianMarketOpen()) {
+            wakeSignal.trySend(Unit)
         }
     }
 
@@ -1056,8 +1112,17 @@ class QuoteHub(
         addAtlasSymbols()
         latestNotificationWatchlistSymbols.forEach { union.add(it) }
         latestNotificationHistorySymbols.forEach { union.add(it) }
-        return if (union.size > MAX_TRACKED_UNION_SYMBOLS) {
-            union.take(MAX_TRACKED_UNION_SYMBOLS).toCollection(LinkedHashSet(MAX_TRACKED_UNION_SYMBOLS))
+        val isScalpScreenerFastLane = !dataSaverEnabled &&
+            activeTab == ActiveTab.SCREENER &&
+            GrowApplication.isActivePollingAllowed() &&
+            MarketHoursUtil.isIndianMarketOpen() &&
+            screenerPoolSymbols.isNotEmpty()
+        if (isScalpScreenerFastLane) {
+            screenerPoolSymbols.forEach { union.add(it) }
+        }
+        val maxLimit = if (isScalpScreenerFastLane) SCALP_POOL_MAX_SYMBOLS else MAX_TRACKED_UNION_SYMBOLS
+        return if (union.size > maxLimit) {
+            union.take(maxLimit).toCollection(LinkedHashSet(maxLimit))
         } else {
             union
         }
@@ -1119,7 +1184,7 @@ class QuoteHub(
 
     companion object {
         private const val TAG = "MarketDataHub"
-        const val FOREGROUND_OPEN_POLL_MS = DataFreshnessPolicy.TIER_1_LIVE_FAST_MS // 3s Live mode
+        const val FOREGROUND_OPEN_POLL_MS = 2_500L // 2.5s Scalp / Live mode
         const val DATA_SAVER_OPEN_POLL_MS = DataFreshnessPolicy.TIER_1_LIVE_SAVER_MS // 10s Data Saver (default ON)
         const val BACKGROUND_ALERTS_MIN_INTERVAL_MS = 5L * 60L * 1000L // <= 1 req / 5 min when backgrounded with armed alerts
         const val BACKGROUND_SCREEN_ON_POLL_MS = BACKGROUND_ALERTS_MIN_INTERVAL_MS
@@ -1139,6 +1204,7 @@ class QuoteHub(
         const val TAB_RESUME_REFRESH_THRESHOLD_MS = 15_000L
         const val VISIBLE_SCREENER_LIMIT = 25
         const val MAX_TRACKED_UNION_SYMBOLS = 40
+        const val SCALP_POOL_MAX_SYMBOLS = 200
 
         internal fun computeNextDelayMillis(
             marketOpen: Boolean,

@@ -76,7 +76,8 @@ data class ScreenerCriteria(
     val conditionConfig: ScreenerConditionConfig = ScreenerConditionConfig(),
     val conditionMatchMode: ConditionMatchMode = ConditionMatchMode.ALL,
     val minMatchCount: Int = 1,
-    val selectedPriceRanges: Set<PriceRangeFilter> = emptySet()
+    val selectedPriceRanges: Set<PriceRangeFilter> = emptySet(),
+    val basePoolMode: String = com.example.domain.model.ScreenerBasePool.FULL_UNIVERSE
 ) {
     val effectiveMatchMode: ConditionMatchMode
         get() = when {
@@ -229,7 +230,8 @@ data class ScreenerCriteria(
         createdAtMillis = createdAtMillis,
         conditionMatchMode = conditionMatchMode,
         minMatchCount = minMatchCount,
-        selectedPriceRanges = selectedPriceRanges.toList()
+        selectedPriceRanges = selectedPriceRanges.toList(),
+        basePoolMode = basePoolMode
     )
 }
 
@@ -254,7 +256,12 @@ fun SavedScreener.toCriteria(query: String = ""): ScreenerCriteria = ScreenerCri
     conditionConfig = conditionConfig,
     conditionMatchMode = conditionMatchMode,
     minMatchCount = minMatchCount,
-    selectedPriceRanges = selectedPriceRanges.toSet()
+    selectedPriceRanges = selectedPriceRanges.toSet(),
+    basePoolMode = if (isSystemMaster) {
+        com.example.domain.model.ScreenerBasePool.FULL_UNIVERSE
+    } else {
+        com.example.domain.model.ScreenerBasePool.normalize(basePoolMode)
+    }
 )
 
 fun defaultCriteriaForTab(tab: GrowwScreenerTab, query: String = ""): ScreenerCriteria = ScreenerCriteria(

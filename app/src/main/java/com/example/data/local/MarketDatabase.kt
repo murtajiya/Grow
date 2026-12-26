@@ -16,9 +16,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         CachedChartCandlesEntity::class,
         PortfolioPdfEntity::class,
         RecentSearchEntity::class,
-        TierFreshnessEntity::class
+        TierFreshnessEntity::class,
+        QualityFundamentalStock::class
     ],
-    version = 12,
+    version = 14,
     exportSchema = false
 )
 abstract class MarketDatabase : RoomDatabase() {
@@ -27,6 +28,7 @@ abstract class MarketDatabase : RoomDatabase() {
     abstract fun portfolioPdfDao(): PortfolioPdfDao
     abstract fun searchHistoryDao(): SearchHistoryDao
     abstract fun tierFreshnessDao(): TierFreshnessDao
+    abstract fun qualityFundamentalStockDao(): QualityFundamentalStockDao
 
     companion object {
         @Volatile
@@ -84,6 +86,88 @@ abstract class MarketDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_12_13 = object : Migration(12, 13) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `quality_universe` (
+                        `symbol` TEXT NOT NULL,
+                        `ticker` TEXT NOT NULL,
+                        `companyName` TEXT NOT NULL,
+                        `sector` TEXT NOT NULL,
+                        `marketCapCr` INTEGER NOT NULL,
+                        `fsScore` INTEGER NOT NULL,
+                        `rsScore` INTEGER NOT NULL,
+                        `msScore` INTEGER NOT NULL,
+                        `ssScore` INTEGER,
+                        `peRatio` REAL NOT NULL,
+                        `opmPct` REAL,
+                        `npmPct` REAL,
+                        `ebitdaMarginPct` REAL,
+                        `status` TEXT NOT NULL,
+                        `evaluatedAtMillis` INTEGER NOT NULL,
+                        `scanDateIst` TEXT NOT NULL,
+                        PRIMARY KEY(`symbol`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
+        private val MIGRATION_13_14 = object : Migration(13, 14) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("DROP TABLE IF EXISTS `quality_universe`")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `quality_fundamental_stocks` (
+                        `symbol` TEXT NOT NULL,
+                        `ticker` TEXT NOT NULL,
+                        `companyName` TEXT NOT NULL,
+                        `sector` TEXT NOT NULL,
+                        `marketCapCr` INTEGER NOT NULL,
+                        `pe` REAL NOT NULL,
+                        `eps` REAL,
+                        `sharesOutstanding` REAL,
+                        `roe` REAL NOT NULL,
+                        `roce` REAL,
+                        `salesGrowth` REAL,
+                        `profitGrowth` REAL,
+                        `qoqGrowthPct` REAL NOT NULL,
+                        `qoqYoyGrowthPct` REAL NOT NULL,
+                        `ttmGrowthPct` REAL NOT NULL,
+                        `yoyGrowthPct` REAL NOT NULL,
+                        `opm` REAL,
+                        `npm` REAL,
+                        `ebitda` REAL,
+                        `marginDeltaPct` REAL,
+                        `promoterHolding` REAL,
+                        `fiiHolding` REAL,
+                        `diiHolding` REAL,
+                        `promoterQoqPct` REAL,
+                        `fiiQoqPct` REAL,
+                        `diiQoqPct` REAL,
+                        `pdfLatestPct` REAL,
+                        `pdfQoqPct` REAL,
+                        `return1W` REAL,
+                        `return1M` REAL,
+                        `return3M` REAL,
+                        `return6M` REAL,
+                        `return1Y` REAL,
+                        `return5Y` REAL,
+                        `fsScore` INTEGER NOT NULL,
+                        `rsScore` INTEGER NOT NULL,
+                        `msScore` INTEGER NOT NULL,
+                        `ssScore` INTEGER,
+                        `lastRefreshedDate` TEXT NOT NULL,
+                        `evaluatedAtMillis` INTEGER NOT NULL,
+                        `status` TEXT NOT NULL,
+                        PRIMARY KEY(`symbol`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): MarketDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -91,7 +175,14 @@ abstract class MarketDatabase : RoomDatabase() {
                     MarketDatabase::class.java,
                     "intraday_pulse_cache.db"
                 )
-                    .addMigrations(MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12)
+                    .addMigrations(
+                        MIGRATION_8_9,
+                        MIGRATION_9_10,
+                        MIGRATION_10_11,
+                        MIGRATION_11_12,
+                        MIGRATION_12_13,
+                        MIGRATION_13_14
+                    )
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()
                     .also { INSTANCE = it }

@@ -53,6 +53,12 @@ interface OfflineCacheDao {
     @Query("SELECT * FROM cached_chart_candles WHERE symbol = :symbol")
     suspend fun getAllChartCandlesForSymbol(symbol: String): List<CachedChartCandlesEntity>
 
+    @Query("SELECT * FROM cached_chart_candles")
+    suspend fun getAllChartCandlesOnce(): List<CachedChartCandlesEntity>
+
+    @Query("DELETE FROM cached_chart_candles WHERE symbol = :symbol AND periodKey = :periodKey")
+    suspend fun deleteChartCandles(symbol: String, periodKey: String)
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertChartCandles(items: List<CachedChartCandlesEntity>)
 

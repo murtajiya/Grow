@@ -1885,7 +1885,7 @@ enum class ChartPeriodTimeframe(
     val range: String,
     val isIntraday: Boolean
 ) {
-    D1("1D", "5m", "1d", true),
+    D1("1D", "5m", "5d", true),
     W1("1W", "15m", "5d", true),
     M1("1M", "1h", "1mo", true),
     M3("3M", "1d", "3mo", false),
@@ -1912,8 +1912,8 @@ enum class ChartCandleInterval(
     M1("1m", "1m", "1d", true, 60L),
     M5("5m", "5m", "5d", true, 300L),
     M10("10m", "5m", "5d", true, 600L),
-    M15("15m", "15m", "5d", true, 900L),
-    M30("30m", "30m", "1mo", true, 1800L),
+    M15("15m", "5m", "5d", true, 900L),
+    M30("30m", "5m", "5d", true, 1800L),
     H1("1h", "60m", "1mo", true, 3600L),
     D1("1D", "1d", "1y", false, 86400L),
     W1("1w", "1wk", "2y", false, 604800L);
@@ -1924,18 +1924,15 @@ enum class ChartCandleInterval(
             else -> "5d"
         }
         M5, M10 -> when (period) {
-            ChartPeriodTimeframe.D1 -> "1d"
-            ChartPeriodTimeframe.W1 -> "5d"
+            ChartPeriodTimeframe.D1, ChartPeriodTimeframe.W1 -> "5d"
             else -> "1mo"
         }
         M15 -> when (period) {
-            ChartPeriodTimeframe.D1 -> "1d"
-            ChartPeriodTimeframe.W1 -> "5d"
+            ChartPeriodTimeframe.D1, ChartPeriodTimeframe.W1 -> "5d"
             else -> "1mo"
         }
         M30 -> when (period) {
-            ChartPeriodTimeframe.D1 -> "1d"
-            ChartPeriodTimeframe.W1 -> "5d"
+            ChartPeriodTimeframe.D1, ChartPeriodTimeframe.W1 -> "5d"
             else -> "1mo"
         }
         H1 -> when (period) {
@@ -2128,6 +2125,14 @@ data class StockMetadata(
     val exchange: String = "NSE"
 )
 
+object ScreenerBasePool {
+    const val MASTER_QUALITY = "MASTER_QUALITY"
+    const val FULL_UNIVERSE = "FULL_UNIVERSE"
+
+    fun normalize(raw: String?): String =
+        if (raw == FULL_UNIVERSE) FULL_UNIVERSE else MASTER_QUALITY
+}
+
 @Immutable
 @Serializable
 data class SavedScreener(
@@ -2155,8 +2160,27 @@ data class SavedScreener(
     val minMatchCount: Int = 1,
     val selectedPriceRanges: List<PriceRangeFilter> = emptyList(),
     val sortOrder: Int = 0,
-    val isDeleted: Boolean = false
-)
+    val isDeleted: Boolean = false,
+    val isSystemMaster: Boolean = false,
+    val canDelete: Boolean = true,
+    val basePoolMode: String = ScreenerBasePool.MASTER_QUALITY,
+    val alertEnabled: Boolean = true,
+    val updatedAtMillis: Long = 0L,
+    val tsTimeframe: String? = null
+) {
+    val usesMasterQualityPool: Boolean
+        get() = !isSystemMaster && ScreenerBasePool.normalize(basePoolMode) == ScreenerBasePool.MASTER_QUALITY
+
+    val effectiveGroupCount: Int
+        get() {
+            val groups = conditionConfig.filterGroups
+            val active = groups.count { g -> g.conditions.any { it.enabled } }
+            return if (active > 0) active else groups.size
+        }
+
+    val effectiveActiveRuleCount: Int
+        get() = conditionConfig.enabledSectionCount()
+}
 
 @Immutable
 data class IntradayStock(
@@ -2231,6 +2255,49 @@ data class PortfolioPdfDocument(
     val addedAtMillis: Long
 )
 
+enum class StockActionVerdict(val label: String) {
+    STRONG_BUY("Strong Buy"),
+    BUY("Buy"),
+    HOLD("Hold"),
+    SELL("Sell"),
+    STRONG_SELL("Strong Sell");
+
+    companion object {
+        fun fromScore(compositeScore: Double): StockActionVerdict = when {
+            compositeScore >= 75.0 -> STRONG_BUY
+            compositeScore >= 60.0 -> BUY
+            compositeScore >= 40.0 -> HOLD
+            compositeScore >= 25.0 -> SELL
+            else -> STRONG_SELL
+        }
+    }
+}
+
+fun normalizeStockActionVerdict(raw: String?): StockActionVerdict? {
+    val text = raw?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: return null
+    return when {
+        text == "strong buy" || text.contains("strong bullish") || text.contains("strong positive") ->
+            StockActionVerdict.STRONG_BUY
+        text == "strong sell" || text.contains("strong bearish") || text.contains("strong negative") ||
+            text == "high risk" ->
+            StockActionVerdict.STRONG_SELL
+        text == "neutral / hold" || text == "neutral" || text == "hold" ||
+            text == "balanced" || text == "mixed" || text == "fair" ->
+            StockActionVerdict.HOLD
+        text.contains("strong buy") -> StockActionVerdict.STRONG_BUY
+        text.contains("strong sell") -> StockActionVerdict.STRONG_SELL
+        text.contains("sell") || text.contains("bearish") || text.contains("caution") ||
+            text.contains("weak") || text.contains("negative") || text.contains("reduce") ->
+            StockActionVerdict.SELL
+        text.contains("buy") || text.contains("bullish") || text.contains("favorable") ||
+            text.contains("positive") || text.contains("accumulate") ->
+            StockActionVerdict.BUY
+        text.contains("hold") || text.contains("neutral") || text.contains("balanced") ->
+            StockActionVerdict.HOLD
+        else -> null
+    }
+}
+
 data class AiStockAnalysis(
     val symbol: String,
     val stance: String,
@@ -2241,7 +2308,12 @@ data class AiStockAnalysis(
     val growthDrivers: List<String>,
     val keyRisks: List<String>,
     val actionPlan: String,
-    val generatedAtMillis: Long
+    val generatedAtMillis: Long,
+    val action: String = "",
+    val confidence: String = "",
+    val reason: String = "",
+    val risk: String = "",
+    val analysisMode: String = "Swing"
 )
 
 data class AiPortfolioReview(

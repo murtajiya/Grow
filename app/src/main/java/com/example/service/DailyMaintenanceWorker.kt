@@ -63,6 +63,30 @@ class DailyMaintenanceWorker(
             }
         }
 
+        // Daily pre-market Master Quality Screener refresh (once per trading day IST)
+        runCatching {
+            val savedScreeners = prefs.savedScreeners.first()
+            val masterScreener = com.example.data.repository.MasterQualityRepository
+                .resolveMasterScreener(savedScreeners)
+            val marketRepo = app?.marketRepository
+                ?: com.example.data.repository.MarketRepository.getSharedInstance(applicationContext)
+            val cachedStocks = marketRepo.observeStocks().first()
+            if (cachedStocks.isNotEmpty()) {
+                val masterRepo = app?.masterQualityRepository
+                    ?: com.example.data.repository.MasterQualityRepository(
+                        dao = database.qualityFundamentalStockDao(),
+                        prefsRepository = prefs
+                    )
+                masterRepo.runDailyScanIfNeeded(
+                    screener = masterScreener,
+                    stocks = cachedStocks,
+                    forceRefresh = false
+                )
+            }
+        }.onFailure { err ->
+            Log.w(TAG, "Daily Master Quality scan skipped: ${err.message}")
+        }
+
         return Result.success()
     }
 

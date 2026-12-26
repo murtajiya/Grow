@@ -107,12 +107,15 @@ fun FilterBottomSheet(
     onSaveAsNew: () -> Unit,
     onDeleteCustom: (() -> Unit)? = null,
     isAlertEnabled: Boolean = false,
-    onToggleAlert: ((Boolean) -> Unit)? = null
+    onToggleAlert: ((Boolean) -> Unit)? = null,
+    isQualityFundamental: Boolean = false,
+    isSystemMaster: Boolean = false
 ) {
     var editedName by remember(activeScreenerName, isCustomScreener) {
         mutableStateOf(activeScreenerName)
     }
     var addConditionTargetGroupId by remember { mutableStateOf<String?>(null) }
+    var expandedByInstanceId by remember { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val focusManager = LocalFocusManager.current
     val marketColors = LocalMarketColors.current
@@ -166,7 +169,7 @@ fun FilterBottomSheet(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
-                if (onDeleteCustom != null) {
+                if (onDeleteCustom != null && !isSystemMaster) {
                     IconButton(
                         onClick = {
                             focusManager.clearFocus(force = true)
@@ -189,7 +192,45 @@ fun FilterBottomSheet(
                     },
                     modifier = Modifier.testTag("reset_filters_button")
                 ) {
-                    Text("Reset")
+                    Text(if (isSystemMaster || isQualityFundamental) "Reset to Default" else "Reset")
+                }
+            }
+
+            val allInstanceIds = remember(effectiveGroups) {
+                effectiveGroups.flatMap { g -> g.conditions.map { it.instanceId } }.distinct()
+            }
+            val allExpanded = allInstanceIds.isNotEmpty() && allInstanceIds.all { expandedByInstanceId[it] == true }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "${effectiveGroups.size} groups • ${allInstanceIds.size} conditions",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = marketColors.subtleText
+                )
+                TextButton(
+                    onClick = {
+                        val nextState = !allExpanded
+                        expandedByInstanceId = allInstanceIds.associateWith { nextState }
+                    },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    modifier = Modifier.testTag("toggle_expand_all_conditions_button")
+                ) {
+                    Icon(
+                        imageVector = if (allExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = if (allExpanded) "Collapse All" else "Expand All",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
                 }
             }
 
@@ -216,7 +257,7 @@ fun FilterBottomSheet(
                     )
                 }
 
-                if (isCustomScreener && onToggleAlert != null) {
+                if (!isSystemMaster && onToggleAlert != null) {
                     item(key = "screener_alert_card") {
                         Surface(
                             shape = RoundedCornerShape(12.dp),
@@ -261,13 +302,13 @@ fun FilterBottomSheet(
                                     )
                                     Column {
                                         Text(
-                                            text = if (isAlertEnabled) "Alert Active" else "Set Alert",
+                                            text = if (isAlertEnabled) "Alert Alarm (ON)" else "Alert Alarm (OFF)",
                                             style = MaterialTheme.typography.labelLarge,
                                             fontWeight = FontWeight.SemiBold,
                                             color = MaterialTheme.colorScheme.onSurface
                                         )
                                         Text(
-                                            text = "Toast alert when stocks match during live market hours",
+                                            text = "Sound & push alert when stocks match during live market hours",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = marketColors.subtleText
                                         )
@@ -431,6 +472,10 @@ fun FilterBottomSheet(
                                         }
                                     }
                                 }
+                            },
+                            expandedByInstanceId = expandedByInstanceId,
+                            onSetConditionExpanded = { instanceId, isExp ->
+                                expandedByInstanceId = expandedByInstanceId + (instanceId to isExp)
                             }
                         )
                     }
@@ -558,7 +603,9 @@ private fun FilterGroupBlockCard(
     onDeleteGroup: () -> Unit,
     onOpenAddCondition: () -> Unit,
     onUpdateCondition: (String, (ScreenerConditionInstance) -> ScreenerConditionInstance) -> Unit,
-    onRemoveCondition: (String) -> Unit
+    onRemoveCondition: (String) -> Unit,
+    expandedByInstanceId: Map<String, Boolean>,
+    onSetConditionExpanded: (String, Boolean) -> Unit
 ) {
     val marketColors = LocalMarketColors.current
     val enabledCount = group.conditions.count { it.enabled }
@@ -758,6 +805,14 @@ private fun FilterGroupBlockCard(
                         key("${group.groupId}_${cIdx}_${instance.instanceId}") {
                             ConditionInstanceCard(
                                 instance = instance,
+                                expanded = expandedByInstanceId[instance.instanceId] == true,
+                                onToggleExpanded = {
+                                    val next = expandedByInstanceId[instance.instanceId] != true
+                                    onSetConditionExpanded(instance.instanceId, next)
+                                },
+                                onSetExpanded = { next ->
+                                    onSetConditionExpanded(instance.instanceId, next)
+                                },
                                 onToggleEnabled = { checked ->
                                     onUpdateCondition(instance.instanceId) { inst ->
                                         toggleConditionInstanceEnabled(inst, checked)
@@ -800,7 +855,7 @@ private fun FilterGroupBlockCard(
                     )
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(
-                        text = "+ Add Condition",
+                        text = "Add Condition",
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.primary
@@ -942,12 +997,14 @@ private fun buildConditionInstanceSubtitle(instance: ScreenerConditionInstance):
 @Composable
 private fun ConditionInstanceCard(
     instance: ScreenerConditionInstance,
+    expanded: Boolean,
+    onToggleExpanded: () -> Unit,
+    onSetExpanded: (Boolean) -> Unit,
     onToggleEnabled: (Boolean) -> Unit,
     onRemove: () -> Unit,
     onUpdateSectionConfig: ((ScreenerConditionConfig) -> ScreenerConditionConfig) -> Unit
 ) {
     val marketColors = LocalMarketColors.current
-    var expanded by remember(instance.instanceId) { mutableStateOf(false) }
     val sectionCfg = remember(instance) { instance.toSectionConfig() }
     val subtitle = remember(instance) { buildConditionInstanceSubtitle(instance) }
     val displayTitle = remember(instance.type, instance.labelHint) {
@@ -992,7 +1049,7 @@ private fun ConditionInstanceCard(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .weight(1f)
-                        .clickable { expanded = !expanded }
+                        .clickable { onToggleExpanded() }
                         .padding(vertical = 2.dp)
                         .testTag("condition_instance_expand_${instance.instanceId}")
                 ) {
@@ -1047,7 +1104,7 @@ private fun ConditionInstanceCard(
                         checked = instance.enabled,
                         onCheckedChange = { checked ->
                             onToggleEnabled(checked)
-                            if (checked) expanded = true
+                            if (checked) onSetExpanded(true)
                         },
                         modifier = Modifier.testTag("switch_condition_${instance.instanceId}")
                     )

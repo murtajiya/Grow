@@ -72,12 +72,17 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.domain.indicator.ShareholdingScoreCalculator
 import com.example.domain.model.AiPortfolioReview
 import com.example.domain.model.AiStockAnalysis
 import com.example.domain.model.ChartTimeframe
 import com.example.domain.model.IntradayStock
 import com.example.domain.model.PortfolioHolding
+import com.example.domain.model.ShareholdingScoreSummary
+import com.example.domain.model.StockActionVerdict
+import com.example.domain.model.StockSwotAnalysis
 import com.example.domain.model.SwotUiState
+import com.example.domain.model.normalizeStockActionVerdict
 import com.example.ui.theme.LocalMarketColors
 import com.example.ui.theme.MarketColors
 import com.example.ui.theme.TabularPriceStyle
@@ -385,6 +390,66 @@ internal fun resolveHoldingOverallSentiment(
         }
     }
     return HoldingOverallSentiment.NEUTRAL
+}
+
+internal fun computeFallbackActionVerdict(
+    stock: IntradayStock,
+    swot: StockSwotAnalysis?,
+    shareholdingScore: ShareholdingScoreSummary? = null
+): StockActionVerdict {
+    val scores = mutableListOf(
+        stock.fundamentalSummary.fundamentalScore.toDouble(),
+        stock.technicals.technicalScore.toDouble()
+    )
+    if (stock.returnSummary.hasAnyMultiPeriodData) {
+        scores.add(stock.returnSummary.returnScore.toDouble())
+    }
+    val effectiveSs = shareholdingScore?.takeIf { it.hasData }
+        ?: ShareholdingScoreCalculator.evaluate(stock.shareholdingPdf).takeIf { it.hasData }
+    if (effectiveSs != null) {
+        scores.add(effectiveSs.score.toDouble())
+    }
+    val base = scores.average()
+    val swotAdjustment = if (swot != null) {
+        val netSwot = (swot.strengths.size + swot.opportunities.size) -
+            (swot.weaknesses.size + swot.threats.size)
+        (netSwot * 2.5).coerceIn(-12.0, 12.0)
+    } else {
+        0.0
+    }
+    val composite = (base + swotAdjustment).coerceIn(0.0, 100.0)
+    return StockActionVerdict.fromScore(composite)
+}
+
+internal fun resolveHoldingActionVerdict(
+    aiState: AiStockUiState,
+    swotState: SwotUiState,
+    stock: IntradayStock,
+    shareholdingScore: ShareholdingScoreSummary? = null
+): StockActionVerdict {
+    val aiAnalysis = (aiState as? AiStockUiState.Success)?.analysis
+    if (aiAnalysis != null) {
+        normalizeStockActionVerdict(aiAnalysis.action)?.let { return it }
+        normalizeStockActionVerdict(aiAnalysis.stance)?.let { return it }
+    }
+    val activeSwot = when (swotState) {
+        is SwotUiState.Success -> swotState.analysis
+        is SwotUiState.Loading -> swotState.cachedAnalysis
+        is SwotUiState.Error -> swotState.cachedAnalysis
+        SwotUiState.Idle -> null
+    }
+    return computeFallbackActionVerdict(stock, activeSwot, shareholdingScore)
+}
+
+internal fun stockActionVerdictColors(
+    verdict: StockActionVerdict,
+    marketColors: MarketColors
+): Pair<Color, Color> = when (verdict) {
+    StockActionVerdict.STRONG_BUY -> marketColors.strongGain to marketColors.strongGainContainer
+    StockActionVerdict.BUY -> marketColors.gain to marketColors.gainContainer
+    StockActionVerdict.HOLD -> marketColors.signalAmber to marketColors.signalAmberContainer
+    StockActionVerdict.SELL -> marketColors.loss to marketColors.lossContainer
+    StockActionVerdict.STRONG_SELL -> marketColors.strongLoss to marketColors.strongLossContainer
 }
 
 @Composable
@@ -1139,6 +1204,7 @@ fun PortfolioHoldingCard(
                 PortfolioAiSwotDropdownSection(
                     ticker = ticker,
                     stock = stock,
+                    shareholdingScore = item.shareholdingScore,
                     aiState = item.aiState,
                     swotState = item.swotState,
                     expanded = isAnalysisExpanded,
@@ -1155,6 +1221,7 @@ fun PortfolioHoldingCard(
 private fun PortfolioAiSwotDropdownSection(
     ticker: String,
     stock: IntradayStock,
+    shareholdingScore: ShareholdingScoreSummary,
     aiState: AiStockUiState,
     swotState: SwotUiState,
     expanded: Boolean,
@@ -1163,14 +1230,19 @@ private fun PortfolioAiSwotDropdownSection(
     onRefreshSwot: () -> Unit
 ) {
     val marketColors = LocalMarketColors.current
-    val overallSentiment = remember(aiState, swotState, stock.fundamentalSummary.fundamentalScore, stock.technicals.technicalScore) {
-        resolveHoldingOverallSentiment(aiState, swotState, stock)
+    val actionVerdict = remember(
+        aiState,
+        swotState,
+        stock.fundamentalSummary.fundamentalScore,
+        stock.technicals.technicalScore,
+        stock.returnSummary.returnScore,
+        stock.returnSummary.hasAnyMultiPeriodData,
+        shareholdingScore.hasData,
+        shareholdingScore.score
+    ) {
+        resolveHoldingActionVerdict(aiState, swotState, stock, shareholdingScore)
     }
-    val (sentimentColor, sentimentBg) = when (overallSentiment) {
-        HoldingOverallSentiment.BULLISH -> marketColors.gain to marketColors.gainContainer
-        HoldingOverallSentiment.NEUTRAL -> marketColors.signalAmber to marketColors.signalAmberContainer
-        HoldingOverallSentiment.BEARISH -> marketColors.loss to marketColors.lossContainer
-    }
+    val (verdictColor, verdictBg) = stockActionVerdictColors(actionVerdict, marketColors)
     val activeSwot = when (swotState) {
         is SwotUiState.Success -> swotState.analysis
         is SwotUiState.Loading -> swotState.cachedAnalysis
@@ -1178,6 +1250,12 @@ private fun PortfolioAiSwotDropdownSection(
         SwotUiState.Idle -> null
     }
     val aiAnalysis = (aiState as? AiStockUiState.Success)?.analysis
+    val analysisModeLabel = aiAnalysis?.analysisMode?.takeIf { it.isNotBlank() } ?: "Swing"
+    val modeCacheNote = if (analysisModeLabel.equals("Intraday", ignoreCase = true)) {
+        "Mode: Intraday • 15m cache"
+    } else {
+        "Mode: Swing • 24h cache"
+    }
     val isAnyLoading = aiState is AiStockUiState.Loading || swotState is SwotUiState.Loading
     val shortSummary = remember(aiState, swotState, stock) {
         when {
@@ -1194,7 +1272,7 @@ private fun PortfolioAiSwotDropdownSection(
     Surface(
         shape = RoundedCornerShape(8.dp),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-        border = BorderStroke(0.75.dp, sentimentColor.copy(alpha = 0.35f)),
+        border = BorderStroke(0.75.dp, verdictColor.copy(alpha = 0.35f)),
         modifier = Modifier
             .fillMaxWidth()
             .testTag("portfolio_ai_swot_dropdown_$ticker")
@@ -1234,12 +1312,16 @@ private fun PortfolioAiSwotDropdownSection(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
                     )
-                    Surface(shape = RoundedCornerShape(5.dp), color = sentimentBg) {
+                    Surface(
+                        shape = RoundedCornerShape(5.dp),
+                        color = verdictBg,
+                        modifier = Modifier.testTag("portfolio_ai_swot_verdict_$ticker")
+                    ) {
                         Text(
-                            text = overallSentiment.label,
+                            text = actionVerdict.label,
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, lineHeight = 11.sp),
                             fontWeight = FontWeight.Bold,
-                            color = sentimentColor,
+                            color = verdictColor,
                             maxLines = 1,
                             softWrap = false,
                             modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
@@ -1304,6 +1386,32 @@ private fun PortfolioAiSwotDropdownSection(
                         color = marketColors.cardBorder.copy(alpha = 0.5f)
                     )
 
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Surface(shape = RoundedCornerShape(5.dp), color = verdictBg) {
+                            Text(
+                                text = actionVerdict.label,
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, lineHeight = 12.sp),
+                                fontWeight = FontWeight.Bold,
+                                color = verdictColor,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                        val confSuffix = aiAnalysis?.confidence?.takeIf { it.isNotBlank() }?.let { " • $it conf." }.orEmpty()
+                        Text(
+                            text = "$modeCacheNote$confSuffix",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                            color = marketColors.subtleText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
                     when (aiState) {
                         AiStockUiState.Idle -> {
                             Row(
@@ -1341,6 +1449,7 @@ private fun PortfolioAiSwotDropdownSection(
                             StockAiAnalysisPanel(
                                 ticker = ticker,
                                 analysis = aiState.analysis,
+                                resolvedVerdict = actionVerdict,
                                 expanded = true,
                                 onToggleExpand = onToggleExpand,
                                 showToggleIcon = false
@@ -1373,6 +1482,13 @@ private fun PortfolioAiSwotDropdownSection(
                             }
                         }
                     }
+
+                    Text(
+                        text = "For educational/research use only — not SEBI investment advice.",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                        color = marketColors.subtleText,
+                        modifier = Modifier.padding(top = 2.dp)
+                    )
                 }
             }
         }
@@ -1383,20 +1499,17 @@ private fun PortfolioAiSwotDropdownSection(
 private fun StockAiAnalysisPanel(
     ticker: String,
     analysis: AiStockAnalysis,
+    resolvedVerdict: StockActionVerdict? = null,
     expanded: Boolean,
     onToggleExpand: () -> Unit,
     showToggleIcon: Boolean = true
 ) {
     val marketColors = LocalMarketColors.current
-    val (stanceColor, stanceBg) = when {
-        analysis.stance.contains("Bullish", ignoreCase = true) ->
-            marketColors.gain to marketColors.gainContainer
-        analysis.stance.contains("Bearish", ignoreCase = true) ||
-            analysis.stance.contains("Caution", ignoreCase = true) ->
-            marketColors.loss to marketColors.lossContainer
-        else ->
-            marketColors.signalAmber to marketColors.signalAmberContainer
-    }
+    val verdict = resolvedVerdict
+        ?: normalizeStockActionVerdict(analysis.action)
+        ?: normalizeStockActionVerdict(analysis.stance)
+        ?: StockActionVerdict.HOLD
+    val (stanceColor, stanceBg) = stockActionVerdictColors(verdict, marketColors)
 
     Surface(
         shape = RoundedCornerShape(9.dp),
@@ -1427,13 +1540,22 @@ private fun StockAiAnalysisPanel(
                     )
                     Surface(shape = RoundedCornerShape(5.dp), color = stanceBg) {
                         Text(
-                            text = analysis.stance,
+                            text = verdict.label,
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
                             fontWeight = FontWeight.Bold,
                             color = stanceColor,
                             maxLines = 1,
                             softWrap = false,
                             modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                        )
+                    }
+                    if (analysis.confidence.isNotBlank()) {
+                        Text(
+                            text = "${analysis.confidence} confidence",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                            color = marketColors.subtleText,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }
@@ -1453,6 +1575,12 @@ private fun StockAiAnalysisPanel(
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface
                 )
+            }
+            if (analysis.reason.isNotBlank()) {
+                AiSectionText("Verdict Rationale", analysis.reason)
+            }
+            if (analysis.risk.isNotBlank()) {
+                AiSectionText("Primary Risk", analysis.risk)
             }
 
             if (expanded) {
