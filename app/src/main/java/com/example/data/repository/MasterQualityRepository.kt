@@ -310,6 +310,7 @@ class MasterQualityRepository(
                 liveBySymbol[normalizeSymbol(stock.metadata.symbol)] = stock
             }
             val updated = ArrayList<QualityFundamentalStock>(existingRows.size)
+            val ssUpdates = HashMap<String, com.example.domain.model.ShareholdingScoreSummary>(existingRows.size)
             for (row in existingRows) {
                 val live = liveBySymbol[normalizeSymbol(row.symbol)]
                 val baseFunds = live?.metadata?.fundamentals
@@ -345,12 +346,64 @@ class MasterQualityRepository(
                     )
                 }
                 val newFs = com.example.domain.indicator.FundamentalScoreEngine.calculate(mergedFunds).score
-                if (newFs != row.fsScore) {
-                    updated.add(row.copy(fsScore = newFs))
+                val livePdf = live?.shareholdingPdf
+                val pQoq = row.promoterQoqPct ?: livePdf?.promoterQoqPct
+                val fQoq = row.fiiQoqPct ?: livePdf?.fiiQoqPct
+                val dQoq = row.diiQoqPct ?: livePdf?.diiQoqPct
+                val pdfQoq = row.pdfQoqPct ?: livePdf?.takeIf {
+                    it.latestPdfPct > 0.0 || it.previousPdfPct > 0.0 || kotlin.math.abs(it.qoqChangePct) > 1e-9
+                }?.qoqChangePct
+                val newSs = com.example.domain.indicator.UnifiedScoreEngine.computeShareholdingScore(
+                    promoterQoq = pQoq,
+                    fiiQoq = fQoq,
+                    diiQoq = dQoq,
+                    pdfQoq = pdfQoq
+                )
+                if (newSs != null) {
+                    val combinedFPct = when {
+                        pQoq != null && fQoq != null && dQoq != null -> pQoq + fQoq + dQoq
+                        else -> pdfQoq
+                    }
+                    ssUpdates[row.symbol] = com.example.domain.model.ShareholdingScoreSummary(
+                        score = newSs,
+                        rating = com.example.domain.indicator.UnifiedScoreEngine.ratingForShareholdingScore(newSs),
+                        promoterLatestPct = row.promoterHolding ?: livePdf?.promoterLatestPct,
+                        promoterQoqPct = pQoq,
+                        fiiLatestPct = row.fiiHolding ?: livePdf?.fiiLatestPct,
+                        fiiQoqPct = fQoq,
+                        diiLatestPct = row.diiHolding ?: livePdf?.diiLatestPct,
+                        diiQoqPct = dQoq,
+                        pdfLatestPct = row.pdfLatestPct ?: livePdf?.latestPdfPct,
+                        pdfQoqPct = combinedFPct,
+                        latestQuarterLabel = livePdf?.latestQuarterLabel,
+                        previousQuarterLabel = livePdf?.previousQuarterLabel,
+                        hasData = true
+                    )
+                }
+                if (newFs != row.fsScore ||
+                    newSs != row.ssScore ||
+                    pQoq != row.promoterQoqPct ||
+                    fQoq != row.fiiQoqPct ||
+                    dQoq != row.diiQoqPct ||
+                    pdfQoq != row.pdfQoqPct
+                ) {
+                    updated.add(
+                        row.copy(
+                            fsScore = newFs,
+                            ssScore = newSs,
+                            promoterQoqPct = pQoq,
+                            fiiQoqPct = fQoq,
+                            diiQoqPct = dQoq,
+                            pdfQoqPct = pdfQoq
+                        )
+                    )
                 }
             }
             if (updated.isNotEmpty()) {
                 dao.upsertAll(updated)
+            }
+            if (ssUpdates.isNotEmpty()) {
+                com.example.domain.indicator.UnifiedScoreEngine.publishShareholdingUpdates(ssUpdates)
             }
             updated.size
         }
@@ -566,7 +619,20 @@ class MasterQualityRepository(
                     cached.return6M, cached.return1Y, cached.return5Y
                 ).any { it != null } || live.returnSummary.hasAnyMultiPeriodData
             )
+            val hasRealQoq = cached.pdfQoqPct != null ||
+                cached.promoterQoqPct != null ||
+                cached.fiiQoqPct != null ||
+                cached.diiQoqPct != null
+            val hasAllSplitQoq = cached.promoterQoqPct != null &&
+                cached.fiiQoqPct != null &&
+                cached.diiQoqPct != null
+            val resolvedPdfQoq = when {
+                cached.pdfQoqPct != null -> cached.pdfQoqPct
+                hasAllSplitQoq -> (cached.promoterQoqPct ?: 0.0) + (cached.fiiQoqPct ?: 0.0) + (cached.diiQoqPct ?: 0.0)
+                else -> 0.0
+            }
             val nextPdf = live.shareholdingPdf ?: if (
+                hasRealQoq ||
                 cached.pdfLatestPct != null ||
                 cached.promoterHolding != null ||
                 cached.fiiHolding != null ||
@@ -574,8 +640,8 @@ class MasterQualityRepository(
             ) {
                 ShareholdingPdfMetric(
                     latestPdfPct = cached.pdfLatestPct ?: 0.0,
-                    previousPdfPct = (cached.pdfLatestPct ?: 0.0) - (cached.pdfQoqPct ?: 0.0),
-                    qoqChangePct = cached.pdfQoqPct ?: 0.0,
+                    previousPdfPct = (cached.pdfLatestPct ?: 0.0) - resolvedPdfQoq,
+                    qoqChangePct = resolvedPdfQoq,
                     promoterLatestPct = cached.promoterHolding,
                     fiiLatestPct = cached.fiiHolding,
                     diiLatestPct = cached.diiHolding,

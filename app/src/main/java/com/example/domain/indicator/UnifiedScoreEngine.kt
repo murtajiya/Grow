@@ -79,6 +79,69 @@ data class StockScores(
 object UnifiedScoreEngine {
 
     val MAS_EMA_PERIODS: List<Int> = listOf(5, 10, 20, 30, 50, 100, 150, 200)
+    const val SS_COMPONENT_WEIGHT: Double = 0.25
+    const val SS_NEUTRAL_SCORE: Double = 50.0
+
+    /**
+     * Converts a single QoQ shareholding delta (%) into a 0..100 sub-score:
+     * `+0.5% -> 75`, `+1.0% -> 100`, `0.0% -> 50`, `-0.5% -> 25`, `-1.0% -> 0`.
+     */
+    fun shareholdingSubScore(qoq: Double): Double =
+        (SS_NEUTRAL_SCORE + (qoq * 50.0)).coerceIn(0.0, 100.0)
+
+    /**
+     * Equal 25% weight pure-QoQ Shareholding Score (`SS`, 0..100):
+     * 1. Promoter QoQ (25%)
+     * 2. FII QoQ (25%)
+     * 3. DII QoQ (25%)
+     * 4. F% Combined QoQ = `promoterQoq + fiiQoq + diiQoq` (25%; uses [pdfQoq] when any split is absent)
+     *
+     * Skips `null` / non-finite components and re-normalizes remaining weights.
+     * Returns `null` only when all 4 components are missing.
+     */
+    fun computeShareholdingScore(
+        promoterQoq: Double?,
+        fiiQoq: Double?,
+        diiQoq: Double?,
+        pdfQoq: Double? = null
+    ): Int? {
+        val p = promoterQoq?.takeIf { it.isFinite() }
+        val f = fiiQoq?.takeIf { it.isFinite() }
+        val d = diiQoq?.takeIf { it.isFinite() }
+        val fPctQoq = when {
+            p != null && f != null && d != null -> p + f + d
+            else -> pdfQoq?.takeIf { it.isFinite() }
+        }
+
+        var weightedSum = 0.0
+        var totalWeight = 0.0
+        if (p != null) {
+            weightedSum += shareholdingSubScore(p) * SS_COMPONENT_WEIGHT
+            totalWeight += SS_COMPONENT_WEIGHT
+        }
+        if (f != null) {
+            weightedSum += shareholdingSubScore(f) * SS_COMPONENT_WEIGHT
+            totalWeight += SS_COMPONENT_WEIGHT
+        }
+        if (d != null) {
+            weightedSum += shareholdingSubScore(d) * SS_COMPONENT_WEIGHT
+            totalWeight += SS_COMPONENT_WEIGHT
+        }
+        if (fPctQoq != null) {
+            weightedSum += shareholdingSubScore(fPctQoq) * SS_COMPONENT_WEIGHT
+            totalWeight += SS_COMPONENT_WEIGHT
+        }
+
+        if (totalWeight <= 0.0) return null
+        return (weightedSum / totalWeight).roundToInt().coerceIn(0, 100)
+    }
+
+    fun ratingForShareholdingScore(score: Int): ShareholdingScoreRating = when {
+        score >= 80 -> ShareholdingScoreRating.STRONG
+        score >= 65 -> ShareholdingScoreRating.GOOD
+        score >= 45 -> ShareholdingScoreRating.CAUTION
+        else -> ShareholdingScoreRating.WEAK
+    }
 
     private data class FsMemoEntry(
         val fingerprint: Int,
@@ -248,7 +311,47 @@ object UnifiedScoreEngine {
             } else {
                 existing.tsTimeframe == activeTimeframe
             }
-            if (sameTs) return existing
+            val pdf = stock.shareholdingPdf
+            val hasPdfSignal = pdf != null && (
+                pdf.promoterQoqPct != null ||
+                    pdf.fiiQoqPct != null ||
+                    pdf.diiQoqPct != null ||
+                    pdf.latestPdfPct > 0.0 ||
+                    pdf.previousPdfPct > 0.0 ||
+                    kotlin.math.abs(pdf.qoqChangePct) > 1e-9
+                )
+            val hasAllSplits = pdf != null &&
+                pdf.promoterQoqPct != null &&
+                pdf.fiiQoqPct != null &&
+                pdf.diiQoqPct != null
+            val needsSsRefresh = pdf != null && hasPdfSignal && (
+                existing.ssScore == null ||
+                    !nullableDoubleClose(existing.ssSummary.promoterQoqPct, pdf.promoterQoqPct) ||
+                    !nullableDoubleClose(existing.ssSummary.fiiQoqPct, pdf.fiiQoqPct) ||
+                    !nullableDoubleClose(existing.ssSummary.diiQoqPct, pdf.diiQoqPct) ||
+                    (
+                        !hasAllSplits &&
+                            (pdf.latestPdfPct > 0.0 || pdf.previousPdfPct > 0.0 || kotlin.math.abs(pdf.qoqChangePct) > 1e-9) &&
+                            !nullableDoubleClose(existing.ssSummary.pdfQoqPct, pdf.qoqChangePct)
+                        )
+                )
+            if (sameTs && !needsSsRefresh) return existing
+
+            val nextSsSummary = if (needsSsRefresh) {
+                ShareholdingScoreCalculator.evaluate(pdf)
+            } else {
+                existing.ssSummary
+            }
+            val nextSsScore = if (needsSsRefresh) {
+                nextSsSummary.takeIf { it.hasData }?.score
+            } else {
+                existing.ssScore
+            }
+            val nextSsRating = if (needsSsRefresh) {
+                nextSsSummary.rating
+            } else {
+                existing.ssRating
+            }
             val nextTsScore = hubTs?.score
                 ?: stock.technicalsByTimeframe[activeTimeframe]?.technicalScore
                 ?: existing.tsScore
@@ -256,6 +359,9 @@ object UnifiedScoreEngine {
                 ?: stock.technicalsByTimeframe[activeTimeframe]?.technicalRating
                 ?: existing.tsRating
             return existing.copy(
+                ssScore = nextSsScore,
+                ssRating = nextSsRating,
+                ssSummary = nextSsSummary,
                 tsScore = nextTsScore,
                 tsRating = nextTsRating,
                 tsTimeframe = activeTimeframe
@@ -267,6 +373,45 @@ object UnifiedScoreEngine {
             hubScoresSnapshot = effectiveHub,
             publishToCache = false
         )
+    }
+
+    /**
+     * Publishes freshly computed or cached [ShareholdingScoreSummary] entries into the shared
+     * [scores] StateFlow (only mutating entries whose `ssScore` or `ssSummary` actually changed)
+     * so Table View, Cards View, Portfolio, Watchlist, and Stock Detail stay identically synced.
+     */
+    fun publishShareholdingUpdates(updates: Map<String, ShareholdingScoreSummary>) {
+        if (updates.isEmpty()) return
+        var changed = false
+        for ((rawSymbol, summary) in updates) {
+            if (!summary.hasData) continue
+            val norm = normalizeSymbol(rawSymbol)
+            if (norm.isEmpty()) continue
+            val existing = cache[norm] ?: cache[norm.substringBefore('.')] ?: continue
+            if (existing.ssScore != summary.score ||
+                existing.ssRating != summary.rating ||
+                existing.ssSummary.pdfQoqPct != summary.pdfQoqPct ||
+                existing.ssSummary.promoterQoqPct != summary.promoterQoqPct ||
+                existing.ssSummary.fiiQoqPct != summary.fiiQoqPct ||
+                existing.ssSummary.diiQoqPct != summary.diiQoqPct
+            ) {
+                cache[existing.symbol] = existing.copy(
+                    ssScore = summary.score,
+                    ssRating = summary.rating,
+                    ssSummary = summary
+                )
+                changed = true
+            }
+        }
+        if (changed) {
+            _scores.value = HashMap(cache)
+        }
+    }
+
+    private fun nullableDoubleClose(a: Double?, b: Double?, eps: Double = 1e-6): Boolean {
+        if (a == null && b == null) return true
+        if (a == null || b == null) return false
+        return kotlin.math.abs(a - b) <= eps
     }
 
     /**

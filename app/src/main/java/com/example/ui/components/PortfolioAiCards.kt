@@ -403,7 +403,7 @@ internal fun computeFallbackActionVerdict(
         unified.tsScore.toDouble()
     )
     unified.rsScore?.let { scores.add(it.toDouble()) }
-    val effectiveSs = shareholdingScore?.takeIf { it.hasData }?.score ?: unified.ssScore
+    val effectiveSs = unified.ssScore ?: shareholdingScore?.takeIf { it.hasData }?.score
     effectiveSs?.let { scores.add(it.toDouble()) }
     unified.msScore?.let { scores.add(it.toDouble()) }
     unified.masScore?.let { scores.add(it.toDouble()) }
@@ -1016,7 +1016,7 @@ fun PortfolioHoldingCard(
                 Spacer(modifier = Modifier.height(8.dp))
 
                 // Box 5 — Shareholding Score (SS): Header + Promoter / FII / DII / F%
-                val ss = item.shareholdingScore
+                val ss = uScores?.ssSummary?.takeIf { it.hasData } ?: item.shareholdingScore
                 val (ssColor, ssBg) = shareholdingScoreColors(
                     rating = ss.rating,
                     hasData = ss.hasData,

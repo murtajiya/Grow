@@ -23,7 +23,8 @@ data class PortfolioWidgetHoldingRow(
     val currentValue: Double,
     val holdingPnlInr: Double = 0.0,
     val fsScore: Int? = null,
-    val fsTier: String? = null
+    val fsTier: String? = null,
+    val ssScore: Int? = null
 )
 
 @Serializable
@@ -200,7 +201,8 @@ object PortfolioWidgetDataStore {
                     currentValue = currentVal,
                     holdingPnlInr = holdingPnlInr.takeIf { it.isFinite() } ?: 0.0,
                     fsScore = uScores?.fsScore,
-                    fsTier = uScores?.fsTierLabel
+                    fsTier = uScores?.fsTierLabel,
+                    ssScore = uScores?.ssScore
                 )
             )
         }
@@ -297,7 +299,8 @@ object PortfolioWidgetDataStore {
                     currentValue = current.takeIf { it.isFinite() } ?: 0.0,
                     holdingPnlInr = holdingPnlInr,
                     fsScore = uScores?.fsScore,
-                    fsTier = uScores?.fsTierLabel
+                    fsTier = uScores?.fsTierLabel,
+                    ssScore = uScores?.ssScore
                 )
             )
         }

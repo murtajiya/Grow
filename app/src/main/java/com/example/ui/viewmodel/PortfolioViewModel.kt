@@ -1889,6 +1889,7 @@ class PortfolioViewModel(
         if (holdings.isEmpty()) return emptyList()
         val indexed = indexStocksForHoldings(holdings, stocks, liveOverrides)
         val seenKeys = HashSet<String>(holdings.size * 2)
+        val ssUpdates = HashMap<String, ShareholdingScoreSummary>(holdings.size)
         val items = holdings
             .sortedWith(
                 compareBy<PortfolioHolding>(
@@ -1926,6 +1927,11 @@ class PortfolioViewModel(
                 val resolvedSwot = swotOverrides[swotKey]
                     ?: cachedSwots[swotKey]?.let { SwotUiState.Success(analysis = it, isFromCache = true) }
                     ?: SwotUiState.Idle
+                val ssSummary = ShareholdingScoreCalculator.evaluate(pdfMetric)
+                if (ssSummary.hasData) {
+                    val publishKey = enrichedStock?.metadata?.symbol ?: canonicalHolding.symbol
+                    ssUpdates[publishKey] = ssSummary
+                }
                 PortfolioHoldingUi(
                     holding = canonicalHolding,
                     stock = enrichedStock,
@@ -1934,10 +1940,13 @@ class PortfolioViewModel(
                         ?: AiStockUiState.Idle,
                     swotState = resolvedSwot,
                     shareholdingPdf = pdfMetric,
-                    shareholdingScore = ShareholdingScoreCalculator.evaluate(pdfMetric)
+                    shareholdingScore = ssSummary
                 )
             }
             .sortedByDescending { it.holding.addedAtMillis }
+        if (ssUpdates.isNotEmpty()) {
+            com.example.domain.indicator.UnifiedScoreEngine.publishShareholdingUpdates(ssUpdates)
+        }
         return when (sortState.field) {
             HoldingSortField.DEFAULT -> items
             HoldingSortField.PERCENT_GAIN -> {

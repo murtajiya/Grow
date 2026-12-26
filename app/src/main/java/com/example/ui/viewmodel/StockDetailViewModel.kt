@@ -456,6 +456,11 @@ class StockDetailViewModel(
                 cachedCurrentPdf ?: stock?.shareholdingPdf
             )
         }
+        if (effectiveShareholdingScore.hasData) {
+            com.example.domain.indicator.UnifiedScoreEngine.publishShareholdingUpdates(
+                mapOf((stock?.metadata?.symbol ?: symbol) to effectiveShareholdingScore)
+            )
+        }
 
         val sortedPeerComparisons = buildSortedPeerComparisonRows(
             candidates = researchBundle.research.peerCandidateStocks,

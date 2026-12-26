@@ -747,11 +747,21 @@ class ScreenerViewModel(
             viewModelScope.launch(Dispatchers.IO) {
                 combine(
                     marketRepository.observeStocks(),
-                    prefsRepository.savedScreeners.onStart { emit(emptyList()) }
-                ) { stocks, saved -> stocks to saved }
+                    prefsRepository.savedScreeners.onStart { emit(emptyList()) },
+                    enrichmentRepository?.shareholdingPdfBySymbol ?: flowOf(emptyMap())
+                ) { stocks, saved, pdfMap -> Triple(stocks, saved, pdfMap) }
                     .catch { e -> Log.w("ScreenerViewModel", "Master Quality daily scan trigger error: ${e.message}") }
-                    .collect { (stocks, saved) ->
-                        if (stocks.isNotEmpty()) {
+                    .collect { (rawStocks, saved, pdfMap) ->
+                        if (rawStocks.isNotEmpty()) {
+                            val stocks = if (pdfMap.isEmpty()) {
+                                rawStocks
+                            } else {
+                                rawStocks.map { stock ->
+                                    val metric = pdfMap[StockEnrichmentRepository.tickerKey(stock.metadata.symbol)]
+                                        ?: pdfMap[StockEnrichmentRepository.tickerKey(stock.metadata.ticker)]
+                                    if (metric != null) stock.copy(shareholdingPdf = metric) else stock
+                                }
+                            }
                             // Keep the shared in-memory StockScores map in sync on Dispatchers.Default
                             // (FS is memoized by payload hash+timestamp so repeated emissions are near-instant).
                             com.example.domain.indicator.UnifiedScoreEngine.computeBatch(stocks)

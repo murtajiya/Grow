@@ -177,6 +177,7 @@ class GrowApplication : Application(), ViewModelStoreOwner {
             runCatching { FastLocalStateStore.clearLegacyGitHubGistPrefs(applicationContext) }
             runCatching { com.example.service.DailyMaintenanceScheduler.scheduleDaily(applicationContext) }
             runCatching { clearLegacyBrokerCredentials() }
+            runCatching { masterQualityRepository.recalculateAllCachedScores(emptyList()) }
         }
     }
 

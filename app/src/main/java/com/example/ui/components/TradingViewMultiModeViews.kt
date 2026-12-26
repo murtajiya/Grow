@@ -246,7 +246,8 @@ fun IntradayStock.toMultiModeStockItem(): MultiModeStockItem {
         technicalsByTimeframe = technicalsByTimeframe,
         fs = unified.fsScore,
         rs = unified.rsScore,
-        fPct = shareholdingPdf?.qoqChangePct?.takeIf { it.isFinite() },
+        fPct = unified.ssSummary.pdfQoqPct?.takeIf { it.isFinite() }
+            ?: shareholdingPdf?.qoqChangePct?.takeIf { it.isFinite() },
         ss = unified.ssScore,
         ms = unified.msScore,
         mas = unified.masScore,
@@ -264,7 +265,15 @@ fun PortfolioHoldingUi.toMultiModeStockItem(): MultiModeStockItem {
     val price = st?.lastPrice?.takeIf { it.isFinite() && it > 0.0 }
         ?: holding.avgBuyPrice.takeIf { it.isFinite() && it > 0.0 }
         ?: 0.0
-    val unified = st?.let { com.example.domain.indicator.UnifiedScoreEngine.resolveOrCompute(it) }
+    val effectivePdf = shareholdingPdf ?: st?.shareholdingPdf
+    val unified = st?.let {
+        val stockWithPdf = if (effectivePdf != null && it.shareholdingPdf != effectivePdf) {
+            it.copy(shareholdingPdf = effectivePdf)
+        } else {
+            it
+        }
+        com.example.domain.indicator.UnifiedScoreEngine.resolveOrCompute(stockWithPdf)
+    }
     return MultiModeStockItem(
         symbol = sym,
         ticker = tick,
@@ -279,8 +288,9 @@ fun PortfolioHoldingUi.toMultiModeStockItem(): MultiModeStockItem {
         technicalsByTimeframe = st?.technicalsByTimeframe.orEmpty(),
         fs = unified?.fsScore ?: 0,
         rs = unified?.rsScore,
-        fPct = st?.shareholdingPdf?.qoqChangePct?.takeIf { it.isFinite() },
-        ss = unified?.ssScore,
+        fPct = unified?.ssSummary?.pdfQoqPct?.takeIf { it.isFinite() }
+            ?: effectivePdf?.qoqChangePct?.takeIf { it.isFinite() },
+        ss = unified?.ssScore ?: shareholdingScore.takeIf { it.hasData }?.score,
         ms = unified?.msScore,
         mas = unified?.masScore,
         downFrom52WHighPct = st?.let { resolveDownFrom52WHighPct(it, overridePrice = price) },
@@ -1241,6 +1251,7 @@ fun TradingViewCompactTable(
                     val rowScores = com.example.domain.indicator.UnifiedScoreEngine.resolve(unifiedMap, item.symbol)
                     val rowFs = rowScores?.fsScore ?: item.fs
                     val rowRs = rowScores?.rsScore ?: item.rs
+                    val rowFPct = rowScores?.ssSummary?.pdfQoqPct?.takeIf { it.isFinite() } ?: item.fPct
                     val rowSs = rowScores?.ssScore ?: item.ss
                     val rowMs = rowScores?.msScore ?: item.ms
                     val rowMas = rowScores?.masScore ?: item.mas
@@ -1251,10 +1262,10 @@ fun TradingViewCompactTable(
                         modifier = Modifier.weight(scoreWeight)
                     )
                     CompactValueCell(
-                        text = item.fPct?.let { Formatters.formatSignedPercent(it) } ?: "—",
+                        text = rowFPct?.let { Formatters.formatSignedPercent(it) } ?: "—",
                         color = when {
-                            item.fPct == null -> marketColors.subtleText
-                            item.fPct >= 0.0 -> marketColors.gain
+                            rowFPct == null -> marketColors.subtleText
+                            rowFPct >= 0.0 -> marketColors.gain
                             else -> marketColors.loss
                         },
                         modifier = Modifier.weight(fPctWeight)
@@ -1262,7 +1273,9 @@ fun TradingViewCompactTable(
                     CompactValueCell(
                         text = rowSs?.toString() ?: "—",
                         color = rowSs?.let { compactScoreColor(it, marketColors) } ?: marketColors.subtleText,
-                        modifier = Modifier.weight(scoreWeight)
+                        modifier = Modifier
+                            .weight(scoreWeight)
+                            .testTag("tv_table_ss_cell_${item.ticker}")
                     )
                     CompactValueCell(
                         text = rowMs?.toString() ?: "—",

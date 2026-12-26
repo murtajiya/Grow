@@ -4,25 +4,13 @@ import com.example.domain.model.ShareholdingPatternData
 import com.example.domain.model.ShareholdingPdfMetric
 import com.example.domain.model.ShareholdingScoreRating
 import com.example.domain.model.ShareholdingScoreSummary
-import kotlin.math.abs
-import kotlin.math.roundToInt
 
 /**
- * Computes the Shareholding Score (SS, 0–100) from genuine NSE/SEBI Quarter-over-Quarter (QoQ)
- * shareholding changes across Promoter, FII, DII, and Combined Institutional + Promoter (F%).
- *
- * Scoring philosophy:
- * - Rewards net accumulation and zero dilution (>= 0% QoQ change) with Good / Strong ratings.
- * - Penalizes QoQ selling / dilution (< 0% QoQ change), especially promoter or combined PDF outflow,
- *   with Caution / Weak ratings.
- * - Normalizes strictly over genuine available fields without fabricating missing data.
+ * Computes the Shareholding Score (SS, 0–100) by delegating strictly to
+ * [UnifiedScoreEngine.computeShareholdingScore] (equal 25% weight pure-QoQ formula across
+ * Promoter, FII, DII, and Combined F%).
  */
 object ShareholdingScoreCalculator {
-
-    private const val WEIGHT_PROMOTER = 0.30
-    private const val WEIGHT_FII = 0.25
-    private const val WEIGHT_DII = 0.25
-    private const val WEIGHT_PDF = 0.20
 
     fun evaluate(metric: ShareholdingPdfMetric?): ShareholdingScoreSummary {
         if (metric == null) return ShareholdingScoreSummary()
@@ -32,8 +20,11 @@ object ShareholdingScoreCalculator {
             ?: diffOrNull(metric.fiiLatestPct, metric.fiiPreviousPct)
         val diiQoq = metric.diiQoqPct?.takeIf { it.isFinite() }
             ?: diffOrNull(metric.diiLatestPct, metric.diiPreviousPct)
-        val pdfQoq = metric.qoqChangePct.takeIf { it.isFinite() }
-        val pdfLatest = metric.latestPdfPct.takeIf { it.isFinite() }
+        val isPlaceholderPdf = metric.latestPdfPct == 0.0 &&
+            metric.previousPdfPct == 0.0 &&
+            metric.qoqChangePct == 0.0
+        val pdfQoq = if (isPlaceholderPdf) null else metric.qoqChangePct.takeIf { it.isFinite() }
+        val pdfLatest = if (isPlaceholderPdf) null else metric.latestPdfPct.takeIf { it.isFinite() }
 
         return evaluateCore(
             promoterLatest = metric.promoterLatestPct?.takeIf { it.isFinite() },
@@ -106,32 +97,22 @@ object ShareholdingScoreCalculator {
         latestQuarterLabel: String?,
         previousQuarterLabel: String?
     ): ShareholdingScoreSummary {
-        var weightedSum = 0.0
-        var totalWeight = 0.0
-        val availableDeltas = ArrayList<Double>(4)
-
-        if (promoterQoq != null) {
-            weightedSum += scorePromoterDelta(promoterQoq) * WEIGHT_PROMOTER
-            totalWeight += WEIGHT_PROMOTER
-            availableDeltas.add(promoterQoq)
-        }
-        if (fiiQoq != null) {
-            weightedSum += scoreInstitutionalDelta(fiiQoq) * WEIGHT_FII
-            totalWeight += WEIGHT_FII
-            availableDeltas.add(fiiQoq)
-        }
-        if (diiQoq != null) {
-            weightedSum += scoreInstitutionalDelta(diiQoq) * WEIGHT_DII
-            totalWeight += WEIGHT_DII
-            availableDeltas.add(diiQoq)
-        }
-        if (pdfQoq != null) {
-            weightedSum += scoreCombinedPdfDelta(pdfQoq) * WEIGHT_PDF
-            totalWeight += WEIGHT_PDF
-            availableDeltas.add(pdfQoq)
+        val p = promoterQoq?.takeIf { it.isFinite() }
+        val f = fiiQoq?.takeIf { it.isFinite() }
+        val d = diiQoq?.takeIf { it.isFinite() }
+        val combinedFPctQoq = when {
+            p != null && f != null && d != null -> p + f + d
+            else -> pdfQoq?.takeIf { it.isFinite() }
         }
 
-        if (totalWeight <= 0.0) {
+        val finalScore = UnifiedScoreEngine.computeShareholdingScore(
+            promoterQoq = p,
+            fiiQoq = f,
+            diiQoq = d,
+            pdfQoq = pdfQoq
+        )
+
+        if (finalScore == null) {
             return ShareholdingScoreSummary(
                 promoterLatestPct = promoterLatest,
                 fiiLatestPct = fiiLatest,
@@ -143,112 +124,21 @@ object ShareholdingScoreCalculator {
             )
         }
 
-        var rawScore = weightedSum / totalWeight
-
-        // Net accumulation / zero dilution across all available groups -> ensure Good/Strong territory
-        val allNonNegative = availableDeltas.all { it >= -0.005 }
-        val anyPositive = availableDeltas.any { it > 0.02 }
-        if (allNonNegative) {
-            val floorScore = if (anyPositive) 76.0 else 72.0
-            rawScore = maxOf(rawScore, floorScore)
-        }
-
-        // Broad net selling across all available groups -> keep below Good threshold
-        val allNegative = availableDeltas.size >= 2 && availableDeltas.all { it < -0.005 }
-        if (allNegative) {
-            rawScore = minOf(rawScore, 44.0)
-        }
-
-        val finalScore = rawScore.roundToInt().coerceIn(0, 100)
-        val rating = when {
-            finalScore >= 80 -> ShareholdingScoreRating.STRONG
-            finalScore >= 65 -> ShareholdingScoreRating.GOOD
-            finalScore >= 45 -> ShareholdingScoreRating.CAUTION
-            else -> ShareholdingScoreRating.WEAK
-        }
-
         return ShareholdingScoreSummary(
             score = finalScore,
-            rating = rating,
+            rating = UnifiedScoreEngine.ratingForShareholdingScore(finalScore),
             promoterLatestPct = promoterLatest,
-            promoterQoqPct = promoterQoq,
+            promoterQoqPct = p,
             fiiLatestPct = fiiLatest,
-            fiiQoqPct = fiiQoq,
+            fiiQoqPct = f,
             diiLatestPct = diiLatest,
-            diiQoqPct = diiQoq,
+            diiQoqPct = d,
             pdfLatestPct = pdfLatest,
-            pdfQoqPct = pdfQoq,
+            pdfQoqPct = combinedFPctQoq,
             latestQuarterLabel = latestQuarterLabel,
             previousQuarterLabel = previousQuarterLabel,
             hasData = true
         )
-    }
-
-    private fun scorePromoterDelta(deltaPct: Double): Double = when {
-        abs(deltaPct) < 0.005 -> 76.0
-        deltaPct > 0.0 -> when {
-            deltaPct >= 2.5 -> 100.0
-            deltaPct >= 1.0 -> 90.0 + ((deltaPct - 1.0) / 1.5) * 10.0
-            deltaPct >= 0.25 -> 82.0 + ((deltaPct - 0.25) / 0.75) * 8.0
-            else -> 76.0 + (deltaPct / 0.25) * 6.0
-        }
-        else -> interpolateNegative(
-            deltaPct = deltaPct,
-            atZero = 58.0,
-            atNeg05 = 42.0,
-            atNeg20 = 20.0,
-            atNeg50 = 5.0
-        )
-    }
-
-    private fun scoreInstitutionalDelta(deltaPct: Double): Double = when {
-        abs(deltaPct) < 0.005 -> 70.0
-        deltaPct > 0.0 -> when {
-            deltaPct >= 3.0 -> 100.0
-            deltaPct >= 1.0 -> 88.0 + ((deltaPct - 1.0) / 2.0) * 12.0
-            deltaPct >= 0.25 -> 78.0 + ((deltaPct - 0.25) / 0.75) * 10.0
-            else -> 70.0 + (deltaPct / 0.25) * 8.0
-        }
-        else -> interpolateNegative(
-            deltaPct = deltaPct,
-            atZero = 56.0,
-            atNeg05 = 42.0,
-            atNeg20 = 22.0,
-            atNeg50 = 8.0
-        )
-    }
-
-    private fun scoreCombinedPdfDelta(deltaPct: Double): Double = when {
-        abs(deltaPct) < 0.005 -> 74.0
-        deltaPct > 0.0 -> when {
-            deltaPct >= 3.0 -> 100.0
-            deltaPct >= 1.0 -> 90.0 + ((deltaPct - 1.0) / 2.0) * 10.0
-            deltaPct >= 0.25 -> 80.0 + ((deltaPct - 0.25) / 0.75) * 10.0
-            else -> 74.0 + (deltaPct / 0.25) * 6.0
-        }
-        else -> interpolateNegative(
-            deltaPct = deltaPct,
-            atZero = 54.0,
-            atNeg05 = 38.0,
-            atNeg20 = 18.0,
-            atNeg50 = 5.0
-        )
-    }
-
-    private fun interpolateNegative(
-        deltaPct: Double,
-        atZero: Double,
-        atNeg05: Double,
-        atNeg20: Double,
-        atNeg50: Double
-    ): Double {
-        val drop = (-deltaPct).coerceAtLeast(0.0)
-        return when {
-            drop >= 5.0 -> atNeg50
-            drop >= 2.0 -> atNeg20 - ((drop - 2.0) / 3.0) * (atNeg20 - atNeg50)
-            drop >= 0.5 -> atNeg05 - ((drop - 0.5) / 1.5) * (atNeg05 - atNeg20)
-            else -> atZero - (drop / 0.5) * (atZero - atNeg05)
-        }
     }
 
     private fun diffOrNull(latest: Double?, previous: Double?): Double? {
