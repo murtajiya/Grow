@@ -496,12 +496,21 @@ enum class FundamentalQualityTier(
 enum class FundamentalGrowthMetric(
     val label: String,
     val shortLabel: String,
-    val periodHint: String
+    val periodHint: String,
+    val isPercent: Boolean = true
 ) {
     QOQ("QoQ Growth", "QoQ", "Sequential Qtr"),
     QOQ_YOY("QOQ Growth", "QOQ (YoY)", "Same Qtr YoY"),
     TTM("TTM Growth", "TTM", "Trailing 12M YoY"),
-    YOY("YoY Growth", "YoY", "Annual FY YoY")
+    YOY("YoY Growth", "YoY", "Annual FY YoY"),
+    FS_SCORE("FS Score (0–100)", "FS Score", "Exact 0–100", isPercent = false),
+    PEG_RATIO("PEG Ratio", "PEG", "PE / EPS Growth", isPercent = false),
+    REVENUE_QOQ("Revenue Growth QoQ", "Rev QoQ", "Sequential Qtr"),
+    REVENUE_YOY("Revenue Growth YoY", "Rev YoY", "Annual FY YoY"),
+    PAT_QOQ("PAT Growth QoQ", "PAT QoQ", "Sequential Qtr"),
+    PAT_YOY("PAT Growth YoY", "PAT YoY", "Annual FY YoY"),
+    EPS_TTM("EPS Growth TTM", "EPS TTM", "Trailing 12M YoY"),
+    EPS_YOY("EPS Growth YoY", "EPS YoY", "Annual FY YoY")
 }
 
 @Serializable
@@ -512,7 +521,9 @@ data class FundamentalGrowthConditionRule(
     val enabled: Boolean = false,
     val operator: RuleComparisonOperator = RuleComparisonOperator.GREATER_THAN,
     val maxGrowthPercent: Double = 50.0,
-    val joinOperator: ConditionLogic = ConditionLogic.AND
+    val joinOperator: ConditionLogic = ConditionLogic.AND,
+    val inclusive: Boolean = false,
+    val ignoreNa: Boolean = false
 )
 
 fun defaultFundamentalGrowthRules(): List<FundamentalGrowthConditionRule> = listOf(
@@ -2086,7 +2097,8 @@ data class FundamentalMetrics(
     val debtToEquity: Double? = null,
     val operatingMarginPct: Double? = null,
     val netMarginPct: Double? = null,
-    val ebitdaMarginPct: Double? = null
+    val ebitdaMarginPct: Double? = null,
+    val pegRatio: Double? = null
 )
 
 @Immutable

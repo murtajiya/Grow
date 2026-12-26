@@ -19,7 +19,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         TierFreshnessEntity::class,
         QualityFundamentalStock::class
     ],
-    version = 14,
+    version = 15,
     exportSchema = false
 )
 abstract class MarketDatabase : RoomDatabase() {
@@ -168,6 +168,20 @@ abstract class MarketDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_14_15 = object : Migration(14, 15) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_stock_snapshots_lastUpdatedMillis` ON `stock_snapshots` (`lastUpdatedMillis`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_quality_fundamental_stocks_status_evaluatedAtMillis` ON `quality_fundamental_stocks` (`status`, `evaluatedAtMillis`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_quality_fundamental_stocks_lastRefreshedDate` ON `quality_fundamental_stocks` (`lastRefreshedDate`)"
+                )
+            }
+        }
+
         fun getInstance(context: Context): MarketDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -181,7 +195,8 @@ abstract class MarketDatabase : RoomDatabase() {
                         MIGRATION_10_11,
                         MIGRATION_11_12,
                         MIGRATION_12_13,
-                        MIGRATION_13_14
+                        MIGRATION_13_14,
+                        MIGRATION_14_15
                     )
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()

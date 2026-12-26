@@ -180,7 +180,7 @@ fun FundamentalScoreCard(
                   fontWeight = FontWeight.ExtraBold
                 )
                 Text(
-                  text = "/16",
+                  text = "/${fsScore.maxPossibleScore}",
                   color = TextMuted,
                   fontSize = 9.5.sp,
                   fontWeight = FontWeight.Bold
@@ -375,7 +375,7 @@ fun FundamentalScoreCard(
               softWrap = false
             )
             Text(
-              text = if (!fsScore.isAllNa) "${fsScore.totalScore}/16 (${String.format(Locale.US, "%.1f", fsScore.percentage)}%) • ${fsScore.rating}" else "N/A",
+              text = if (!fsScore.isAllNa) "${fsScore.totalScore}/${fsScore.maxPossibleScore} (${String.format(Locale.US, "%.1f", fsScore.percentage)}%) • ${fsScore.rating}" else "N/A",
               color = classificationColor,
               fontSize = 9.5.sp,
               fontWeight = FontWeight.ExtraBold,
@@ -398,7 +398,7 @@ fun FundamentalScoreCard(
                 .padding(horizontal = 6.dp, vertical = 2.dp)
             ) {
               Text(
-                text = "Quarterly: ${fsScore.quarterlyMomentumScore}/8",
+                text = "Quarterly: ${fsScore.quarterlyMomentumScore}/${fsScore.quarterlyMaxScore}",
                 color = AccentCyan,
                 fontSize = 8.5.sp,
                 fontWeight = FontWeight.Bold,
@@ -413,7 +413,7 @@ fun FundamentalScoreCard(
                 .padding(horizontal = 6.dp, vertical = 2.dp)
             ) {
               Text(
-                text = "TTM / Annual: ${fsScore.longTermScore}/8",
+                text = "TTM / Annual: ${fsScore.longTermScore}/${fsScore.longTermMaxScore}",
                 color = AccentGold,
                 fontSize = 8.5.sp,
                 fontWeight = FontWeight.Bold,
@@ -882,7 +882,7 @@ private fun GrowthMetricScoreTableRow(fsRow: com.example.util.FundamentalMetricS
         fontWeight = FontWeight.Bold
       )
       Text(
-        text = ">${fsRow.threshold.toInt()}% • ${fsRow.rowPoints}/4 pts",
+        text = if (fsRow.maxRowPoints > 0) ">${fsRow.threshold.toInt()}% • ${fsRow.rowPoints}/${fsRow.maxRowPoints} pts" else "N/A • excluded",
         color = TextMuted,
         fontSize = 8.5.sp,
         fontWeight = FontWeight.Medium

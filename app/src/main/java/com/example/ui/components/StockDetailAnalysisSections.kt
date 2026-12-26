@@ -2,7 +2,19 @@ package com.example.ui.components
 
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.repository.TechnicalScoreHub
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateIntAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
+import com.example.domain.indicator.UnifiedScoreEngine
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -75,7 +87,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.domain.indicator.FundamentalScorer
+import com.example.domain.indicator.FundamentalScoreEngine
 import com.example.domain.model.AiFundamentalAnalysis
 import com.example.domain.model.ChartTimeframe
 import com.example.domain.model.DataFreshnessInfo
@@ -851,15 +863,17 @@ fun FundamentalScore16PointCard(
     val mergedRows = remember(pnlRows, fm) {
         buildUnifiedFsGrowthRows(pnlRows = pnlRows, fm = fm)
     }
-    val fs = remember(stock.fundamentalSummary, pnlRows, mergedRows) {
+    val unifiedScores by UnifiedScoreEngine.scores.collectAsStateWithLifecycle()
+    val fsResult = remember(stock.metadata.symbol, stock.fundamentalSummary, pnlRows, mergedRows, unifiedScores) {
         if (pnlRows.isEmpty()) {
-            stock.fundamentalSummary
+            UnifiedScoreEngine.resolve(unifiedScores, stock.metadata.symbol)?.fsResult
+                ?: FundamentalScoreEngine.calculate(fm)
         } else {
             val revRow = mergedRows.getOrNull(0)
             val opRow = mergedRows.getOrNull(1)
             val patRow = mergedRows.getOrNull(2)
             val epsRow = mergedRows.getOrNull(3)
-            FundamentalScorer.evaluate(
+            FundamentalScoreEngine.calculate(
                 fm.copy(
                     salesQoqGrowthPct = revRow?.qoqPct,
                     salesQoqYoyGrowthPct = revRow?.qoyPct,
@@ -881,8 +895,28 @@ fun FundamentalScore16PointCard(
             )
         }
     }
-    val (fsColor, fsBg) = scoreColors(fs.fundamentalRating, marketColors)
-    val tier = FundamentalScorer.tierForScore(fs.fundamentalScore)
+    val fs = fsResult.summary
+    val (targetFsColor, targetFsBg) = scoreColors(fs.fundamentalRating, marketColors)
+    var animatedTargetScore by remember { mutableStateOf(0) }
+    LaunchedEffect(stock.metadata.symbol, fs.fundamentalScore) {
+        animatedTargetScore = fs.fundamentalScore
+    }
+    val displayedFsScore by animateIntAsState(
+        targetValue = animatedTargetScore,
+        animationSpec = tween(durationMillis = 650, easing = FastOutSlowInEasing),
+        label = "fs_score_count_up"
+    )
+    val fsColor by animateColorAsState(
+        targetValue = targetFsColor,
+        animationSpec = tween(durationMillis = 450, easing = FastOutSlowInEasing),
+        label = "fs_color_transition"
+    )
+    val fsBg by animateColorAsState(
+        targetValue = targetFsBg,
+        animationSpec = tween(durationMillis = 450, easing = FastOutSlowInEasing),
+        label = "fs_bg_transition"
+    )
+    val tierLabel = fsResult.tierLabel
     var expanded by rememberSaveable("fs_expanded_${stock.metadata.symbol}") {
         mutableStateOf(initiallyExpanded)
     }
@@ -920,7 +954,7 @@ fun FundamentalScore16PointCard(
                         overflow = TextOverflow.Ellipsis
                     )
                     val briefSub = buildString {
-                        tier?.let { append("Tier: ${it.label}") } ?: append("16-Pt Score")
+                        append("Tier: $tierLabel")
                         if (aiVerdict != null) {
                             append(" • AI: ")
                             append(aiVerdict)
@@ -928,13 +962,22 @@ fun FundamentalScore16PointCard(
                             append(" • Tap to expand")
                         }
                     }
-                    Text(
-                        text = briefSub,
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
-                        color = marketColors.subtleText,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    AnimatedContent(
+                        targetState = briefSub,
+                        transitionSpec = {
+                            (fadeIn(tween(300)) + scaleIn(tween(300), initialScale = 0.94f)) togetherWith
+                                (fadeOut(tween(180)) + scaleOut(tween(180), targetScale = 0.94f))
+                        },
+                        label = "fs_tier_label_transition"
+                    ) { subText ->
+                        Text(
+                            text = subText,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                            color = marketColors.subtleText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
 
                 Spacer(modifier = Modifier.width(6.dp))
@@ -950,17 +993,26 @@ fun FundamentalScore16PointCard(
                         )
                     }
                     Surface(shape = RoundedCornerShape(6.dp), color = fsBg) {
-                        Text(
-                            text = "${fs.fundamentalScore}/100 • ${fs.fundamentalRating.label}",
-                            style = TabularPriceStyle.copy(
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.Bold
-                            ),
-                            color = fsColor,
-                            maxLines = 1,
-                            softWrap = false,
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                        )
+                        AnimatedContent(
+                            targetState = fs.fundamentalRating.label,
+                            transitionSpec = {
+                                (fadeIn(tween(260)) + scaleIn(tween(260), initialScale = 0.92f)) togetherWith
+                                    (fadeOut(tween(160)) + scaleOut(tween(160), targetScale = 0.92f))
+                            },
+                            label = "fs_rating_transition"
+                        ) { ratingText ->
+                            Text(
+                                text = "$displayedFsScore/100 • $ratingText",
+                                style = TabularPriceStyle.copy(
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = fsColor,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                            )
+                        }
                     }
                     Icon(
                         imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,

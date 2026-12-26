@@ -261,16 +261,31 @@ fun IntradayStockCard(
             )
             Spacer(modifier = Modifier.height(if (compact) 3.dp else 6.dp))
 
-            // Screener Attribute Grid: Row 1 (%Chg | Vol1W | 52H | 52L), Row 2 (TS | FS | RS | F%)
+            // Screener Attribute Grid: Row 1 (%Chg | Vol1W | 52H | 52L), Row 2 (TS | FS | RS | F% | MAS)
             val hubScores by TechnicalScoreHub.scores.collectAsStateWithLifecycle()
+            val unifiedScores by com.example.domain.indicator.UnifiedScoreEngine.scores.collectAsStateWithLifecycle()
+            val uScores = com.example.domain.indicator.UnifiedScoreEngine.resolve(unifiedScores, stock.metadata.symbol)
             val hubTs = TechnicalScoreHub.resolve(hubScores, stock.metadata.symbol, "15m")
                 ?: TechnicalScoreHub.resolve(hubScores, stock.metadata.symbol, "1D")
-            val effectiveTsScore = hubTs?.score ?: stock.technicals.technicalScore
-            val effectiveTsRating = hubTs?.scoreRating ?: stock.technicals.technicalRating
+            val effectiveTsScore = hubTs?.score ?: uScores?.tsScore ?: stock.technicals.technicalScore
+            val effectiveTsRating = hubTs?.scoreRating ?: uScores?.tsRating ?: stock.technicals.technicalRating
+            val effectiveFsScore = uScores?.fsScore ?: stock.fundamentalSummary.fundamentalScore
+            val effectiveFsRating = uScores?.fsRating ?: stock.fundamentalSummary.fundamentalRating
+            val effectiveMas = uScores?.masScore
+            val masColor = effectiveMas?.let {
+                when {
+                    it >= 70 -> marketColors.strongGain
+                    it >= 45 -> marketColors.gain
+                    it >= 25 -> marketColors.subtleText
+                    else -> marketColors.loss
+                }
+            } ?: marketColors.subtleText
+            val masBg = effectiveMas?.let { masColor.copy(alpha = 0.14f) }
+                ?: MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
             val volWeekColor = if (stock.volumeVsWeekAvgPercent >= 0) marketColors.gain else marketColors.loss
             val (tsColor, tsBg) = scoreColors(effectiveTsRating, marketColors)
-            val (fsColor, fsBg) = scoreColors(stock.fundamentalSummary.fundamentalRating, marketColors)
-            val rs = stock.returnSummary
+            val (fsColor, fsBg) = scoreColors(effectiveFsRating, marketColors)
+            val rs = uScores?.rsSummary ?: stock.returnSummary
             val (rsColor, rsBg) = returnScoreColors(
                 rating = rs.rating,
                 hasData = rs.hasAnyMultiPeriodData,
@@ -319,7 +334,7 @@ fun IntradayStockCard(
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     CompactScorePair(
@@ -332,8 +347,8 @@ fun IntradayStockCard(
                     )
                     CompactScorePair(
                         label = "FS",
-                        score = stock.fundamentalSummary.fundamentalScore,
-                        rating = stock.fundamentalSummary.fundamentalRating,
+                        score = effectiveFsScore,
+                        rating = effectiveFsRating,
                         textColor = fsColor,
                         bgColor = fsBg,
                         modifier = Modifier.weight(1f)
@@ -351,8 +366,17 @@ fun IntradayStockCard(
                         textColor = pdfColor,
                         bgColor = pdfBg,
                         modifier = Modifier
-                            .weight(1.08f)
+                            .weight(1.02f)
                             .testTag("screener_f_pct_${stock.metadata.ticker}")
+                    )
+                    CompactPdfPair(
+                        value = effectiveMas?.toString() ?: "—",
+                        textColor = masColor,
+                        bgColor = masBg,
+                        label = "MAS",
+                        modifier = Modifier
+                            .weight(0.92f)
+                            .testTag("screener_mas_${stock.metadata.ticker}")
                     )
                 }
             } else {
@@ -403,8 +427,8 @@ fun IntradayStockCard(
                     )
                     ScoreBadgeColumn(
                         label = "FS",
-                        score = stock.fundamentalSummary.fundamentalScore,
-                        rating = stock.fundamentalSummary.fundamentalRating,
+                        score = effectiveFsScore,
+                        rating = effectiveFsRating,
                         textColor = fsColor,
                         bgColor = fsBg,
                         modifier = Modifier.weight(1f)
@@ -422,9 +446,34 @@ fun IntradayStockCard(
                         textColor = pdfColor,
                         bgColor = pdfBg,
                         modifier = Modifier
-                            .weight(1.05f)
+                            .weight(1.0f)
                             .testTag("screener_f_pct_${stock.metadata.ticker}")
                     )
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .weight(0.85f)
+                            .testTag("screener_mas_${stock.metadata.ticker}")
+                    ) {
+                        Text(
+                            text = "MAS",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                            color = marketColors.subtleText,
+                            maxLines = 1
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(4.dp),
+                            color = masBg
+                        ) {
+                            Text(
+                                text = effectiveMas?.toString() ?: "—",
+                                style = TabularPriceStyle.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
+                                color = masColor,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                            )
+                        }
+                    }
                 }
             }
 
@@ -618,7 +667,8 @@ private fun CompactPdfPair(
     value: String,
     textColor: Color,
     bgColor: Color,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    label: String = "F%"
 ) {
     Row(
         modifier = modifier,
@@ -626,7 +676,7 @@ private fun CompactPdfPair(
         horizontalArrangement = Arrangement.spacedBy(3.dp)
     ) {
         Text(
-            text = "F%",
+            text = label,
             style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
             color = LocalMarketColors.current.subtleText,
             maxLines = 1,

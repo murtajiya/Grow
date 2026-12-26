@@ -238,6 +238,8 @@ class ScreenerViewModel(
     private val qualityRefreshingFlow = MutableStateFlow(false)
     private val qualityActiveStocksFlow = MutableStateFlow<Map<String, com.example.data.local.QualityFundamentalStock>>(emptyMap())
     private val qualitySummaryFlow = MutableStateFlow(com.example.data.repository.MasterQualitySummary())
+    @Volatile
+    private var didReevalFsFromCacheThisSession: Boolean = false
     private var latestStocksForQuality: List<IntradayStock> = emptyList()
     private var latestSavedScreeners: List<SavedScreener> = emptyList()
     private var latestBuiltInConfigs: Map<GrowwScreenerTab, SavedScreener> = emptyMap()
@@ -750,18 +752,35 @@ class ScreenerViewModel(
                     .catch { e -> Log.w("ScreenerViewModel", "Master Quality daily scan trigger error: ${e.message}") }
                     .collect { (stocks, saved) ->
                         if (stocks.isNotEmpty()) {
+                            // Keep the shared in-memory StockScores map in sync on Dispatchers.Default
+                            // (FS is memoized by payload hash+timestamp so repeated emissions are near-instant).
+                            com.example.domain.indicator.UnifiedScoreEngine.computeBatch(stocks)
                             val masterScreener = com.example.data.repository.MasterQualityRepository
                                 .resolveMasterScreener(saved)
+                            var reevalNeeded = false
                             val updated = runCatching {
+                                val runOneTimeRecalc = !didReevalFsFromCacheThisSession
+                                if (runOneTimeRecalc) {
+                                    didReevalFsFromCacheThisSession = true
+                                    qRepo.recalculateAllCachedScores(stocks)
+                                }
                                 qRepo.runDailyScanIfNeeded(
                                     screener = masterScreener,
                                     stocks = stocks,
                                     forceRefresh = false
-                                )
+                                ) ?: if (runOneTimeRecalc) {
+                                    reevalNeeded = true
+                                    qRepo.reevaluateFromCache(
+                                        screener = masterScreener,
+                                        stocks = stocks
+                                    )
+                                } else null
                             }.getOrNull()
                             if (updated != null) {
                                 qualitySummaryFlow.value = updated
-                                syncMasterQualitySymbolsToCloud(updated.lastRefreshedDate, updated.lastEvaluatedAtMillis)
+                                if (!reevalNeeded) {
+                                    syncMasterQualitySymbolsToCloud(updated.lastRefreshedDate, updated.lastEvaluatedAtMillis)
+                                }
                             }
                         }
                     }

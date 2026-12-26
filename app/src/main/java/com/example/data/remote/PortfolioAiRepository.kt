@@ -677,30 +677,35 @@ class PortfolioAiRepository internal constructor(
             "Latest Relevant News:\n- No recent verified company headlines returned."
         }
 
-        val rs = stock.returnSummary
+        val unified = com.example.domain.indicator.UnifiedScoreEngine.resolveOrCompute(stock)
+        val rs = unified.rsSummary
         val rsLine = if (rs.hasAnyMultiPeriodData) {
             "Return Score (RS): ${rs.returnScore}/100 (${rs.rating.label})"
         } else {
             "Return Score (RS): N/A"
         }
-        val ss = ShareholdingScoreCalculator.evaluate(stock.shareholdingPdf)
+        val ss = unified.ssSummary
         val ssLine = if (ss.hasData) {
             "Shareholding Score (SS): ${ss.score}/100 (${ss.rating.label})"
         } else {
             "Shareholding Score (SS): N/A"
         }
+        val msLine = unified.msScore?.let { "Margin Score (MS): $it/100 (${unified.msRating.label})" }
+            ?: "Margin Score (MS): N/A"
+        val masLine = unified.masScore?.let { "Moving Avg Score (MAS): $it/100 (${unified.masAboveCount}/${unified.masAvailableCount} EMAs)" }
+            ?: "Moving Avg Score (MAS): N/A"
 
         return """
             Analyze this Indian NSE/BSE portfolio stock strictly from the verified quantitative metrics, latest news, and corporate actions below. Cover company fundamentals, technical indicators, latest relevant news, corporate actions, key strengths, risks, and actionable key levels.
             STRICT GROUNDING: Never fabricate financial figures, earnings numbers, news headlines, or corporate actions. If any data block is unavailable, omit unsupported claims.
-            ACTION VERDICT RULE: Set "action" to EXACTLY ONE of "Strong Buy", "Buy", "Hold", "Sell", or "Strong Sell" (never "Neutral"), combining FS, TS, RS, SS, and net SWOT balance ((S + O) - (W + T)): >=75 Strong Buy, 60-74 Buy, 40-59 Hold, 25-39 Sell, <25 Strong Sell. Also return "confidence" ("High"|"Medium"|"Low"), concise 1-line "reason", concise 1-line "risk", and "swotCounts" (s, w, o, t).
+            ACTION VERDICT RULE: Set "action" to EXACTLY ONE of "Strong Buy", "Buy", "Hold", "Sell", or "Strong Sell" (never "Neutral"), combining FS, TS, RS, SS, MS, MAS, and net SWOT balance ((S + O) - (W + T)): >=75 Strong Buy, 60-74 Buy, 40-59 Hold, 25-39 Sell, <25 Strong Sell. Also return "confidence" ("High"|"Medium"|"Low"), concise 1-line "reason", concise 1-line "risk", and "swotCounts" (s, w, o, t).
 
             Stock: ${m.ticker} (${m.companyName}) | Exchange: ${m.exchange} | Sector: ${m.sector} | Cap: ${m.marketCapCategory.label} (₹${m.marketCapCr} Cr)
             Price: ₹${String.format(Locale.US, "%.2f", stock.lastPrice)} (${String.format(Locale.US, "%+.2f", stock.changePercent)}%) | PrevClose: ₹${String.format(Locale.US, "%.2f", stock.previousClose)}
             $positionLine
             52W Range: Low ₹${String.format(Locale.US, "%.2f", stock.week52Low)} (+${String.format(Locale.US, "%.1f", stock.upFrom52WLowPercent)}% from low) .. High ₹${String.format(Locale.US, "%.2f", stock.week52High)} (${String.format(Locale.US, "%.1f", stock.downFrom52WHighPercent)}% from high)
             Volume: ${stock.volume} (vs 1D ago: ${stock.oneDayAgoVolume}, vs 1W avg: ${stock.dailyWeekAvgVolume}, vs 15D avg: ${stock.fifteenDayAvgVolume}, vs 1M avg: ${stock.oneMonthAvgVolume})
-            Composite Inputs: $rsLine | $ssLine
+            Composite Inputs: $rsLine | $ssLine | $msLine | $masLine
 
             Technical Score (TradingView Consensus):
             - Active Signal: ${ts.primarySignal.label}
@@ -708,7 +713,7 @@ class PortfolioAiRepository internal constructor(
             - Indicators: RSI(14)=${String.format(Locale.US, "%.1f", ts.rsi14)}, MACD=${String.format(Locale.US, "%.2f", ts.macdLine)} vs Signal=${String.format(Locale.US, "%.2f", ts.macdSignal)}, VWAP=₹${String.format(Locale.US, "%.2f", ts.vwap)}
             - Pivots: S2=₹${String.format(Locale.US, "%.1f", ts.pivots.s2)}, S1=₹${String.format(Locale.US, "%.1f", ts.pivots.s1)}, P=₹${String.format(Locale.US, "%.1f", ts.pivots.pivot)}, R1=₹${String.format(Locale.US, "%.1f", ts.pivots.r1)}, R2=₹${String.format(Locale.US, "%.1f", ts.pivots.r2)}
 
-            Fundamental Score (${fs.fundamentalScore}/100 - ${fs.fundamentalRating.label}):
+            Fundamental Score (${unified.fsScore}/100 - ${unified.fsTierLabel} • ${unified.fsRating.label}):
             - Composite Growth: QoQ=${String.format(Locale.US, "%.1f", fm.qoqGrowthPct)}%, Q(YoY)=${String.format(Locale.US, "%.1f", fm.qoqYoyGrowthPct)}%, TTM=${String.format(Locale.US, "%.1f", fm.ttmGrowthPct)}%, Y(YoY)=${String.format(Locale.US, "%.1f", fm.yoyGrowthPct)}%
             - Sales Growth: QoQ=${fmtOpt(fm.salesQoqGrowthPct)}, Q(YoY)=${fmtOpt(fm.salesQoqYoyGrowthPct)}, TTM=${fmtOpt(fm.salesTtmGrowthPct)}, Y(YoY)=${fmtOpt(fm.salesYoyGrowthPct)}
             - Profit Growth: QoQ=${fmtOpt(fm.profitQoqGrowthPct)}, Q(YoY)=${fmtOpt(fm.profitQoqYoyGrowthPct)}, TTM=${fmtOpt(fm.profitTtmGrowthPct)}, Y(YoY)=${fmtOpt(fm.profitYoyGrowthPct)}
@@ -753,7 +758,7 @@ class PortfolioAiRepository internal constructor(
             "- ${s.metadata.ticker} (${s.metadata.exchange}, ${s.metadata.sector}, ${s.metadata.marketCapCategory.label}, Wt=${String.format(Locale.US, "%.1f", weightPct)}%): " +
                 "LTP=₹${String.format(Locale.US, "%.1f", s.lastPrice)} (${String.format(Locale.US, "%+.2f", s.changePercent)}%), " +
                 "PosP&L=${String.format(Locale.US, "%+.1f", holdingPnlPct)}%, " +
-                "FS=${s.fundamentalSummary.fundamentalScore}/100 (${s.fundamentalSummary.fundamentalRating.label}), " +
+                "FS=${s.fundamentalSummary.fundamentalScore}/100 (${com.example.domain.indicator.FundamentalScoreEngine.tierLabelForScore(s.fundamentalSummary.fundamentalScore)} • ${s.fundamentalSummary.fundamentalRating.label}), " +
                 "TTM[Sales=${fmtOpt(fm.salesTtmGrowthPct)}, Profit=${fmtOpt(fm.profitTtmGrowthPct)}, EPS=${fmtOpt(fm.epsTtmGrowthPct)}, EBITDA=${fmtOpt(fm.ebitdaTtmGrowthPct)}], " +
                 "PE=${String.format(Locale.US, "%.1f", fm.peRatio)}x, ROE=${String.format(Locale.US, "%.1f", fm.roePct)}%, ROIC=${fmtOpt(fm.roicPct)}, D/E=${fm.debtToEquity?.let { String.format(Locale.US, "%.2f", it) } ?: "N/A"}, " +
                 "TS[15m=$m15, 1H=$h1, 1D=$d1, 1W=$w1], RSI=${String.format(Locale.US, "%.1f", s.technicals.rsi14)}, MACD=$macdState, $vwapRelation, 52WHiGap=${String.format(Locale.US, "%.1f", s.downFrom52WHighPercent)}%"

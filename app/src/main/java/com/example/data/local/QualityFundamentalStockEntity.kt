@@ -1,6 +1,7 @@
 package com.example.data.local
 
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 
 object QualityStockStatus {
@@ -15,7 +16,13 @@ object QualityStockStatus {
  *
  * Previously saved stocks that fail a subsequent daily scan are marked [QualityStockStatus.REMOVED].
  */
-@Entity(tableName = "quality_fundamental_stocks")
+@Entity(
+    tableName = "quality_fundamental_stocks",
+    indices = [
+        Index(value = ["status", "evaluatedAtMillis"]),
+        Index(value = ["lastRefreshedDate"])
+    ]
+)
 data class QualityFundamentalStock(
     @PrimaryKey val symbol: String,
     val ticker: String,

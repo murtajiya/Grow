@@ -1,6 +1,7 @@
 package com.example.data.local
 
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 import kotlinx.serialization.Serializable
 
@@ -14,7 +15,10 @@ data class SerializableCandle(
     val volume: Long
 )
 
-@Entity(tableName = "stock_snapshots")
+@Entity(
+    tableName = "stock_snapshots",
+    indices = [Index(value = ["lastUpdatedMillis"])]
+)
 data class StockSnapshotEntity(
     @PrimaryKey val symbol: String,
     val lastPrice: Double,

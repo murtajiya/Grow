@@ -501,59 +501,21 @@ object ScreenerEvaluator {
     }
 
     /**
-     * Resolves genuine company financial growth (%) for the requested reporting horizon strictly
-     * from non-null TradingView scanner company financial fields (Sales, Net Profit, Diluted EPS, EBITDA).
-     *
-     * Returns `null` when all genuine source fields for that horizon are unavailable — NEVER
-     * substitutes dummy defaults and NEVER coerces missing data to `0.0`.
+     * Delegates period/metric resolution strictly to [FundamentalScoreEngine] (single source of truth).
      */
     fun resolveGenuineGrowthPercent(
         metrics: FundamentalMetrics,
         growthMetric: FundamentalGrowthMetric
-    ): Double? {
-        val values = when (growthMetric) {
-            FundamentalGrowthMetric.QOQ -> listOfNotNull(
-                metrics.salesQoqGrowthPct,
-                metrics.profitQoqGrowthPct,
-                metrics.epsQoqGrowthPct,
-                metrics.ebitdaQoqGrowthPct
-            )
-            FundamentalGrowthMetric.QOQ_YOY -> listOfNotNull(
-                metrics.salesQoqYoyGrowthPct,
-                metrics.profitQoqYoyGrowthPct,
-                metrics.epsQoqYoyGrowthPct,
-                metrics.ebitdaQoqYoyGrowthPct
-            )
-            FundamentalGrowthMetric.TTM -> listOfNotNull(
-                metrics.salesTtmGrowthPct,
-                metrics.profitTtmGrowthPct,
-                metrics.epsTtmGrowthPct,
-                metrics.ebitdaTtmGrowthPct
-            )
-            FundamentalGrowthMetric.YOY -> listOfNotNull(
-                metrics.salesYoyGrowthPct,
-                metrics.profitYoyGrowthPct,
-                metrics.epsYoyGrowthPct,
-                metrics.ebitdaYoyGrowthPct
-            )
-        }.filter { it.isFinite() }
-        if (values.isEmpty()) return null
-        return values.average()
-    }
+    ): Double? = FundamentalScoreEngine.evaluatePeriodGrowth(metrics, growthMetric)
 
     /**
-     * Evaluates a single Fundamental Growth rule (`metric [> / < / between] x (and y)%`).
-     * Unavailable (`null`) financial data explicitly returns `false` and is distinct from `0.0%`.
+     * Delegates FS Score, PEG Ratio, period `QoQ/QOY/TTM/YOY`, and explicit Growth % rule evaluation
+     * strictly to [FundamentalScoreEngine] (single source of truth).
      */
     fun evaluateFundamentalGrowthRule(
         stock: IntradayStock,
         rule: FundamentalGrowthConditionRule
-    ): Boolean {
-        val threshold = rule.minGrowthPercent
-        if (!threshold.isFinite()) return false
-        val actual = resolveGenuineGrowthPercent(stock.fundamentalSummary.metrics, rule.metric) ?: return false
-        return compareNumeric(actual, rule.operator, threshold, rule.maxGrowthPercent)
-    }
+    ): Boolean = FundamentalScoreEngine.evaluateGrowthRule(stock, rule)
 
     fun compareNumeric(
         actual: Double,
@@ -701,11 +663,7 @@ object ScreenerEvaluator {
         stock: IntradayStock,
         rule: MarginScoreConditionRule
     ): Boolean {
-        val summary = if (stock.marginSummary.hasData) {
-            stock.marginSummary
-        } else {
-            MarginScoreCalculator.evaluate(fundamentals = stock.metadata.fundamentals)
-        }
+        val summary = UnifiedScoreEngine.resolveOrCompute(stock).msSummary
         val actual = when (rule.metric) {
             MarginFilterMetric.MARGIN_SCORE -> if (summary.hasData) summary.score.toDouble() else null
             MarginFilterMetric.OPM_PCT -> summary.opmPct
@@ -720,7 +678,7 @@ object ScreenerEvaluator {
         stock: IntradayStock,
         rule: ReturnPeriodConditionRule
     ): Boolean {
-        val actual = stock.returnSummary.valueFor(rule.period)
+        val actual = UnifiedScoreEngine.resolveOrCompute(stock).rsSummary.valueFor(rule.period)
             ?: if (rule.period == ReturnPeriod.D1) stock.changePercent else return false
         if (!actual.isFinite()) return false
         val threshold = rule.thresholdPercent

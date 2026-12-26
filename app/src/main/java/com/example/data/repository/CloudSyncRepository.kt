@@ -2299,7 +2299,9 @@ private fun ScreenerConditionConfig.toFirestoreMap(
             "maxGrowthPercent" to rule.maxGrowthPercent.safeFirestoreDouble(100.0),
             "operator" to rule.operator.name,
             "joinOperator" to rule.joinOperator.name,
-            "enabled" to rule.enabled
+            "enabled" to rule.enabled,
+            "inclusive" to rule.inclusive,
+            "ignoreNa" to rule.ignoreNa
         )
     }
     val serializedMarketCapRules = marketCapRules.take(20).map { rule ->
@@ -2711,7 +2713,9 @@ private fun Map<*, *>.toScreenerConditionConfig(): ScreenerConditionConfig {
             maxGrowthPercent = ((m["maxGrowthPercent"] as? Number)?.toDouble() ?: 100.0).safeFirestoreDouble(100.0),
             operator = enumOrDefault(m["operator"] as? String, com.example.domain.model.RuleComparisonOperator.GREATER_THAN),
             joinOperator = enumOrDefault(m["joinOperator"] as? String, ConditionLogic.AND),
-            enabled = (m["enabled"] as? Boolean) ?: false
+            enabled = (m["enabled"] as? Boolean) ?: false,
+            inclusive = (m["inclusive"] as? Boolean) ?: false,
+            ignoreNa = (m["ignoreNa"] as? Boolean) ?: false
         )
     }.orEmpty()
     val rawMarketCapRules = (this["marketCapRules"] as? List<*>)?.mapIndexedNotNull { idx, raw ->

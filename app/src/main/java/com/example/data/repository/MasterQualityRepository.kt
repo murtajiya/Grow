@@ -89,6 +89,18 @@ class MasterQualityRepository(
         }
     }
 
+    suspend fun getBySymbolsMap(symbols: Collection<String>): Map<String, QualityFundamentalStock> = withContext(Dispatchers.IO) {
+        if (symbols.isEmpty()) return@withContext emptyMap()
+        val normalized = symbols.map { normalizeSymbol(it) }.filter { it.isNotEmpty() }.distinct()
+        val map = HashMap<String, QualityFundamentalStock>(normalized.size * 2)
+        normalized.chunked(500).forEach { batch ->
+            for (row in dao.getBySymbols(batch)) {
+                map[normalizeSymbol(row.symbol)] = row
+            }
+        }
+        map
+    }
+
     suspend fun getActiveSymbolsSet(): Set<String> = withContext(Dispatchers.IO) {
         dao.getActiveSymbols().mapTo(HashSet()) { normalizeSymbol(it) }
     }
@@ -285,6 +297,65 @@ class MasterQualityRepository(
         )
     }
 
+    /**
+     * One-time local Room recalculation pass updating every cached [QualityFundamentalStock.fsScore]
+     * strictly from [FundamentalScoreEngine] without altering daily freshness metadata or making network calls.
+     */
+    suspend fun recalculateAllCachedScores(stocks: List<IntradayStock>): Int = withContext(Dispatchers.IO) {
+        scanMutex.withLock {
+            val existingRows = runCatching { dao.getAll() }.getOrDefault(emptyList())
+            if (existingRows.isEmpty()) return@withLock 0
+            val liveBySymbol = HashMap<String, IntradayStock>(stocks.size * 2)
+            for (stock in stocks) {
+                liveBySymbol[normalizeSymbol(stock.metadata.symbol)] = stock
+            }
+            val updated = ArrayList<QualityFundamentalStock>(existingRows.size)
+            for (row in existingRows) {
+                val live = liveBySymbol[normalizeSymbol(row.symbol)]
+                val baseFunds = live?.metadata?.fundamentals
+                val mergedFunds = if (baseFunds != null) {
+                    baseFunds.copy(
+                        peRatio = row.pe.takeIf { it.isFinite() && it > 0.0 } ?: baseFunds.peRatio,
+                        roePct = row.roe.takeIf { it.isFinite() } ?: baseFunds.roePct,
+                        roicPct = row.roce ?: baseFunds.roicPct,
+                        qoqGrowthPct = row.qoqGrowthPct,
+                        qoqYoyGrowthPct = row.qoqYoyGrowthPct,
+                        ttmGrowthPct = row.ttmGrowthPct,
+                        yoyGrowthPct = row.yoyGrowthPct,
+                        salesYoyGrowthPct = row.salesGrowth ?: baseFunds.salesYoyGrowthPct,
+                        profitYoyGrowthPct = row.profitGrowth ?: baseFunds.profitYoyGrowthPct,
+                        operatingMarginPct = row.opm ?: baseFunds.operatingMarginPct,
+                        netMarginPct = row.npm ?: baseFunds.netMarginPct,
+                        ebitdaMarginPct = row.ebitda ?: baseFunds.ebitdaMarginPct
+                    )
+                } else {
+                    com.example.domain.model.FundamentalMetrics(
+                        qoqGrowthPct = row.qoqGrowthPct,
+                        qoqYoyGrowthPct = row.qoqYoyGrowthPct,
+                        ttmGrowthPct = row.ttmGrowthPct,
+                        yoyGrowthPct = row.yoyGrowthPct,
+                        peRatio = row.pe,
+                        roePct = row.roe,
+                        salesYoyGrowthPct = row.salesGrowth,
+                        profitYoyGrowthPct = row.profitGrowth,
+                        roicPct = row.roce,
+                        operatingMarginPct = row.opm,
+                        netMarginPct = row.npm,
+                        ebitdaMarginPct = row.ebitda
+                    )
+                }
+                val newFs = com.example.domain.indicator.FundamentalScoreEngine.calculate(mergedFunds).score
+                if (newFs != row.fsScore) {
+                    updated.add(row.copy(fsScore = newFs))
+                }
+            }
+            if (updated.isNotEmpty()) {
+                dao.upsertAll(updated)
+            }
+            updated.size
+        }
+    }
+
     suspend fun evaluateAndPersist(
         screener: SavedScreener,
         stocks: List<IntradayStock>,
@@ -448,14 +519,32 @@ class MasterQualityRepository(
                 marketCapCr = localMcapCr,
                 fundamentals = nextFunds
             )
-            val nextFundamentalSummary = live.fundamentalSummary.copy(
-                metrics = nextFunds,
-                fundamentalScore = cached.fsScore,
-                fundamentalRating = scoreToFundamentalRating(cached.fsScore)
-            )
+            val hasAnyFundamentalSignal = listOf(
+                nextFunds.salesQoqGrowthPct, nextFunds.salesQoqYoyGrowthPct,
+                nextFunds.salesTtmGrowthPct, nextFunds.salesYoyGrowthPct,
+                nextFunds.profitQoqGrowthPct, nextFunds.profitQoqYoyGrowthPct,
+                nextFunds.profitTtmGrowthPct, nextFunds.profitYoyGrowthPct,
+                nextFunds.epsQoqGrowthPct, nextFunds.epsQoqYoyGrowthPct,
+                nextFunds.epsTtmGrowthPct, nextFunds.epsYoyGrowthPct,
+                nextFunds.ebitdaQoqGrowthPct, nextFunds.ebitdaQoqYoyGrowthPct,
+                nextFunds.ebitdaTtmGrowthPct, nextFunds.ebitdaYoyGrowthPct
+            ).any { it != null && it.isFinite() } ||
+                nextFunds.qoqGrowthPct != 0.0 ||
+                nextFunds.qoqYoyGrowthPct != 0.0 ||
+                nextFunds.ttmGrowthPct != 0.0 ||
+                nextFunds.yoyGrowthPct != 0.0
+            val nextFundamentalSummary = if (hasAnyFundamentalSignal) {
+                com.example.domain.indicator.FundamentalScoreEngine.calculate(nextFunds).summary
+            } else {
+                live.fundamentalSummary.copy(
+                    metrics = nextFunds,
+                    fundamentalScore = cached.fsScore,
+                    fundamentalRating = com.example.domain.indicator.FundamentalScoreEngine.ratingForScore(cached.fsScore)
+                )
+            }
             val nextMarginSummary = live.marginSummary.copy(
                 score = cached.msScore,
-                rating = scoreToMarginRating(cached.msScore),
+                rating = com.example.domain.indicator.MarginScoreCalculator.ratingForScore(cached.msScore),
                 opmPct = cached.opm ?: live.marginSummary.opmPct,
                 npmPct = cached.npm ?: live.marginSummary.npmPct,
                 ebitdaMarginPct = cached.ebitda ?: live.marginSummary.ebitdaMarginPct,
@@ -471,7 +560,7 @@ class MasterQualityRepository(
                 return1Y = cached.return1Y ?: live.returnSummary.return1Y,
                 return5Y = cached.return5Y ?: live.returnSummary.return5Y,
                 returnScore = cached.rsScore,
-                rating = scoreToReturnRating(cached.rsScore),
+                rating = com.example.domain.indicator.ReturnScoreCalculator.ratingForScore(cached.rsScore),
                 hasAnyMultiPeriodData = listOf(
                     cached.return1W, cached.return1M, cached.return3M,
                     cached.return6M, cached.return1Y, cached.return5Y
@@ -507,26 +596,7 @@ class MasterQualityRepository(
             )
         }
 
-        private fun scoreToFundamentalRating(score: Int): ScoreRating = when {
-            score >= 75 -> ScoreRating.STRONG_BUY
-            score >= 60 -> ScoreRating.BUY
-            score >= 45 -> ScoreRating.NEUTRAL
-            score >= 30 -> ScoreRating.SELL
-            else -> ScoreRating.STRONG_SELL
-        }
-
-        private fun scoreToMarginRating(score: Int): MarginScoreRating = when {
-            score >= 75 -> MarginScoreRating.STRONG
-            score >= 60 -> MarginScoreRating.GOOD
-            score >= 40 -> MarginScoreRating.MODERATE
-            else -> MarginScoreRating.WEAK
-        }
-
-        private fun scoreToReturnRating(score: Int): ReturnScoreRating = when {
-            score >= 65 -> ReturnScoreRating.STRONG
-            score >= 40 -> ReturnScoreRating.MODERATE
-            else -> ReturnScoreRating.WEAK
-        }
+        // All score calculations & rating mappings delegated exclusively to UnifiedScoreEngine
 
         private fun IntradayStock.toQualityFundamentalStock(
             status: String,
@@ -535,7 +605,11 @@ class MasterQualityRepository(
         ): QualityFundamentalStock {
             val funds = metadata.fundamentals
             val pdf = shareholdingPdf
-            val ss = pdf?.let { ShareholdingScoreCalculator.evaluate(it).score }
+            val unified = com.example.domain.indicator.UnifiedScoreEngine.compute(
+                stock = this,
+                fundamentalTimestampMillis = evaluatedAtMillis,
+                publishToCache = false
+            )
             val derivedEps = funds.peRatio.takeIf { it.isFinite() && it > 0.0 && it < 1000.0 && lastPrice > 0.0 }
                 ?.let { lastPrice / it }
             val derivedShares = if (metadata.marketCapCr > 0L && lastPrice > 0.0) {
@@ -559,10 +633,10 @@ class MasterQualityRepository(
                 qoqYoyGrowthPct = funds.qoqYoyGrowthPct,
                 ttmGrowthPct = funds.ttmGrowthPct,
                 yoyGrowthPct = funds.yoyGrowthPct,
-                opm = funds.operatingMarginPct ?: marginSummary.opmPct,
-                npm = funds.netMarginPct ?: marginSummary.npmPct,
-                ebitda = funds.ebitdaMarginPct ?: marginSummary.ebitdaMarginPct,
-                marginDeltaPct = marginSummary.marginDeltaPct,
+                opm = funds.operatingMarginPct ?: unified.msSummary.opmPct,
+                npm = funds.netMarginPct ?: unified.msSummary.npmPct,
+                ebitda = funds.ebitdaMarginPct ?: unified.msSummary.ebitdaMarginPct,
+                marginDeltaPct = unified.msSummary.marginDeltaPct,
                 promoterHolding = pdf?.promoterLatestPct,
                 fiiHolding = pdf?.fiiLatestPct,
                 diiHolding = pdf?.diiLatestPct,
@@ -571,16 +645,16 @@ class MasterQualityRepository(
                 diiQoqPct = pdf?.diiQoqPct,
                 pdfLatestPct = pdf?.latestPdfPct,
                 pdfQoqPct = pdf?.qoqChangePct,
-                return1W = returnSummary.return1W,
-                return1M = returnSummary.return1M,
-                return3M = returnSummary.return3M,
-                return6M = returnSummary.return6M,
-                return1Y = returnSummary.return1Y,
-                return5Y = returnSummary.return5Y,
-                fsScore = fundamentalSummary.fundamentalScore,
-                rsScore = returnSummary.returnScore,
-                msScore = marginSummary.score,
-                ssScore = ss,
+                return1W = unified.rsSummary.return1W,
+                return1M = unified.rsSummary.return1M,
+                return3M = unified.rsSummary.return3M,
+                return6M = unified.rsSummary.return6M,
+                return1Y = unified.rsSummary.return1Y,
+                return5Y = unified.rsSummary.return5Y,
+                fsScore = unified.fsScore,
+                rsScore = unified.rsSummary.returnScore,
+                msScore = unified.msSummary.score,
+                ssScore = unified.ssScore,
                 lastRefreshedDate = lastRefreshedDate,
                 evaluatedAtMillis = evaluatedAtMillis,
                 status = status

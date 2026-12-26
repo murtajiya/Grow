@@ -21,7 +21,9 @@ data class PortfolioWidgetHoldingRow(
     val dayChangePct: Double,
     val holdingPnlPct: Double,
     val currentValue: Double,
-    val holdingPnlInr: Double = 0.0
+    val holdingPnlInr: Double = 0.0,
+    val fsScore: Int? = null,
+    val fsTier: String? = null
 )
 
 @Serializable
@@ -184,6 +186,9 @@ object PortfolioWidgetDataStore {
                 .takeIf { it.isFinite() && it > 0.0 } ?: 0.0
             val holdingPnlInr = if (investedVal > 0.0) (currentVal - investedVal) else 0.0
 
+            val uScores = stock?.let {
+                com.example.domain.indicator.UnifiedScoreEngine.resolveOrCompute(it)
+            }
             rows.add(
                 PortfolioWidgetHoldingRow(
                     symbol = sym,
@@ -193,7 +198,9 @@ object PortfolioWidgetDataStore {
                     dayChangePct = dayPct,
                     holdingPnlPct = pnlPct,
                     currentValue = currentVal,
-                    holdingPnlInr = holdingPnlInr.takeIf { it.isFinite() } ?: 0.0
+                    holdingPnlInr = holdingPnlInr.takeIf { it.isFinite() } ?: 0.0,
+                    fsScore = uScores?.fsScore,
+                    fsTier = uScores?.fsTierLabel
                 )
             )
         }
@@ -276,6 +283,9 @@ object PortfolioWidgetDataStore {
             }
 
             val holdingPnlInr = (current - invested).takeIf { it.isFinite() } ?: 0.0
+            val uScores = stock?.let {
+                com.example.domain.indicator.UnifiedScoreEngine.resolveOrCompute(it)
+            }
             rows.add(
                 PortfolioWidgetHoldingRow(
                     symbol = resolvedSym,
@@ -285,7 +295,9 @@ object PortfolioWidgetDataStore {
                     dayChangePct = dayPct,
                     holdingPnlPct = pnlPct.takeIf { it.isFinite() } ?: 0.0,
                     currentValue = current.takeIf { it.isFinite() } ?: 0.0,
-                    holdingPnlInr = holdingPnlInr
+                    holdingPnlInr = holdingPnlInr,
+                    fsScore = uScores?.fsScore,
+                    fsTier = uScores?.fsTierLabel
                 )
             )
         }

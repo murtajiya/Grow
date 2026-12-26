@@ -178,6 +178,7 @@ data class MultiModeStockItem(
     val fPct: Double? = null,
     val ss: Int? = null,
     val ms: Int? = null,
+    val mas: Int? = null,
     val downFrom52WHighPct: Double? = null,
     val upFrom52WLowPct: Double? = null,
     val initialCandles: List<OhlcCandle> = emptyList(),
@@ -230,7 +231,7 @@ private fun resolveUpFrom52WLowPct(
 }
 
 fun IntradayStock.toMultiModeStockItem(): MultiModeStockItem {
-    val ssSummary = com.example.domain.indicator.ShareholdingScoreCalculator.evaluate(shareholdingPdf)
+    val unified = com.example.domain.indicator.UnifiedScoreEngine.resolveOrCompute(this)
     return MultiModeStockItem(
         symbol = metadata.symbol,
         ticker = metadata.ticker.ifBlank { metadata.symbol.substringBefore('.') },
@@ -241,13 +242,14 @@ fun IntradayStock.toMultiModeStockItem(): MultiModeStockItem {
         pnlPct = null,
         volumeChangePct = resolveVolumeChangePercent(this),
         holdingValue = 0.0,
-        ts = technicals.technicalScore,
+        ts = unified.tsScore,
         technicalsByTimeframe = technicalsByTimeframe,
-        fs = fundamentalSummary.fundamentalScore,
-        rs = returnSummary.takeIf { it.hasAnyMultiPeriodData }?.returnScore,
+        fs = unified.fsScore,
+        rs = unified.rsScore,
         fPct = shareholdingPdf?.qoqChangePct?.takeIf { it.isFinite() },
-        ss = ssSummary.takeIf { it.hasData }?.score,
-        ms = marginSummary.takeIf { it.hasData }?.score,
+        ss = unified.ssScore,
+        ms = unified.msScore,
+        mas = unified.masScore,
         downFrom52WHighPct = resolveDownFrom52WHighPct(this),
         upFrom52WLowPct = resolveUpFrom52WLowPct(this),
         initialCandles = candles,
@@ -262,7 +264,7 @@ fun PortfolioHoldingUi.toMultiModeStockItem(): MultiModeStockItem {
     val price = st?.lastPrice?.takeIf { it.isFinite() && it > 0.0 }
         ?: holding.avgBuyPrice.takeIf { it.isFinite() && it > 0.0 }
         ?: 0.0
-    val ssSummary = com.example.domain.indicator.ShareholdingScoreCalculator.evaluate(st?.shareholdingPdf)
+    val unified = st?.let { com.example.domain.indicator.UnifiedScoreEngine.resolveOrCompute(it) }
     return MultiModeStockItem(
         symbol = sym,
         ticker = tick,
@@ -273,13 +275,14 @@ fun PortfolioHoldingUi.toMultiModeStockItem(): MultiModeStockItem {
         pnlPct = pnlPercent.takeIf { it.isFinite() } ?: 0.0,
         volumeChangePct = st?.let(::resolveVolumeChangePercent),
         holdingValue = currentValue.takeIf { it.isFinite() && it > 0.0 } ?: 0.0,
-        ts = st?.technicals?.technicalScore ?: 0,
+        ts = unified?.tsScore ?: 0,
         technicalsByTimeframe = st?.technicalsByTimeframe.orEmpty(),
-        fs = st?.fundamentalSummary?.fundamentalScore ?: 0,
-        rs = st?.returnSummary?.takeIf { it.hasAnyMultiPeriodData }?.returnScore,
+        fs = unified?.fsScore ?: 0,
+        rs = unified?.rsScore,
         fPct = st?.shareholdingPdf?.qoqChangePct?.takeIf { it.isFinite() },
-        ss = ssSummary.takeIf { it.hasData }?.score,
-        ms = st?.marginSummary?.takeIf { it.hasData }?.score,
+        ss = unified?.ssScore,
+        ms = unified?.msScore,
+        mas = unified?.masScore,
         downFrom52WHighPct = st?.let { resolveDownFrom52WHighPct(it, overridePrice = price) },
         upFrom52WLowPct = st?.let { resolveUpFrom52WLowPct(it, overridePrice = price) },
         initialCandles = st?.candles.orEmpty(),
@@ -533,7 +536,8 @@ private enum class CompactTableSortCol(val label: String) {
     RS("RS"),
     F_PCT("F%"),
     SS("SS"),
-    MS("MS")
+    MS("MS"),
+    MAS("MAS")
 }
 
 private fun ChartTimeframe.compactTableLabel(): String = when (this) {
@@ -609,10 +613,21 @@ private fun sortCompactTableItems(
     tsTimeframe: ChartTimeframe,
     hubScores: Map<String, TechnicalScoreResult> = emptyMap(),
     vgMetric: VolumeGainerMetric = VolumeGainerMetric.PREV,
-    vgMap: Map<String, VolumeGainerResult> = emptyMap()
+    vgMap: Map<String, VolumeGainerResult> = emptyMap(),
+    unifiedMap: Map<String, com.example.domain.indicator.StockScores> = emptyMap()
 ): List<MultiModeStockItem> {
     if (items.isEmpty()) return emptyList()
     val unique = items.distinctBy { it.symbol }
+    fun fsOf(item: MultiModeStockItem): Int =
+        com.example.domain.indicator.UnifiedScoreEngine.resolve(unifiedMap, item.symbol)?.fsScore ?: item.fs
+    fun rsOf(item: MultiModeStockItem): Int? =
+        com.example.domain.indicator.UnifiedScoreEngine.resolve(unifiedMap, item.symbol)?.rsScore ?: item.rs
+    fun ssOf(item: MultiModeStockItem): Int? =
+        com.example.domain.indicator.UnifiedScoreEngine.resolve(unifiedMap, item.symbol)?.ssScore ?: item.ss
+    fun msOf(item: MultiModeStockItem): Int? =
+        com.example.domain.indicator.UnifiedScoreEngine.resolve(unifiedMap, item.symbol)?.msScore ?: item.ms
+    fun masOf(item: MultiModeStockItem): Int? =
+        com.example.domain.indicator.UnifiedScoreEngine.resolve(unifiedMap, item.symbol)?.masScore ?: item.mas
     return when (sortCol) {
         CompactTableSortCol.SYMBOL -> unique.sortedWith(
             if (sortAsc) compareBy { it.ticker.uppercase(Locale.US) }
@@ -655,14 +670,14 @@ private fun sortCompactTableItems(
             else compareByDescending { it.tsScoreFor(tsTimeframe, hubScores) }
         )
         CompactTableSortCol.FS -> unique.sortedWith(
-            if (sortAsc) compareBy { it.fs }
-            else compareByDescending { it.fs }
+            if (sortAsc) compareBy { fsOf(it) }
+            else compareByDescending { fsOf(it) }
         )
         CompactTableSortCol.RS -> unique.sortedWith(
-            compareBy<MultiModeStockItem> { it.rs == null }
+            compareBy<MultiModeStockItem> { rsOf(it) == null }
                 .thenComparing(
-                    if (sortAsc) compareBy { it.rs ?: 0 }
-                    else compareByDescending { it.rs ?: 0 }
+                    if (sortAsc) compareBy { rsOf(it) ?: 0 }
+                    else compareByDescending { rsOf(it) ?: 0 }
                 )
         )
         CompactTableSortCol.F_PCT -> unique.sortedWith(
@@ -673,17 +688,24 @@ private fun sortCompactTableItems(
                 )
         )
         CompactTableSortCol.SS -> unique.sortedWith(
-            compareBy<MultiModeStockItem> { it.ss == null }
+            compareBy<MultiModeStockItem> { ssOf(it) == null }
                 .thenComparing(
-                    if (sortAsc) compareBy { it.ss ?: 0 }
-                    else compareByDescending { it.ss ?: 0 }
+                    if (sortAsc) compareBy { ssOf(it) ?: 0 }
+                    else compareByDescending { ssOf(it) ?: 0 }
                 )
         )
         CompactTableSortCol.MS -> unique.sortedWith(
-            compareBy<MultiModeStockItem> { it.ms == null }
+            compareBy<MultiModeStockItem> { msOf(it) == null }
                 .thenComparing(
-                    if (sortAsc) compareBy { it.ms ?: 0 }
-                    else compareByDescending { it.ms ?: 0 }
+                    if (sortAsc) compareBy { msOf(it) ?: 0 }
+                    else compareByDescending { msOf(it) ?: 0 }
+                )
+        )
+        CompactTableSortCol.MAS -> unique.sortedWith(
+            compareBy<MultiModeStockItem> { masOf(it) == null }
+                .thenComparing(
+                    if (sortAsc) compareBy { masOf(it) ?: 0 }
+                    else compareByDescending { masOf(it) ?: 0 }
                 )
         )
     }
@@ -731,6 +753,7 @@ fun TradingViewCompactTable(
 
     val hubScores by TechnicalScoreHub.scores.collectAsStateWithLifecycle()
     val vgMap by VolumeGainerEngine.results.collectAsStateWithLifecycle()
+    val unifiedMap by com.example.domain.indicator.UnifiedScoreEngine.scores.collectAsStateWithLifecycle()
 
     var sortedItems by remember {
         mutableStateOf(
@@ -742,7 +765,8 @@ fun TradingViewCompactTable(
                     tsTimeframe = selectedTsTimeframe,
                     hubScores = hubScores,
                     vgMetric = selectedVgMetric,
-                    vgMap = vgMap
+                    vgMap = vgMap,
+                    unifiedMap = unifiedMap
                 )
             } else {
                 emptyList()
@@ -750,7 +774,7 @@ fun TradingViewCompactTable(
         )
     }
 
-    LaunchedEffect(items, effectiveSortCol, sortAsc, selectedTsTimeframe, hubScores, selectedVgMetric, vgMap) {
+    LaunchedEffect(items, effectiveSortCol, sortAsc, selectedTsTimeframe, hubScores, selectedVgMetric, vgMap, unifiedMap) {
         val computed = withContext(Dispatchers.Default) {
             sortCompactTableItems(
                 items = items,
@@ -759,7 +783,8 @@ fun TradingViewCompactTable(
                 tsTimeframe = selectedTsTimeframe,
                 hubScores = hubScores,
                 vgMetric = selectedVgMetric,
-                vgMap = vgMap
+                vgMap = vgMap,
+                unifiedMap = unifiedMap
             )
         }
         sortedItems = computed
@@ -774,14 +799,15 @@ fun TradingViewCompactTable(
         }
     }
 
-    val symbolWeight = if (isPortfolio) 1.32f else 1.44f
-    val chgWeight = if (isPortfolio) 0.94f else 0.98f
-    val pnlWeight = 0.94f
-    val volPctWeight = if (isPortfolio) 1.06f else 1.12f
-    val week52Weight = if (isPortfolio) 0.98f else 1.02f
-    val tsWeight = if (isPortfolio) 1.22f else 1.28f
-    val scoreWeight = if (isPortfolio) 0.56f else 0.60f
-    val fPctWeight = if (isPortfolio) 0.88f else 0.94f
+    val symbolWeight = if (isPortfolio) 1.24f else 1.36f
+    val chgWeight = if (isPortfolio) 0.88f else 0.94f
+    val pnlWeight = 0.88f
+    val volPctWeight = if (isPortfolio) 0.98f else 1.06f
+    val week52Weight = if (isPortfolio) 0.92f else 0.96f
+    val tsWeight = if (isPortfolio) 1.14f else 1.20f
+    val scoreWeight = if (isPortfolio) 0.52f else 0.56f
+    val masWeight = if (isPortfolio) 0.56f else 0.60f
+    val fPctWeight = if (isPortfolio) 0.82f else 0.88f
 
     Column(
         modifier = modifier
@@ -1067,6 +1093,7 @@ fun TradingViewCompactTable(
                 CompactSortHeader("F%", Modifier.weight(fPctWeight), effectiveSortCol == CompactTableSortCol.F_PCT, sortAsc) { onTapHeader(CompactTableSortCol.F_PCT) }
                 CompactSortHeader("SS", Modifier.weight(scoreWeight), effectiveSortCol == CompactTableSortCol.SS, sortAsc) { onTapHeader(CompactTableSortCol.SS) }
                 CompactSortHeader("MS", Modifier.weight(scoreWeight), effectiveSortCol == CompactTableSortCol.MS, sortAsc) { onTapHeader(CompactTableSortCol.MS) }
+                CompactSortHeader("MAS", Modifier.weight(masWeight).testTag("tv_table_header_mas"), effectiveSortCol == CompactTableSortCol.MAS, sortAsc) { onTapHeader(CompactTableSortCol.MAS) }
             }
         }
 
@@ -1211,10 +1238,16 @@ fun TradingViewCompactTable(
                             )
                         }
                     }
-                    CompactValueCell(item.fs.toString(), compactScoreColor(item.fs, marketColors), Modifier.weight(scoreWeight))
+                    val rowScores = com.example.domain.indicator.UnifiedScoreEngine.resolve(unifiedMap, item.symbol)
+                    val rowFs = rowScores?.fsScore ?: item.fs
+                    val rowRs = rowScores?.rsScore ?: item.rs
+                    val rowSs = rowScores?.ssScore ?: item.ss
+                    val rowMs = rowScores?.msScore ?: item.ms
+                    val rowMas = rowScores?.masScore ?: item.mas
+                    CompactValueCell(rowFs.toString(), compactScoreColor(rowFs, marketColors), Modifier.weight(scoreWeight))
                     CompactValueCell(
-                        text = item.rs?.toString() ?: "—",
-                        color = item.rs?.let { compactScoreColor(it, marketColors) } ?: marketColors.subtleText,
+                        text = rowRs?.toString() ?: "—",
+                        color = rowRs?.let { compactScoreColor(it, marketColors) } ?: marketColors.subtleText,
                         modifier = Modifier.weight(scoreWeight)
                     )
                     CompactValueCell(
@@ -1227,14 +1260,21 @@ fun TradingViewCompactTable(
                         modifier = Modifier.weight(fPctWeight)
                     )
                     CompactValueCell(
-                        text = item.ss?.toString() ?: "—",
-                        color = item.ss?.let { compactScoreColor(it, marketColors) } ?: marketColors.subtleText,
+                        text = rowSs?.toString() ?: "—",
+                        color = rowSs?.let { compactScoreColor(it, marketColors) } ?: marketColors.subtleText,
                         modifier = Modifier.weight(scoreWeight)
                     )
                     CompactValueCell(
-                        text = item.ms?.toString() ?: "—",
-                        color = item.ms?.let { compactScoreColor(it, marketColors) } ?: marketColors.subtleText,
+                        text = rowMs?.toString() ?: "—",
+                        color = rowMs?.let { compactScoreColor(it, marketColors) } ?: marketColors.subtleText,
                         modifier = Modifier.weight(scoreWeight)
+                    )
+                    CompactValueCell(
+                        text = rowMas?.toString() ?: "—",
+                        color = rowMas?.let { compactScoreColor(it, marketColors) } ?: marketColors.subtleText,
+                        modifier = Modifier
+                            .weight(masWeight)
+                            .testTag("tv_table_mas_cell_${item.ticker}")
                     )
                 }
                 HorizontalDivider(thickness = 0.5.dp, color = marketColors.cardBorder.copy(alpha = 0.45f))

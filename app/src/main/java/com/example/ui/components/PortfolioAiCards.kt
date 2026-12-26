@@ -397,18 +397,16 @@ internal fun computeFallbackActionVerdict(
     swot: StockSwotAnalysis?,
     shareholdingScore: ShareholdingScoreSummary? = null
 ): StockActionVerdict {
+    val unified = com.example.domain.indicator.UnifiedScoreEngine.resolveOrCompute(stock)
     val scores = mutableListOf(
-        stock.fundamentalSummary.fundamentalScore.toDouble(),
-        stock.technicals.technicalScore.toDouble()
+        unified.fsScore.toDouble(),
+        unified.tsScore.toDouble()
     )
-    if (stock.returnSummary.hasAnyMultiPeriodData) {
-        scores.add(stock.returnSummary.returnScore.toDouble())
-    }
-    val effectiveSs = shareholdingScore?.takeIf { it.hasData }
-        ?: ShareholdingScoreCalculator.evaluate(stock.shareholdingPdf).takeIf { it.hasData }
-    if (effectiveSs != null) {
-        scores.add(effectiveSs.score.toDouble())
-    }
+    unified.rsScore?.let { scores.add(it.toDouble()) }
+    val effectiveSs = shareholdingScore?.takeIf { it.hasData }?.score ?: unified.ssScore
+    effectiveSs?.let { scores.add(it.toDouble()) }
+    unified.msScore?.let { scores.add(it.toDouble()) }
+    unified.masScore?.let { scores.add(it.toDouble()) }
     val base = scores.average()
     val swotAdjustment = if (swot != null) {
         val netSwot = (swot.strengths.size + swot.opportunities.size) -
@@ -801,9 +799,12 @@ fun PortfolioHoldingCard(
                 Spacer(modifier = Modifier.height(8.dp))
 
                 // Box 3 — Fundamental Score (FS): Header + F% + QoQ/Q(YoY)/TTM/Y(YoY) & Sales/Profit/EPS/EBITDA
-                val fs = stock.fundamentalSummary
+                val unifiedScores by com.example.domain.indicator.UnifiedScoreEngine.scores.collectAsStateWithLifecycle()
+                val uScores = com.example.domain.indicator.UnifiedScoreEngine.resolve(unifiedScores, holding.symbol)
+                val fs = uScores?.fsResult?.summary ?: stock.fundamentalSummary
                 val fm = fs.metrics
                 val (fsColor, fsBg) = scoreColors(fs.fundamentalRating, marketColors)
+                val masScore = uScores?.masScore
                 val pdfMetric = item.shareholdingPdf ?: stock.shareholdingPdf
                 val (pdfColor, pdfBg) = shareholdingPdfColors(
                     metric = pdfMetric,
@@ -839,6 +840,28 @@ fun PortfolioHoldingCard(
                                     softWrap = false,
                                     modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
                                 )
+                            }
+                            if (masScore != null) {
+                                val masColor = when {
+                                    masScore >= 70 -> marketColors.strongGain
+                                    masScore >= 45 -> marketColors.gain
+                                    masScore >= 25 -> marketColors.subtleText
+                                    else -> marketColors.loss
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(5.dp),
+                                    color = masColor.copy(alpha = 0.14f),
+                                    modifier = Modifier.testTag("portfolio_mas_${ticker}")
+                                ) {
+                                    Text(
+                                        text = "MAS $masScore",
+                                        style = TabularPriceStyle.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
+                                        color = masColor,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                    )
+                                }
                             }
                             Surface(
                                 shape = RoundedCornerShape(5.dp),

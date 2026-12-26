@@ -230,24 +230,18 @@ class GrowwMarketDataService(
     }
 
     /**
-     * Maps a verified 16-point Fundamental Growth Score percentage to the 5 Groww FS tiers:
-     * EXCELLENT (>=75% / 12-16 pts), VERY GOOD (>=56% / 9-11 pts), GOOD (>=37.5% / 6-8 pts),
-     * AVERAGE (>=18.5% / 3-5 pts), WEAK (<18.5% / 0-2 pts), or N/A if unverified.
+     * Maps a verified Fundamental Growth Score percentage strictly via [FundamentalScoreEngine]
+     * (single source of truth) so every screen shares identical Quality Tier thresholds.
      */
     fun classifyFundamentalRating(
       percentage: Double,
       isAllNa: Boolean,
       isVerified: Boolean
-    ): String {
-      if (!isVerified || isAllNa) return "N/A"
-      return when {
-        percentage >= 75.0 -> "EXCELLENT"
-        percentage >= 56.0 -> "VERY GOOD"
-        percentage >= 37.5 -> "GOOD"
-        percentage >= 18.5 -> "AVERAGE"
-        else -> "WEAK"
-      }
-    }
+    ): String = com.example.domain.indicator.FundamentalScoreEngine.tierLabelForPercent(
+      percentage = percentage,
+      isAllNa = isAllNa,
+      isVerified = isVerified
+    )
 
     /**
      * Computes the verified Fundamental Score (FS) from [FundamentalData] using the canonical

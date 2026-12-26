@@ -25,7 +25,7 @@ import com.example.data.remote.TradingViewScannerApi
 import com.example.data.remote.TradingViewSymbols
 import com.example.data.remote.YahooFinanceApi
 import com.example.domain.indicator.ExchangeDeduplicator
-import com.example.domain.indicator.FundamentalScorer
+import com.example.domain.indicator.FundamentalScoreEngine
 import com.example.domain.indicator.MovingAverageBitmask
 import com.example.domain.indicator.MultiTimeframeTechnicalCalculator
 import com.example.domain.indicator.ReturnScoreCalculator
@@ -4480,6 +4480,10 @@ class MarketRepository(
         if (beta1y != null) {
             MultiTimeframeTechnicalCalculator.putCachedBeta(symbol, beta1y)
         }
+        val pegTtm = cols.num(idx("price_earnings_growth_ttm"))?.takeIf { it.isFinite() && it > 0.0 }
+        if (pegTtm != null) {
+            FundamentalScoreEngine.putCachedPegRatio(symbol, pegTtm)
+        }
         val ebitdaMarginPct = com.example.domain.indicator.FinancialAnalysisCalculator.computeEbitdaMarginPct(
             ebitda = ebitdaRaw,
             revenue = totalRevenue
@@ -5789,7 +5793,8 @@ class MarketRepository(
                 debtToEquity = entity.debtToEquity ?: cf?.debtToEquity,
                 operatingMarginPct = entity.operatingMarginPct ?: cf?.operatingMarginPct,
                 netMarginPct = entity.netMarginPct ?: cf?.netMarginPct,
-                ebitdaMarginPct = entity.ebitdaMarginPct ?: cf?.ebitdaMarginPct
+                ebitdaMarginPct = entity.ebitdaMarginPct ?: cf?.ebitdaMarginPct,
+                pegRatio = FundamentalScoreEngine.getCachedPegRatio(entity.symbol) ?: cf?.pegRatio
             )
         }
         val effectiveAvgVol = max(
@@ -6421,7 +6426,7 @@ class MarketRepository(
                 )
         }
 
-        val fundamentalSummary = FundamentalScorer.evaluate(meta.fundamentals)
+        val fundamentalSummary = FundamentalScoreEngine.calculate(meta.fundamentals).summary
         val change = lastPrice - previousClose
         val changePercent = if (previousClose != 0.0) (change / previousClose) * 100.0 else 0.0
         val baseReturnSummary = ReturnScoreCalculator.evaluate(

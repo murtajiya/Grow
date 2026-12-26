@@ -947,8 +947,15 @@ private fun buildConditionInstanceSubtitle(instance: ScreenerConditionInstance):
             "${active.size} rule(s)${if (tfSummary.isNotEmpty()) " • $tfSummary" else ""}"
         }
         ScreenerConditionType.FUNDAMENTAL_SCORE -> {
-            val activeFg = sec.fundamentalGrowthRules.count { it.enabled }
-            "${sec.fundamentalTiers.size} tier(s) & $activeFg growth rule(s)"
+            val activeRules = sec.fundamentalGrowthRules.filter { it.enabled }
+            val hasFsScore = activeRules.any { it.metric == com.example.domain.model.FundamentalGrowthMetric.FS_SCORE }
+            val hasPeg = activeRules.any { it.metric == com.example.domain.model.FundamentalGrowthMetric.PEG_RATIO }
+            val extras = buildList {
+                if (hasFsScore) add("FS")
+                if (hasPeg) add("PEG")
+            }
+            val extraLabel = if (extras.isNotEmpty()) " • ${extras.joinToString("/")}" else ""
+            "${sec.fundamentalTiers.size} tier(s) & ${activeRules.size} rule(s)$extraLabel"
         }
         ScreenerConditionType.DOWN_52W_HIGH -> {
             val first = sec.downFrom52WHighRules.firstOrNull { it.enabled } ?: defaultDown52WHighRules().first()

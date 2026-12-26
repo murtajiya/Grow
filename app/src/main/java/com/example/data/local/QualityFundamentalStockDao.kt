@@ -23,6 +23,9 @@ interface QualityFundamentalStockDao {
     @Query("SELECT * FROM quality_fundamental_stocks WHERE status = 'ACTIVE'")
     suspend fun getActive(): List<QualityFundamentalStock>
 
+    @Query("SELECT * FROM quality_fundamental_stocks WHERE symbol IN (:symbols)")
+    suspend fun getBySymbols(symbols: List<String>): List<QualityFundamentalStock>
+
     @Query("SELECT symbol FROM quality_fundamental_stocks WHERE status = 'ACTIVE'")
     suspend fun getActiveSymbols(): List<String>
 

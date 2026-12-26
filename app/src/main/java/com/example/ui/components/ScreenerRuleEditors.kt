@@ -1616,6 +1616,85 @@ internal fun FundamentalScoreSectionEditor(
             }
         }
 
+        // Quick-add pills for FS Score (0–100), PEG Ratio, and specific Growth % rules
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            val quickAdds = listOf(
+                Triple(
+                    "+ FS Score",
+                    "fs_quick_add_score",
+                    FundamentalGrowthConditionRule(
+                        id = nextRuleId("fg_fs"),
+                        metric = FundamentalGrowthMetric.FS_SCORE,
+                        minGrowthPercent = 65.0,
+                        enabled = true,
+                        operator = RuleComparisonOperator.GREATER_THAN,
+                        inclusive = true,
+                        ignoreNa = false
+                    )
+                ),
+                Triple(
+                    "+ PEG Ratio",
+                    "fs_quick_add_peg",
+                    FundamentalGrowthConditionRule(
+                        id = nextRuleId("fg_peg"),
+                        metric = FundamentalGrowthMetric.PEG_RATIO,
+                        minGrowthPercent = 1.5,
+                        enabled = true,
+                        operator = RuleComparisonOperator.LESS_THAN,
+                        inclusive = false,
+                        ignoreNa = true
+                    )
+                ),
+                Triple(
+                    "+ Growth %",
+                    "fs_quick_add_growth",
+                    FundamentalGrowthConditionRule(
+                        id = nextRuleId("fg_gr"),
+                        metric = FundamentalGrowthMetric.REVENUE_YOY,
+                        minGrowthPercent = 15.0,
+                        enabled = true,
+                        operator = RuleComparisonOperator.GREATER_THAN,
+                        inclusive = false,
+                        ignoreNa = false
+                    )
+                )
+            )
+            quickAdds.forEach { (label, tag, template) ->
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable {
+                            val fresh = template.copy(id = nextRuleId("fg"))
+                            onUpdate { c ->
+                                c.copy(
+                                    fundamentalScoreEnabled = true,
+                                    fundamentalGrowthRules = c.fundamentalGrowthRules.appendRuleCapped(fresh)
+                                )
+                            }
+                        }
+                        .testTag(tag)
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        ),
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+
         GroupLogicBar(
             matchMode = cfg.fundamentalGrowthMatchMode,
             minMatchCount = cfg.fundamentalGrowthMinMatchCount,
@@ -1652,14 +1731,32 @@ internal fun FundamentalScoreSectionEditor(
 
         growthRules.forEach { rule ->
             key(rule.id) {
+                val unitSuffix = when (rule.metric) {
+                    FundamentalGrowthMetric.FS_SCORE -> ""
+                    FundamentalGrowthMetric.PEG_RATIO -> "x"
+                    else -> "%"
+                }
+                val opLabel = when (rule.operator) {
+                    RuleComparisonOperator.BETWEEN -> "between"
+                    RuleComparisonOperator.LESS_THAN -> if (rule.inclusive) "≤" else "<"
+                    RuleComparisonOperator.GREATER_THAN -> if (rule.inclusive) "≥" else ">"
+                }
+                val skipNote = if (rule.ignoreNa && rule.metric != FundamentalGrowthMetric.FS_SCORE) " • Ignore N/A" else ""
                 val summary = when (rule.operator) {
                     RuleComparisonOperator.BETWEEN ->
-                        "${rule.metric.shortLabel} between ${formatCompactNumber(rule.minGrowthPercent)}% & ${formatCompactNumber(rule.maxGrowthPercent)}%"
+                        "${rule.metric.shortLabel} between ${formatCompactNumber(rule.minGrowthPercent)}$unitSuffix & ${formatCompactNumber(rule.maxGrowthPercent)}$unitSuffix$skipNote"
                     RuleComparisonOperator.LESS_THAN ->
-                        "${rule.metric.shortLabel} < ${formatCompactNumber(rule.minGrowthPercent)}%"
+                        "${rule.metric.shortLabel} $opLabel ${formatCompactNumber(rule.minGrowthPercent)}$unitSuffix$skipNote"
                     RuleComparisonOperator.GREATER_THAN ->
-                        "${rule.metric.shortLabel} > ${formatCompactNumber(rule.minGrowthPercent)}%"
+                        "${rule.metric.shortLabel} $opLabel ${formatCompactNumber(rule.minGrowthPercent)}$unitSuffix$skipNote"
                 }
+                val opChoices = listOf(
+                    (RuleComparisonOperator.GREATER_THAN to false) to ">",
+                    (RuleComparisonOperator.GREATER_THAN to true) to "≥",
+                    (RuleComparisonOperator.LESS_THAN to false) to "<",
+                    (RuleComparisonOperator.LESS_THAN to true) to "≤",
+                    (RuleComparisonOperator.BETWEEN to false) to "between"
+                )
                 CompactRuleCard(
                     enabled = rule.enabled,
                     onToggleEnabled = {
@@ -1724,8 +1821,18 @@ internal fun FundamentalScoreSectionEditor(
                                 onUpdate { c ->
                                     c.copy(
                                         fundamentalScoreEnabled = true,
-                                        fundamentalGrowthRules = c.fundamentalGrowthRules.updateRuleById(rule.id, { it.id }) {
-                                            it.copy(metric = metric, enabled = true)
+                                        fundamentalGrowthRules = c.fundamentalGrowthRules.updateRuleById(rule.id, { it.id }) { old ->
+                                            val defaultVal = when (metric) {
+                                                FundamentalGrowthMetric.FS_SCORE -> if (old.metric == FundamentalGrowthMetric.FS_SCORE) old.minGrowthPercent else 65.0
+                                                FundamentalGrowthMetric.PEG_RATIO -> if (old.metric == FundamentalGrowthMetric.PEG_RATIO) old.minGrowthPercent else 1.5
+                                                else -> if (old.metric.isPercent) old.minGrowthPercent else 10.0
+                                            }
+                                            old.copy(
+                                                metric = metric,
+                                                minGrowthPercent = defaultVal,
+                                                ignoreNa = if (metric == FundamentalGrowthMetric.PEG_RATIO && old.metric != FundamentalGrowthMetric.PEG_RATIO) true else old.ignoreNa,
+                                                enabled = true
+                                            )
                                         }
                                     )
                                 }
@@ -1734,18 +1841,14 @@ internal fun FundamentalScoreSectionEditor(
                             testTag = "fg_metric_${rule.id}"
                         )
                         CompactDropdownPill(
-                            selectedLabel = rule.operator.symbol,
-                            options = listOf(
-                                RuleComparisonOperator.GREATER_THAN to ">",
-                                RuleComparisonOperator.LESS_THAN to "<",
-                                RuleComparisonOperator.BETWEEN to "between"
-                            ),
-                            onSelect = { op ->
+                            selectedLabel = opLabel,
+                            options = opChoices,
+                            onSelect = { (op, incl) ->
                                 onUpdate { c ->
                                     c.copy(
                                         fundamentalScoreEnabled = true,
                                         fundamentalGrowthRules = c.fundamentalGrowthRules.updateRuleById(rule.id, { it.id }) {
-                                            it.copy(operator = op, enabled = true)
+                                            it.copy(operator = op, inclusive = incl, enabled = true)
                                         }
                                     )
                                 }
@@ -1755,15 +1858,20 @@ internal fun FundamentalScoreSectionEditor(
                         )
                         CompactNumberBox(
                             value = rule.minGrowthPercent,
-                            allowDecimal = true,
-                            allowNegative = true,
-                            suffix = "%",
+                            allowDecimal = rule.metric != FundamentalGrowthMetric.FS_SCORE,
+                            allowNegative = rule.metric.isPercent,
+                            suffix = unitSuffix,
                             onValueChanged = { v ->
+                                val clamped = when (rule.metric) {
+                                    FundamentalGrowthMetric.FS_SCORE -> v.coerceIn(0.0, 100.0)
+                                    FundamentalGrowthMetric.PEG_RATIO -> v.coerceIn(0.0, 50.0)
+                                    else -> v
+                                }
                                 onUpdate { c ->
                                     c.copy(
                                         fundamentalScoreEnabled = true,
                                         fundamentalGrowthRules = c.fundamentalGrowthRules.updateRuleById(rule.id, { it.id }) {
-                                            it.copy(minGrowthPercent = v, enabled = true)
+                                            it.copy(minGrowthPercent = clamped, enabled = true)
                                         }
                                     )
                                 }
@@ -1774,15 +1882,20 @@ internal fun FundamentalScoreSectionEditor(
                             FormulaTokenText("and")
                             CompactNumberBox(
                                 value = rule.maxGrowthPercent,
-                                allowDecimal = true,
-                                allowNegative = true,
-                                suffix = "%",
+                                allowDecimal = rule.metric != FundamentalGrowthMetric.FS_SCORE,
+                                allowNegative = rule.metric.isPercent,
+                                suffix = unitSuffix,
                                 onValueChanged = { v ->
+                                    val clamped = when (rule.metric) {
+                                        FundamentalGrowthMetric.FS_SCORE -> v.coerceIn(0.0, 100.0)
+                                        FundamentalGrowthMetric.PEG_RATIO -> v.coerceIn(0.0, 50.0)
+                                        else -> v
+                                    }
                                     onUpdate { c ->
                                         c.copy(
                                             fundamentalScoreEnabled = true,
                                             fundamentalGrowthRules = c.fundamentalGrowthRules.updateRuleById(rule.id, { it.id }) {
-                                                it.copy(maxGrowthPercent = v, enabled = true)
+                                                it.copy(maxGrowthPercent = clamped, enabled = true)
                                             }
                                         )
                                     }
@@ -1790,13 +1903,53 @@ internal fun FundamentalScoreSectionEditor(
                                 testTag = "fg_max_${rule.id}"
                             )
                         }
+                        if (rule.metric != FundamentalGrowthMetric.FS_SCORE) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = if (rule.ignoreNa) {
+                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                                },
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (rule.ignoreNa) MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
+                                    else marketColors.cardBorder
+                                ),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable {
+                                        onUpdate { c ->
+                                            c.copy(
+                                                fundamentalScoreEnabled = true,
+                                                fundamentalGrowthRules = c.fundamentalGrowthRules.updateRuleById(rule.id, { it.id }) {
+                                                    it.copy(ignoreNa = !it.ignoreNa, enabled = true)
+                                                }
+                                            )
+                                        }
+                                    }
+                                    .testTag("fg_ignore_na_${rule.id}")
+                            ) {
+                                Text(
+                                    text = if (rule.ignoreNa) "Ignore N/A ✓" else "Ignore N/A",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 10.sp,
+                                        fontWeight = if (rule.ignoreNa) FontWeight.Bold else FontWeight.Medium
+                                    ),
+                                    color = if (rule.ignoreNa) MaterialTheme.colorScheme.primary else marketColors.subtleText,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+                                    maxLines = 1
+                                )
+                            }
+                        }
                     }
                 }
             }
         }
 
         Text(
-            text = "Uses genuine company financials (Sales, Profit, EPS, EBITDA). Unavailable (N/A) data is excluded—never treated as 0%.",
+            text = "Uses genuine company financials (Sales, Profit, EPS, EBITDA). Missing (N/A) sub-metrics like Op. Profit are skipped and excluded from FS penalty—never treated as 0%.",
             style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
             color = marketColors.subtleText
         )

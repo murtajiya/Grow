@@ -133,6 +133,7 @@ fun ScreenerTableView(
         }
 
         val hubScores by TechnicalScoreHub.scores.collectAsStateWithLifecycle()
+        val unifiedScores by com.example.domain.indicator.UnifiedScoreEngine.scores.collectAsStateWithLifecycle()
 
         LazyColumn(
             state = listState,
@@ -142,12 +143,15 @@ fun ScreenerTableView(
                 val isPositive = stock.change >= 0
                 val changeColor = if (isPositive) marketColors.gain else marketColors.loss
                 val volWeekColor = if (stock.volumeVsWeekAvgPercent >= 0) marketColors.gain else marketColors.loss
+                val uScores = com.example.domain.indicator.UnifiedScoreEngine.resolve(unifiedScores, stock.metadata.symbol)
                 val hubTs = TechnicalScoreHub.resolve(hubScores, stock.metadata.symbol, "15m")
                     ?: TechnicalScoreHub.resolve(hubScores, stock.metadata.symbol, "1D")
-                val effectiveTsScore = hubTs?.score ?: stock.technicals.technicalScore
-                val effectiveTsRating = hubTs?.scoreRating ?: stock.technicals.technicalRating
+                val effectiveTsScore = hubTs?.score ?: uScores?.tsScore ?: stock.technicals.technicalScore
+                val effectiveTsRating = hubTs?.scoreRating ?: uScores?.tsRating ?: stock.technicals.technicalRating
+                val effectiveFsScore = uScores?.fsScore ?: stock.fundamentalSummary.fundamentalScore
+                val effectiveFsRating = uScores?.fsRating ?: stock.fundamentalSummary.fundamentalRating
                 val (tsColor, tsBg) = scoreColors(effectiveTsRating, marketColors)
-                val (fsColor, fsBg) = scoreColors(stock.fundamentalSummary.fundamentalRating, marketColors)
+                val (fsColor, fsBg) = scoreColors(effectiveFsRating, marketColors)
                 val isPinned = stock.metadata.symbol in watchlistSymbols
 
                 Row(
@@ -205,7 +209,7 @@ fun ScreenerTableView(
                             textColor = tsColor,
                             bgColor = tsBg
                         )
-                        val rs = stock.returnSummary
+                        val rs = uScores?.rsSummary ?: stock.returnSummary
                         val (rsColor, rsBg) = returnScoreColors(
                             rating = rs.rating,
                             hasData = rs.hasAnyMultiPeriodData,
@@ -218,7 +222,7 @@ fun ScreenerTableView(
                             neutralBg = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
                         )
                         ScorePillCell(
-                            text = "${stock.fundamentalSummary.fundamentalScore} ${stock.fundamentalSummary.fundamentalRating.shortCode}",
+                            text = "$effectiveFsScore ${effectiveFsRating.shortCode}",
                             width = 86.dp,
                             textColor = fsColor,
                             bgColor = fsBg

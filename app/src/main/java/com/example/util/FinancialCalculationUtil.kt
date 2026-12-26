@@ -70,7 +70,9 @@ data class SixteenPointGrowthScore(
   val keyDrivers: List<String>,
   val weaknesses: List<String>,
   val momentumExplanation: String,
-  val isAllNa: Boolean
+  val isAllNa: Boolean,
+  val quarterlyMaxScore: Int = 8,
+  val longTermMaxScore: Int = 8
 )
 
 /**
@@ -482,7 +484,7 @@ object FinancialCalculationUtil {
 
       val rowCells = listOf(qoqScore, quarterlyYoYScore, ttmYoYScore, yoyScore)
       val rowPoints = rowCells.mapNotNull { it.score }.sum()
-      val maxRowPoints = 4
+      val maxRowPoints = rowCells.count { it.score != null }
 
       FundamentalMetricScoreRow(
         metricName = canonicalName,
@@ -500,7 +502,8 @@ object FinancialCalculationUtil {
     val validCells = allCells.filter { it.score != null }
     val isAllNa = validCells.isEmpty()
     val totalScore = validCells.sumOf { it.score ?: 0 }
-    val maxPossibleScore = 16
+    // Re-normalize denominator strictly over available (non-null) cells so missing N/A metrics never drag the score down.
+    val maxPossibleScore = validCells.size
     val percentage = if (isAllNa) 0.0 else roundOneDecimal((totalScore.toDouble() / maxPossibleScore.toDouble()) * 100.0)
 
     val rating = when {
@@ -511,44 +514,55 @@ object FinancialCalculationUtil {
       else -> "Weak"
     }
 
-    // Momentum breakdown: Quarterly (QOQ + Quarterly YOY = 8 pts max) vs Long-term (TTM YoY + YOY = 8 pts max)
+    // Momentum breakdown over available cells only (N/A excluded from denominator)
     val quarterlyMomentumScore = scoredRows.sumOf { (it.qoqScore.score ?: 0) + (it.quarterlyYoYScore.score ?: 0) }
+    val quarterlyMaxScore = scoredRows.sumOf {
+      (if (it.qoqScore.score != null) 1 else 0) + (if (it.quarterlyYoYScore.score != null) 1 else 0)
+    }
     val longTermScore = scoredRows.sumOf { (it.ttmYoYScore.score ?: 0) + (it.yoyScore.score ?: 0) }
+    val longTermMaxScore = scoredRows.sumOf {
+      (if (it.ttmYoYScore.score != null) 1 else 0) + (if (it.yoyScore.score != null) 1 else 0)
+    }
+    val quarterlyRate = if (quarterlyMaxScore > 0) quarterlyMomentumScore.toDouble() / quarterlyMaxScore else null
+    val longTermRate = if (longTermMaxScore > 0) longTermScore.toDouble() / longTermMaxScore else null
 
     val momentumExplanation = when {
       isAllNa -> "Verified historical financial data unavailable."
-      quarterlyMomentumScore > longTermScore ->
-        "Quarterly momentum ($quarterlyMomentumScore/8 pts) significantly outpaces TTM/Annual performance ($longTermScore/8 pts), signaling an accelerating near-term operational surge."
-      quarterlyMomentumScore < longTermScore ->
-        "Long-term annual performance ($longTermScore/8 pts) remains solid, while quarterly momentum ($quarterlyMomentumScore/8 pts) has slowed below hurdle thresholds."
-      quarterlyMomentumScore >= 6 ->
-        "Robust double-engine compounding across both quarterly momentum ($quarterlyMomentumScore/8 pts) and annual/TTM performance ($longTermScore/8 pts)."
+      quarterlyRate != null && longTermRate != null && quarterlyRate > longTermRate + 0.001 ->
+        "Quarterly momentum ($quarterlyMomentumScore/$quarterlyMaxScore pts) outpaces TTM/Annual performance ($longTermScore/$longTermMaxScore pts), signaling accelerating near-term growth. Missing (N/A) cells are excluded."
+      quarterlyRate != null && longTermRate != null && quarterlyRate < longTermRate - 0.001 ->
+        "Long-term annual performance ($longTermScore/$longTermMaxScore pts) remains solid, while quarterly momentum ($quarterlyMomentumScore/$quarterlyMaxScore pts) slowed below hurdle thresholds. Missing (N/A) cells are excluded."
+      quarterlyRate != null && quarterlyRate >= 0.75 ->
+        "Robust double-engine compounding across available quarterly ($quarterlyMomentumScore/$quarterlyMaxScore pts) and annual/TTM ($longTermScore/$longTermMaxScore pts) metrics."
       else ->
-        "Subdued growth across both quarterly momentum ($quarterlyMomentumScore/8 pts) and annual/TTM performance ($longTermScore/8 pts)."
+        "Growth across available quarterly ($quarterlyMomentumScore/$quarterlyMaxScore pts) and annual/TTM ($longTermScore/$longTermMaxScore pts) metrics; missing (N/A) data excluded from penalty."
     }
 
     // Deterministic Key Growth Drivers
     val drivers = mutableListOf<String>()
     for (r in scoredRows) {
-      val passedTimeframes = listOf(
+      val rowEntries = listOf(
         "QoQ" to r.qoqScore,
         "quarterly YoY" to r.quarterlyYoYScore,
         "TTM YoY" to r.ttmYoYScore,
         "YoY" to r.yoyScore
-      ).filter { it.second.isPassed }
+      )
+      val availableCount = rowEntries.count { it.second.score != null }
+      val passedTimeframes = rowEntries.filter { it.second.isPassed }
 
-      if (passedTimeframes.size == 4) {
-        drivers.add("${r.metricName} swept all 4 timeframes exceeding >${r.threshold.toInt()}% hurdle")
+      if (availableCount > 0 && passedTimeframes.size == availableCount) {
+        val label = if (availableCount == 4) "all 4 timeframes" else "all $availableCount available timeframe(s)"
+        drivers.add("${r.metricName} swept $label exceeding >${r.threshold.toInt()}% hurdle")
       } else if (passedTimeframes.isNotEmpty()) {
         val tfNames = passedTimeframes.joinToString(", ") { "${it.first} (${it.second.cell.displayText})" }
         drivers.add("${r.metricName} surged in $tfNames (hurdle >${r.threshold.toInt()}%)")
       }
     }
     if (drivers.isEmpty() && !isAllNa) {
-      drivers.add("No metric cleared its target growth hurdle in the evaluated periods")
+      drivers.add("No available metric cleared its target growth hurdle in the evaluated periods")
     }
 
-    // Deterministic Weaknesses
+    // Deterministic Weaknesses (strictly over available cells — N/A cells are skipped)
     val weaknesses = mutableListOf<String>()
     for (r in scoredRows) {
       val failedCells = listOf(
@@ -589,7 +603,9 @@ object FinancialCalculationUtil {
       keyDrivers = drivers,
       weaknesses = weaknesses,
       momentumExplanation = momentumExplanation,
-      isAllNa = isAllNa
+      isAllNa = isAllNa,
+      quarterlyMaxScore = quarterlyMaxScore,
+      longTermMaxScore = longTermMaxScore
     )
   }
 
