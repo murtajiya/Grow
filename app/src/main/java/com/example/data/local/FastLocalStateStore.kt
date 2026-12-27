@@ -196,6 +196,17 @@ class FastLocalStateStore(context: Context) {
         themePrefs.edit().putString(KEY_TABLE_HIDDEN_COLUMNS, encoded).apply()
     }
 
+    fun getTableColumnOrder(): List<String> {
+        val raw = themePrefs.getString(KEY_TABLE_COLUMN_ORDER, null) ?: return emptyList()
+        return runCatching { json.decodeFromString<List<String>>(raw) }
+            .getOrElse { emptyList() }
+    }
+
+    fun saveTableColumnOrder(order: List<String>) {
+        val encoded = runCatching { json.encodeToString(order) }.getOrNull() ?: return
+        themePrefs.edit().putString(KEY_TABLE_COLUMN_ORDER, encoded).apply()
+    }
+
     fun getLiveBackgroundSyncEnabled(defaultValue: Boolean = false): Boolean =
         themePrefs.getBoolean(KEY_LIVE_BACKGROUND_SYNC_ENABLED, defaultValue)
 
@@ -232,6 +243,7 @@ class FastLocalStateStore(context: Context) {
         private const val KEY_TABLE_TS_TIMEFRAME_PREFIX = "table_ts_timeframe_"
         private const val KEY_TABLE_VG_METRIC_PREFIX = "table_vg_metric_"
         private const val KEY_TABLE_HIDDEN_COLUMNS = "table_hidden_columns_json"
+        private const val KEY_TABLE_COLUMN_ORDER = "table_column_order_json"
         private const val KEY_LIVE_BACKGROUND_SYNC_ENABLED = "live_background_sync_enabled"
         private const val KEY_DATA_SAVER_ENABLED = "data_saver_enabled"
 
