@@ -67,6 +67,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -824,12 +825,12 @@ fun TradingViewCompactTable(
     }
 
     val horizontalScrollState = rememberScrollState()
-    val symbolColWidth = 104.dp
-    val pctColWidth = 68.dp
-    val metricColWidth = 76.dp
-    val tsColWidth = 72.dp
-    val scoreColWidth = 52.dp
-    val dividerColor = marketColors.cardBorder.copy(alpha = 0.6f)
+    val symbolColWidth = 96.dp
+    val pctColWidth = 60.dp
+    val metricColWidth = 66.dp
+    val tsColWidth = 62.dp
+    val scoreColWidth = 44.dp
+    val dividerColor = marketColors.cardBorder.copy(alpha = 0.85f)
 
     Column(
         modifier = modifier
@@ -851,7 +852,7 @@ fun TradingViewCompactTable(
                     modifier = Modifier
                         .width(symbolColWidth)
                         .clickable { onTapHeader(CompactTableSortCol.SYMBOL) }
-                        .padding(horizontal = 8.dp, vertical = 8.dp)
+                        .padding(start = 6.dp, end = 4.dp, top = 8.dp, bottom = 8.dp)
                 ) {
                     Text(
                         text = "Symbol",
@@ -878,15 +879,16 @@ fun TradingViewCompactTable(
                 }
                 Box(
                     modifier = Modifier
-                        .width(0.75.dp)
-                        .height(28.dp)
+                        .width(1.dp)
+                        .height(34.dp)
                         .background(dividerColor)
                 )
                 Row(
                     modifier = Modifier
                         .weight(1f)
+                        .clipToBounds()
                         .horizontalScroll(horizontalScrollState)
-                        .padding(end = 6.dp),
+                        .padding(start = 2.dp, end = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     CompactSortHeader(
@@ -1056,9 +1058,9 @@ fun TradingViewCompactTable(
                                 .testTag("tv_table_ts_header")
                         ) {
                             Text(
-                                text = "TS (${selectedTsTimeframe.compactTableLabel()})",
+                                text = "TS(${selectedTsTimeframe.compactTableLabel()})",
                                 style = MaterialTheme.typography.labelSmall.copy(
-                                    fontSize = 11.sp,
+                                    fontSize = 10.sp,
                                     fontWeight = FontWeight.Bold
                                 ),
                                 color = if (effectiveSortCol == CompactTableSortCol.TS) {
@@ -1204,12 +1206,12 @@ fun TradingViewCompactTable(
                     Column(
                         modifier = Modifier
                             .width(symbolColWidth)
-                            .padding(horizontal = 8.dp, vertical = 6.dp)
+                            .padding(start = 6.dp, end = 4.dp, top = 6.dp, bottom = 6.dp)
                     ) {
                         Text(
                             text = item.ticker,
                             style = MaterialTheme.typography.labelMedium.copy(
-                                fontSize = 13.sp,
+                                fontSize = 12.5.sp,
                                 fontWeight = FontWeight.Bold
                             ),
                             color = MaterialTheme.colorScheme.onSurface,
@@ -1218,22 +1220,23 @@ fun TradingViewCompactTable(
                         )
                         Text(
                             text = item.exchange,
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                             color = marketColors.subtleText,
                             maxLines = 1
                         )
                     }
                     Box(
                         modifier = Modifier
-                            .width(0.75.dp)
-                            .height(34.dp)
+                            .width(1.dp)
+                            .height(40.dp)
                             .background(dividerColor)
                     )
                     Row(
                         modifier = Modifier
                             .weight(1f)
+                            .clipToBounds()
                             .horizontalScroll(horizontalScrollState)
-                            .padding(end = 6.dp),
+                            .padding(start = 2.dp, end = 4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         CompactValueCell(
@@ -1275,7 +1278,7 @@ fun TradingViewCompactTable(
                                 .width(tsColWidth)
                                 .clip(RoundedCornerShape(4.dp))
                                 .clickable { popoverStockSymbol = item.symbol }
-                                .padding(horizontal = 3.dp, vertical = 4.dp)
+                                .padding(horizontal = 2.dp, vertical = 4.dp)
                                 .testTag("tv_table_ts_cell_${item.ticker}"),
                             contentAlignment = Alignment.CenterEnd
                         ) {
@@ -1294,7 +1297,7 @@ fun TradingViewCompactTable(
                                     maxLines = 1,
                                     softWrap = false,
                                     overflow = TextOverflow.Clip,
-                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 3.dp)
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.5.dp)
                                 )
                             }
 
@@ -1325,7 +1328,7 @@ fun TradingViewCompactTable(
                         val rowMas = rowScores?.masScore ?: item.mas
                         val rowTotal = rowScores?.totalScore ?: item.total
                         val scoreTextStyle = TabularPriceStyle.copy(
-                            fontSize = 12.5.sp,
+                            fontSize = 12.sp,
                             fontWeight = FontWeight.Medium,
                             fontFeatureSettings = "tnum"
                         )
@@ -1336,7 +1339,7 @@ fun TradingViewCompactTable(
                             style = scoreTextStyle,
                             modifier = Modifier
                                 .width(scoreColWidth)
-                                .padding(horizontal = 8.dp)
+                                .padding(horizontal = 4.dp)
                                 .testTag("tv_table_fs_cell_${item.ticker}")
                         )
                         AnimatedCompactScoreText(
@@ -1346,7 +1349,7 @@ fun TradingViewCompactTable(
                             style = scoreTextStyle,
                             modifier = Modifier
                                 .width(scoreColWidth)
-                                .padding(horizontal = 8.dp)
+                                .padding(horizontal = 4.dp)
                                 .testTag("tv_table_rs_cell_${item.ticker}")
                         )
                         CompactValueCell(
@@ -1365,7 +1368,7 @@ fun TradingViewCompactTable(
                             style = scoreTextStyle,
                             modifier = Modifier
                                 .width(scoreColWidth)
-                                .padding(horizontal = 8.dp)
+                                .padding(horizontal = 4.dp)
                                 .testTag("tv_table_ss_cell_${item.ticker}")
                         )
                         AnimatedCompactScoreText(
@@ -1375,7 +1378,7 @@ fun TradingViewCompactTable(
                             style = scoreTextStyle,
                             modifier = Modifier
                                 .width(scoreColWidth)
-                                .padding(horizontal = 8.dp)
+                                .padding(horizontal = 4.dp)
                                 .testTag("tv_table_ms_cell_${item.ticker}")
                         )
                         CompactValueCell(
@@ -1390,13 +1393,13 @@ fun TradingViewCompactTable(
                             text = rowTotal?.toString() ?: "—",
                             targetColor = rowTotal?.let { compactScoreColor(it, marketColors) } ?: marketColors.subtleText,
                             style = TabularPriceStyle.copy(
-                                fontSize = 12.5.sp,
+                                fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
                                 fontFeatureSettings = "tnum"
                             ),
                             modifier = Modifier
                                 .width(scoreColWidth)
-                                .padding(horizontal = 8.dp)
+                                .padding(horizontal = 4.dp)
                                 .testTag("tv_table_total_cell_${item.ticker}")
                         )
                     }
@@ -1535,12 +1538,12 @@ private fun CompactSortHeader(
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier
             .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 6.dp)
+            .padding(horizontal = 3.dp, vertical = 6.dp)
     ) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall.copy(
-                fontSize = 11.5.sp,
+                fontSize = 10.5.sp,
                 fontWeight = FontWeight.Bold
             ),
             color = if (active) MaterialTheme.colorScheme.primary else LocalMarketColors.current.subtleText,
@@ -1553,7 +1556,7 @@ private fun CompactSortHeader(
                 imageVector = if (ascending) Icons.Rounded.ArrowDropUp else Icons.Rounded.ArrowDropDown,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(13.dp)
+                modifier = Modifier.size(11.dp)
             )
         }
     }
@@ -1574,14 +1577,14 @@ private fun CompactTwoLineSortHeader(
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier
             .clickable(onClick = onClick)
-            .padding(horizontal = 4.dp, vertical = 4.dp)
+            .padding(horizontal = 3.dp, vertical = 4.dp)
     ) {
         Column(horizontalAlignment = Alignment.End) {
             Text(
                 text = topLabel,
                 style = MaterialTheme.typography.labelSmall.copy(
-                    fontSize = 11.sp,
-                    lineHeight = 12.sp,
+                    fontSize = 10.5.sp,
+                    lineHeight = 11.5.sp,
                     fontWeight = FontWeight.SemiBold
                 ),
                 color = textColor,
@@ -1592,8 +1595,8 @@ private fun CompactTwoLineSortHeader(
             Text(
                 text = bottomLabel,
                 style = MaterialTheme.typography.labelSmall.copy(
-                    fontSize = 11.sp,
-                    lineHeight = 12.sp,
+                    fontSize = 10.5.sp,
+                    lineHeight = 11.5.sp,
                     fontWeight = FontWeight.Bold
                 ),
                 color = textColor,
@@ -1607,7 +1610,7 @@ private fun CompactTwoLineSortHeader(
                 imageVector = if (ascending) Icons.Rounded.ArrowDropUp else Icons.Rounded.ArrowDropDown,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(13.dp)
+                modifier = Modifier.size(11.dp)
             )
         }
     }
@@ -1622,7 +1625,7 @@ private fun CompactValueCell(
     Text(
         text = text,
         style = TabularPriceStyle.copy(
-            fontSize = 12.5.sp,
+            fontSize = 12.sp,
             fontWeight = FontWeight.Medium,
             fontFeatureSettings = "tnum"
         ),
@@ -1631,7 +1634,7 @@ private fun CompactValueCell(
         maxLines = 1,
         softWrap = false,
         overflow = TextOverflow.Clip,
-        modifier = modifier.padding(horizontal = 8.dp)
+        modifier = modifier.padding(horizontal = 4.dp)
     )
 }
 
@@ -2389,14 +2392,14 @@ fun TradingViewWideChartsList(
                                 ema200Color = marketColors.emaPurple,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(144.dp)
+                                    .height(300.dp)
                             )
                         } else {
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(100.dp)
+                                    .height(240.dp)
                             ) {
                                 Text(
                                     text = "Loading live ${selectedTf.label} candles…",

@@ -391,7 +391,7 @@ fun GrowwLiveChartView(
         Box(
           modifier = Modifier
             .fillMaxWidth()
-            .height(248.dp)
+            .height(272.dp)
             .clip(RoundedCornerShape(8.dp))
             .background(SurfaceVariantDark)
             .border(0.6.dp, SurfaceBorder, RoundedCornerShape(8.dp))

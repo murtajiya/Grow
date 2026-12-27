@@ -570,18 +570,6 @@ fun PortfolioHoldingCard(
                     val isPos = stock.change >= 0
                     val deltaColor = if (isPos) marketColors.gain else marketColors.loss
                     val deltaBg = if (isPos) marketColors.gainContainer else marketColors.lossContainer
-                    if (stock.candles.size >= 2) {
-                        SparklineChart(
-                            candles = stock.candles.takeLast(36),
-                            previousClose = stock.previousClose,
-                            isPositive = isPos,
-                            strokeWidth = 1.5.dp,
-                            modifier = Modifier
-                                .width(44.dp)
-                                .height(22.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                    }
                     Column(horizontalAlignment = Alignment.End) {
                         Text(
                             text = Formatters.formatInr(stock.lastPrice),
@@ -652,6 +640,19 @@ fun PortfolioHoldingCard(
 
             // Box 1 — Holding Snapshot: Qty | Avg Buy | Value | P&L
             val pnlPositive = item.pnl >= 0.0
+            if (stock != null && stock.candles.size >= 2) {
+                SparklineChart(
+                    candles = stock.candles.takeLast(60),
+                    previousClose = stock.previousClose,
+                    isPositive = stock.change >= 0,
+                    strokeWidth = 1.7.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(80.dp)
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+            }
+
             val pnlColor = if (pnlPositive) marketColors.gain else marketColors.loss
             HoldingParameterBox(borderColor = marketColors.cardBorder) {
                 Row(

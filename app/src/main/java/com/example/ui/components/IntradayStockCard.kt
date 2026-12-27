@@ -194,19 +194,6 @@ fun IntradayStockCard(
                     }
                 }
 
-                if (stock.candles.size >= 2) {
-                    Spacer(modifier = Modifier.width(if (compact) 5.dp else 8.dp))
-                    SparklineChart(
-                        candles = stock.candles.takeLast(40),
-                        previousClose = stock.previousClose,
-                        isPositive = isPositive,
-                        strokeWidth = if (compact) 1.4.dp else 1.8.dp,
-                        modifier = Modifier
-                            .width(if (compact) 44.dp else 56.dp)
-                            .height(if (compact) 20.dp else 26.dp)
-                    )
-                }
-
                 Spacer(modifier = Modifier.width(if (compact) 4.dp else 6.dp))
 
                 Surface(
@@ -254,12 +241,25 @@ fun IntradayStockCard(
                 }
             }
 
-            Spacer(modifier = Modifier.height(if (compact) 3.dp else 6.dp))
+            if (stock.candles.size >= 2) {
+                Spacer(modifier = Modifier.height(if (compact) 4.dp else 6.dp))
+                SparklineChart(
+                    candles = stock.candles.takeLast(60),
+                    previousClose = stock.previousClose,
+                    isPositive = isPositive,
+                    strokeWidth = if (compact) 1.7.dp else 2.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(if (compact) 84.dp else 92.dp)
+                )
+            }
+
+            Spacer(modifier = Modifier.height(if (compact) 4.dp else 6.dp))
             HorizontalDivider(
                 thickness = if (compact) 0.5.dp else 1.dp,
                 color = marketColors.cardBorder.copy(alpha = 0.5f)
             )
-            Spacer(modifier = Modifier.height(if (compact) 3.dp else 6.dp))
+            Spacer(modifier = Modifier.height(if (compact) 4.dp else 6.dp))
 
             // Screener Attribute Grid: Row 1 (%Chg | Vol1W | 52H | 52L), Row 2 (TS | FS | RS | F% | MAS)
             val hubScores by TechnicalScoreHub.scores.collectAsStateWithLifecycle()
@@ -318,32 +318,32 @@ fun IntradayStockCard(
             if (compact) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     CompactMetricPair(
-                        label = "%Chg",
-                        value = Formatters.formatSignedPercent(stock.changePercent),
+                        label = "%",
+                        value = formatCompactCardSignedPercent(stock.changePercent),
                         valueColor = deltaColor,
-                        modifier = Modifier.weight(1.05f)
+                        modifier = Modifier.weight(0.95f)
                     )
                     CompactMetricPair(
-                        label = "Vol1W",
-                        value = Formatters.formatSignedPercent(stock.volumeVsWeekAvgPercent),
+                        label = "Vol",
+                        value = formatCompactCardSignedPercent(stock.volumeVsWeekAvgPercent, wholeIfLarge = true),
                         valueColor = volWeekColor,
-                        modifier = Modifier.weight(1.05f)
+                        modifier = Modifier.weight(1.22f)
                     )
                     CompactMetricPair(
                         label = "52H",
-                        value = String.format("%.1f%%", stock.downFrom52WHighPercent),
+                        value = String.format(Locale.US, "%.1f%%", stock.downFrom52WHighPercent),
                         valueColor = if (stock.downFrom52WHighPercent >= -5.0) marketColors.gain else marketColors.loss,
-                        modifier = Modifier.weight(0.95f)
+                        modifier = Modifier.weight(0.91f)
                     )
                     CompactMetricPair(
                         label = "52L",
-                        value = String.format("+%.1f%%", stock.upFrom52WLowPercent),
+                        value = formatCompactCardUnsignedPercent(stock.upFrom52WLowPercent),
                         valueColor = marketColors.gain,
-                        modifier = Modifier.weight(0.95f)
+                        modifier = Modifier.weight(0.92f)
                     )
                 }
 
@@ -360,7 +360,7 @@ fun IntradayStockCard(
                         rating = effectiveTsRating,
                         textColor = tsColor,
                         bgColor = tsBg,
-                        modifier = Modifier.weight(1.0f)
+                        modifier = Modifier.weight(0.96f)
                     )
                     CompactScorePair(
                         label = "FS",
@@ -368,22 +368,22 @@ fun IntradayStockCard(
                         rating = effectiveFsRating,
                         textColor = fsColor,
                         bgColor = fsBg,
-                        modifier = Modifier.weight(1.0f)
+                        modifier = Modifier.weight(0.96f)
                     )
                     CompactReturnScorePair(
                         summary = rs,
                         textColor = rsColor,
                         bgColor = rsBg,
                         modifier = Modifier
-                            .weight(0.95f)
+                            .weight(0.88f)
                             .testTag("screener_rs_${stock.metadata.ticker}")
                     )
                     CompactPdfPair(
-                        value = formatShareholdingPdfValue(stock.shareholdingPdf),
+                        value = formatCompactShareholdingPdfValue(stock.shareholdingPdf),
                         textColor = pdfColor,
                         bgColor = pdfBg,
                         modifier = Modifier
-                            .weight(0.96f)
+                            .weight(1.06f)
                             .testTag("screener_f_pct_${stock.metadata.ticker}")
                     )
                     CompactPdfPair(
@@ -392,21 +392,22 @@ fun IntradayStockCard(
                         bgColor = masBg,
                         label = "MAS",
                         modifier = Modifier
-                            .weight(0.84f)
+                            .weight(0.77f)
                             .testTag("screener_mas_${stock.metadata.ticker}")
                     )
                     Row(
                         modifier = Modifier
-                            .weight(0.84f)
+                            .weight(0.77f)
                             .testTag("screener_total_${stock.metadata.ticker}"),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        horizontalArrangement = Arrangement.spacedBy(1.5.dp)
                     ) {
                         Text(
                             text = "TOT",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp),
                             color = marketColors.subtleText,
-                            maxLines = 1
+                            maxLines = 1,
+                            softWrap = false
                         )
                         AnimatedScoreBadgeSurface(
                             valueKey = effectiveTotal,
@@ -415,11 +416,15 @@ fun IntradayStockCard(
                         ) {
                             Text(
                                 text = effectiveTotal?.toString() ?: "—",
-                                style = TabularPriceStyle.copy(fontSize = 9.5.sp, fontWeight = FontWeight.Bold),
+                                style = TabularPriceStyle.copy(
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFeatureSettings = "tnum"
+                                ),
                                 color = totalColor,
                                 maxLines = 1,
                                 softWrap = false,
-                                modifier = Modifier.padding(horizontal = 3.dp, vertical = 1.dp)
+                                modifier = Modifier.padding(horizontal = 2.5.dp, vertical = 1.dp)
                             )
                         }
                     }
@@ -433,25 +438,25 @@ fun IntradayStockCard(
                         label = "% Chg",
                         value = Formatters.formatSignedPercent(stock.changePercent),
                         valueColor = deltaColor,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(0.95f)
                     )
                     MetricColumn(
-                        label = "Vol 1W%",
-                        value = Formatters.formatSignedPercent(stock.volumeVsWeekAvgPercent),
+                        label = "Vol 1W",
+                        value = formatCompactCardSignedPercent(stock.volumeVsWeekAvgPercent, wholeIfLarge = true),
                         valueColor = volWeekColor,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1.15f)
                     )
                     MetricColumn(
-                        label = "H% (52W)",
-                        value = String.format("%.1f%%", stock.downFrom52WHighPercent),
+                        label = "52W High",
+                        value = String.format(Locale.US, "%.1f%%", stock.downFrom52WHighPercent),
                         valueColor = if (stock.downFrom52WHighPercent >= -5.0) marketColors.gain else marketColors.loss,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(0.95f)
                     )
                     MetricColumn(
-                        label = "L% (52W)",
-                        value = String.format("+%.1f%%", stock.upFrom52WLowPercent),
+                        label = "52W Low",
+                        value = formatCompactCardUnsignedPercent(stock.upFrom52WLowPercent),
                         valueColor = marketColors.gain,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(0.95f)
                     )
                 }
 
@@ -625,21 +630,26 @@ private fun CompactMetricPair(
     Row(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
+        horizontalArrangement = Arrangement.spacedBy(2.dp)
     ) {
         Text(
             text = label,
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
             color = LocalMarketColors.current.subtleText,
-            maxLines = 1
+            maxLines = 1,
+            softWrap = false
         )
         Text(
             text = value,
-            style = TabularPriceStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
+            style = TabularPriceStyle.copy(
+                fontSize = 10.sp,
+                fontWeight = FontWeight.SemiBold,
+                fontFeatureSettings = "tnum"
+            ),
             color = valueColor,
             maxLines = 1,
             softWrap = false,
-            overflow = TextOverflow.Ellipsis
+            overflow = TextOverflow.Clip
         )
     }
 }
@@ -656,13 +666,14 @@ private fun CompactScorePair(
     Row(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
+        horizontalArrangement = Arrangement.spacedBy(2.dp)
     ) {
         Text(
             text = label,
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
             color = LocalMarketColors.current.subtleText,
-            maxLines = 1
+            maxLines = 1,
+            softWrap = false
         )
         AnimatedScoreBadgeSurface(
             valueKey = score,
@@ -671,9 +682,13 @@ private fun CompactScorePair(
         ) {
             Text(
                 text = "$score·${rating.shortCode}",
-                style = TabularPriceStyle.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
+                style = TabularPriceStyle.copy(
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFeatureSettings = "tnum"
+                ),
                 color = textColor,
-                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                modifier = Modifier.padding(horizontal = 2.5.dp, vertical = 1.dp),
                 maxLines = 1,
                 softWrap = false
             )
@@ -746,11 +761,11 @@ private fun CompactPdfPair(
     Row(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(3.dp)
+        horizontalArrangement = Arrangement.spacedBy(2.dp)
     ) {
         Text(
             text = label,
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp),
             color = LocalMarketColors.current.subtleText,
             maxLines = 1,
             softWrap = false
@@ -761,12 +776,16 @@ private fun CompactPdfPair(
         ) {
             Text(
                 text = value,
-                style = TabularPriceStyle.copy(fontSize = 9.5.sp, fontWeight = FontWeight.Bold),
+                style = TabularPriceStyle.copy(
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFeatureSettings = "tnum"
+                ),
                 color = textColor,
-                modifier = Modifier.padding(horizontal = 3.5.dp, vertical = 1.dp),
+                modifier = Modifier.padding(horizontal = 2.5.dp, vertical = 1.dp),
                 maxLines = 1,
                 softWrap = false,
-                overflow = TextOverflow.Ellipsis
+                overflow = TextOverflow.Clip
             )
         }
     }
@@ -807,6 +826,32 @@ fun formatShareholdingPdfValue(metric: ShareholdingPdfMetric?): String {
     val qoq = metric?.qoqChangePct?.takeIf { it.isFinite() } ?: return "—"
     val sign = if (qoq >= 0.0) "+" else ""
     return String.format(Locale.US, "%s%.2f%%", sign, qoq)
+}
+
+private fun formatCompactShareholdingPdfValue(metric: ShareholdingPdfMetric?): String {
+    val qoq = metric?.qoqChangePct?.takeIf { it.isFinite() } ?: return "—"
+    val sign = if (qoq >= 0.0) "+" else ""
+    return String.format(Locale.US, "%s%.1f%%", sign, qoq)
+}
+
+private fun formatCompactCardSignedPercent(value: Double, wholeIfLarge: Boolean = false): String {
+    if (!value.isFinite()) return "—"
+    val sign = if (value > 0.0) "+" else ""
+    val absVal = kotlin.math.abs(value)
+    return when {
+        wholeIfLarge && absVal >= 100.0 -> String.format(Locale.US, "%s%.0f%%", sign, value)
+        wholeIfLarge && absVal >= 10.0 -> String.format(Locale.US, "%s%.0f%%", sign, value)
+        else -> String.format(Locale.US, "%s%.1f%%", sign, value)
+    }
+}
+
+private fun formatCompactCardUnsignedPercent(value: Double): String {
+    if (!value.isFinite()) return "—"
+    return if (kotlin.math.abs(value) >= 100.0) {
+        String.format(Locale.US, "+%.0f%%", value)
+    } else {
+        String.format(Locale.US, "+%.1f%%", value)
+    }
 }
 
 fun shareholdingPdfColors(
