@@ -57,6 +57,7 @@ data class QualityFundamentalStock(
     val return3M: Double?,
     val return6M: Double?,
     val return1Y: Double?,
+    val return3Y: Double? = null,
     val return5Y: Double?,
     val fsScore: Int,
     val rsScore: Int,
@@ -64,5 +65,16 @@ data class QualityFundamentalStock(
     val ssScore: Int?,
     val lastRefreshedDate: String = "",
     val evaluatedAtMillis: Long = 0L,
-    val status: String = QualityStockStatus.ACTIVE
+    val status: String = QualityStockStatus.ACTIVE,
+    val opProfitQoqPct: Double? = null,
+    val opProfitQoyPct: Double? = null,
+    val opProfitTtmPct: Double? = null,
+    val opProfitYoyPct: Double? = null,
+    val patQoqPct: Double? = null,
+    val patQoyPct: Double? = null,
+    val patTtmPct: Double? = null,
+    val patYoyPct: Double? = null,
+    val growthBackfilledAtMillis: Long = 0L,
+    val cagr3Y: Double? = null,
+    val perf3YBackfilledAtMillis: Long = 0L
 )

@@ -775,6 +775,20 @@ class ScreenerViewModel(
                                 if (runOneTimeRecalc) {
                                     didReevalFsFromCacheThisSession = true
                                     qRepo.recalculateAllCachedScores(stocks)
+                                    // Local 0-byte derivation + off-market-hours daily backfill
+                                    qRepo.backfillMissingGrowthCells(
+                                        liveStocks = stocks,
+                                        allowNetwork = false
+                                    )
+                                    qRepo.backfillMissingReturn3Y(
+                                        liveStocks = stocks,
+                                        snapshotDao = marketRepository.getSnapshotDao(),
+                                        offlineCacheDao = marketRepository.getOfflineCacheDao(),
+                                        allowNetwork = false,
+                                        onPersistedSnapshotPerf3Y = { sym, perf3Y ->
+                                            marketRepository.updateCachedPerf3y(sym, perf3Y)
+                                        }
+                                    )
                                 }
                                 if (stocks.size < com.example.data.repository.MasterQualityRepository.MIN_SAFE_UNIVERSE_COUNT) {
                                     null
@@ -783,7 +797,21 @@ class ScreenerViewModel(
                                         screener = masterScreener,
                                         stocks = stocks,
                                         forceRefresh = false
-                                    ) ?: if (runOneTimeRecalc) {
+                                    )?.also {
+                                        qRepo.backfillMissingGrowthCells(
+                                            liveStocks = stocks,
+                                            allowNetwork = true
+                                        )
+                                        qRepo.backfillMissingReturn3Y(
+                                            liveStocks = stocks,
+                                            snapshotDao = marketRepository.getSnapshotDao(),
+                                            offlineCacheDao = marketRepository.getOfflineCacheDao(),
+                                            allowNetwork = true,
+                                            onPersistedSnapshotPerf3Y = { sym, perf3Y ->
+                                                marketRepository.updateCachedPerf3y(sym, perf3Y)
+                                            }
+                                        )
+                                    } ?: if (runOneTimeRecalc) {
                                         reevalNeeded = true
                                         qRepo.reevaluateFromCache(
                                             screener = masterScreener,

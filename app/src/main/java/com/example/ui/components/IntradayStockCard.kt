@@ -274,19 +274,6 @@ fun IntradayStockCard(
                 }
             }
 
-            if (stock.candles.size >= 2) {
-                Spacer(modifier = Modifier.height(if (compact) 4.dp else 6.dp))
-                SparklineChart(
-                    candles = stock.candles.takeLast(60),
-                    previousClose = stock.previousClose,
-                    isPositive = isPositive,
-                    strokeWidth = if (compact) 1.7.dp else 2.dp,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(StockChartCardHeight)
-                )
-            }
-
             Spacer(modifier = Modifier.height(if (compact) 4.dp else 6.dp))
             HorizontalDivider(
                 thickness = if (compact) 0.5.dp else 1.dp,

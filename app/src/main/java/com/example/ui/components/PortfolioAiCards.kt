@@ -17,9 +17,11 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -640,19 +642,6 @@ fun PortfolioHoldingCard(
 
             // Box 1 — Holding Snapshot: Qty | Avg Buy | Value | P&L
             val pnlPositive = item.pnl >= 0.0
-            if (stock != null && stock.candles.size >= 2) {
-                SparklineChart(
-                    candles = stock.candles.takeLast(60),
-                    previousClose = stock.previousClose,
-                    isPositive = stock.change >= 0,
-                    strokeWidth = 1.7.dp,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(StockChartCardHeight)
-                )
-                Spacer(modifier = Modifier.height(6.dp))
-            }
-
             val pnlColor = if (pnlPositive) marketColors.gain else marketColors.loss
             HoldingParameterBox(borderColor = marketColors.cardBorder) {
                 Row(
@@ -1034,13 +1023,21 @@ fun PortfolioHoldingCard(
                     }
                     Spacer(modifier = Modifier.height(4.dp))
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(IntrinsicSize.Max),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        PortfolioReturnMetricCell("6M%", rs.return6M, Modifier.weight(1f))
-                        PortfolioReturnMetricCell("1Y%", rs.return1Y, Modifier.weight(1f))
-                        PortfolioReturnMetricCell("5Y%", rs.return5Y, Modifier.weight(1f))
-                        Spacer(modifier = Modifier.weight(1f))
+                        PortfolioReturnMetricCell("6M%", rs.return6M, Modifier.weight(1f).fillMaxHeight())
+                        PortfolioReturnMetricCell("1Y%", rs.return1Y, Modifier.weight(1f).fillMaxHeight())
+                        val cagr3YLabel = rs.cagr3Y?.let { "CAGR ${formatReturnPercent(it)}" }
+                        PortfolioReturnMetricCell(
+                            label = "3Y%",
+                            value = rs.return3Y,
+                            modifier = Modifier.weight(1f).fillMaxHeight(),
+                            subLabel = cagr3YLabel
+                        )
+                        PortfolioReturnMetricCell("5Y%", rs.return5Y, Modifier.weight(1f).fillMaxHeight())
                     }
                 }
 
@@ -1955,7 +1952,8 @@ fun StockAiAnalysisCard(
 private fun PortfolioReturnMetricCell(
     label: String,
     value: Double?,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    subLabel: String? = null
 ) {
     val marketColors = LocalMarketColors.current
     val validValue = value?.takeIf { it.isFinite() }
@@ -1964,12 +1962,33 @@ private fun PortfolioReturnMetricCell(
         validValue >= 0.0 -> marketColors.gain
         else -> marketColors.loss
     }
-    PortfolioMetricItem(
-        label = label,
-        value = formatReturnPercent(validValue),
-        valueColor = valueColor,
-        modifier = modifier
-    )
+    Column(modifier = modifier.padding(end = 3.dp)) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, lineHeight = 11.sp),
+            color = marketColors.subtleText,
+            maxLines = 1,
+            softWrap = false
+        )
+        Text(
+            text = formatReturnPercent(validValue),
+            style = TabularPriceStyle.copy(fontSize = 11.sp, lineHeight = 13.sp, fontWeight = FontWeight.Bold),
+            color = valueColor,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
+        )
+        if (!subLabel.isNullOrBlank()) {
+            Text(
+                text = subLabel,
+                style = TabularPriceStyle.copy(fontSize = 8.sp, lineHeight = 10.sp, fontWeight = FontWeight.Medium),
+                color = valueColor.copy(alpha = 0.85f),
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
 }
 
 @Composable

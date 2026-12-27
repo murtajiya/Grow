@@ -31,6 +31,9 @@ interface StockSnapshotDao {
     @Query("DELETE FROM stock_snapshots")
     suspend fun clearAllStocks()
 
+    @Query("UPDATE stock_snapshots SET perf3yPct = :perf3y WHERE symbol = :symbol AND (perf3yPct IS NULL OR perf3yPct != :perf3y)")
+    suspend fun updatePerf3y(symbol: String, perf3y: Double)
+
     @Query("UPDATE stock_snapshots SET candlesJson = '[]', intradayCandlesJson = '[]', dailyCandlesJson = '[]'")
     suspend fun clearAllCandleBlobs()
 

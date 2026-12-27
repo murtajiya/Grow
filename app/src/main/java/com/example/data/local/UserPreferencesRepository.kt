@@ -1212,9 +1212,23 @@ class UserPreferencesRepository(private val context: Context) {
         if (raw.isNullOrBlank()) {
             return ChartIndicatorSettings(chartStyleName = fallbackStyle)
         }
-        return runCatching {
+        val decoded = runCatching {
             json.decodeFromString<ChartIndicatorSettings>(raw)
         }.getOrDefault(ChartIndicatorSettings(chartStyleName = fallbackStyle))
+        return if (decoded.defaultsVersion < 2) {
+            decoded.copy(
+                showSma20 = false,
+                showSma50 = false,
+                showEma10 = true,
+                showEma20 = true,
+                showEma50 = false,
+                showEma200 = false,
+                showPriceAxis = true,
+                defaultsVersion = 2
+            )
+        } else {
+            decoded
+        }
     }
 
     private fun decodeActiveScreenerSnapshot(raw: String?): SavedScreener? {

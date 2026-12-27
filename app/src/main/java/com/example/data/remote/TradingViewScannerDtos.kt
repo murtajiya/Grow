@@ -174,8 +174,18 @@ object ScannerColumns {
         "price_earnings_growth_ttm"
     )
 
+    val extendedOpIncomeAndTtmColumns: List<String> = listOf(
+        "net_income_ttm_growth",
+        "operating_income_qoq_growth_fq",
+        "operating_income_yoy_growth_fq",
+        "operating_income_yoy_growth_ttm",
+        "operating_income_yoy_growth_fy",
+        "Perf.3Y"
+    )
+
     val coreWithBaseExtended: List<String> = coreAll + extendedBaseFundamentalColumns
-    val all: List<String> = coreAll + extendedFundamentalColumns
+    val coreWithExtendedNoOpIncome: List<String> = coreAll + extendedFundamentalColumns
+    val all: List<String> = coreWithExtendedNoOpIncome + extendedOpIncomeAndTtmColumns
 
     private val extBase = coreAll.size
     val SALES_QOQ_FQ = extBase + 0
@@ -204,6 +214,12 @@ object ScannerColumns {
     val TOTAL_REVENUE = extBase + 23
     val BETA_1Y = extBase + 24
     val PEG_TTM = extBase + 25
+    val NET_INCOME_TTM_FALLBACK = extBase + 26
+    val OP_INCOME_QOQ_FQ = extBase + 27
+    val OP_INCOME_YOY_FQ = extBase + 28
+    val OP_INCOME_YOY_TTM = extBase + 29
+    val OP_INCOME_YOY_FY = extBase + 30
+    val PERF_3Y = extBase + 31
 
     fun maBlockStart(tfOrderIndex: Int): Int = baseColumns.size + tfOrderIndex * MA_BLOCK_SIZE
 
@@ -355,7 +371,7 @@ object ScannerColumns {
             "ebitda_yoy_growth_ttm"
         )
 
-        val columns: List<String> = coreColumns + listOf(
+        val baseExtendedColumns: List<String> = coreColumns + listOf(
             "total_revenue",
             "operating_margin",
             "net_margin",
@@ -367,5 +383,15 @@ object ScannerColumns {
             "earnings_per_share_diluted_yoy_growth_fy",
             "price_earnings_growth_ttm"
         )
+
+        val extendedOpIncomeColumns: List<String> = listOf(
+            "net_income_ttm_growth",
+            "operating_income_qoq_growth_fq",
+            "operating_income_yoy_growth_fq",
+            "operating_income_yoy_growth_ttm",
+            "operating_income_yoy_growth_fy"
+        )
+
+        val columns: List<String> = baseExtendedColumns + extendedOpIncomeColumns
     }
 }

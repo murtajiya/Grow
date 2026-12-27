@@ -97,6 +97,8 @@ data class StockDetailUiState(
     val candles: List<OhlcCandle> = emptyList(),
     val sma20Series: List<Double> = emptyList(),
     val sma50Series: List<Double> = emptyList(),
+    val ema10Series: List<Double> = emptyList(),
+    val ema200Series: List<Double> = emptyList(),
     val rsi14Series: List<Double> = emptyList(),
     val macdLineSeries: List<Double> = emptyList(),
     val macdSignalSeries: List<Double> = emptyList(),
@@ -112,14 +114,17 @@ data class StockDetailUiState(
     val chartAnalysis: TechnicalChartAnalysis? = null,
     val chartStyle: ChartStyle = ChartStyle.CANDLE,
     val showVwap: Boolean = false,
-    val showSma20: Boolean = true,
+    val showSma20: Boolean = false,
     val showSma50: Boolean = false,
+    val showEma10: Boolean = true,
     val showEma20: Boolean = true,
     val showEma50: Boolean = false,
+    val showEma200: Boolean = false,
     val showVolume: Boolean = true,
     val showRsi: Boolean = false,
     val showMacd: Boolean = false,
     val showPivots: Boolean = true,
+    val showPriceAxis: Boolean = true,
     val dailyPivots: PivotLevels? = null,
     val drawingTool: ChartDrawingTool = ChartDrawingTool.NONE,
     val drawings: List<ChartDrawing> = emptyList(),
@@ -342,6 +347,8 @@ class StockDetailViewModel(
         val closes = candles.map { it.close }
         val sma20 = if (closes.isNotEmpty()) TechnicalIndicators.computeSmaSeries(closes, 20) else emptyList()
         val sma50 = if (closes.isNotEmpty()) TechnicalIndicators.computeSmaSeries(closes, 50) else emptyList()
+        val ema10 = if (closes.isNotEmpty()) TechnicalIndicators.computeEmaSeries(closes, 10) else emptyList()
+        val ema200 = if (closes.isNotEmpty()) TechnicalIndicators.computeEmaSeries(closes, 200) else emptyList()
         val rsiSeries = if (closes.isNotEmpty()) TechnicalIndicators.computeRsiSeries(closes, 14) else emptyList()
         val macdSeries = TechnicalIndicators.computeMacdSeries(closes)
 
@@ -447,18 +454,27 @@ class StockDetailViewModel(
             } else {
                 base
             }
-            if (liveDayChangePct != null && merged.return1D == null) {
-                ReturnScoreCalculator.evaluate(
-                    return1D = liveDayChangePct,
-                    return1W = merged.return1W,
-                    return1M = merged.return1M,
-                    return3M = merged.return3M,
-                    return6M = merged.return6M,
-                    return1Y = merged.return1Y,
-                    return5Y = merged.return5Y
-                )
+            val liveUnifiedRet3Y = researchBundle.unifiedScores[UnifiedScoreEngine.normalizeSymbol(s.metadata.symbol)]?.rsSummary?.return3Y
+                ?: researchBundle.unifiedScores[UnifiedScoreEngine.normalizeSymbol(symbol)]?.rsSummary?.return3Y
+            val withUnifiedRet3Y = if (merged.return3Y == null && liveUnifiedRet3Y != null) {
+                merged.copy(return3Y = liveUnifiedRet3Y)
             } else {
                 merged
+            }
+            if (liveDayChangePct != null && withUnifiedRet3Y.return1D == null) {
+                ReturnScoreCalculator.evaluate(
+                    return1D = liveDayChangePct,
+                    return1W = withUnifiedRet3Y.return1W,
+                    return1M = withUnifiedRet3Y.return1M,
+                    return3M = withUnifiedRet3Y.return3M,
+                    return6M = withUnifiedRet3Y.return6M,
+                    return1Y = withUnifiedRet3Y.return1Y,
+                    return5Y = withUnifiedRet3Y.return5Y,
+                    returnAll = withUnifiedRet3Y.returnAll,
+                    return3Y = withUnifiedRet3Y.return3Y
+                )
+            } else {
+                withUnifiedRet3Y
             }
         }
 
@@ -521,6 +537,8 @@ class StockDetailViewModel(
             candles = candles,
             sma20Series = sma20,
             sma50Series = sma50,
+            ema10Series = ema10,
+            ema200Series = ema200,
             rsi14Series = rsiSeries,
             macdLineSeries = macdSeries.macdLine,
             macdSignalSeries = macdSeries.signalLine,
@@ -538,12 +556,15 @@ class StockDetailViewModel(
             showVwap = savedSettings.showVwap,
             showSma20 = savedSettings.showSma20,
             showSma50 = savedSettings.showSma50,
+            showEma10 = savedSettings.showEma10,
             showEma20 = savedSettings.showEma20,
             showEma50 = savedSettings.showEma50,
+            showEma200 = savedSettings.showEma200,
             showVolume = savedSettings.showVolume,
             showRsi = savedSettings.showRsi,
             showMacd = savedSettings.showMacd,
             showPivots = savedSettings.showPivots,
+            showPriceAxis = savedSettings.showPriceAxis,
             dailyPivots = dailyPivots,
             drawingTool = controls.drawingTool,
             drawings = controls.drawings,
@@ -588,6 +609,7 @@ class StockDetailViewModel(
         loadVerifiedResearchData(forceRefresh = false)
         loadMultiTimeframeTechnicals()
         hydrateCachedSwot()
+        triggerReturn3YBackfillIfMissing()
 
         // Market-hours reconciliation loop (09:00 AM–15:30 IST):
         // Live price ticks already patch the active rightmost OHLC candle in-memory every 3.5s via
@@ -1112,7 +1134,7 @@ class StockDetailViewModel(
             else -> MarginScoreRating.WEAK
         }
         val hasReturns = row.return1W != null || row.return1M != null || row.return3M != null ||
-            row.return6M != null || row.return1Y != null || row.return5Y != null
+            row.return6M != null || row.return1Y != null || row.return3Y != null || row.return5Y != null
         val pdfMetric = if (row.pdfLatestPct != null && row.pdfQoqPct != null) {
             ShareholdingPdfMetric(
                 latestPdfPct = row.pdfLatestPct,
@@ -1184,6 +1206,7 @@ class StockDetailViewModel(
                 return3M = row.return3M,
                 return6M = row.return6M,
                 return1Y = row.return1Y,
+                return3Y = row.return3Y,
                 return5Y = row.return5Y,
                 returnScore = row.rsScore,
                 rating = rsRating,
@@ -1634,6 +1657,12 @@ class StockDetailViewModel(
         }
     }
 
+    fun toggleEma10() {
+        viewModelScope.launch {
+            prefsRepository.updateChartIndicatorSettings { it.copy(showEma10 = !it.showEma10) }
+        }
+    }
+
     fun toggleEma20() {
         viewModelScope.launch {
             prefsRepository.updateChartIndicatorSettings { it.copy(showEma20 = !it.showEma20) }
@@ -1643,6 +1672,12 @@ class StockDetailViewModel(
     fun toggleEma50() {
         viewModelScope.launch {
             prefsRepository.updateChartIndicatorSettings { it.copy(showEma50 = !it.showEma50) }
+        }
+    }
+
+    fun toggleEma200() {
+        viewModelScope.launch {
+            prefsRepository.updateChartIndicatorSettings { it.copy(showEma200 = !it.showEma200) }
         }
     }
 
@@ -1667,6 +1702,12 @@ class StockDetailViewModel(
     fun togglePivots() {
         viewModelScope.launch {
             prefsRepository.updateChartIndicatorSettings { it.copy(showPivots = !it.showPivots) }
+        }
+    }
+
+    fun togglePriceAxis() {
+        viewModelScope.launch {
+            prefsRepository.updateChartIndicatorSettings { it.copy(showPriceAxis = !it.showPriceAxis) }
         }
     }
 
@@ -1751,6 +1792,28 @@ class StockDetailViewModel(
                     unwrapFirestoreError(e)
                 }
             }
+        }
+    }
+
+    private fun triggerReturn3YBackfillIfMissing() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val currentStock = runCatching { marketRepository.observeStock(symbol).first() }.getOrNull()
+            if (currentStock?.returnSummary?.return3Y?.isFinite() == true) return@launch
+            val controls = controlsFlow.value
+            val cachedLongCandles = controls.periodCandles[ChartPeriodTimeframe.Y5]
+                ?: currentStock?.candles.orEmpty()
+            val liveLtp = currentStock?.lastPrice ?: 0.0
+            com.example.data.repository.Return3YBackfillEngine.backfillSingleSymbol(
+                symbol = currentStock?.metadata?.symbol ?: symbol,
+                liveLtp = liveLtp,
+                localCandles = cachedLongCandles,
+                dao = masterQualityRepository?.getDao(),
+                snapshotDao = marketRepository.getSnapshotDao(),
+                offlineCacheDao = marketRepository.getOfflineCacheDao(),
+                onPersistedSnapshotPerf3Y = { sym, perf3Y ->
+                    marketRepository.updateCachedPerf3y(sym, perf3Y)
+                }
+            )
         }
     }
 

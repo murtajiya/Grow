@@ -82,6 +82,21 @@ class DailyMaintenanceWorker(
                     stocks = cachedStocks,
                     forceRefresh = false
                 )
+                com.example.data.repository.FundamentalGrowthBackfillEngine.backfillMissingGrowthCells(
+                    dao = database.qualityFundamentalStockDao(),
+                    liveStocks = cachedStocks,
+                    allowNetwork = true
+                )
+                com.example.data.repository.Return3YBackfillEngine.backfillMissingReturn3Y(
+                    dao = database.qualityFundamentalStockDao(),
+                    snapshotDao = database.stockSnapshotDao(),
+                    offlineCacheDao = database.offlineCacheDao(),
+                    liveStocks = cachedStocks,
+                    allowNetwork = true,
+                    onPersistedSnapshotPerf3Y = { sym, perf3Y ->
+                        marketRepo.updateCachedPerf3y(sym, perf3Y)
+                    }
+                )
             }
         }.onFailure { err ->
             Log.w(TAG, "Daily Master Quality scan skipped: ${err.message}")

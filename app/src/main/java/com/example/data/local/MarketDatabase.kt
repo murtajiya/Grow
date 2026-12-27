@@ -19,7 +19,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         TierFreshnessEntity::class,
         QualityFundamentalStock::class
     ],
-    version = 15,
+    version = 18,
     exportSchema = false
 )
 abstract class MarketDatabase : RoomDatabase() {
@@ -182,6 +182,34 @@ abstract class MarketDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_15_16 = object : Migration(15, 16) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `quality_fundamental_stocks` ADD COLUMN `opProfitQoqPct` REAL")
+                db.execSQL("ALTER TABLE `quality_fundamental_stocks` ADD COLUMN `opProfitQoyPct` REAL")
+                db.execSQL("ALTER TABLE `quality_fundamental_stocks` ADD COLUMN `opProfitTtmPct` REAL")
+                db.execSQL("ALTER TABLE `quality_fundamental_stocks` ADD COLUMN `opProfitYoyPct` REAL")
+                db.execSQL("ALTER TABLE `quality_fundamental_stocks` ADD COLUMN `patQoqPct` REAL")
+                db.execSQL("ALTER TABLE `quality_fundamental_stocks` ADD COLUMN `patQoyPct` REAL")
+                db.execSQL("ALTER TABLE `quality_fundamental_stocks` ADD COLUMN `patTtmPct` REAL")
+                db.execSQL("ALTER TABLE `quality_fundamental_stocks` ADD COLUMN `patYoyPct` REAL")
+                db.execSQL("ALTER TABLE `quality_fundamental_stocks` ADD COLUMN `growthBackfilledAtMillis` INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
+        private val MIGRATION_16_17 = object : Migration(16, 17) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `stock_snapshots` ADD COLUMN `perf3yPct` REAL")
+                db.execSQL("ALTER TABLE `quality_fundamental_stocks` ADD COLUMN `return3Y` REAL")
+            }
+        }
+
+        private val MIGRATION_17_18 = object : Migration(17, 18) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `quality_fundamental_stocks` ADD COLUMN `cagr3Y` REAL")
+                db.execSQL("ALTER TABLE `quality_fundamental_stocks` ADD COLUMN `perf3YBackfilledAtMillis` INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         fun getInstance(context: Context): MarketDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -196,7 +224,10 @@ abstract class MarketDatabase : RoomDatabase() {
                         MIGRATION_11_12,
                         MIGRATION_12_13,
                         MIGRATION_13_14,
-                        MIGRATION_14_15
+                        MIGRATION_14_15,
+                        MIGRATION_15_16,
+                        MIGRATION_16_17,
+                        MIGRATION_17_18
                     )
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()

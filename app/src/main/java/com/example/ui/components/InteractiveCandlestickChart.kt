@@ -95,18 +95,24 @@ fun InteractiveCandlestickChart(
     modifier: Modifier = Modifier,
     sma20Series: List<Double> = emptyList(),
     sma50Series: List<Double> = emptyList(),
+    ema10Series: List<Double> = emptyList(),
     ema50Series: List<Double> = emptyList(),
+    ema200Series: List<Double> = emptyList(),
     rsi14Series: List<Double> = emptyList(),
     macdLineSeries: List<Double> = emptyList(),
     macdSignalSeries: List<Double> = emptyList(),
     macdHistogramSeries: List<Double> = emptyList(),
     showSma20: Boolean = false,
     showSma50: Boolean = false,
-    showEma50: Boolean = true,
+    showEma10: Boolean = true,
+    showEma50: Boolean = false,
+    showEma200: Boolean = false,
     showRsi: Boolean = true,
     showMacd: Boolean = false,
     pivotLevels: PivotLevels? = null,
     showPivots: Boolean = false,
+    showPriceAxis: Boolean = true,
+    onTogglePriceAxis: (() -> Unit)? = null,
     supportResistance: SupportResistanceOverlay? = null,
     showSupportResistance: Boolean = true,
     technicalStatusLabel: String? = null,
@@ -135,7 +141,8 @@ fun InteractiveCandlestickChart(
     val totalCount = candles.size
     val minVisibleCandles = minOf(12, totalCount).coerceAtLeast(1)
     val maxVisibleCandles = totalCount.coerceAtLeast(1)
-    var visibleCountFloat by remember(candles) { mutableFloatStateOf(maxVisibleCandles.toFloat()) }
+    val defaultVisibleCandles = minOf(maxVisibleCandles, 48).coerceAtLeast(minVisibleCandles)
+    var visibleCountFloat by remember(candles) { mutableFloatStateOf(defaultVisibleCandles.toFloat()) }
     var endIndexFloat by remember(candles) { mutableFloatStateOf((totalCount - 1).coerceAtLeast(0).toFloat()) }
 
     val visibleCount = visibleCountFloat.roundToInt().coerceIn(minVisibleCandles, maxVisibleCandles)
@@ -149,7 +156,7 @@ fun InteractiveCandlestickChart(
     } else {
         0
     }
-    val isZoomedIn = totalCount > minVisibleCandles && visibleCount < totalCount
+    val isZoomedIn = totalCount > minVisibleCandles && visibleCount < defaultVisibleCandles
 
     val gridColor = marketColors.cardBorder.copy(alpha = 0.42f)
     val crosshairColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f)
@@ -160,8 +167,10 @@ fun InteractiveCandlestickChart(
     val vwapColor = marketColors.vwapCyan
     val sma20Color = Color(0xFF22C55E)
     val sma50Color = Color(0xFFEC4899)
+    val ema10Color = Color(0xFF38BDF8)
     val ema20Color = marketColors.signalAmber
     val ema50Color = Color(0xFFA855F7)
+    val ema200Color = Color(0xFFF97316)
     val rsiLineColor = Color(0xFF38BDF8)
     val macdLineColor = Color(0xFF38BDF8)
     val macdSignalColor = Color(0xFFF97316)
@@ -179,8 +188,10 @@ fun InteractiveCandlestickChart(
     val activeVwap = vwapSeries.getOrNull(activeIdx)
     val activeSma20 = sma20Series.getOrNull(activeIdx)
     val activeSma50 = sma50Series.getOrNull(activeIdx)
+    val activeEma10 = ema10Series.getOrNull(activeIdx)
     val activeEma20 = ema20Series.getOrNull(activeIdx)
     val activeEma50 = ema50Series.getOrNull(activeIdx)
+    val activeEma200 = ema200Series.getOrNull(activeIdx)
     val activeRsi = rsi14Series.getOrNull(activeIdx)
     val activeMacd = macdLineSeries.getOrNull(activeIdx)
 
@@ -205,11 +216,17 @@ fun InteractiveCandlestickChart(
     val visibleSma50 = remember(sma50Series, visibleStartIdx, visibleEndIdx, candles.size) {
         if (sma50Series.size == candles.size && candles.isNotEmpty()) sma50Series.subList(visibleStartIdx, visibleEndIdx + 1) else emptyList()
     }
+    val visibleEma10 = remember(ema10Series, visibleStartIdx, visibleEndIdx, candles.size) {
+        if (ema10Series.size == candles.size && candles.isNotEmpty()) ema10Series.subList(visibleStartIdx, visibleEndIdx + 1) else emptyList()
+    }
     val visibleEma20 = remember(ema20Series, visibleStartIdx, visibleEndIdx, candles.size) {
         if (ema20Series.size == candles.size && candles.isNotEmpty()) ema20Series.subList(visibleStartIdx, visibleEndIdx + 1) else emptyList()
     }
     val visibleEma50 = remember(ema50Series, visibleStartIdx, visibleEndIdx, candles.size) {
         if (ema50Series.size == candles.size && candles.isNotEmpty()) ema50Series.subList(visibleStartIdx, visibleEndIdx + 1) else emptyList()
+    }
+    val visibleEma200 = remember(ema200Series, visibleStartIdx, visibleEndIdx, candles.size) {
+        if (ema200Series.size == candles.size && candles.isNotEmpty()) ema200Series.subList(visibleStartIdx, visibleEndIdx + 1) else emptyList()
     }
     val visibleRsi = remember(rsi14Series, visibleStartIdx, visibleEndIdx, candles.size) {
         if (rsi14Series.size == candles.size && candles.isNotEmpty()) rsi14Series.subList(visibleStartIdx, visibleEndIdx + 1) else emptyList()
@@ -225,9 +242,9 @@ fun InteractiveCandlestickChart(
     }
 
     val priceBounds = remember(
-        visibleCandles, previousClose, showVwap, showSma20, showSma50, showEma20, showEma50,
-        showPivots, showSupportResistance, visibleVwap, visibleSma20, visibleSma50, visibleEma20,
-        visibleEma50, pivotLevels, supportResistance
+        visibleCandles, previousClose, showVwap, showSma20, showSma50, showEma10, showEma20, showEma50,
+        showEma200, showPivots, showSupportResistance, visibleVwap, visibleSma20, visibleSma50,
+        visibleEma10, visibleEma20, visibleEma50, visibleEma200, pivotLevels, supportResistance
     ) {
         computeChartPriceBounds(
             candles = visibleCandles,
@@ -235,14 +252,18 @@ fun InteractiveCandlestickChart(
             showVwap = showVwap,
             showSma20 = showSma20,
             showSma50 = showSma50,
+            showEma10 = showEma10,
             showEma20 = showEma20,
             showEma50 = showEma50,
+            showEma200 = showEma200,
             showPivots = showPivots,
             vwapSeries = visibleVwap,
             sma20Series = visibleSma20,
             sma50Series = visibleSma50,
+            ema10Series = visibleEma10,
             ema20Series = visibleEma20,
             ema50Series = visibleEma50,
+            ema200Series = visibleEma200,
             pivotLevels = pivotLevels,
             supportResistance = supportResistance,
             showSupportResistance = showSupportResistance
@@ -281,8 +302,8 @@ fun InteractiveCandlestickChart(
             Canvas(
                 modifier = Modifier
                     .fillMaxSize()
-                    .pointerInput(candles, showVolume, hasRsiPane, hasMacdPane, hasFloatingIntervalBar) {
-                        val rightAxisPx = 46.dp.toPx()
+                    .pointerInput(candles, showVolume, hasRsiPane, hasMacdPane, hasFloatingIntervalBar, showPriceAxis) {
+                        val rightAxisPx = if (showPriceAxis) 46.dp.toPx() else 0f
                         val xAxisPx = 20.dp.toPx()
                         val topLegendPadPx = if (hasFloatingIntervalBar) 44.dp.toPx() else 24.dp.toPx()
                         val paneGapPx = 6.dp.toPx()
@@ -440,7 +461,7 @@ fun InteractiveCandlestickChart(
                         }
                     }
             ) {
-                val rightAxisWidth = 46.dp.toPx()
+                val rightAxisWidth = if (showPriceAxis) 46.dp.toPx() else 0f
                 val xAxisHeight = 16.dp.toPx()
                 val topLegendPad = if (hasFloatingIntervalBar) 38.dp.toPx() else 22.dp.toPx()
                 val paneGap = 5.dp.toPx()
@@ -491,15 +512,17 @@ fun InteractiveCandlestickChart(
                     fontFeatureSettings = "tnum"
                 )
 
-                // Right Y-Axis Divider
-                drawLine(
-                    color = gridColor,
-                    start = Offset(plotWidth, 0f),
-                    end = Offset(plotWidth, usableHeight),
-                    strokeWidth = 0.75.dp.toPx()
-                )
+                // Right Y-Axis Divider (hidden when axis collapsed for full-width chart)
+                if (showPriceAxis) {
+                    drawLine(
+                        color = gridColor,
+                        start = Offset(plotWidth, 0f),
+                        end = Offset(plotWidth, usableHeight),
+                        strokeWidth = 0.75.dp.toPx()
+                    )
+                }
 
-                // Subtle Horizontal Grid Lines + Compact Right Y-Axis Price Ticks
+                // Subtle Horizontal Grid Lines + Optional Right Y-Axis Price Ticks
                 val gridSteps = 4
                 for (step in 0..gridSteps) {
                     val fraction = step / gridSteps.toFloat()
@@ -511,22 +534,24 @@ fun InteractiveCandlestickChart(
                         end = Offset(plotWidth, gy),
                         strokeWidth = 0.8f
                     )
-                    val tickLabel = Formatters.formatNumber(
-                        tickPrice,
-                        decimals = when {
-                            tickPrice >= 1000.0 -> 0
-                            tickPrice >= 100.0 -> 1
-                            else -> 2
-                        }
-                    )
-                    val measured = textMeasurer.measure(tickLabel, axisTextStyle)
-                    drawText(
-                        textLayoutResult = measured,
-                        topLeft = Offset(
-                            x = plotWidth + 2.5.dp.toPx(),
-                            y = (gy - measured.size.height / 2f).coerceIn(2f, (pricePaneHeight - measured.size.height).coerceAtLeast(2f))
+                    if (showPriceAxis) {
+                        val tickLabel = Formatters.formatNumber(
+                            tickPrice,
+                            decimals = when {
+                                tickPrice >= 1000.0 -> 0
+                                tickPrice >= 100.0 -> 1
+                                else -> 2
+                            }
                         )
-                    )
+                        val measured = textMeasurer.measure(tickLabel, axisTextStyle)
+                        drawText(
+                            textLayoutResult = measured,
+                            topLeft = Offset(
+                                x = plotWidth + 2.5.dp.toPx(),
+                                y = (gy - measured.size.height / 2f).coerceIn(2f, (pricePaneHeight - measured.size.height).coerceAtLeast(2f))
+                            )
+                        )
+                    }
                 }
 
                 // Previous Close Dashed Line
@@ -570,8 +595,10 @@ fun InteractiveCandlestickChart(
                     }
                     showPivots && pivotLevels != null && supportResistance == null -> {
                         buildList {
+                            if (pivotLevels.r2.isFinite() && pivotLevels.r2 > 0.0) add(Triple("R2", pivotLevels.r2, true))
                             if (pivotLevels.r1.isFinite() && pivotLevels.r1 > 0.0) add(Triple("R1", pivotLevels.r1, true))
                             if (pivotLevels.s1.isFinite() && pivotLevels.s1 > 0.0) add(Triple("S1", pivotLevels.s1, false))
+                            if (pivotLevels.s2.isFinite() && pivotLevels.s2 > 0.0) add(Triple("S2", pivotLevels.s2, false))
                         }
                     }
                     else -> emptyList()
@@ -677,11 +704,13 @@ fun InteractiveCandlestickChart(
                     )
                 }
 
-                if (showSma50) drawSeriesOverlay(visibleSma50, sma50Color, 1.9f)
-                if (showSma20) drawSeriesOverlay(visibleSma20, sma20Color, 2.0f)
-                if (showEma50) drawSeriesOverlay(visibleEma50, ema50Color, 1.9f)
-                if (showEma20) drawSeriesOverlay(visibleEma20, ema20Color, 2.1f)
-                if (showVwap) drawSeriesOverlay(visibleVwap, vwapColor, 2.2f)
+                if (showEma200) drawSeriesOverlay(visibleEma200, ema200Color, 1.3.dp.toPx())
+                if (showSma50) drawSeriesOverlay(visibleSma50, sma50Color, 1.2.dp.toPx())
+                if (showSma20) drawSeriesOverlay(visibleSma20, sma20Color, 1.2.dp.toPx())
+                if (showEma50) drawSeriesOverlay(visibleEma50, ema50Color, 1.2.dp.toPx())
+                if (showEma20) drawSeriesOverlay(visibleEma20, ema20Color, 1.4.dp.toPx())
+                if (showEma10) drawSeriesOverlay(visibleEma10, ema10Color, 1.3.dp.toPx())
+                if (showVwap) drawSeriesOverlay(visibleVwap, vwapColor, 1.4.dp.toPx())
 
                 // Overlay compact semi-transparent AMOLED dark S/R pill labels AFTER candles/EMAs so
                 // text stays crisp and rightmost active price action remains unobstructed.
@@ -730,12 +759,7 @@ fun InteractiveCandlestickChart(
                         badgeY = badgeY.coerceIn(plotTop, (plotBottom - badgeH).coerceAtLeast(plotTop))
                         placedRects.add(badgeY to (badgeY + badgeH))
 
-                        val isDeeper = tag.contains("2") || tag.contains("3")
-                        val badgeX = if (isDeeper) {
-                            (plotWidth * 0.34f - badgeW / 2f).coerceIn(leftPadPx, (plotWidth - badgeW - 4.dp.toPx()).coerceAtLeast(leftPadPx))
-                        } else {
-                            leftPadPx
-                        }
+                        val badgeX = leftPadPx
                         drawRoundRect(
                             color = pillBgDark,
                             topLeft = Offset(badgeX, badgeY),
@@ -776,15 +800,17 @@ fun InteractiveCandlestickChart(
                                 tagLabel,
                                 TextStyle(fontSize = 8.sp, fontWeight = FontWeight.Bold, color = Color.White, fontFeatureSettings = "tnum")
                             )
-                            val boxH = tm.size.height + 4f
-                            val boxY = (hy - boxH / 2f).coerceIn(plotTop, (plotBottom - boxH).coerceAtLeast(plotTop))
-                            drawRoundRect(
-                                color = drawingHLineColor,
-                                topLeft = Offset(plotWidth + 1.5.dp.toPx(), boxY),
-                                size = Size((rightAxisWidth - 2.dp.toPx()).coerceAtLeast(22f), boxH),
-                                cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx())
-                            )
-                            drawText(tm, topLeft = Offset(plotWidth + 2.5.dp.toPx(), boxY + 2f))
+                            if (showPriceAxis) {
+                                val boxH = tm.size.height + 4f
+                                val boxY = (hy - boxH / 2f).coerceIn(plotTop, (plotBottom - boxH).coerceAtLeast(plotTop))
+                                drawRoundRect(
+                                    color = drawingHLineColor,
+                                    topLeft = Offset(plotWidth + 1.5.dp.toPx(), boxY),
+                                    size = Size((rightAxisWidth - 2.dp.toPx()).coerceAtLeast(22f), boxH),
+                                    cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx())
+                                )
+                                drawText(tm, topLeft = Offset(plotWidth + 2.5.dp.toPx(), boxY + 2f))
+                            }
                         }
                         is ChartDrawing.TrendLine -> {
                             val sLocal = drawing.start.candleIndex - visibleStartIdx
@@ -827,14 +853,21 @@ fun InteractiveCandlestickChart(
                     strokeWidth = 1.15f,
                     pathEffect = PathEffect.dashPathEffect(floatArrayOf(4f, 4f), 0f)
                 )
-                val ltpLabel = Formatters.formatNumber(
-                    latestClose,
-                    decimals = when {
-                        latestClose >= 10000.0 -> 0
-                        latestClose >= 1000.0 -> 1
-                        else -> 2
-                    }
-                )
+                val ltpLabel = if (showPriceAxis) {
+                    Formatters.formatNumber(
+                        latestClose,
+                        decimals = when {
+                            latestClose >= 10000.0 -> 0
+                            latestClose >= 1000.0 -> 1
+                            else -> 2
+                        }
+                    )
+                } else {
+                    "₹" + Formatters.formatNumber(
+                        latestClose,
+                        decimals = if (latestClose >= 10000.0) 0 else 1
+                    )
+                }
                 val ltpMeasured = textMeasurer.measure(
                     ltpLabel,
                     TextStyle(
@@ -846,16 +879,31 @@ fun InteractiveCandlestickChart(
                 )
                 val pillH = ltpMeasured.size.height + 5f
                 val pillY = (ltpY - pillH / 2f).coerceIn(2f, (pricePaneHeight - pillH).coerceAtLeast(2f))
-                drawRoundRect(
-                    color = ltpColor,
-                    topLeft = Offset(plotWidth + 1.5.dp.toPx(), pillY),
-                    size = Size((rightAxisWidth - 2.dp.toPx()).coerceAtLeast(22f), pillH),
-                    cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx())
-                )
-                drawText(
-                    textLayoutResult = ltpMeasured,
-                    topLeft = Offset(plotWidth + 2.5.dp.toPx(), pillY + 2.5f)
-                )
+                if (showPriceAxis) {
+                    drawRoundRect(
+                        color = ltpColor,
+                        topLeft = Offset(plotWidth + 1.5.dp.toPx(), pillY),
+                        size = Size((rightAxisWidth - 2.dp.toPx()).coerceAtLeast(22f), pillH),
+                        cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx())
+                    )
+                    drawText(
+                        textLayoutResult = ltpMeasured,
+                        topLeft = Offset(plotWidth + 2.5.dp.toPx(), pillY + 2.5f)
+                    )
+                } else {
+                    val floatPillW = ltpMeasured.size.width + 10.dp.toPx()
+                    val floatPillX = (plotWidth - floatPillW - 4.dp.toPx()).coerceAtLeast(2.dp.toPx())
+                    drawRoundRect(
+                        color = ltpColor.copy(alpha = 0.94f),
+                        topLeft = Offset(floatPillX, pillY),
+                        size = Size(floatPillW, pillH),
+                        cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
+                    )
+                    drawText(
+                        textLayoutResult = ltpMeasured,
+                        topLeft = Offset(floatPillX + 5.dp.toPx(), pillY + 2.5f)
+                    )
+                }
 
                 // RSI(14) Inline Sub-Pane (used in full-screen view when RSI is enabled)
                 if (hasRsiPane && visibleRsi.size == visibleCandles.size) {
@@ -905,10 +953,12 @@ fun InteractiveCandlestickChart(
                         style = Stroke(width = 2.0f, cap = StrokeCap.Round, join = StrokeJoin.Round)
                     )
 
-                    val m70 = textMeasurer.measure("70", axisTextStyle)
-                    val m30 = textMeasurer.measure("30", axisTextStyle)
-                    drawText(m70, topLeft = Offset(plotWidth + 5.dp.toPx(), y70 - m70.size.height / 2f))
-                    drawText(m30, topLeft = Offset(plotWidth + 5.dp.toPx(), y30 - m30.size.height / 2f))
+                    if (showPriceAxis) {
+                        val m70 = textMeasurer.measure("70", axisTextStyle)
+                        val m30 = textMeasurer.measure("30", axisTextStyle)
+                        drawText(m70, topLeft = Offset(plotWidth + 5.dp.toPx(), y70 - m70.size.height / 2f))
+                        drawText(m30, topLeft = Offset(plotWidth + 5.dp.toPx(), y30 - m30.size.height / 2f))
+                    }
 
                     val lastRsiVal = activeRsi ?: visibleRsi.last()
                     val mRsiTag = textMeasurer.measure(
@@ -1079,18 +1129,20 @@ fun InteractiveCandlestickChart(
                                 fontFeatureSettings = "tnum"
                             )
                         )
-                        val cpH = snapPriceMeasured.size.height + 5f
-                        val cpY = (cy - cpH / 2f).coerceIn(2f, (pricePaneHeight - cpH).coerceAtLeast(2f))
-                        drawRoundRect(
-                            color = crosshairBadgeBg,
-                            topLeft = Offset(plotWidth + 1.5.dp.toPx(), cpY),
-                            size = Size((rightAxisWidth - 2.dp.toPx()).coerceAtLeast(22f), cpH),
-                            cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx())
-                        )
-                        drawText(
-                            textLayoutResult = snapPriceMeasured,
-                            topLeft = Offset(plotWidth + 2.5.dp.toPx(), cpY + 2.5f)
-                        )
+                        if (showPriceAxis) {
+                            val cpH = snapPriceMeasured.size.height + 5f
+                            val cpY = (cy - cpH / 2f).coerceIn(2f, (pricePaneHeight - cpH).coerceAtLeast(2f))
+                            drawRoundRect(
+                                color = crosshairBadgeBg,
+                                topLeft = Offset(plotWidth + 1.5.dp.toPx(), cpY),
+                                size = Size((rightAxisWidth - 2.dp.toPx()).coerceAtLeast(22f), cpH),
+                                cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx())
+                            )
+                            drawText(
+                                textLayoutResult = snapPriceMeasured,
+                                topLeft = Offset(plotWidth + 2.5.dp.toPx(), cpY + 2.5f)
+                            )
+                        }
 
                         // Bottom X-Axis Crosshair Timestamp Pill Badge (dynamic timestamp on inspect)
                         val timeText = Formatters.formatDateTime(selCandle.timestampSec)
@@ -1174,12 +1226,11 @@ fun InteractiveCandlestickChart(
 
             // Floating candle time-interval selector at the top of the chart canvas (1m, 5m, 15m, 1h, 1D, 1w)
             val hasStatusPill = !technicalStatusLabel.isNullOrBlank() && technicalStatusScore != null
-            val rightOverlayReserve = when {
-                hasStatusPill && onToggleFullScreen != null -> 150.dp
-                hasStatusPill -> 124.dp
-                onToggleFullScreen != null -> 76.dp
-                else -> 48.dp
-            }
+            val axisToggleReserve = if (onTogglePriceAxis != null) 38.dp else 0.dp
+            val axisBaseEnd = if (showPriceAxis) 48.dp else 6.dp
+            val rightOverlayReserve = axisBaseEnd + axisToggleReserve +
+                (if (hasStatusPill) 76.dp else 0.dp) +
+                (if (onToggleFullScreen != null) 28.dp else 0.dp) + 4.dp
             if (onSelectInterval != null) {
                 val activeInterval = selectedInterval ?: periodTimeframe?.defaultCandleInterval() ?: ChartCandleInterval.M5
                 Surface(
@@ -1239,7 +1290,7 @@ fun InteractiveCandlestickChart(
                     color = surfaceColor.copy(alpha = 0.78f),
                     modifier = Modifier
                         .align(Alignment.TopStart)
-                        .padding(start = 4.dp, top = legendTopPadding, end = 58.dp)
+                        .padding(start = 4.dp, top = legendTopPadding, end = if (showPriceAxis) 54.dp else 8.dp)
                         .testTag("chart_ohlc_floating_overlay")
                 ) {
                     Row(
@@ -1256,11 +1307,17 @@ fun InteractiveCandlestickChart(
                         if (showVwap && activeVwap != null) {
                             IndicatorLegendItem("VWAP", Formatters.formatNumber(activeVwap), vwapColor)
                         }
+                        if (showEma10 && activeEma10 != null) {
+                            IndicatorLegendItem("EMA10", Formatters.formatNumber(activeEma10), ema10Color)
+                        }
                         if (showEma20 && activeEma20 != null) {
                             IndicatorLegendItem("EMA20", Formatters.formatNumber(activeEma20), ema20Color)
                         }
                         if (showEma50 && activeEma50 != null) {
                             IndicatorLegendItem("EMA50", Formatters.formatNumber(activeEma50), ema50Color)
+                        }
+                        if (showEma200 && activeEma200 != null) {
+                            IndicatorLegendItem("EMA200", Formatters.formatNumber(activeEma200), ema200Color)
                         }
                         if (showSma20 && activeSma20 != null) {
                             IndicatorLegendItem("SMA20", Formatters.formatNumber(activeSma20), sma20Color)
@@ -1272,14 +1329,14 @@ fun InteractiveCandlestickChart(
                 }
             }
 
-            // Top-Right overlay row: Live consensus TS status pill (Bullish (71) / Neutral (52) / Bearish (34)) + Fullscreen button
-            if (hasStatusPill || onToggleFullScreen != null) {
+            // Top-Right overlay row: Live consensus TS status pill + Axis/Wide toggle + Fullscreen button
+            if (hasStatusPill || onTogglePriceAxis != null || onToggleFullScreen != null) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(end = 48.dp, top = 2.dp)
+                        .padding(end = if (showPriceAxis) 48.dp else 6.dp, top = 2.dp)
                 ) {
                     if (hasStatusPill) {
                         val (pillFg, pillBg) = when {
@@ -1304,6 +1361,36 @@ fun InteractiveCandlestickChart(
                                 softWrap = false,
                                 modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
                             )
+                        }
+                    }
+                    if (onTogglePriceAxis != null) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = if (!showPriceAxis) primaryColor.copy(alpha = 0.18f) else surfaceColor.copy(alpha = 0.85f),
+                            border = BorderStroke(
+                                0.75.dp,
+                                if (!showPriceAxis) primaryColor.copy(alpha = 0.75f) else marketColors.cardBorder.copy(alpha = 0.75f)
+                            ),
+                            onClick = onTogglePriceAxis,
+                            modifier = Modifier
+                                .height(24.dp)
+                                .testTag("chart_axis_toggle")
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 6.dp)
+                            ) {
+                                Text(
+                                    text = if (showPriceAxis) "Axis" else "Wide",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 8.5.sp,
+                                        fontWeight = FontWeight.Bold
+                                    ),
+                                    color = if (!showPriceAxis) primaryColor else MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
                         }
                     }
                     if (onToggleFullScreen != null) {
@@ -1336,12 +1423,12 @@ fun InteractiveCandlestickChart(
                     color = surfaceColor.copy(alpha = 0.88f),
                     border = BorderStroke(0.75.dp, marketColors.cardBorder.copy(alpha = 0.85f)),
                     onClick = {
-                        visibleCountFloat = maxVisibleCandles.toFloat()
+                        visibleCountFloat = defaultVisibleCandles.toFloat()
                         endIndexFloat = (totalCount - 1).coerceAtLeast(0).toFloat()
                     },
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .padding(end = 62.dp, bottom = 24.dp)
+                        .padding(end = if (showPriceAxis) 62.dp else 8.dp, bottom = 24.dp)
                         .testTag("chart_reset_zoom_button")
                 ) {
                     Text(
@@ -1377,7 +1464,11 @@ internal fun computeChartPriceBounds(
     ema50Series: List<Double>,
     pivotLevels: PivotLevels?,
     supportResistance: SupportResistanceOverlay? = null,
-    showSupportResistance: Boolean = true
+    showSupportResistance: Boolean = true,
+    showEma10: Boolean = false,
+    showEma200: Boolean = false,
+    ema10Series: List<Double> = emptyList(),
+    ema200Series: List<Double> = emptyList()
 ): Pair<Double, Double> {
     if (candles.isEmpty()) return 0.0 to 1.0
     var minP = min(candles.minOf { it.low }, previousClose.takeIf { it > 0.0 } ?: candles.first().low)
@@ -1394,6 +1485,10 @@ internal fun computeChartPriceBounds(
         minP = min(minP, sma50Series.min())
         maxP = max(maxP, sma50Series.max())
     }
+    if (showEma10 && ema10Series.isNotEmpty()) {
+        minP = min(minP, ema10Series.min())
+        maxP = max(maxP, ema10Series.max())
+    }
     if (showEma20 && ema20Series.isNotEmpty()) {
         minP = min(minP, ema20Series.min())
         maxP = max(maxP, ema20Series.max())
@@ -1401,6 +1496,10 @@ internal fun computeChartPriceBounds(
     if (showEma50 && ema50Series.isNotEmpty()) {
         minP = min(minP, ema50Series.min())
         maxP = max(maxP, ema50Series.max())
+    }
+    if (showEma200 && ema200Series.isNotEmpty()) {
+        minP = min(minP, ema200Series.min())
+        maxP = max(maxP, ema200Series.max())
     }
     val baseSpan = (maxP - minP).coerceAtLeast(0.1)
     if (showSupportResistance && supportResistance != null && !supportResistance.isEmpty) {
@@ -1412,7 +1511,7 @@ internal fun computeChartPriceBounds(
             }
         }
     } else if (showPivots && pivotLevels != null && supportResistance == null) {
-        listOf(pivotLevels.r1, pivotLevels.s1)
+        listOf(pivotLevels.r2, pivotLevels.r1, pivotLevels.s1, pivotLevels.s2)
             .filter { it.isFinite() && it in (minP - baseSpan * 0.35)..(maxP + baseSpan * 0.35) }
             .forEach { lvl ->
                 minP = min(minP, lvl)

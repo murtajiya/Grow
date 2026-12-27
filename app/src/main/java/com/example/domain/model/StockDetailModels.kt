@@ -215,14 +215,18 @@ data class ChartIndicatorSettings(
     val selectedIntervalName: String? = null,
     val chartStyleName: String = ChartStyle.CANDLE.name,
     val showVwap: Boolean = false,
-    val showSma20: Boolean = true,
+    val showSma20: Boolean = false,
     val showSma50: Boolean = false,
+    val showEma10: Boolean = true,
     val showEma20: Boolean = true,
     val showEma50: Boolean = false,
+    val showEma200: Boolean = false,
     val showVolume: Boolean = true,
     val showRsi: Boolean = false,
     val showMacd: Boolean = false,
-    val showPivots: Boolean = true
+    val showPivots: Boolean = true,
+    val showPriceAxis: Boolean = true,
+    val defaultsVersion: Int = 2
 ) {
     fun resolvedPeriod(): ChartPeriodTimeframe =
         ChartPeriodTimeframe.entries.firstOrNull { it.name == selectedPeriodName }

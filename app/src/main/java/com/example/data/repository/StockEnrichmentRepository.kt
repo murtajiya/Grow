@@ -397,7 +397,7 @@ class StockEnrichmentRepository(
             quarterlySeries = revQuarterly,
             fallbackQoqPct = tv?.revQoqPct ?: fm?.salesQoqGrowthPct,
             fallbackQoyPct = tv?.revQoyPct ?: fm?.salesQoqYoyGrowthPct,
-            fallbackTtmYoyPct = if (revQuarterly.isEmpty()) (tv?.revTtmPct ?: fm?.salesTtmGrowthPct) else null,
+            fallbackTtmYoyPct = tv?.revTtmPct ?: fm?.salesTtmGrowthPct,
             fallbackYoyPct = tv?.revYoyFyPct ?: fm?.salesYoyGrowthPct
         )
 
@@ -407,10 +407,10 @@ class StockEnrichmentRepository(
             metricName = "Operating Profit",
             annualSeries = opProfitAnnual,
             quarterlySeries = opProfitQuarterly,
-            fallbackQoqPct = if (opProfitQuarterly.isEmpty()) (tv?.ebitdaQoqPct ?: fm?.ebitdaQoqGrowthPct) else null,
-            fallbackQoyPct = if (opProfitQuarterly.isEmpty()) (tv?.ebitdaQoyPct ?: fm?.ebitdaQoqYoyGrowthPct) else null,
-            fallbackTtmYoyPct = if (opProfitQuarterly.isEmpty()) (tv?.ebitdaTtmPct ?: fm?.ebitdaTtmGrowthPct) else null,
-            fallbackYoyPct = if (opProfitAnnual.isEmpty()) (tv?.ebitdaYoyFyPct ?: fm?.ebitdaYoyGrowthPct) else null
+            fallbackQoqPct = tv?.ebitdaQoqPct ?: fm?.ebitdaQoqGrowthPct,
+            fallbackQoyPct = tv?.ebitdaQoyPct ?: fm?.ebitdaQoqYoyGrowthPct,
+            fallbackTtmYoyPct = tv?.ebitdaTtmPct ?: fm?.ebitdaTtmGrowthPct,
+            fallbackYoyPct = tv?.ebitdaYoyFyPct ?: fm?.ebitdaYoyGrowthPct
         )
 
         val patAnnual = map["annualNetIncome"].orEmpty()
@@ -421,7 +421,7 @@ class StockEnrichmentRepository(
             quarterlySeries = patQuarterly,
             fallbackQoqPct = tv?.patQoqPct ?: fm?.profitQoqGrowthPct,
             fallbackQoyPct = tv?.patQoyPct ?: fm?.profitQoqYoyGrowthPct,
-            fallbackTtmYoyPct = if (patQuarterly.isEmpty()) (tv?.patTtmPct ?: fm?.profitTtmGrowthPct) else null,
+            fallbackTtmYoyPct = tv?.patTtmPct ?: fm?.profitTtmGrowthPct,
             fallbackYoyPct = tv?.patYoyFyPct ?: fm?.profitYoyGrowthPct
         )
 
@@ -433,7 +433,7 @@ class StockEnrichmentRepository(
             quarterlySeries = epsQuarterly,
             fallbackQoqPct = tv?.epsQoqPct ?: fm?.epsQoqGrowthPct,
             fallbackQoyPct = tv?.epsQoyPct ?: fm?.epsQoqYoyGrowthPct,
-            fallbackTtmYoyPct = if (epsQuarterly.isEmpty()) (tv?.epsTtmPct ?: fm?.epsTtmGrowthPct) else null,
+            fallbackTtmYoyPct = tv?.epsTtmPct ?: fm?.epsTtmGrowthPct,
             fallbackYoyPct = tv?.epsYoyFyPct ?: fm?.epsYoyGrowthPct
         )
 
@@ -1096,69 +1096,76 @@ class StockEnrichmentRepository(
             clean.endsWith(".BO") -> "BSE:${clean.removeSuffix(".BO")}"
             else -> "NSE:$clean"
         }
-        val response = runCatching {
-            scannerApi.scanIndiaStocks(
-                TradingViewScanRequest(
-                    filter = emptyList(),
-                    symbols = TradingViewSymbols(tickers = listOf(tvTicker)),
-                    columns = ScannerColumns.DetailMetrics.columns,
-                    range = listOf(0, 1)
+        val columnTiers = listOf(
+            ScannerColumns.DetailMetrics.columns,
+            ScannerColumns.DetailMetrics.baseExtendedColumns,
+            ScannerColumns.DetailMetrics.coreColumns
+        )
+        var activeCols: List<String> = ScannerColumns.DetailMetrics.columns
+        var response: com.example.data.remote.TradingViewScanResponse? = null
+        for (tierCols in columnTiers) {
+            val candidate = runCatching {
+                scannerApi.scanIndiaStocks(
+                    TradingViewScanRequest(
+                        filter = emptyList(),
+                        symbols = TradingViewSymbols(tickers = listOf(tvTicker)),
+                        columns = tierCols,
+                        range = listOf(0, 1)
+                    )
                 )
-            )
-        }.getOrNull() ?: runCatching {
-            scannerApi.scanIndiaStocks(
-                TradingViewScanRequest(
-                    filter = emptyList(),
-                    symbols = TradingViewSymbols(tickers = listOf(tvTicker)),
-                    columns = ScannerColumns.DetailMetrics.coreColumns,
-                    range = listOf(0, 1)
-                )
-            )
-        }.getOrNull() ?: return null
-
-        val cols = response.data?.firstOrNull()?.d ?: return null
-        fun num(idx: Int): Double? = (cols.getOrNull(idx) as? Number)?.toDouble()?.takeIf { it.isFinite() }
-        val d = ScannerColumns.DetailMetrics
-        val ebitdaCr = num(d.EBITDA)?.let { it / 10_000_000.0 }
-        val totalRevenueCr = num(d.TOTAL_REVENUE)?.let { it / 10_000_000.0 }
+            }.getOrNull()
+            if (candidate != null && !candidate.data.isNullOrEmpty()) {
+                response = candidate
+                activeCols = tierCols
+                break
+            }
+        }
+        val cols = response?.data?.firstOrNull()?.d ?: return null
+        val colIndex = activeCols.withIndex().associate { it.value to it.index }
+        fun num(name: String): Double? {
+            val idx = colIndex[name] ?: return null
+            return (cols.getOrNull(idx) as? Number)?.toDouble()?.takeIf { it.isFinite() }
+        }
+        val ebitdaCr = num("ebitda")?.let { it / 10_000_000.0 }
+        val totalRevenueCr = num("total_revenue")?.let { it / 10_000_000.0 }
         val ebitdaMarginPct = FinancialAnalysisCalculator.computeEbitdaMarginPct(
             ebitda = ebitdaCr,
             revenue = totalRevenueCr,
-            directEbitdaMarginPct = num(d.EBITDA_MARGIN_TTM)
+            directEbitdaMarginPct = num("ebitda_margin_ttm")
         )
         return TvDetailValues(
-            marketCapCr = num(d.MARKET_CAP_BASIC)?.takeIf { it > 0.0 }?.let { (it / 10_000_000.0).toLong() },
-            peRatio = num(d.PE_TTM)?.takeIf { it > 0.0 && it < 1000.0 },
-            pbRatio = num(d.PB_FQ)?.takeIf { it > 0.0 },
-            roePct = num(d.ROE),
-            roicPct = num(d.ROIC),
-            debtToEquity = num(d.DEBT_TO_EQUITY)?.takeIf { it >= 0.0 },
-            opmPct = num(d.OPM_TTM) ?: num(d.OPM_FY),
-            npmPct = num(d.NPM_TTM) ?: num(d.NPM_FY),
+            marketCapCr = num("market_cap_basic")?.takeIf { it > 0.0 }?.let { (it / 10_000_000.0).toLong() },
+            peRatio = num("price_earnings_ttm")?.takeIf { it > 0.0 && it < 1000.0 },
+            pbRatio = num("price_book_fq")?.takeIf { it > 0.0 },
+            roePct = num("return_on_equity"),
+            roicPct = num("return_on_invested_capital"),
+            debtToEquity = num("debt_to_equity")?.takeIf { it >= 0.0 },
+            opmPct = num("operating_margin_ttm") ?: num("operating_margin"),
+            npmPct = num("net_margin_ttm") ?: num("net_margin"),
             ebitdaCr = ebitdaCr,
             totalRevenueCr = totalRevenueCr,
             ebitdaMarginPct = ebitdaMarginPct,
-            evToEbitda = num(d.EV_TO_EBITDA)?.takeIf { it > 0.0 },
-            epsDilutedTtm = num(d.EPS_DILUTED_TTM),
-            currentRatio = num(d.CURRENT_RATIO)?.takeIf { it > 0.0 },
-            divYieldPct = num(d.DIV_YIELD)?.takeIf { it >= 0.0 },
-            revQoqPct = num(d.REV_QOQ_FQ),
-            revQoyPct = num(d.REV_YOY_FQ),
-            revTtmPct = num(d.REV_YOY_TTM),
-            patQoqPct = num(d.PAT_QOQ_FQ),
-            patQoyPct = num(d.PAT_YOY_FQ),
-            patTtmPct = num(d.PAT_YOY_TTM),
-            epsQoqPct = num(d.EPS_QOQ_FQ),
-            epsQoyPct = num(d.EPS_YOY_FQ),
-            epsTtmPct = num(d.EPS_YOY_TTM),
-            ebitdaQoqPct = num(d.EBITDA_QOQ_FQ),
-            ebitdaQoyPct = num(d.EBITDA_YOY_FQ),
-            ebitdaTtmPct = num(d.EBITDA_YOY_TTM),
-            revYoyFyPct = num(d.REV_YOY_FY),
-            ebitdaYoyFyPct = num(d.EBITDA_YOY_FY),
-            patYoyFyPct = num(d.PAT_YOY_FY),
-            epsYoyFyPct = num(d.EPS_YOY_FY),
-            beta = num(d.BETA_1Y)?.takeIf { it.isFinite() }
+            evToEbitda = num("enterprise_value_ebitda_ttm")?.takeIf { it > 0.0 },
+            epsDilutedTtm = num("earnings_per_share_diluted_ttm"),
+            currentRatio = num("current_ratio")?.takeIf { it > 0.0 },
+            divYieldPct = num("dividend_yield_recent")?.takeIf { it >= 0.0 },
+            revQoqPct = num("total_revenue_qoq_growth_fq"),
+            revQoyPct = num("total_revenue_yoy_growth_fq"),
+            revTtmPct = num("total_revenue_yoy_growth_ttm"),
+            patQoqPct = num("net_income_qoq_growth_fq"),
+            patQoyPct = num("net_income_yoy_growth_fq"),
+            patTtmPct = num("net_income_yoy_growth_ttm") ?: num("net_income_ttm_growth"),
+            epsQoqPct = num("earnings_per_share_diluted_qoq_growth_fq"),
+            epsQoyPct = num("earnings_per_share_diluted_yoy_growth_fq"),
+            epsTtmPct = num("earnings_per_share_diluted_yoy_growth_ttm"),
+            ebitdaQoqPct = num("operating_income_qoq_growth_fq") ?: num("ebitda_qoq_growth_fq"),
+            ebitdaQoyPct = num("operating_income_yoy_growth_fq") ?: num("ebitda_yoy_growth_fq"),
+            ebitdaTtmPct = num("operating_income_yoy_growth_ttm") ?: num("ebitda_yoy_growth_ttm"),
+            revYoyFyPct = num("total_revenue_yoy_growth_fy"),
+            ebitdaYoyFyPct = num("operating_income_yoy_growth_fy") ?: num("ebitda_yoy_growth_fy"),
+            patYoyFyPct = num("net_income_yoy_growth_fy"),
+            epsYoyFyPct = num("earnings_per_share_diluted_yoy_growth_fy"),
+            beta = num("beta_1_year")?.takeIf { it.isFinite() }
         )
     }
 

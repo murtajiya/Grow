@@ -304,11 +304,23 @@ data class ReturnScoreSummary(
     val return3M: Double? = null,
     val return6M: Double? = null,
     val return1Y: Double? = null,
+    val return3Y: Double? = null,
     val return5Y: Double? = null,
+    val returnAll: Double? = null,
     val returnScore: Int = 50,
     val rating: ReturnScoreRating = ReturnScoreRating.MODERATE,
     val hasAnyMultiPeriodData: Boolean = false
 ) {
+    /**
+     * Compound Annual Growth Rate over 3 years computed locally from [return3Y]:
+     * `((1 + return3Y / 100)^(1/3) - 1) * 100`, only when `1 + return3Y / 100 > 0`.
+     */
+    val cagr3Y: Double?
+        get() = return3Y?.takeIf { it.isFinite() }?.let { r3 ->
+            val factor = 1.0 + r3 / 100.0
+            if (factor > 0.0) (Math.pow(factor, 1.0 / 3.0) - 1.0) * 100.0 else null
+        }
+
     fun valueFor(period: ReturnPeriod): Double? = when (period) {
         ReturnPeriod.D1 -> return1D
         ReturnPeriod.W1 -> return1W

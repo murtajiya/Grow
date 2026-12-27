@@ -222,7 +222,7 @@ object UnifiedScoreEngine {
         val metrics = stock.fundamentalSummary.metrics
         val fsRes = computeMemoizedFs(sym, metrics, fundamentalTimestampMillis)
 
-        // RS — Return Score (0..100) from cached 1D..5Y returns merged with daily candles if needed
+        // RS — Return Score (0..100) from equal-weighted 1W..1Y returns (1D, 3Y, 5Y, All are display-only)
         val baseRs = ReturnScoreCalculator.evaluate(
             return1D = stock.returnSummary.return1D ?: stock.changePercent.takeIf { it.isFinite() },
             return1W = stock.returnSummary.return1W,
@@ -230,9 +230,13 @@ object UnifiedScoreEngine {
             return3M = stock.returnSummary.return3M,
             return6M = stock.returnSummary.return6M,
             return1Y = stock.returnSummary.return1Y,
-            return5Y = stock.returnSummary.return5Y
+            return5Y = stock.returnSummary.return5Y,
+            returnAll = stock.returnSummary.returnAll,
+            return3Y = stock.returnSummary.return3Y
         )
-        val rsSummary = if (!baseRs.hasAnyMultiPeriodData && dailyCandles.size >= 2 && stock.lastPrice > 0.0) {
+        val rsSummary = if ((!baseRs.hasAnyMultiPeriodData || baseRs.return3Y == null) &&
+            dailyCandles.size >= 2 && stock.lastPrice > 0.0
+        ) {
             ReturnScoreCalculator.mergeWithDailyCandles(
                 existing = baseRs,
                 dailyCandles = dailyCandles,
@@ -442,6 +446,32 @@ object UnifiedScoreEngine {
                         masScore = existing.masScore
                     )
                 )
+                changed = true
+            }
+        }
+        if (changed) {
+            _scores.value = HashMap(cache)
+        }
+    }
+
+    /**
+     * Publishes freshly backfilled display-only `return3Y` values into the shared [scores]
+     * StateFlow without altering `rsScore` or `totalScore` (keeping RS IPO-safe on 1W..1Y only).
+     * Never overwrites an existing finite `return3Y` with a null/non-finite value.
+     */
+    fun publishReturn3YUpdates(updates: Map<String, Double>) {
+        if (updates.isEmpty()) return
+        var changed = false
+        for ((rawSymbol, rawPerf3Y) in updates) {
+            if (!rawPerf3Y.isFinite()) continue
+            val norm = normalizeSymbol(rawSymbol)
+            if (norm.isEmpty()) continue
+            val existing = cache[norm] ?: cache[norm.substringBefore('.')] ?: continue
+            if (existing.rsSummary.return3Y == null ||
+                kotlin.math.abs((existing.rsSummary.return3Y ?: 0.0) - rawPerf3Y) > 1e-4
+            ) {
+                val updatedSummary = existing.rsSummary.copy(return3Y = rawPerf3Y)
+                cache[existing.symbol] = existing.copy(rsSummary = updatedSummary)
                 changed = true
             }
         }

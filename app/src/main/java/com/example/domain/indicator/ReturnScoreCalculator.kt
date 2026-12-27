@@ -17,13 +17,13 @@ import kotlin.math.roundToInt
  */
 object ReturnScoreCalculator {
 
-    private const val WEIGHT_1D = 0.07
-    private const val WEIGHT_1W = 0.10
-    private const val WEIGHT_1M = 0.15
-    private const val WEIGHT_3M = 0.18
-    private const val WEIGHT_6M = 0.18
+    // Equal 20% weight strictly across 1W%, 1M%, 3M%, 6M%, 1Y% (skip nulls & re-normalize).
+    // 1D%, 5Y%, and All% are display-only and excluded from RS score calculation.
+    private const val WEIGHT_1W = 0.20
+    private const val WEIGHT_1M = 0.20
+    private const val WEIGHT_3M = 0.20
+    private const val WEIGHT_6M = 0.20
     private const val WEIGHT_1Y = 0.20
-    private const val WEIGHT_5Y = 0.12
 
     fun evaluate(
         return1D: Double?,
@@ -32,7 +32,9 @@ object ReturnScoreCalculator {
         return3M: Double?,
         return6M: Double?,
         return1Y: Double?,
-        return5Y: Double?
+        return5Y: Double?,
+        returnAll: Double? = null,
+        return3Y: Double? = null
     ): ReturnScoreSummary {
         val d1 = return1D?.takeIf { it.isFinite() }
         val w1 = return1W?.takeIf { it.isFinite() }
@@ -40,7 +42,9 @@ object ReturnScoreCalculator {
         val m3 = return3M?.takeIf { it.isFinite() }
         val m6 = return6M?.takeIf { it.isFinite() }
         val y1 = return1Y?.takeIf { it.isFinite() }
+        val y3 = return3Y?.takeIf { it.isFinite() }
         val y5 = return5Y?.takeIf { it.isFinite() }
+        val all = returnAll?.takeIf { it.isFinite() }
 
         var weightedSum = 0.0
         var totalWeight = 0.0
@@ -51,15 +55,13 @@ object ReturnScoreCalculator {
             totalWeight += weight
         }
 
-        accumulate(d1, WEIGHT_1D, negFloor = -5.0, posCap = 5.0)
         accumulate(w1, WEIGHT_1W, negFloor = -10.0, posCap = 10.0)
         accumulate(m1, WEIGHT_1M, negFloor = -18.0, posCap = 20.0)
         accumulate(m3, WEIGHT_3M, negFloor = -28.0, posCap = 35.0)
         accumulate(m6, WEIGHT_6M, negFloor = -35.0, posCap = 50.0)
         accumulate(y1, WEIGHT_1Y, negFloor = -45.0, posCap = 80.0)
-        accumulate(y5, WEIGHT_5Y, negFloor = -50.0, posCap = 250.0)
 
-        val hasMultiPeriod = w1 != null || m1 != null || m3 != null || m6 != null || y1 != null || y5 != null
+        val hasMultiPeriod = w1 != null || m1 != null || m3 != null || m6 != null || y1 != null
         val score = if (totalWeight > 0.0) {
             (weightedSum / totalWeight).roundToInt().coerceIn(0, 100)
         } else {
@@ -73,7 +75,9 @@ object ReturnScoreCalculator {
             return3M = m3,
             return6M = m6,
             return1Y = y1,
+            return3Y = y3,
             return5Y = y5,
+            returnAll = all,
             returnScore = score,
             rating = ratingForScore(score),
             hasAnyMultiPeriodData = hasMultiPeriod
@@ -101,7 +105,9 @@ object ReturnScoreCalculator {
                     return3M = existing.return3M,
                     return6M = existing.return6M,
                     return1Y = existing.return1Y,
-                    return5Y = existing.return5Y
+                    return5Y = existing.return5Y,
+                    returnAll = existing.returnAll,
+                    return3Y = existing.return3Y
                 )
             } else {
                 existing
@@ -135,6 +141,9 @@ object ReturnScoreCalculator {
             return ((currentPrice - refClose) / refClose) * 100.0
         }
 
+        val derivedAll = existing.returnAll ?: sorted.firstOrNull()?.close?.takeIf { it > 0.0 && it.isFinite() }
+            ?.let { earliestClose -> ((currentPrice - earliestClose) / earliestClose) * 100.0 }
+
         return evaluate(
             return1D = d1,
             return1W = existing.return1W ?: candleReturnDaysAgo(7L, 5L),
@@ -142,7 +151,9 @@ object ReturnScoreCalculator {
             return3M = existing.return3M ?: candleReturnDaysAgo(90L, 14L),
             return6M = existing.return6M ?: candleReturnDaysAgo(180L, 20L),
             return1Y = existing.return1Y ?: candleReturnDaysAgo(365L, 25L),
-            return5Y = existing.return5Y ?: candleReturnDaysAgo(365L * 5L, 45L)
+            return5Y = existing.return5Y ?: candleReturnDaysAgo(365L * 5L, 45L),
+            returnAll = derivedAll,
+            return3Y = existing.return3Y ?: candleReturnDaysAgo(365L * 3L, 45L)
         )
     }
 

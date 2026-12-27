@@ -68,6 +68,36 @@ class MasterQualityRepository(
 ) {
     private val scanMutex = Mutex()
 
+    suspend fun backfillMissingGrowthCells(
+        liveStocks: List<IntradayStock>,
+        allowNetwork: Boolean = true,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Int = FundamentalGrowthBackfillEngine.backfillMissingGrowthCells(
+        dao = dao,
+        liveStocks = liveStocks,
+        allowNetwork = allowNetwork,
+        nowMillis = nowMillis
+    )
+
+    fun getDao(): QualityFundamentalStockDao = dao
+
+    suspend fun backfillMissingReturn3Y(
+        liveStocks: List<IntradayStock>,
+        snapshotDao: com.example.data.local.StockSnapshotDao? = null,
+        offlineCacheDao: com.example.data.local.OfflineCacheDao? = null,
+        allowNetwork: Boolean = true,
+        nowMillis: Long = System.currentTimeMillis(),
+        onPersistedSnapshotPerf3Y: ((symbol: String, perf3Y: Double) -> Unit)? = null
+    ): Int = Return3YBackfillEngine.backfillMissingReturn3Y(
+        dao = dao,
+        snapshotDao = snapshotDao,
+        offlineCacheDao = offlineCacheDao,
+        liveStocks = liveStocks,
+        allowNetwork = allowNetwork,
+        nowMillis = nowMillis,
+        onPersistedSnapshotPerf3Y = onPersistedSnapshotPerf3Y
+    )
+
     fun observeAll(): Flow<List<QualityFundamentalStock>> = dao.observeAll()
 
     fun observeActive(): Flow<List<QualityFundamentalStock>> = dao.observeActive()
@@ -404,7 +434,14 @@ class MasterQualityRepository(
                         ttmGrowthPct = row.ttmGrowthPct,
                         yoyGrowthPct = row.yoyGrowthPct,
                         salesYoyGrowthPct = row.salesGrowth ?: baseFunds.salesYoyGrowthPct,
-                        profitYoyGrowthPct = row.profitGrowth ?: baseFunds.profitYoyGrowthPct,
+                        profitQoqGrowthPct = row.patQoqPct ?: baseFunds.profitQoqGrowthPct,
+                        profitQoqYoyGrowthPct = row.patQoyPct ?: baseFunds.profitQoqYoyGrowthPct,
+                        profitTtmGrowthPct = row.patTtmPct ?: baseFunds.profitTtmGrowthPct,
+                        profitYoyGrowthPct = row.patYoyPct ?: row.profitGrowth ?: baseFunds.profitYoyGrowthPct,
+                        ebitdaQoqGrowthPct = row.opProfitQoqPct ?: baseFunds.ebitdaQoqGrowthPct,
+                        ebitdaQoqYoyGrowthPct = row.opProfitQoyPct ?: baseFunds.ebitdaQoqYoyGrowthPct,
+                        ebitdaTtmGrowthPct = row.opProfitTtmPct ?: baseFunds.ebitdaTtmGrowthPct,
+                        ebitdaYoyGrowthPct = row.opProfitYoyPct ?: baseFunds.ebitdaYoyGrowthPct,
                         operatingMarginPct = row.opm ?: baseFunds.operatingMarginPct,
                         netMarginPct = row.npm ?: baseFunds.netMarginPct,
                         ebitdaMarginPct = row.ebitda ?: baseFunds.ebitdaMarginPct
@@ -418,7 +455,14 @@ class MasterQualityRepository(
                         peRatio = row.pe,
                         roePct = row.roe,
                         salesYoyGrowthPct = row.salesGrowth,
-                        profitYoyGrowthPct = row.profitGrowth,
+                        profitQoqGrowthPct = row.patQoqPct,
+                        profitQoqYoyGrowthPct = row.patQoyPct,
+                        profitTtmGrowthPct = row.patTtmPct,
+                        profitYoyGrowthPct = row.patYoyPct ?: row.profitGrowth,
+                        ebitdaQoqGrowthPct = row.opProfitQoqPct,
+                        ebitdaQoqYoyGrowthPct = row.opProfitQoyPct,
+                        ebitdaTtmGrowthPct = row.opProfitTtmPct,
+                        ebitdaYoyGrowthPct = row.opProfitYoyPct,
                         roicPct = row.roce,
                         operatingMarginPct = row.opm,
                         netMarginPct = row.npm,
@@ -426,6 +470,16 @@ class MasterQualityRepository(
                     )
                 }
                 val newFs = com.example.domain.indicator.FundamentalScoreEngine.calculate(mergedFunds).score
+                val newRs = com.example.domain.indicator.ReturnScoreCalculator.evaluate(
+                    return1D = null,
+                    return1W = row.return1W,
+                    return1M = row.return1M,
+                    return3M = row.return3M,
+                    return6M = row.return6M,
+                    return1Y = row.return1Y,
+                    return5Y = row.return5Y,
+                    return3Y = row.return3Y
+                ).returnScore
                 val livePdf = live?.shareholdingPdf
                 val pQoq = row.promoterQoqPct ?: livePdf?.promoterQoqPct
                 val fQoq = row.fiiQoqPct ?: livePdf?.fiiQoqPct
@@ -460,21 +514,47 @@ class MasterQualityRepository(
                         hasData = true
                     )
                 }
+                val nextOpQoq = row.opProfitQoqPct ?: mergedFunds.ebitdaQoqGrowthPct
+                val nextOpQoy = row.opProfitQoyPct ?: mergedFunds.ebitdaQoqYoyGrowthPct
+                val nextOpTtm = row.opProfitTtmPct ?: mergedFunds.ebitdaTtmGrowthPct
+                val nextOpYoy = row.opProfitYoyPct ?: mergedFunds.ebitdaYoyGrowthPct
+                val nextPatQoq = row.patQoqPct ?: mergedFunds.profitQoqGrowthPct
+                val nextPatQoy = row.patQoyPct ?: mergedFunds.profitQoqYoyGrowthPct
+                val nextPatTtm = row.patTtmPct ?: mergedFunds.profitTtmGrowthPct
+                val nextPatYoy = row.patYoyPct ?: mergedFunds.profitYoyGrowthPct
                 if (newFs != row.fsScore ||
+                    newRs != row.rsScore ||
                     newSs != row.ssScore ||
                     pQoq != row.promoterQoqPct ||
                     fQoq != row.fiiQoqPct ||
                     dQoq != row.diiQoqPct ||
-                    pdfQoq != row.pdfQoqPct
+                    pdfQoq != row.pdfQoqPct ||
+                    nextOpQoq != row.opProfitQoqPct ||
+                    nextOpQoy != row.opProfitQoyPct ||
+                    nextOpTtm != row.opProfitTtmPct ||
+                    nextOpYoy != row.opProfitYoyPct ||
+                    nextPatQoq != row.patQoqPct ||
+                    nextPatQoy != row.patQoyPct ||
+                    nextPatTtm != row.patTtmPct ||
+                    nextPatYoy != row.patYoyPct
                 ) {
                     updated.add(
                         row.copy(
                             fsScore = newFs,
+                            rsScore = newRs,
                             ssScore = newSs,
                             promoterQoqPct = pQoq,
                             fiiQoqPct = fQoq,
                             diiQoqPct = dQoq,
-                            pdfQoqPct = pdfQoq
+                            pdfQoqPct = pdfQoq,
+                            opProfitQoqPct = nextOpQoq,
+                            opProfitQoyPct = nextOpQoy,
+                            opProfitTtmPct = nextOpTtm,
+                            opProfitYoyPct = nextOpYoy,
+                            patQoqPct = nextPatQoq,
+                            patQoyPct = nextPatQoy,
+                            patTtmPct = nextPatTtm,
+                            patYoyPct = nextPatYoy
                         )
                     )
                 }
@@ -728,7 +808,14 @@ class MasterQualityRepository(
                 ttmGrowthPct = if (curFunds.ttmGrowthPct != 0.0) curFunds.ttmGrowthPct else cached.ttmGrowthPct,
                 yoyGrowthPct = if (curFunds.yoyGrowthPct != 0.0) curFunds.yoyGrowthPct else cached.yoyGrowthPct,
                 salesYoyGrowthPct = curFunds.salesYoyGrowthPct ?: cached.salesGrowth,
-                profitYoyGrowthPct = curFunds.profitYoyGrowthPct ?: cached.profitGrowth,
+                profitQoqGrowthPct = curFunds.profitQoqGrowthPct ?: cached.patQoqPct,
+                profitQoqYoyGrowthPct = curFunds.profitQoqYoyGrowthPct ?: cached.patQoyPct,
+                profitTtmGrowthPct = curFunds.profitTtmGrowthPct ?: cached.patTtmPct,
+                profitYoyGrowthPct = curFunds.profitYoyGrowthPct ?: cached.patYoyPct ?: cached.profitGrowth,
+                ebitdaQoqGrowthPct = curFunds.ebitdaQoqGrowthPct ?: cached.opProfitQoqPct,
+                ebitdaQoqYoyGrowthPct = curFunds.ebitdaQoqYoyGrowthPct ?: cached.opProfitQoyPct,
+                ebitdaTtmGrowthPct = curFunds.ebitdaTtmGrowthPct ?: cached.opProfitTtmPct,
+                ebitdaYoyGrowthPct = curFunds.ebitdaYoyGrowthPct ?: cached.opProfitYoyPct,
                 operatingMarginPct = curFunds.operatingMarginPct ?: cached.opm,
                 netMarginPct = curFunds.netMarginPct ?: cached.npm,
                 ebitdaMarginPct = curFunds.ebitdaMarginPct ?: cached.ebitda
@@ -759,12 +846,13 @@ class MasterQualityRepository(
                     return3M = live.returnSummary.return3M ?: cached.return3M,
                     return6M = live.returnSummary.return6M ?: cached.return6M,
                     return1Y = live.returnSummary.return1Y ?: cached.return1Y,
+                    return3Y = live.returnSummary.return3Y ?: cached.return3Y,
                     return5Y = live.returnSummary.return5Y ?: cached.return5Y
                 )
             } else {
                 val hasCachedReturns = listOf(
                     cached.return1W, cached.return1M, cached.return3M,
-                    cached.return6M, cached.return1Y, cached.return5Y
+                    cached.return6M, cached.return1Y, cached.return3Y, cached.return5Y
                 ).any { it != null }
                 if (hasCachedReturns) {
                     live.returnSummary.copy(
@@ -774,6 +862,7 @@ class MasterQualityRepository(
                         return3M = cached.return3M,
                         return6M = cached.return6M,
                         return1Y = cached.return1Y,
+                        return3Y = cached.return3Y,
                         return5Y = cached.return5Y,
                         returnScore = cached.rsScore,
                         rating = com.example.domain.indicator.ReturnScoreCalculator.ratingForScore(cached.rsScore),
@@ -845,12 +934,15 @@ class MasterQualityRepository(
         ): List<QualityFundamentalStock> {
             val result = LinkedHashMap<String, QualityFundamentalStock>()
 
+            val existingBySymbol = existingEntries.associateBy { normalizeSymbol(it.symbol) }
+
             for (stock in passingStocks) {
                 val norm = normalizeSymbol(stock.metadata.symbol)
                 result[norm] = stock.toQualityFundamentalStock(
                     status = QualityStockStatus.ACTIVE,
                     evaluatedAtMillis = nowMillis,
-                    lastRefreshedDate = scanDateIst
+                    lastRefreshedDate = scanDateIst,
+                    previous = existingBySymbol[norm]
                 )
             }
 
@@ -861,7 +953,8 @@ class MasterQualityRepository(
                     result[norm] = refreshed?.toQualityFundamentalStock(
                         status = QualityStockStatus.REMOVED,
                         evaluatedAtMillis = nowMillis,
-                        lastRefreshedDate = scanDateIst
+                        lastRefreshedDate = scanDateIst,
+                        previous = existing
                     ) ?: existing.copy(
                         status = QualityStockStatus.REMOVED,
                         evaluatedAtMillis = nowMillis,
@@ -916,7 +1009,14 @@ class MasterQualityRepository(
                 ttmGrowthPct = cached.ttmGrowthPct,
                 yoyGrowthPct = cached.yoyGrowthPct,
                 salesYoyGrowthPct = cached.salesGrowth ?: curFunds.salesYoyGrowthPct,
-                profitYoyGrowthPct = cached.profitGrowth ?: curFunds.profitYoyGrowthPct,
+                profitQoqGrowthPct = cached.patQoqPct ?: curFunds.profitQoqGrowthPct,
+                profitQoqYoyGrowthPct = cached.patQoyPct ?: curFunds.profitQoqYoyGrowthPct,
+                profitTtmGrowthPct = cached.patTtmPct ?: curFunds.profitTtmGrowthPct,
+                profitYoyGrowthPct = cached.patYoyPct ?: cached.profitGrowth ?: curFunds.profitYoyGrowthPct,
+                ebitdaQoqGrowthPct = cached.opProfitQoqPct ?: curFunds.ebitdaQoqGrowthPct,
+                ebitdaQoqYoyGrowthPct = cached.opProfitQoyPct ?: curFunds.ebitdaQoqYoyGrowthPct,
+                ebitdaTtmGrowthPct = cached.opProfitTtmPct ?: curFunds.ebitdaTtmGrowthPct,
+                ebitdaYoyGrowthPct = cached.opProfitYoyPct ?: curFunds.ebitdaYoyGrowthPct,
                 operatingMarginPct = cached.opm ?: curFunds.operatingMarginPct,
                 netMarginPct = cached.npm ?: curFunds.netMarginPct,
                 ebitdaMarginPct = cached.ebitda ?: curFunds.ebitdaMarginPct
@@ -966,12 +1066,13 @@ class MasterQualityRepository(
                 return3M = cached.return3M ?: live.returnSummary.return3M,
                 return6M = cached.return6M ?: live.returnSummary.return6M,
                 return1Y = cached.return1Y ?: live.returnSummary.return1Y,
+                return3Y = cached.return3Y ?: live.returnSummary.return3Y,
                 return5Y = cached.return5Y ?: live.returnSummary.return5Y,
                 returnScore = cached.rsScore,
                 rating = com.example.domain.indicator.ReturnScoreCalculator.ratingForScore(cached.rsScore),
                 hasAnyMultiPeriodData = listOf(
                     cached.return1W, cached.return1M, cached.return3M,
-                    cached.return6M, cached.return1Y, cached.return5Y
+                    cached.return6M, cached.return1Y, cached.return3Y, cached.return5Y
                 ).any { it != null } || live.returnSummary.hasAnyMultiPeriodData
             )
             val hasRealQoq = cached.pdfQoqPct != null ||
@@ -1022,7 +1123,8 @@ class MasterQualityRepository(
         private fun IntradayStock.toQualityFundamentalStock(
             status: String,
             evaluatedAtMillis: Long,
-            lastRefreshedDate: String
+            lastRefreshedDate: String,
+            previous: QualityFundamentalStock? = null
         ): QualityFundamentalStock {
             val funds = metadata.fundamentals
             val pdf = shareholdingPdf
@@ -1044,41 +1146,54 @@ class MasterQualityRepository(
                 sector = metadata.sector,
                 marketCapCr = metadata.marketCapCr,
                 pe = funds.peRatio,
-                eps = derivedEps,
-                sharesOutstanding = derivedShares,
+                eps = derivedEps ?: previous?.eps,
+                sharesOutstanding = derivedShares ?: previous?.sharesOutstanding,
                 roe = funds.roePct,
-                roce = funds.roicPct,
-                salesGrowth = funds.salesYoyGrowthPct ?: funds.salesTtmGrowthPct,
-                profitGrowth = funds.profitYoyGrowthPct ?: funds.profitTtmGrowthPct,
+                roce = funds.roicPct ?: previous?.roce,
+                salesGrowth = funds.salesYoyGrowthPct ?: funds.salesTtmGrowthPct ?: previous?.salesGrowth,
+                profitGrowth = funds.profitYoyGrowthPct ?: funds.profitTtmGrowthPct ?: previous?.profitGrowth,
                 qoqGrowthPct = funds.qoqGrowthPct,
                 qoqYoyGrowthPct = funds.qoqYoyGrowthPct,
                 ttmGrowthPct = funds.ttmGrowthPct,
                 yoyGrowthPct = funds.yoyGrowthPct,
-                opm = funds.operatingMarginPct ?: unified.msSummary.opmPct,
-                npm = funds.netMarginPct ?: unified.msSummary.npmPct,
-                ebitda = funds.ebitdaMarginPct ?: unified.msSummary.ebitdaMarginPct,
-                marginDeltaPct = unified.msSummary.marginDeltaPct,
-                promoterHolding = pdf?.promoterLatestPct,
-                fiiHolding = pdf?.fiiLatestPct,
-                diiHolding = pdf?.diiLatestPct,
-                promoterQoqPct = pdf?.promoterQoqPct,
-                fiiQoqPct = pdf?.fiiQoqPct,
-                diiQoqPct = pdf?.diiQoqPct,
-                pdfLatestPct = pdf?.latestPdfPct,
-                pdfQoqPct = pdf?.qoqChangePct,
-                return1W = unified.rsSummary.return1W,
-                return1M = unified.rsSummary.return1M,
-                return3M = unified.rsSummary.return3M,
-                return6M = unified.rsSummary.return6M,
-                return1Y = unified.rsSummary.return1Y,
-                return5Y = unified.rsSummary.return5Y,
+                opm = funds.operatingMarginPct ?: unified.msSummary.opmPct ?: previous?.opm,
+                npm = funds.netMarginPct ?: unified.msSummary.npmPct ?: previous?.npm,
+                ebitda = funds.ebitdaMarginPct ?: unified.msSummary.ebitdaMarginPct ?: previous?.ebitda,
+                marginDeltaPct = unified.msSummary.marginDeltaPct ?: previous?.marginDeltaPct,
+                promoterHolding = pdf?.promoterLatestPct ?: previous?.promoterHolding,
+                fiiHolding = pdf?.fiiLatestPct ?: previous?.fiiHolding,
+                diiHolding = pdf?.diiLatestPct ?: previous?.diiHolding,
+                promoterQoqPct = pdf?.promoterQoqPct ?: previous?.promoterQoqPct,
+                fiiQoqPct = pdf?.fiiQoqPct ?: previous?.fiiQoqPct,
+                diiQoqPct = pdf?.diiQoqPct ?: previous?.diiQoqPct,
+                pdfLatestPct = pdf?.latestPdfPct ?: previous?.pdfLatestPct,
+                pdfQoqPct = pdf?.qoqChangePct ?: previous?.pdfQoqPct,
+                return1W = unified.rsSummary.return1W ?: previous?.return1W,
+                return1M = unified.rsSummary.return1M ?: previous?.return1M,
+                return3M = unified.rsSummary.return3M ?: previous?.return3M,
+                return6M = unified.rsSummary.return6M ?: previous?.return6M,
+                return1Y = unified.rsSummary.return1Y ?: previous?.return1Y,
+                return3Y = unified.rsSummary.return3Y ?: previous?.return3Y,
+                return5Y = unified.rsSummary.return5Y ?: previous?.return5Y,
                 fsScore = unified.fsScore,
                 rsScore = unified.rsSummary.returnScore,
                 msScore = unified.msSummary.score,
-                ssScore = unified.ssScore,
+                ssScore = unified.ssScore ?: previous?.ssScore,
                 lastRefreshedDate = lastRefreshedDate,
                 evaluatedAtMillis = evaluatedAtMillis,
-                status = status
+                status = status,
+                opProfitQoqPct = funds.ebitdaQoqGrowthPct ?: previous?.opProfitQoqPct,
+                opProfitQoyPct = funds.ebitdaQoqYoyGrowthPct ?: previous?.opProfitQoyPct,
+                opProfitTtmPct = funds.ebitdaTtmGrowthPct ?: previous?.opProfitTtmPct,
+                opProfitYoyPct = funds.ebitdaYoyGrowthPct ?: previous?.opProfitYoyPct,
+                patQoqPct = funds.profitQoqGrowthPct ?: previous?.patQoqPct,
+                patQoyPct = funds.profitQoqYoyGrowthPct ?: previous?.patQoyPct,
+                patTtmPct = funds.profitTtmGrowthPct ?: previous?.patTtmPct,
+                patYoyPct = funds.profitYoyGrowthPct ?: previous?.patYoyPct,
+                growthBackfilledAtMillis = previous?.growthBackfilledAtMillis ?: 0L,
+                cagr3Y = Return3YBackfillEngine.computeCagr3Y(unified.rsSummary.return3Y ?: previous?.return3Y)
+                    ?: previous?.cagr3Y,
+                perf3YBackfilledAtMillis = previous?.perf3YBackfilledAtMillis ?: 0L
             )
         }
 
@@ -1121,6 +1236,7 @@ class MasterQualityRepository(
             return3M = null,
             return6M = null,
             return1Y = null,
+            return3Y = null,
             return5Y = null,
             fsScore = 50,
             rsScore = 50,

@@ -23,8 +23,10 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -1159,7 +1161,6 @@ private fun buildUnifiedFsGrowthRows(
     fun findRow(vararg names: String): PnlGrowthRow? =
         pnlRows.firstOrNull { r -> names.any { r.metricName.equals(it, ignoreCase = true) } }
 
-    val hasVerifiedPnl = pnlRows.isNotEmpty()
     val rev = findRow("Revenue", "Sales")
     val op = findRow("Operating Profit", "EBITDA")
     val pat = findRow("PAT", "Net Profit")
@@ -1169,34 +1170,34 @@ private fun buildUnifiedFsGrowthRows(
         CompactFsGrowthRow(
             shortLabel = "Revenue",
             rowTestTag = "pnl_row_revenue",
-            qoqPct = if (hasVerifiedPnl) rev?.qoqPct else fm.salesQoqGrowthPct,
-            qoyPct = if (hasVerifiedPnl) rev?.qoyPct else fm.salesQoqYoyGrowthPct,
-            ttmYoyPct = if (hasVerifiedPnl) rev?.ttmYoyPct else fm.salesTtmGrowthPct,
-            yoyPct = if (hasVerifiedPnl) rev?.yoyPct else fm.salesYoyGrowthPct
+            qoqPct = rev?.qoqPct ?: fm.salesQoqGrowthPct,
+            qoyPct = rev?.qoyPct ?: fm.salesQoqYoyGrowthPct,
+            ttmYoyPct = rev?.ttmYoyPct ?: fm.salesTtmGrowthPct,
+            yoyPct = rev?.yoyPct ?: fm.salesYoyGrowthPct
         ),
         CompactFsGrowthRow(
             shortLabel = "Op. Profit",
             rowTestTag = "pnl_row_operating_profit",
-            qoqPct = if (hasVerifiedPnl) op?.qoqPct else fm.ebitdaQoqGrowthPct,
-            qoyPct = if (hasVerifiedPnl) op?.qoyPct else fm.ebitdaQoqYoyGrowthPct,
-            ttmYoyPct = if (hasVerifiedPnl) op?.ttmYoyPct else fm.ebitdaTtmGrowthPct,
-            yoyPct = if (hasVerifiedPnl) op?.yoyPct else fm.ebitdaYoyGrowthPct
+            qoqPct = op?.qoqPct ?: fm.ebitdaQoqGrowthPct,
+            qoyPct = op?.qoyPct ?: fm.ebitdaQoqYoyGrowthPct,
+            ttmYoyPct = op?.ttmYoyPct ?: fm.ebitdaTtmGrowthPct,
+            yoyPct = op?.yoyPct ?: fm.ebitdaYoyGrowthPct
         ),
         CompactFsGrowthRow(
             shortLabel = "PAT",
             rowTestTag = "pnl_row_pat",
-            qoqPct = if (hasVerifiedPnl) pat?.qoqPct else fm.profitQoqGrowthPct,
-            qoyPct = if (hasVerifiedPnl) pat?.qoyPct else fm.profitQoqYoyGrowthPct,
-            ttmYoyPct = if (hasVerifiedPnl) pat?.ttmYoyPct else fm.profitTtmGrowthPct,
-            yoyPct = if (hasVerifiedPnl) pat?.yoyPct else fm.profitYoyGrowthPct
+            qoqPct = pat?.qoqPct ?: fm.profitQoqGrowthPct,
+            qoyPct = pat?.qoyPct ?: fm.profitQoqYoyGrowthPct,
+            ttmYoyPct = pat?.ttmYoyPct ?: fm.profitTtmGrowthPct,
+            yoyPct = pat?.yoyPct ?: fm.profitYoyGrowthPct
         ),
         CompactFsGrowthRow(
             shortLabel = "Dil. EPS",
             rowTestTag = "pnl_row_diluted_eps",
-            qoqPct = if (hasVerifiedPnl) eps?.qoqPct else fm.epsQoqGrowthPct,
-            qoyPct = if (hasVerifiedPnl) eps?.qoyPct else fm.epsQoqYoyGrowthPct,
-            ttmYoyPct = if (hasVerifiedPnl) eps?.ttmYoyPct else fm.epsTtmGrowthPct,
-            yoyPct = if (hasVerifiedPnl) eps?.yoyPct else fm.epsYoyGrowthPct
+            qoqPct = eps?.qoqPct ?: fm.epsQoqGrowthPct,
+            qoyPct = eps?.qoyPct ?: fm.epsQoqYoyGrowthPct,
+            ttmYoyPct = eps?.ttmYoyPct ?: fm.epsTtmGrowthPct,
+            yoyPct = eps?.yoyPct ?: fm.epsYoyGrowthPct
         )
     )
 }
@@ -2684,10 +2685,17 @@ fun ReturnScoreBreakdownCard(
     modifier: Modifier = Modifier
 ) {
     val marketColors = LocalMarketColors.current
+    val unifiedScoresMap by UnifiedScoreEngine.scores.collectAsStateWithLifecycle()
+    val liveUnifiedRet3Y = UnifiedScoreEngine.resolve(unifiedScoresMap, symbol)?.rsSummary?.return3Y
+    val effectiveSummary = if (returnSummary.return3Y == null && liveUnifiedRet3Y != null) {
+        returnSummary.copy(return3Y = liveUnifiedRet3Y)
+    } else {
+        returnSummary
+    }
     var expanded by rememberSaveable("rs_breakdown_expanded_$symbol") { mutableStateOf(true) }
     val (rsColor, rsBg) = returnScoreColors(
-        rating = returnSummary.rating,
-        hasData = returnSummary.hasAnyMultiPeriodData,
+        rating = effectiveSummary.rating,
+        hasData = effectiveSummary.hasAnyMultiPeriodData,
         marketColors = marketColors,
         neutralBg = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
     )
@@ -2763,13 +2771,21 @@ fun ReturnScoreBreakdownCard(
                         ReturnPeriodDetailChip("3M%", returnSummary.return3M, Modifier.weight(1f))
                     }
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(IntrinsicSize.Max),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        ReturnPeriodDetailChip("6M%", returnSummary.return6M, Modifier.weight(1f))
-                        ReturnPeriodDetailChip("1Y%", returnSummary.return1Y, Modifier.weight(1f))
-                        ReturnPeriodDetailChip("5Y%", returnSummary.return5Y, Modifier.weight(1f))
-                        Spacer(modifier = Modifier.weight(1f))
+                        ReturnPeriodDetailChip("6M%", effectiveSummary.return6M, Modifier.weight(1f).fillMaxHeight())
+                        ReturnPeriodDetailChip("1Y%", effectiveSummary.return1Y, Modifier.weight(1f).fillMaxHeight())
+                        val cagr3YLabel = effectiveSummary.cagr3Y?.let { "CAGR ${formatReturnPercent(it)}" }
+                        ReturnPeriodDetailChip(
+                            label = "3Y%",
+                            value = effectiveSummary.return3Y,
+                            subLabel = cagr3YLabel,
+                            modifier = Modifier.weight(1f).fillMaxHeight()
+                        )
+                        ReturnPeriodDetailChip("5Y%", effectiveSummary.return5Y, Modifier.weight(1f).fillMaxHeight())
                     }
                 }
             }
@@ -2781,7 +2797,8 @@ fun ReturnScoreBreakdownCard(
 private fun ReturnPeriodDetailChip(
     label: String,
     value: Double?,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    subLabel: String? = null
 ) {
     val marketColors = LocalMarketColors.current
     val validValue = value?.takeIf { it.isFinite() }
@@ -2802,6 +2819,7 @@ private fun ReturnPeriodDetailChip(
     ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
             modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
         ) {
             Text(
@@ -2819,6 +2837,16 @@ private fun ReturnPeriodDetailChip(
                 softWrap = false,
                 overflow = TextOverflow.Ellipsis
             )
+            if (!subLabel.isNullOrBlank()) {
+                Text(
+                    text = subLabel,
+                    style = TabularPriceStyle.copy(fontSize = 7.5.sp, fontWeight = FontWeight.Medium),
+                    color = valueColor.copy(alpha = 0.85f),
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }

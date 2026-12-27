@@ -138,12 +138,15 @@ fun StockDetailScreen(
     onToggleVwap: () -> Unit,
     onToggleSma20: () -> Unit,
     onToggleSma50: () -> Unit,
+    onToggleEma10: () -> Unit = {},
     onToggleEma20: () -> Unit,
     onToggleEma50: () -> Unit,
+    onToggleEma200: () -> Unit = {},
     onToggleVolume: () -> Unit,
     onToggleRsi: () -> Unit,
     onToggleMacd: () -> Unit,
     onTogglePivots: () -> Unit = {},
+    onTogglePriceAxis: () -> Unit = {},
     onSelectDrawingTool: (ChartDrawingTool) -> Unit,
     onDrawingTap: (Int, Double) -> Unit,
     onUndoDrawing: () -> Unit,
@@ -441,6 +444,7 @@ fun StockDetailScreen(
                 onSelectPeriod = onSelectPeriod,
                 onSelectInterval = onSelectInterval,
                 onDrawingTap = onDrawingTap,
+                onTogglePriceAxis = onTogglePriceAxis,
                 onDismiss = { isChartFullScreen = false }
             )
         }
@@ -868,6 +872,12 @@ fun StockDetailScreen(
                                     modifier = Modifier.height(26.dp).testTag("ind_chip_sma50")
                                 )
                                 FilterChip(
+                                    selected = uiState.showEma10,
+                                    onClick = onToggleEma10,
+                                    label = { Text("EMA 10", style = MaterialTheme.typography.labelSmall, maxLines = 1) },
+                                    modifier = Modifier.height(26.dp).testTag("ind_chip_ema10")
+                                )
+                                FilterChip(
                                     selected = uiState.showEma20,
                                     onClick = onToggleEma20,
                                     label = { Text("EMA 20", style = MaterialTheme.typography.labelSmall, maxLines = 1) },
@@ -878,6 +888,12 @@ fun StockDetailScreen(
                                     onClick = onToggleEma50,
                                     label = { Text("EMA 50", style = MaterialTheme.typography.labelSmall, maxLines = 1) },
                                     modifier = Modifier.height(26.dp).testTag("ind_chip_ema50")
+                                )
+                                FilterChip(
+                                    selected = uiState.showEma200,
+                                    onClick = onToggleEma200,
+                                    label = { Text("EMA 200", style = MaterialTheme.typography.labelSmall, maxLines = 1) },
+                                    modifier = Modifier.height(26.dp).testTag("ind_chip_ema200")
                                 )
                                 FilterChip(
                                     selected = uiState.showVolume,
@@ -1075,8 +1091,10 @@ fun StockDetailScreen(
                             vwapSeries = technicals?.vwapSeries.orEmpty(),
                             sma20Series = uiState.sma20Series,
                             sma50Series = uiState.sma50Series,
+                            ema10Series = uiState.ema10Series,
                             ema20Series = technicals?.ema20Series.orEmpty(),
                             ema50Series = technicals?.ema50Series.orEmpty(),
+                            ema200Series = uiState.ema200Series,
                             rsi14Series = uiState.rsi14Series,
                             macdLineSeries = uiState.macdLineSeries,
                             macdSignalSeries = uiState.macdSignalSeries,
@@ -1086,13 +1104,17 @@ fun StockDetailScreen(
                             showVwap = uiState.showVwap,
                             showSma20 = uiState.showSma20,
                             showSma50 = uiState.showSma50,
+                            showEma10 = uiState.showEma10,
                             showEma20 = uiState.showEma20,
                             showEma50 = uiState.showEma50,
+                            showEma200 = uiState.showEma200,
                             showVolume = uiState.showVolume,
                             showRsi = false,
                             showMacd = false,
                             pivotLevels = uiState.dailyPivots ?: technicals?.pivots,
                             showPivots = uiState.showPivots,
+                            showPriceAxis = uiState.showPriceAxis,
+                            onTogglePriceAxis = onTogglePriceAxis,
                             supportResistance = srOverlay,
                             showSupportResistance = showSupportResistance,
                             technicalStatusLabel = tsPillLabel,
@@ -1369,6 +1391,7 @@ private fun FullScreenCandlestickChartDialog(
     onSelectPeriod: (ChartPeriodTimeframe) -> Unit,
     onSelectInterval: (ChartCandleInterval) -> Unit,
     onDrawingTap: (Int, Double) -> Unit,
+    onTogglePriceAxis: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -1533,8 +1556,10 @@ private fun FullScreenCandlestickChartDialog(
                     vwapSeries = technicals?.vwapSeries.orEmpty(),
                     sma20Series = uiState.sma20Series,
                     sma50Series = uiState.sma50Series,
+                    ema10Series = uiState.ema10Series,
                     ema20Series = technicals?.ema20Series.orEmpty(),
                     ema50Series = technicals?.ema50Series.orEmpty(),
+                    ema200Series = uiState.ema200Series,
                     rsi14Series = uiState.rsi14Series,
                     macdLineSeries = uiState.macdLineSeries,
                     macdSignalSeries = uiState.macdSignalSeries,
@@ -1544,13 +1569,17 @@ private fun FullScreenCandlestickChartDialog(
                     showVwap = uiState.showVwap,
                     showSma20 = uiState.showSma20,
                     showSma50 = uiState.showSma50,
+                    showEma10 = uiState.showEma10,
                     showEma20 = uiState.showEma20,
                     showEma50 = uiState.showEma50,
+                    showEma200 = uiState.showEma200,
                     showVolume = uiState.showVolume,
                     showRsi = uiState.showRsi,
                     showMacd = uiState.showMacd,
                     pivotLevels = uiState.dailyPivots ?: technicals?.pivots,
                     showPivots = uiState.showPivots,
+                    showPriceAxis = uiState.showPriceAxis,
+                    onTogglePriceAxis = onTogglePriceAxis,
                     supportResistance = supportResistance,
                     showSupportResistance = showSupportResistance,
                     technicalStatusLabel = technicalStatusLabel,

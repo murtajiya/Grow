@@ -210,6 +210,50 @@ class MarketRepository(
 
     fun hasCachedUniverse(): Boolean = entitiesBySymbolCache.isNotEmpty()
 
+    fun getSnapshotDao(): StockSnapshotDao = dao
+
+    fun getOfflineCacheDao(): OfflineCacheDao? = offlineCacheDao
+
+    /**
+     * Patches the in-memory `entitiesBySymbolCache` and `domainCache` for [symbol] with a valid
+     * backfilled `perf3yPct` value so live emissions keep displaying it without overwriting with null.
+     */
+    fun updateCachedPerf3y(symbol: String, perf3y: Double) {
+        if (!perf3y.isFinite()) return
+        val clean = symbol.trim().uppercase(Locale.US)
+        if (clean.isEmpty()) return
+        val base = clean.substringBefore('.')
+        val candidateKeys = listOf(clean, "$base.NS", "$base.BO").distinct()
+        for (key in candidateKeys) {
+            val existing = entitiesBySymbolCache[key] ?: continue
+            if (existing.perf3yPct == null) {
+                entitiesBySymbolCache[key] = existing.copy(perf3yPct = perf3y)
+            }
+        }
+        synchronized(cacheLock) {
+            for (key in candidateKeys) {
+                val cached = domainCache[key] ?: continue
+                if (cached.entity.perf3yPct == null || cached.domain.returnSummary.return3Y == null) {
+                    val updatedEntity = cached.entity.copy(perf3yPct = cached.entity.perf3yPct ?: perf3y)
+                    val updatedDomain = cached.domain.copy(
+                        returnSummary = cached.domain.returnSummary.copy(
+                            return3Y = cached.domain.returnSummary.return3Y ?: perf3y
+                        )
+                    )
+                    domainCache[key] = cached.copy(entity = updatedEntity, domain = updatedDomain)
+                }
+            }
+        }
+    }
+
+    suspend fun persistBackfilledPerf3y(symbol: String, perf3y: Double) {
+        if (!perf3y.isFinite()) return
+        val clean = symbol.trim().uppercase(Locale.US)
+        if (clean.isEmpty()) return
+        updateCachedPerf3y(clean, perf3y)
+        runCatching { dao.updatePerf3y(clean, perf3y) }
+    }
+
     fun getVerifiedQuoteTimestamp(symbol: String): Long {
         val clean = symbol.trim().uppercase(Locale.US)
         if (clean.isEmpty()) return 0L
@@ -899,22 +943,22 @@ class MarketRepository(
                             maBits30m = if (carryMaBits) existing.maBits30m else fresh.maBits30m,
                             maBits1h = if (carryMaBits) existing.maBits1h else fresh.maBits1h,
                             maBitsW1 = if (carryMaBits) existing.maBitsW1 else fresh.maBitsW1,
-                            salesQoqGrowthPct = if (carryExtFunds) existing.salesQoqGrowthPct else fresh.salesQoqGrowthPct,
-                            salesQoqYoyGrowthPct = if (carryExtFunds) existing.salesQoqYoyGrowthPct else fresh.salesQoqYoyGrowthPct,
-                            salesTtmGrowthPct = if (carryExtFunds) existing.salesTtmGrowthPct else fresh.salesTtmGrowthPct,
-                            salesYoyGrowthPct = if (carryExtFunds) existing.salesYoyGrowthPct else fresh.salesYoyGrowthPct,
-                            profitQoqGrowthPct = if (carryExtFunds) existing.profitQoqGrowthPct else fresh.profitQoqGrowthPct,
-                            profitQoqYoyGrowthPct = if (carryExtFunds) existing.profitQoqYoyGrowthPct else fresh.profitQoqYoyGrowthPct,
-                            profitTtmGrowthPct = if (carryExtFunds) existing.profitTtmGrowthPct else fresh.profitTtmGrowthPct,
-                            profitYoyGrowthPct = if (carryExtFunds) existing.profitYoyGrowthPct else fresh.profitYoyGrowthPct,
-                            epsQoqGrowthPct = if (carryExtFunds) existing.epsQoqGrowthPct else fresh.epsQoqGrowthPct,
-                            epsQoqYoyGrowthPct = if (carryExtFunds) existing.epsQoqYoyGrowthPct else fresh.epsQoqYoyGrowthPct,
-                            epsTtmGrowthPct = if (carryExtFunds) existing.epsTtmGrowthPct else fresh.epsTtmGrowthPct,
-                            epsYoyGrowthPct = if (carryExtFunds) existing.epsYoyGrowthPct else fresh.epsYoyGrowthPct,
-                            ebitdaQoqGrowthPct = if (carryExtFunds) existing.ebitdaQoqGrowthPct else fresh.ebitdaQoqGrowthPct,
-                            ebitdaQoqYoyGrowthPct = if (carryExtFunds) existing.ebitdaQoqYoyGrowthPct else fresh.ebitdaQoqYoyGrowthPct,
-                            ebitdaTtmGrowthPct = if (carryExtFunds) existing.ebitdaTtmGrowthPct else fresh.ebitdaTtmGrowthPct,
-                            ebitdaYoyGrowthPct = if (carryExtFunds) existing.ebitdaYoyGrowthPct else fresh.ebitdaYoyGrowthPct,
+                            salesQoqGrowthPct = if (carryExtFunds) existing.salesQoqGrowthPct else (fresh.salesQoqGrowthPct ?: existing.salesQoqGrowthPct),
+                            salesQoqYoyGrowthPct = if (carryExtFunds) existing.salesQoqYoyGrowthPct else (fresh.salesQoqYoyGrowthPct ?: existing.salesQoqYoyGrowthPct),
+                            salesTtmGrowthPct = if (carryExtFunds) existing.salesTtmGrowthPct else (fresh.salesTtmGrowthPct ?: existing.salesTtmGrowthPct),
+                            salesYoyGrowthPct = if (carryExtFunds) existing.salesYoyGrowthPct else (fresh.salesYoyGrowthPct ?: existing.salesYoyGrowthPct),
+                            profitQoqGrowthPct = if (carryExtFunds) existing.profitQoqGrowthPct else (fresh.profitQoqGrowthPct ?: existing.profitQoqGrowthPct),
+                            profitQoqYoyGrowthPct = if (carryExtFunds) existing.profitQoqYoyGrowthPct else (fresh.profitQoqYoyGrowthPct ?: existing.profitQoqYoyGrowthPct),
+                            profitTtmGrowthPct = if (carryExtFunds) existing.profitTtmGrowthPct else (fresh.profitTtmGrowthPct ?: existing.profitTtmGrowthPct),
+                            profitYoyGrowthPct = if (carryExtFunds) existing.profitYoyGrowthPct else (fresh.profitYoyGrowthPct ?: existing.profitYoyGrowthPct),
+                            epsQoqGrowthPct = if (carryExtFunds) existing.epsQoqGrowthPct else (fresh.epsQoqGrowthPct ?: existing.epsQoqGrowthPct),
+                            epsQoqYoyGrowthPct = if (carryExtFunds) existing.epsQoqYoyGrowthPct else (fresh.epsQoqYoyGrowthPct ?: existing.epsQoqYoyGrowthPct),
+                            epsTtmGrowthPct = if (carryExtFunds) existing.epsTtmGrowthPct else (fresh.epsTtmGrowthPct ?: existing.epsTtmGrowthPct),
+                            epsYoyGrowthPct = if (carryExtFunds) existing.epsYoyGrowthPct else (fresh.epsYoyGrowthPct ?: existing.epsYoyGrowthPct),
+                            ebitdaQoqGrowthPct = if (carryExtFunds) existing.ebitdaQoqGrowthPct else (fresh.ebitdaQoqGrowthPct ?: existing.ebitdaQoqGrowthPct),
+                            ebitdaQoqYoyGrowthPct = if (carryExtFunds) existing.ebitdaQoqYoyGrowthPct else (fresh.ebitdaQoqYoyGrowthPct ?: existing.ebitdaQoqYoyGrowthPct),
+                            ebitdaTtmGrowthPct = if (carryExtFunds) existing.ebitdaTtmGrowthPct else (fresh.ebitdaTtmGrowthPct ?: existing.ebitdaTtmGrowthPct),
+                            ebitdaYoyGrowthPct = if (carryExtFunds) existing.ebitdaYoyGrowthPct else (fresh.ebitdaYoyGrowthPct ?: existing.ebitdaYoyGrowthPct),
                             roicPct = fresh.roicPct ?: existing.roicPct,
                             debtToEquity = fresh.debtToEquity ?: existing.debtToEquity,
                             operatingMarginPct = fresh.operatingMarginPct ?: existing.operatingMarginPct,
@@ -925,6 +969,7 @@ class MarketRepository(
                             perf3mPct = fresh.perf3mPct ?: existing.perf3mPct,
                             perf6mPct = fresh.perf6mPct ?: existing.perf6mPct,
                             perf1yPct = fresh.perf1yPct ?: existing.perf1yPct,
+                            perf3yPct = fresh.perf3yPct ?: existing.perf3yPct,
                             perf5yPct = fresh.perf5yPct ?: existing.perf5yPct
                         )
                     } else {
@@ -3279,10 +3324,12 @@ class MarketRepository(
         val fallbackFilters = baseUniverseFilters()
         val allTiers: List<Triple<String, List<TradingViewFilter>, List<String>>> = listOf(
             Triple("all+mcapRange", primaryFilters, ScannerColumns.all),
+            Triple("extNoOp+mcapRange", primaryFilters, ScannerColumns.coreWithExtendedNoOpIncome),
             Triple("baseExt+mcapRange", primaryFilters, ScannerColumns.coreWithBaseExtended),
             Triple("coreAll+mcapRange", primaryFilters, ScannerColumns.coreAll),
             Triple("baseCols+mcapRange", primaryFilters, ScannerColumns.baseColumns),
             Triple("all+baseFilter", fallbackFilters, ScannerColumns.all),
+            Triple("extNoOp+baseFilter", fallbackFilters, ScannerColumns.coreWithExtendedNoOpIncome),
             Triple("coreAll+baseFilter", fallbackFilters, ScannerColumns.coreAll),
             Triple("baseCols+baseFilter", fallbackFilters, ScannerColumns.baseColumns)
         )
@@ -3399,7 +3446,7 @@ class MarketRepository(
         }
 
         val combined = ExchangeDeduplicator.deduplicateEntities(firstEntities + remainingEntities)
-        if (combined.isNotEmpty() && activeColumns == ScannerColumns.all) {
+        if (combined.isNotEmpty() && (activeColumns == ScannerColumns.all || activeColumns == ScannerColumns.coreWithExtendedNoOpIncome)) {
             DataFreshnessPolicy.markFetched(
                 symbol = DataFreshnessPolicy.UNIVERSE_KEY,
                 tier = DataTier.TIER_4_QUARTERLY,
@@ -4370,6 +4417,7 @@ class MarketRepository(
             perf3mPct = cols.num(idx("Perf.3M")) ?: existing.perf3mPct,
             perf6mPct = cols.num(idx("Perf.6M")) ?: existing.perf6mPct,
             perf1yPct = cols.num(idx("Perf.Y")) ?: existing.perf1yPct,
+            perf3yPct = cols.num(idx("Perf.3Y")) ?: existing.perf3yPct,
             perf5yPct = cols.num(idx("Perf.5Y")) ?: existing.perf5yPct
         )
         return applyRealTimeProtection(merged, nowMillis)
@@ -4485,12 +4533,17 @@ class MarketRepository(
         val profitQoqFq = cols.num(idx("net_income_qoq_growth_fq"))
         val profitYoyFq = cols.num(idx("net_income_yoy_growth_fq"))
         val profitYoyTtm = cols.num(idx("net_income_yoy_growth_ttm"))
+            ?: cols.num(idx("net_income_ttm_growth"))
         val profitYoyFy = cols.num(idx("net_income_yoy_growth_fy"))
         val epsYoyFy = cols.num(idx("earnings_per_share_diluted_yoy_growth_fy"))
-        val ebitdaQoqFq = cols.num(idx("ebitda_qoq_growth_fq"))
-        val ebitdaYoyFq = cols.num(idx("ebitda_yoy_growth_fq"))
-        val ebitdaYoyTtm = cols.num(idx("ebitda_yoy_growth_ttm"))
-        val ebitdaYoyFy = cols.num(idx("ebitda_yoy_growth_fy"))
+        val ebitdaQoqFq = cols.num(idx("operating_income_qoq_growth_fq"))
+            ?: cols.num(idx("ebitda_qoq_growth_fq"))
+        val ebitdaYoyFq = cols.num(idx("operating_income_yoy_growth_fq"))
+            ?: cols.num(idx("ebitda_yoy_growth_fq"))
+        val ebitdaYoyTtm = cols.num(idx("operating_income_yoy_growth_ttm"))
+            ?: cols.num(idx("ebitda_yoy_growth_ttm"))
+        val ebitdaYoyFy = cols.num(idx("operating_income_yoy_growth_fy"))
+            ?: cols.num(idx("ebitda_yoy_growth_fy"))
 
         val roicPct = cols.num(idx("return_on_invested_capital"))
         val debtToEquity = cols.num(idx("debt_to_equity"))
@@ -4604,6 +4657,7 @@ class MarketRepository(
             perf3mPct = cols.num(idx("Perf.3M")),
             perf6mPct = cols.num(idx("Perf.6M")),
             perf1yPct = cols.num(idx("Perf.Y")),
+            perf3yPct = cols.num(idx("Perf.3Y")),
             perf5yPct = cols.num(idx("Perf.5Y")),
             eps = peRatio.takeIf { it.isFinite() && it > 0.0 && it < 1000.0 }?.let { lastPrice / it },
             sharesOutstanding = marketCapBasic?.takeIf { it.isFinite() && it > 0.0 && lastPrice > 0.0 }?.let { it / lastPrice }
@@ -6458,14 +6512,16 @@ class MarketRepository(
             return3M = perf3mPct,
             return6M = perf6mPct,
             return1Y = perf1yPct,
-            return5Y = perf5yPct
+            return5Y = perf5yPct,
+            return3Y = perf3yPct
         )
         val dailyCandlesForReturn = priceCandlesMap[PriceIndicatorTimeframe.D1]
             ?: candlesMap[ChartTimeframe.D1]
             ?: emptyList()
         val returnSummary = if (
             dailyCandlesForReturn.size >= 2 &&
-            (baseReturnSummary.return1W == null || baseReturnSummary.return1M == null || baseReturnSummary.return1Y == null)
+            (baseReturnSummary.return1W == null || baseReturnSummary.return1M == null ||
+                baseReturnSummary.return1Y == null || baseReturnSummary.return3Y == null)
         ) {
             ReturnScoreCalculator.mergeWithDailyCandles(
                 existing = baseReturnSummary,
