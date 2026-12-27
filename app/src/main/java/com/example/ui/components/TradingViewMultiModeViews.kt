@@ -41,6 +41,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.ArrowDropUp
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.GridView
@@ -52,9 +53,12 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
+import com.example.notifications.ScreenerNewStockAlertTracker
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -163,6 +167,8 @@ enum class MultiChartTimeframeOption(
     W1("1W", ChartPeriodTimeframe.Y1, ChartPeriodTimeframe.Y5, ChartCandleInterval.W1, 604800L)
 }
 
+val StockChartCardHeight: Dp = 300.dp
+
 data class MultiModeStockItem(
     val symbol: String,
     val ticker: String,
@@ -185,7 +191,9 @@ data class MultiModeStockItem(
     val downFrom52WHighPct: Double? = null,
     val upFrom52WLowPct: Double? = null,
     val initialCandles: List<OhlcCandle> = emptyList(),
-    val currentVolume: Long = 0L
+    val currentVolume: Long = 0L,
+    val sourceScreenerName: String? = null,
+    val detectedAtMillis: Long? = null
 )
 
 private fun resolveVolumeChangePercent(stock: IntradayStock): Double? {
@@ -543,6 +551,8 @@ private enum class CompactTableSortCol(val label: String) {
     SYMBOL("Symbol"),
     CHG("1D%"),
     PNL("P&L%"),
+    SOURCE("Source"),
+    DETECTED_AT("Detected"),
     VOL_PCT("Vol %"),
     HIGH_52W_DOWN("52W High ↓"),
     LOW_52W_UP("52W Low ↑"),
@@ -662,6 +672,20 @@ private fun sortCompactTableItems(
                     else compareByDescending { it.pnlPct ?: 0.0 }
                 )
         )
+        CompactTableSortCol.SOURCE -> unique.sortedWith(
+            compareBy<MultiModeStockItem> { it.sourceScreenerName.isNullOrBlank() }
+                .thenComparing(
+                    if (sortAsc) compareBy { (it.sourceScreenerName ?: "").uppercase(Locale.US) }
+                    else compareByDescending { (it.sourceScreenerName ?: "").uppercase(Locale.US) }
+                )
+        )
+        CompactTableSortCol.DETECTED_AT -> unique.sortedWith(
+            compareBy<MultiModeStockItem> { (it.detectedAtMillis ?: 0L) <= 0L }
+                .thenComparing(
+                    if (sortAsc) compareBy { it.detectedAtMillis ?: 0L }
+                    else compareByDescending { it.detectedAtMillis ?: 0L }
+                )
+        )
         CompactTableSortCol.VOL_PCT -> unique.sortedWith(
             compareBy<MultiModeStockItem> { it.vgChangePctFor(vgMetric, vgMap) == null }
                 .thenComparing(
@@ -750,12 +774,16 @@ fun TradingViewCompactTable(
     modifier: Modifier = Modifier,
     tabKey: String = if (isPortfolio) "portfolio" else "screener",
     syncedTsTimeframe: ChartTimeframe? = null,
-    onTsTimeframeChanged: ((ChartTimeframe) -> Unit)? = null
+    onTsTimeframeChanged: ((ChartTimeframe) -> Unit)? = null,
+    showNewStocksColumns: Boolean = false,
+    onDeleteStock: ((String) -> Unit)? = null
 ) {
     val marketColors = LocalMarketColors.current
     val listState = rememberLazyListState()
-    var sortCol by rememberSaveable { mutableStateOf(CompactTableSortCol.CHG) }
-    var sortAsc by rememberSaveable { mutableStateOf(false) }
+    var sortCol by rememberSaveable("tv_table_sort_col_$tabKey") {
+        mutableStateOf(if (showNewStocksColumns) CompactTableSortCol.DETECTED_AT else CompactTableSortCol.CHG)
+    }
+    var sortAsc by rememberSaveable("tv_table_sort_asc_$tabKey") { mutableStateOf(false) }
     val (selectedTsTimeframe, onSelectTsTimeframe) = rememberPersistedTableTsTimeframe(
         tabKey = tabKey,
         defaultTimeframe = ChartTimeframe.M15,
@@ -770,10 +798,10 @@ fun TradingViewCompactTable(
     var showVgMetricMenu by remember { mutableStateOf(false) }
     var popoverStockSymbol by remember { mutableStateOf<String?>(null) }
 
-    val effectiveSortCol = if (!isPortfolio && sortCol == CompactTableSortCol.PNL) {
-        CompactTableSortCol.CHG
-    } else {
-        sortCol
+    val effectiveSortCol = when {
+        !isPortfolio && sortCol == CompactTableSortCol.PNL -> CompactTableSortCol.CHG
+        !showNewStocksColumns && (sortCol == CompactTableSortCol.SOURCE || sortCol == CompactTableSortCol.DETECTED_AT) -> CompactTableSortCol.CHG
+        else -> sortCol
     }
 
     val hubScores by TechnicalScoreHub.scores.collectAsStateWithLifecycle()
@@ -827,9 +855,12 @@ fun TradingViewCompactTable(
     val horizontalScrollState = rememberScrollState()
     val symbolColWidth = 96.dp
     val pctColWidth = 60.dp
+    val sourceColWidth = 94.dp
+    val detectedColWidth = 96.dp
     val metricColWidth = 66.dp
     val tsColWidth = 62.dp
     val scoreColWidth = 44.dp
+    val deleteColWidth = 48.dp
     val dividerColor = marketColors.cardBorder.copy(alpha = 0.85f)
 
     Column(
@@ -904,6 +935,24 @@ fun TradingViewCompactTable(
                             active = effectiveSortCol == CompactTableSortCol.PNL,
                             ascending = sortAsc
                         ) { onTapHeader(CompactTableSortCol.PNL) }
+                    }
+                    if (showNewStocksColumns) {
+                        CompactSortHeader(
+                            label = "Source",
+                            modifier = Modifier
+                                .width(sourceColWidth)
+                                .testTag("tv_table_header_source"),
+                            active = effectiveSortCol == CompactTableSortCol.SOURCE,
+                            ascending = sortAsc
+                        ) { onTapHeader(CompactTableSortCol.SOURCE) }
+                        CompactSortHeader(
+                            label = "Detected",
+                            modifier = Modifier
+                                .width(detectedColWidth)
+                                .testTag("tv_table_header_detected"),
+                            active = effectiveSortCol == CompactTableSortCol.DETECTED_AT,
+                            ascending = sortAsc
+                        ) { onTapHeader(CompactTableSortCol.DETECTED_AT) }
                     }
                     Box(
                         modifier = Modifier.width(metricColWidth),
@@ -1154,6 +1203,9 @@ fun TradingViewCompactTable(
                     CompactSortHeader("MAS", Modifier.width(scoreColWidth).testTag("tv_table_header_mas"), effectiveSortCol == CompactTableSortCol.MAS, sortAsc) { onTapHeader(CompactTableSortCol.MAS) }
                     CompactSortHeader("TOT", Modifier.width(scoreColWidth).testTag("tv_table_header_total"), effectiveSortCol == CompactTableSortCol.TOTAL, sortAsc) { onTapHeader(CompactTableSortCol.TOTAL) }
                 }
+                if (onDeleteStock != null) {
+                    Spacer(modifier = Modifier.width(deleteColWidth))
+                }
             }
         }
 
@@ -1250,6 +1302,61 @@ fun TradingViewCompactTable(
                                 text = Formatters.formatSignedPercent(pnl),
                                 color = if (pnl >= 0.0) marketColors.gain else marketColors.loss,
                                 modifier = Modifier.width(pctColWidth)
+                            )
+                        }
+                        if (showNewStocksColumns) {
+                            Box(
+                                modifier = Modifier
+                                    .width(sourceColWidth)
+                                    .padding(horizontal = 3.dp),
+                                contentAlignment = Alignment.CenterEnd
+                            ) {
+                                val src = item.sourceScreenerName?.takeIf { it.isNotBlank() }
+                                if (src != null) {
+                                    Surface(
+                                        shape = RoundedCornerShape(4.dp),
+                                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
+                                    ) {
+                                        Text(
+                                            text = src,
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontSize = 9.5.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            ),
+                                            color = MaterialTheme.colorScheme.primary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier
+                                                .padding(horizontal = 4.dp, vertical = 2.dp)
+                                                .testTag("tv_table_source_cell_${item.ticker}")
+                                        )
+                                    }
+                                } else {
+                                    Text(
+                                        text = "—",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                        color = marketColors.subtleText
+                                    )
+                                }
+                            }
+                            val detectedShort = item.detectedAtMillis?.takeIf { it > 0L }?.let {
+                                ScreenerNewStockAlertTracker.formatDetectionTimeIst(it).removeSuffix(" IST")
+                            } ?: "—"
+                            Text(
+                                text = detectedShort,
+                                style = TabularPriceStyle.copy(
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    fontFeatureSettings = "tnum"
+                                ),
+                                color = marketColors.subtleText,
+                                textAlign = TextAlign.End,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .width(detectedColWidth)
+                                    .padding(horizontal = 4.dp)
+                                    .testTag("tv_table_detected_cell_${item.ticker}")
                             )
                         }
                         CompactValueCell(
@@ -1402,6 +1509,22 @@ fun TradingViewCompactTable(
                                 .padding(horizontal = 4.dp)
                                 .testTag("tv_table_total_cell_${item.ticker}")
                         )
+                    }
+                    if (onDeleteStock != null) {
+                        IconButton(
+                            onClick = { onDeleteStock(item.symbol) },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .width(deleteColWidth)
+                                .testTag("tv_table_delete_${item.ticker}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteOutline,
+                                contentDescription = "Remove ${item.ticker}",
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
                 }
                 HorizontalDivider(thickness = 0.5.dp, color = marketColors.cardBorder.copy(alpha = 0.45f))
@@ -1831,6 +1954,7 @@ fun TradingViewWideChartsList(
     onStockClick: (String) -> Unit,
     showEma50And200: Boolean = true,
     showSupportResistanceToggle: Boolean = true,
+    cacheOnly: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val marketColors = LocalMarketColors.current
@@ -1930,7 +2054,7 @@ fun TradingViewWideChartsList(
 
     // Fetch real live 5m (range=5d) OHLCV candles AT MOST ONCE per symbol per IST session
     // strictly for visible viewport items (+ 2 prefetch buffer). Pause when app is backgrounded/screen off.
-    LaunchedEffect(uniqueItems, selectedTf, marketRepository, showEma50And200) {
+    LaunchedEffect(uniqueItems, selectedTf, marketRepository, showEma50And200, cacheOnly) {
         if (marketRepository == null || uniqueItems.isEmpty()) return@LaunchedEffect
         snapshotFlow {
             val info = listState.layoutInfo
@@ -1942,7 +2066,7 @@ fun TradingViewWideChartsList(
         }
             .distinctUntilChanged()
             .collect { range ->
-                if (!GrowApplication.isActivePollingAllowed()) {
+                if (!cacheOnly && !GrowApplication.isActivePollingAllowed()) {
                     GrowApplication.isActivePollingAllowedFlow.first { it }
                 }
                 val toFetch = ArrayList<MultiModeStockItem>()
@@ -2003,25 +2127,32 @@ fun TradingViewWideChartsList(
                                         }
                                     }
 
-                                    // 2. Single 5m (range=5d) fetch per symbol per IST session (zero extra calls on 10m/15m/30m switch)
+                                    // 2. Cache-first 5m (range=5d) lookup (zero network calls when cached or cacheOnly=true)
                                     val existing5m = base5mCache[item.symbol]
                                     val raw5mCandles = if (!existing5m.isNullOrEmpty()) {
                                         existing5m
                                     } else {
-                                        var result = runCatching {
-                                            marketRepository.fetchChartForPeriod(
-                                                symbol = querySymbol,
-                                                period = ChartPeriodTimeframe.D1,
-                                                forceRefresh = false
-                                            )
-                                        }.getOrElse { e ->
-                                            if (e is CancellationException) throw e
-                                            Result.failure(e)
-                                        }
-                                        if ((result.isFailure || result.getOrNull()?.candles.isNullOrEmpty()) && altSymbol != null) {
-                                            val fallback = runCatching {
+                                        val cachedPeriod = runCatching {
+                                            marketRepository.getCachedChartImmediately(querySymbol, ChartPeriodTimeframe.D1)
+                                                ?.takeIf { it.candles.size >= 2 }
+                                                ?: (if (querySymbol != item.symbol) {
+                                                    marketRepository.getCachedChartImmediately(item.symbol, ChartPeriodTimeframe.D1)
+                                                        ?.takeIf { it.candles.size >= 2 }
+                                                } else null)
+                                                ?: (if (altSymbol != null) {
+                                                    marketRepository.getCachedChartImmediately(altSymbol, ChartPeriodTimeframe.D1)
+                                                        ?.takeIf { it.candles.size >= 2 }
+                                                } else null)
+                                        }.getOrNull()
+
+                                        val fetched = if (cachedPeriod != null) {
+                                            cachedPeriod.candles
+                                        } else if (cacheOnly) {
+                                            item.initialCandles
+                                        } else {
+                                            var result = runCatching {
                                                 marketRepository.fetchChartForPeriod(
-                                                    symbol = altSymbol,
+                                                    symbol = querySymbol,
                                                     period = ChartPeriodTimeframe.D1,
                                                     forceRefresh = false
                                                 )
@@ -2029,11 +2160,23 @@ fun TradingViewWideChartsList(
                                                 if (e is CancellationException) throw e
                                                 Result.failure(e)
                                             }
-                                            if (fallback.isSuccess && !fallback.getOrNull()?.candles.isNullOrEmpty()) {
-                                                result = fallback
+                                            if ((result.isFailure || result.getOrNull()?.candles.isNullOrEmpty()) && altSymbol != null) {
+                                                val fallback = runCatching {
+                                                    marketRepository.fetchChartForPeriod(
+                                                        symbol = altSymbol,
+                                                        period = ChartPeriodTimeframe.D1,
+                                                        forceRefresh = false
+                                                    )
+                                                }.getOrElse { e ->
+                                                    if (e is CancellationException) throw e
+                                                    Result.failure(e)
+                                                }
+                                                if (fallback.isSuccess && !fallback.getOrNull()?.candles.isNullOrEmpty()) {
+                                                    result = fallback
+                                                }
                                             }
+                                            result.getOrNull()?.candles.orEmpty()
                                         }
-                                        val fetched = result.getOrNull()?.candles.orEmpty()
                                         if (fetched.isNotEmpty()) {
                                             withContext(Dispatchers.Main) {
                                                 base5mCache[item.symbol] = fetched
@@ -2392,7 +2535,7 @@ fun TradingViewWideChartsList(
                                 ema200Color = marketColors.emaPurple,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(300.dp)
+                                    .height(StockChartCardHeight)
                             )
                         } else {
                             Box(
@@ -2402,7 +2545,11 @@ fun TradingViewWideChartsList(
                                     .height(240.dp)
                             ) {
                                 Text(
-                                    text = "Loading live ${selectedTf.label} candles…",
+                                    text = if (cacheOnly) {
+                                        "No cached ${selectedTf.label} candles yet"
+                                    } else {
+                                        "Loading live ${selectedTf.label} candles…"
+                                    },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = marketColors.subtleText
                                 )
@@ -2499,25 +2646,25 @@ private fun WideLiveMiniChartCanvas(
             style = android.graphics.Paint.Style.FILL
         }
     }
-    val gainArgb = remember(gainColor) { gainColor.toArgb() }
-    val lossArgb = remember(lossColor) { lossColor.toArgb() }
-    val gainBgArgb = remember(gainColor) { gainColor.copy(alpha = 0.16f).toArgb() }
-    val lossBgArgb = remember(lossColor) { lossColor.copy(alpha = 0.16f).toArgb() }
-    val minLabelGapPx = remember(density) { with(density) { 14.dp.toPx() } }
-    val labelPadHPx = remember(density) { with(density) { 4.dp.toPx() } }
-    val labelPadVPx = remember(density) { with(density) { 2.dp.toPx() } }
-    val labelCornerPx = remember(density) { with(density) { 3.dp.toPx() } }
-    val crossTriRadiusPx = remember(density) { with(density) { 4.dp.toPx() } }
-    val rightInsetPx = remember(density, supportResistance) {
-        if (supportResistance != null && (supportResistance.supports.isNotEmpty() || supportResistance.resistances.isNotEmpty())) {
-            val hasPrefixed = (supportResistance.supports + supportResistance.resistances).any {
-                it.label.startsWith("D-") || it.label.startsWith("W-")
-            }
-            with(density) { if (hasPrefixed) 64.dp.toPx() else 54.dp.toPx() }
-        } else {
-            0f
+    val labelBorderPaint = remember(density) {
+        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            style = android.graphics.Paint.Style.STROKE
+            strokeWidth = with(density) { 0.75.dp.toPx() }
         }
     }
+    val gainArgb = remember(gainColor) { gainColor.toArgb() }
+    val lossArgb = remember(lossColor) { lossColor.toArgb() }
+    val gainBorderArgb = remember(gainColor) { gainColor.copy(alpha = 0.55f).toArgb() }
+    val lossBorderArgb = remember(lossColor) { lossColor.copy(alpha = 0.55f).toArgb() }
+    val pillDarkBgArgb = remember { Color(0xD40A0D12).toArgb() }
+    val minLabelGapPx = remember(density) { with(density) { 14.dp.toPx() } }
+    val labelPadHPx = remember(density) { with(density) { 4.dp.toPx() } }
+    val labelPadVPx = remember(density) { with(density) { 1.5.dp.toPx() } }
+    val labelCornerPx = remember(density) { with(density) { 3.dp.toPx() } }
+    val labelOffsetYPx = remember(density) { with(density) { 2.dp.toPx() } }
+    val leftEdgePadPx = remember(density) { with(density) { 4.dp.toPx() } }
+    val crossTriRadiusPx = remember(density) { with(density) { 4.dp.toPx() } }
+    val rightInsetPx = remember(density) { with(density) { 8.dp.toPx() } }
 
     Canvas(modifier = modifier.padding(horizontal = 4.dp, vertical = 4.dp)) {
         if (candles.size < 2 || size.width <= 0f || size.height <= 0f) return@Canvas
@@ -2642,64 +2789,28 @@ private fun WideLiveMiniChartCanvas(
             }
         }
 
-        // Strong Support & Resistance dashed lines + non-overlapping right-edge labels
-        if (srLevels.isNotEmpty()) {
-            val placedLabelYs = ArrayList<Float>(srLevels.size)
-            val orderedLevels = srLevels.sortedBy { priceToY(it.price) }
-            for (lv in orderedLevels) {
+        // Full-width Support & Resistance dashed lines drawn across the entire canvas
+        val orderedSrLevels = if (srLevels.isNotEmpty()) {
+            srLevels.sortedBy { priceToY(it.price) }
+        } else {
+            emptyList()
+        }
+        if (orderedSrLevels.isNotEmpty()) {
+            for (lv in orderedSrLevels) {
                 val lineY = priceToY(lv.price)
                 val isWeeklyLevel = lv.label.startsWith("W-")
                 val lineColor = if (lv.isResistance) {
-                    lossColor.copy(alpha = if (isWeeklyLevel) 0.90f else 0.76f)
+                    lossColor.copy(alpha = if (isWeeklyLevel) 0.88f else 0.72f)
                 } else {
-                    gainColor.copy(alpha = if (isWeeklyLevel) 0.90f else 0.76f)
+                    gainColor.copy(alpha = if (isWeeklyLevel) 0.88f else 0.72f)
                 }
                 drawLine(
                     color = lineColor,
                     start = Offset(0f, lineY),
                     end = Offset(w, lineY),
-                    strokeWidth = if (isWeeklyLevel) 2.0f else 1.35f,
+                    strokeWidth = if (isWeeklyLevel) 1.9f else 1.25f,
                     pathEffect = if (isWeeklyLevel) weeklyDashedEffect else dashedEffect
                 )
-
-                var labelY = lineY
-                for (prevY in placedLabelYs) {
-                    if (abs(labelY - prevY) < minLabelGapPx) {
-                        labelY = prevY + minLabelGapPx
-                    }
-                }
-                labelY = labelY.coerceIn(minLabelGapPx * 0.5f, h - minLabelGapPx * 0.5f)
-                placedLabelYs.add(labelY)
-
-                val priceText = if (lv.price >= 1000.0) {
-                    "₹${lv.price.roundToLong()}"
-                } else {
-                    String.format(Locale.US, "₹%.1f", lv.price)
-                }
-                val text = "${lv.label} $priceText"
-                drawIntoCanvas { canvas ->
-                    val native = canvas.nativeCanvas
-                    val textW = labelTextPaint.measureText(text)
-                    val fm = labelTextPaint.fontMetrics
-                    val textH = fm.descent - fm.ascent
-                    val rightX = w - 2f
-                    val bgLeft = rightX - textW - labelPadHPx * 2f
-                    val bgTop = labelY - textH / 2f - labelPadVPx
-                    val bgBottom = labelY + textH / 2f + labelPadVPx
-                    labelBgPaint.color = if (lv.isResistance) lossBgArgb else gainBgArgb
-                    native.drawRoundRect(
-                        bgLeft,
-                        bgTop,
-                        rightX,
-                        bgBottom,
-                        labelCornerPx,
-                        labelCornerPx,
-                        labelBgPaint
-                    )
-                    labelTextPaint.color = if (lv.isResistance) lossArgb else gainArgb
-                    val baseline = labelY - (fm.ascent + fm.descent) / 2f
-                    native.drawText(text, rightX - labelPadHPx, baseline, labelTextPaint)
-                }
             }
         }
 
@@ -2783,6 +2894,79 @@ private fun WideLiveMiniChartCanvas(
                 drawCircle(color = dotColor, radius = 3.8f, center = Offset(cx, cy))
             }
         }
+
+        // Overlay compact semi-transparent AMOLED dark S/R pill labels directly above (R) / below (S)
+        // their dashed lines along the left/inward edge so rightmost recent candles remain unobstructed.
+        if (orderedSrLevels.isNotEmpty()) {
+            val placedRects = ArrayList<Pair<Float, Float>>(orderedSrLevels.size) // (topY, bottomY)
+            for (lv in orderedSrLevels) {
+                val lineY = priceToY(lv.price)
+                val priceText = if (lv.price >= 1000.0) {
+                    "₹${lv.price.roundToLong()}"
+                } else {
+                    String.format(Locale.US, "₹%.1f", lv.price)
+                }
+                val text = "${lv.label} $priceText"
+                val isDeeper = lv.label.contains("2") || lv.label.contains("3")
+                drawIntoCanvas { canvas ->
+                    val native = canvas.nativeCanvas
+                    val textW = labelTextPaint.measureText(text)
+                    val fm = labelTextPaint.fontMetrics
+                    val textH = fm.descent - fm.ascent
+                    val pillH = textH + labelPadVPx * 2f
+                    val pillW = textW + labelPadHPx * 2f
+                    var pillTop = if (lv.isResistance) {
+                        lineY - pillH - labelOffsetYPx
+                    } else {
+                        lineY + labelOffsetYPx
+                    }
+                    if (pillTop < 2f) pillTop = lineY + labelOffsetYPx
+                    if (pillTop + pillH > h - 2f) pillTop = lineY - pillH - labelOffsetYPx
+                    for ((prevTop, prevBot) in placedRects) {
+                        if (pillTop < prevBot + 2f && pillTop + pillH > prevTop - 2f) {
+                            pillTop = if (prevBot + 2f + pillH <= h - 2f) {
+                                prevBot + 2f
+                            } else {
+                                (prevTop - pillH - 2f).coerceAtLeast(2f)
+                            }
+                        }
+                    }
+                    pillTop = pillTop.coerceIn(2f, (h - pillH - 2f).coerceAtLeast(2f))
+                    val pillBottom = pillTop + pillH
+                    placedRects.add(pillTop to pillBottom)
+
+                    val bgLeft = if (isDeeper) {
+                        (w * 0.34f - pillW / 2f).coerceIn(leftEdgePadPx, (w - pillW - rightInsetPx).coerceAtLeast(leftEdgePadPx))
+                    } else {
+                        leftEdgePadPx
+                    }
+                    val bgRight = bgLeft + pillW
+                    labelBgPaint.color = pillDarkBgArgb
+                    native.drawRoundRect(
+                        bgLeft,
+                        pillTop,
+                        bgRight,
+                        pillBottom,
+                        labelCornerPx,
+                        labelCornerPx,
+                        labelBgPaint
+                    )
+                    labelBorderPaint.color = if (lv.isResistance) lossBorderArgb else gainBorderArgb
+                    native.drawRoundRect(
+                        bgLeft,
+                        pillTop,
+                        bgRight,
+                        pillBottom,
+                        labelCornerPx,
+                        labelCornerPx,
+                        labelBorderPaint
+                    )
+                    labelTextPaint.color = if (lv.isResistance) lossArgb else gainArgb
+                    val baseline = pillTop + labelPadVPx - fm.ascent
+                    native.drawText(text, bgRight - labelPadHPx, baseline, labelTextPaint)
+                }
+            }
+        }
     }
 }
 
@@ -2807,6 +2991,8 @@ fun TradingViewCompactHeatmap(
     isPortfolio: Boolean,
     collapsibleHeaderTitle: String? = null,
     onStockClick: (String) -> Unit,
+    preserveInputOrder: Boolean = false,
+    showCachedStatsOnTiles: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val marketColors = LocalMarketColors.current
@@ -2817,13 +3003,20 @@ fun TradingViewCompactHeatmap(
         mutableStateOf(if (isPortfolio) HeatmapMetricToggle.DAY_CHG else HeatmapMetricToggle.DAY_CHG)
     }
     var sizingToggle by rememberSaveable { mutableStateOf(HeatmapSizingToggle.EQUAL) }
+    val vgMap by VolumeGainerEngine.results.collectAsStateWithLifecycle()
+    val hubScores by TechnicalScoreHub.scores.collectAsStateWithLifecycle()
 
-    val sorted = remember(items, metricToggle, isPortfolio) {
-        items.distinctBy { it.symbol }.sortedByDescending { item ->
-            if (isPortfolio && metricToggle == HeatmapMetricToggle.PNL) {
-                item.pnlPct ?: item.changePct
-            } else {
-                item.changePct
+    val sorted = remember(items, metricToggle, isPortfolio, preserveInputOrder) {
+        val unique = items.distinctBy { it.symbol }
+        if (preserveInputOrder) {
+            unique
+        } else {
+            unique.sortedByDescending { item ->
+                if (isPortfolio && metricToggle == HeatmapMetricToggle.PNL) {
+                    item.pnlPct ?: item.changePct
+                } else {
+                    item.changePct
+                }
             }
         }
     }
@@ -2952,12 +3145,20 @@ fun TradingViewCompactHeatmap(
                         }
                         val scale = if (isPortfolio && metricToggle == HeatmapMetricToggle.PNL) 18.0 else 5.0
                         val bg = computeHeatmapTileBg(metric, scale, marketColors.gain, marketColors.loss)
-                        val tileHeight = if (isPortfolio && sizingToggle == HeatmapSizingToggle.VALUE) {
-                            val ratio = (item.holdingValue / maxHoldingVal).coerceIn(0.0, 1.0)
-                            (68 + (ratio * 34).toInt()).dp
-                        } else {
-                            74.dp
+                        val tileHeight = when {
+                            isPortfolio && sizingToggle == HeatmapSizingToggle.VALUE -> {
+                                val ratio = (item.holdingValue / maxHoldingVal).coerceIn(0.0, 1.0)
+                                (68 + (ratio * 34).toInt()).dp
+                            }
+                            showCachedStatsOnTiles -> 84.dp
+                            else -> 74.dp
                         }
+                        val cachedVgPct = if (showCachedStatsOnTiles) {
+                            item.vgChangePctFor(VolumeGainerMetric.PREV, vgMap) ?: item.volumeChangePct
+                        } else null
+                        val cachedTs = if (showCachedStatsOnTiles) {
+                            item.tsScoreFor(ChartTimeframe.M15, hubScores)
+                        } else null
 
                         Box(
                             contentAlignment = Alignment.Center,
@@ -2990,6 +3191,23 @@ fun TradingViewCompactHeatmap(
                                     color = Color.White,
                                     maxLines = 1
                                 )
+                                if (showCachedStatsOnTiles) {
+                                    val vgText = cachedVgPct?.let {
+                                        "VG ${VolumeGainerEngine.formatCompactPercent(it)}"
+                                    } ?: "VG —"
+                                    val tsText = "TS ${cachedTs ?: item.ts}"
+                                    Text(
+                                        text = "$vgText • $tsText",
+                                        style = TabularPriceStyle.copy(
+                                            fontSize = 8.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontFeatureSettings = "tnum"
+                                        ),
+                                        color = Color.White.copy(alpha = 0.92f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                         }
                     }

@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -58,6 +59,8 @@ fun IntradayStockCard(
     onTogglePin: () -> Unit,
     modifier: Modifier = Modifier,
     badgeText: String? = null,
+    subtitleMetaText: String? = null,
+    onDelete: (() -> Unit)? = null,
     compact: Boolean = false
 ) {
     val marketColors = LocalMarketColors.current
@@ -192,6 +195,20 @@ fun IntradayStockCard(
                             )
                         }
                     }
+                    if (!subtitleMetaText.isNullOrBlank()) {
+                        Text(
+                            text = subtitleMetaText,
+                            style = TabularPriceStyle.copy(
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Medium
+                            ),
+                            color = marketColors.subtleText,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("card_meta_${stock.metadata.ticker}")
+                        )
+                    }
                 }
 
                 Spacer(modifier = Modifier.width(if (compact) 4.dp else 6.dp))
@@ -220,24 +237,40 @@ fun IntradayStockCard(
                     )
                 }
 
-                IconButton(
-                    onClick = onTogglePin,
-                    modifier = if (compact) {
-                        Modifier
-                            .size(28.dp)
-                            .testTag("pin_button_${stock.metadata.ticker}")
-                    } else {
-                        Modifier
+                if (onDelete != null) {
+                    IconButton(
+                        onClick = onDelete,
+                        modifier = Modifier
                             .minimumInteractiveComponentSize()
-                            .testTag("pin_button_${stock.metadata.ticker}")
+                            .testTag("delete_button_${stock.metadata.ticker}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.DeleteOutline,
+                            contentDescription = "Remove ${stock.metadata.ticker}",
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(if (compact) 18.dp else 20.dp)
+                        )
                     }
-                ) {
-                    Icon(
-                        imageVector = if (isPinned) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
-                        contentDescription = if (isPinned) "Remove ${stock.metadata.ticker} from watchlist" else "Add ${stock.metadata.ticker} to watchlist",
-                        tint = if (isPinned) MaterialTheme.colorScheme.primary else marketColors.subtleText,
-                        modifier = Modifier.size(if (compact) 16.dp else 20.dp)
-                    )
+                } else {
+                    IconButton(
+                        onClick = onTogglePin,
+                        modifier = if (compact) {
+                            Modifier
+                                .size(28.dp)
+                                .testTag("pin_button_${stock.metadata.ticker}")
+                        } else {
+                            Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("pin_button_${stock.metadata.ticker}")
+                        }
+                    ) {
+                        Icon(
+                            imageVector = if (isPinned) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
+                            contentDescription = if (isPinned) "Remove ${stock.metadata.ticker} from watchlist" else "Add ${stock.metadata.ticker} to watchlist",
+                            tint = if (isPinned) MaterialTheme.colorScheme.primary else marketColors.subtleText,
+                            modifier = Modifier.size(if (compact) 16.dp else 20.dp)
+                        )
+                    }
                 }
             }
 
@@ -250,7 +283,7 @@ fun IntradayStockCard(
                     strokeWidth = if (compact) 1.7.dp else 2.dp,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(if (compact) 84.dp else 92.dp)
+                        .height(StockChartCardHeight)
                 )
             }
 

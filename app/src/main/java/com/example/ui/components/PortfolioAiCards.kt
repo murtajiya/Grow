@@ -648,7 +648,7 @@ fun PortfolioHoldingCard(
                     strokeWidth = 1.7.dp,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(80.dp)
+                        .height(StockChartCardHeight)
                 )
                 Spacer(modifier = Modifier.height(6.dp))
             }

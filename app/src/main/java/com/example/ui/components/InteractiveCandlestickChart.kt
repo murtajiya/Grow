@@ -282,7 +282,7 @@ fun InteractiveCandlestickChart(
                 modifier = Modifier
                     .fillMaxSize()
                     .pointerInput(candles, showVolume, hasRsiPane, hasMacdPane, hasFloatingIntervalBar) {
-                        val rightAxisPx = 58.dp.toPx()
+                        val rightAxisPx = 46.dp.toPx()
                         val xAxisPx = 20.dp.toPx()
                         val topLegendPadPx = if (hasFloatingIntervalBar) 44.dp.toPx() else 24.dp.toPx()
                         val paneGapPx = 6.dp.toPx()
@@ -576,14 +576,15 @@ fun InteractiveCandlestickChart(
                     }
                     else -> emptyList()
                 }
-                if (effectiveSrEntries.isNotEmpty()) {
-                    val placedLabelYs = ArrayList<Float>(effectiveSrEntries.size)
-                    val minLabelGapPx = 15.dp.toPx()
-                    val orderedEntries = effectiveSrEntries
+                val orderedSrEntries = if (effectiveSrEntries.isNotEmpty()) {
+                    effectiveSrEntries
                         .filter { it.second.isFinite() && it.second in minPrice..maxPrice }
                         .sortedBy { yPrice(it.second) }
-
-                    for ((tag, levelPrice, isResistance) in orderedEntries) {
+                } else {
+                    emptyList()
+                }
+                if (orderedSrEntries.isNotEmpty()) {
+                    for ((_, levelPrice, isResistance) in orderedSrEntries) {
                         val py = yPrice(levelPrice)
                         if (py !in (plotTop - 4f)..(plotBottom + 4f)) continue
                         val baseColor = if (isResistance) lossColor else gainColor
@@ -593,61 +594,6 @@ fun InteractiveCandlestickChart(
                             end = Offset(plotWidth, py),
                             strokeWidth = 1.4f,
                             pathEffect = srDashEffect
-                        )
-
-                        var labelY = py
-                        for (prevY in placedLabelYs) {
-                            if (abs(labelY - prevY) < minLabelGapPx) {
-                                labelY = prevY + minLabelGapPx
-                            }
-                        }
-                        labelY = labelY.coerceIn(plotTop + 7.dp.toPx(), (plotBottom - 7.dp.toPx()).coerceAtLeast(plotTop + 7.dp.toPx()))
-                        placedLabelYs.add(labelY)
-
-                        val priceText = if (levelPrice >= 1000.0) {
-                            "₹${levelPrice.roundToLong()}"
-                        } else {
-                            String.format(Locale.US, "₹%.1f", levelPrice)
-                        }
-                        val labelText = "$tag $priceText"
-                        val tm = textMeasurer.measure(
-                            labelText,
-                            TextStyle(
-                                fontSize = 8.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = baseColor,
-                                fontFeatureSettings = "tnum"
-                            )
-                        )
-                        val badgeH = tm.size.height + 3.dp.toPx()
-                        val badgeW = tm.size.width + 8.dp.toPx()
-                        val badgeY = (labelY - badgeH / 2f).coerceIn(
-                            plotTop,
-                            (plotBottom - badgeH).coerceAtLeast(plotTop)
-                        )
-                        val badgeX = (plotWidth - badgeW - 1.5.dp.toPx()).coerceAtLeast(2f)
-                        drawRoundRect(
-                            color = surfaceColor.copy(alpha = 0.92f),
-                            topLeft = Offset(badgeX, badgeY),
-                            size = Size(badgeW, badgeH),
-                            cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
-                        )
-                        drawRoundRect(
-                            color = baseColor.copy(alpha = 0.14f),
-                            topLeft = Offset(badgeX, badgeY),
-                            size = Size(badgeW, badgeH),
-                            cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
-                        )
-                        drawRoundRect(
-                            color = baseColor.copy(alpha = 0.42f),
-                            topLeft = Offset(badgeX, badgeY),
-                            size = Size(badgeW, badgeH),
-                            cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx()),
-                            style = Stroke(width = 0.75.dp.toPx())
-                        )
-                        drawText(
-                            textLayoutResult = tm,
-                            topLeft = Offset(badgeX + 4.dp.toPx(), badgeY + 1.5.dp.toPx())
                         )
                     }
                 }
@@ -736,6 +682,79 @@ fun InteractiveCandlestickChart(
                 if (showEma50) drawSeriesOverlay(visibleEma50, ema50Color, 1.9f)
                 if (showEma20) drawSeriesOverlay(visibleEma20, ema20Color, 2.1f)
                 if (showVwap) drawSeriesOverlay(visibleVwap, vwapColor, 2.2f)
+
+                // Overlay compact semi-transparent AMOLED dark S/R pill labels AFTER candles/EMAs so
+                // text stays crisp and rightmost active price action remains unobstructed.
+                if (orderedSrEntries.isNotEmpty()) {
+                    val placedRects = ArrayList<Pair<Float, Float>>(orderedSrEntries.size)
+                    val offsetYPx = 2.dp.toPx()
+                    val leftPadPx = 4.dp.toPx()
+                    val pillBgDark = Color(0xD40A0D12)
+                    for ((tag, levelPrice, isResistance) in orderedSrEntries) {
+                        val py = yPrice(levelPrice)
+                        if (py !in (plotTop - 4f)..(plotBottom + 4f)) continue
+                        val baseColor = if (isResistance) lossColor else gainColor
+                        val priceText = if (levelPrice >= 1000.0) {
+                            "₹${levelPrice.roundToLong()}"
+                        } else {
+                            String.format(Locale.US, "₹%.1f", levelPrice)
+                        }
+                        val labelText = "$tag $priceText"
+                        val tm = textMeasurer.measure(
+                            labelText,
+                            TextStyle(
+                                fontSize = 8.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = baseColor,
+                                fontFeatureSettings = "tnum"
+                            )
+                        )
+                        val badgeH = tm.size.height + 3.dp.toPx()
+                        val badgeW = tm.size.width + 8.dp.toPx()
+                        var badgeY = if (isResistance) {
+                            py - badgeH - offsetYPx
+                        } else {
+                            py + offsetYPx
+                        }
+                        if (badgeY < plotTop) badgeY = py + offsetYPx
+                        if (badgeY + badgeH > plotBottom) badgeY = py - badgeH - offsetYPx
+                        for ((prevTop, prevBot) in placedRects) {
+                            if (badgeY < prevBot + 2f && badgeY + badgeH > prevTop - 2f) {
+                                badgeY = if (prevBot + 2f + badgeH <= plotBottom) {
+                                    prevBot + 2f
+                                } else {
+                                    (prevTop - badgeH - 2f).coerceAtLeast(plotTop)
+                                }
+                            }
+                        }
+                        badgeY = badgeY.coerceIn(plotTop, (plotBottom - badgeH).coerceAtLeast(plotTop))
+                        placedRects.add(badgeY to (badgeY + badgeH))
+
+                        val isDeeper = tag.contains("2") || tag.contains("3")
+                        val badgeX = if (isDeeper) {
+                            (plotWidth * 0.34f - badgeW / 2f).coerceIn(leftPadPx, (plotWidth - badgeW - 4.dp.toPx()).coerceAtLeast(leftPadPx))
+                        } else {
+                            leftPadPx
+                        }
+                        drawRoundRect(
+                            color = pillBgDark,
+                            topLeft = Offset(badgeX, badgeY),
+                            size = Size(badgeW, badgeH),
+                            cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
+                        )
+                        drawRoundRect(
+                            color = baseColor.copy(alpha = 0.52f),
+                            topLeft = Offset(badgeX, badgeY),
+                            size = Size(badgeW, badgeH),
+                            cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx()),
+                            style = Stroke(width = 0.75.dp.toPx())
+                        )
+                        drawText(
+                            textLayoutResult = tm,
+                            topLeft = Offset(badgeX + 4.dp.toPx(), badgeY + 1.5.dp.toPx())
+                        )
+                    }
+                }
 
                 // User Drawings: Horizontal Support/Resistance Lines & Trendlines (mapped to visible window)
                 drawings.forEach { drawing ->

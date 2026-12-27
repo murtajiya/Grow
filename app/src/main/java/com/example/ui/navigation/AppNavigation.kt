@@ -989,7 +989,8 @@ fun IntradayPulseApp(
                             },
                             onRemoveStock = screenerViewModel::removeNewDetectedStock,
                             onClearAll = screenerViewModel::clearNewDetectedStocks,
-                            onBrowseScreener = { navigateTopLevel(ScreenerRoute) }
+                            onBrowseScreener = { navigateTopLevel(ScreenerRoute) },
+                            marketRepository = marketRepository
                         )
                     }
 
