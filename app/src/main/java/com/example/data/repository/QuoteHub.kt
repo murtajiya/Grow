@@ -304,7 +304,6 @@ class QuoteHub(
         // Budget guard: auto-switch to Data Saver when hourly wire bytes exceed 40 MB
         scope.launch {
             DataUsageTracker.budgetExceededEvents
-                .catch { err -> if (err is CancellationException) throw err }
                 .collect {
                     if (!dataSaverEnabled) {
                         dataSaverEnabled = true
