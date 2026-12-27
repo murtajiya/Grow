@@ -164,6 +164,7 @@ object ScannerColumns {
         "Perf.3M",
         "Perf.6M",
         "Perf.Y",
+        "Perf.3Y",
         "Perf.5Y",
         "ebitda"
     )
@@ -179,8 +180,7 @@ object ScannerColumns {
         "operating_income_qoq_growth_fq",
         "operating_income_yoy_growth_fq",
         "operating_income_yoy_growth_ttm",
-        "operating_income_yoy_growth_fy",
-        "Perf.3Y"
+        "operating_income_yoy_growth_fy"
     )
 
     val coreWithBaseExtended: List<String> = coreAll + extendedBaseFundamentalColumns
@@ -209,17 +209,17 @@ object ScannerColumns {
     val PERF_3M = extBase + 18
     val PERF_6M = extBase + 19
     val PERF_1Y = extBase + 20
-    val PERF_5Y = extBase + 21
-    val EBITDA = extBase + 22
-    val TOTAL_REVENUE = extBase + 23
-    val BETA_1Y = extBase + 24
-    val PEG_TTM = extBase + 25
-    val NET_INCOME_TTM_FALLBACK = extBase + 26
-    val OP_INCOME_QOQ_FQ = extBase + 27
-    val OP_INCOME_YOY_FQ = extBase + 28
-    val OP_INCOME_YOY_TTM = extBase + 29
-    val OP_INCOME_YOY_FY = extBase + 30
-    val PERF_3Y = extBase + 31
+    val PERF_3Y = extBase + 21
+    val PERF_5Y = extBase + 22
+    val EBITDA = extBase + 23
+    val TOTAL_REVENUE = extBase + 24
+    val BETA_1Y = extBase + 25
+    val PEG_TTM = extBase + 26
+    val NET_INCOME_TTM_FALLBACK = extBase + 27
+    val OP_INCOME_QOQ_FQ = extBase + 28
+    val OP_INCOME_YOY_FQ = extBase + 29
+    val OP_INCOME_YOY_TTM = extBase + 30
+    val OP_INCOME_YOY_FY = extBase + 31
 
     fun maBlockStart(tfOrderIndex: Int): Int = baseColumns.size + tfOrderIndex * MA_BLOCK_SIZE
 
@@ -253,6 +253,7 @@ object ScannerColumns {
         const val PERF_6M = 26
         const val PERF_1Y = 27
         const val PERF_5Y = 28
+        const val PERF_3Y = 29
 
         val minimalColumns: List<String> = listOf(
             "name",
@@ -296,7 +297,8 @@ object ScannerColumns {
             "Perf.3M",
             "Perf.6M",
             "Perf.Y",
-            "Perf.5Y"
+            "Perf.5Y",
+            "Perf.3Y"
         )
 
         fun resolveIndex(activeColumns: List<String>, columnName: String, fallbackIndex: Int): Int {

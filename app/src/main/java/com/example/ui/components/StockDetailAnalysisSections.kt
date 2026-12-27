@@ -2785,7 +2785,13 @@ fun ReturnScoreBreakdownCard(
                             subLabel = cagr3YLabel,
                             modifier = Modifier.weight(1f).fillMaxHeight()
                         )
-                        ReturnPeriodDetailChip("5Y%", effectiveSummary.return5Y, Modifier.weight(1f).fillMaxHeight())
+                        val cagr5YLabel = effectiveSummary.cagr5Y?.let { "CAGR ${formatReturnPercent(it)}" }
+                        ReturnPeriodDetailChip(
+                            label = "5Y%",
+                            value = effectiveSummary.return5Y,
+                            subLabel = cagr5YLabel,
+                            modifier = Modifier.weight(1f).fillMaxHeight()
+                        )
                     }
                 }
             }

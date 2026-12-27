@@ -813,6 +813,17 @@ class ScreenerViewModel(
                                         )
                                     } ?: if (runOneTimeRecalc) {
                                         reevalNeeded = true
+                                        if (stocks.count { it.returnSummary.return3Y == null } > 50) {
+                                            qRepo.backfillMissingReturn3Y(
+                                                liveStocks = stocks,
+                                                snapshotDao = marketRepository.getSnapshotDao(),
+                                                offlineCacheDao = marketRepository.getOfflineCacheDao(),
+                                                allowNetwork = true,
+                                                onPersistedSnapshotPerf3Y = { sym, perf3Y ->
+                                                    marketRepository.updateCachedPerf3y(sym, perf3Y)
+                                                }
+                                            )
+                                        }
                                         qRepo.reevaluateFromCache(
                                             screener = masterScreener,
                                             stocks = stocks

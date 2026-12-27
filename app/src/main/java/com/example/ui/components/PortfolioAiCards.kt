@@ -1037,7 +1037,13 @@ fun PortfolioHoldingCard(
                             modifier = Modifier.weight(1f).fillMaxHeight(),
                             subLabel = cagr3YLabel
                         )
-                        PortfolioReturnMetricCell("5Y%", rs.return5Y, Modifier.weight(1f).fillMaxHeight())
+                        val cagr5YLabel = rs.cagr5Y?.let { "CAGR ${formatReturnPercent(it)}" }
+                        PortfolioReturnMetricCell(
+                            label = "5Y%",
+                            value = rs.return5Y,
+                            modifier = Modifier.weight(1f).fillMaxHeight(),
+                            subLabel = cagr5YLabel
+                        )
                     }
                 }
 

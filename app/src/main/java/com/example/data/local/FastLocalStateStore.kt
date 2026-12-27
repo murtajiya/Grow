@@ -185,6 +185,17 @@ class FastLocalStateStore(context: Context) {
         themePrefs.edit().putString("${KEY_TABLE_VG_METRIC_PREFIX}$tabKey", metricName).apply()
     }
 
+    fun getTableHiddenColumns(): Set<String> {
+        val raw = themePrefs.getString(KEY_TABLE_HIDDEN_COLUMNS, null) ?: return emptySet()
+        return runCatching { json.decodeFromString<List<String>>(raw).toSet() }
+            .getOrElse { emptySet() }
+    }
+
+    fun saveTableHiddenColumns(hiddenColumns: Set<String>) {
+        val encoded = runCatching { json.encodeToString(hiddenColumns.sorted()) }.getOrNull() ?: return
+        themePrefs.edit().putString(KEY_TABLE_HIDDEN_COLUMNS, encoded).apply()
+    }
+
     fun getLiveBackgroundSyncEnabled(defaultValue: Boolean = false): Boolean =
         themePrefs.getBoolean(KEY_LIVE_BACKGROUND_SYNC_ENABLED, defaultValue)
 
@@ -220,6 +231,7 @@ class FastLocalStateStore(context: Context) {
         private const val KEY_TAB_VIEW_TYPE_PREFIX = "tab_view_type_"
         private const val KEY_TABLE_TS_TIMEFRAME_PREFIX = "table_ts_timeframe_"
         private const val KEY_TABLE_VG_METRIC_PREFIX = "table_vg_metric_"
+        private const val KEY_TABLE_HIDDEN_COLUMNS = "table_hidden_columns_json"
         private const val KEY_LIVE_BACKGROUND_SYNC_ENABLED = "live_background_sync_enabled"
         private const val KEY_DATA_SAVER_ENABLED = "data_saver_enabled"
 

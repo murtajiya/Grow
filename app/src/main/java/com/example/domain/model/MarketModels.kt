@@ -321,6 +321,16 @@ data class ReturnScoreSummary(
             if (factor > 0.0) (Math.pow(factor, 1.0 / 3.0) - 1.0) * 100.0 else null
         }
 
+    /**
+     * Compound Annual Growth Rate over 5 years computed locally from [return5Y]:
+     * `((1 + return5Y / 100)^(1/5) - 1) * 100`, only when `1 + return5Y / 100 > 0`.
+     */
+    val cagr5Y: Double?
+        get() = return5Y?.takeIf { it.isFinite() }?.let { r5 ->
+            val factor = 1.0 + r5 / 100.0
+            if (factor > 0.0) (Math.pow(factor, 1.0 / 5.0) - 1.0) * 100.0 else null
+        }
+
     fun valueFor(period: ReturnPeriod): Double? = when (period) {
         ReturnPeriod.D1 -> return1D
         ReturnPeriod.W1 -> return1W
