@@ -73,7 +73,7 @@ data class ShareholdingPdfMetric(
 enum class ShareholdingScoreRating(val label: String, val shortCode: String) {
     STRONG("Strong", "S"),
     GOOD("Good", "G"),
-    CAUTION("Caution", "C"),
+    CAUTION("Average", "A"),
     WEAK("Weak", "W")
 }
 

@@ -3660,7 +3660,14 @@ class MarketRepository(
             week52Low = eff52Low,
             volume = quote.volume,
             vwap = effVwap,
-            lastUpdatedMillis = max(entity.lastUpdatedMillis, quote.fetchedAtMillis),
+            lastUpdatedMillis = if (com.example.util.MarketHoursUtil.isIndianMarketOpen(quote.fetchedAtMillis)) {
+                max(entity.lastUpdatedMillis, quote.fetchedAtMillis)
+            } else {
+                max(
+                    entity.lastUpdatedMillis,
+                    quote.exchangeTimestampMillis.takeIf { it > 0L } ?: entity.lastUpdatedMillis
+                )
+            },
             activeTimeframeName = if (preserveExistingTimeframe && entity.activeTimeframeName.isNotBlank()) {
                 entity.activeTimeframeName
             } else {

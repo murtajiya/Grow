@@ -407,6 +407,72 @@ object MarketHoursUtil {
   }
 
   /**
+   * Returns the most recent NSE/BSE trading date in IST formatted as e.g. "26 Dec".
+   * Walks backwards past weekends and known exchange holidays; before 09:00 AM IST on a
+   * trading day it steps back to the previous completed session.
+   */
+  fun getLastTradingDateLabelIst(nowMillis: Long = System.currentTimeMillis()): String {
+    val cal = istCalendar(nowMillis)
+    val minuteOfDay = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+    if (minuteOfDay < PRE_MARKET_OPEN_MINUTE) {
+      cal.add(Calendar.DAY_OF_YEAR, -1)
+    }
+    for (i in 0 until 20) {
+      val iso = formatDateIso(cal)
+      val dow = cal.get(Calendar.DAY_OF_WEEK)
+      val isWeekend = dow == Calendar.SATURDAY || dow == Calendar.SUNDAY
+      val isHoliday = officialNseBseHolidays.containsKey(iso)
+      val hasSpecialSession = specialTradingSessions.containsKey(iso)
+      if ((!isWeekend && !isHoliday) || hasSpecialSession) {
+        val sdf = SimpleDateFormat("dd MMM", Locale.US).apply {
+          timeZone = IST_TIME_ZONE
+        }
+        return sdf.format(cal.time)
+      }
+      cal.add(Calendar.DAY_OF_YEAR, -1)
+    }
+    val sdf = SimpleDateFormat("dd MMM", Locale.US).apply {
+      timeZone = IST_TIME_ZONE
+    }
+    return sdf.format(cal.time)
+  }
+
+  /**
+   * Formats a quote timestamp consistently across all tabs:
+   * - When NSE/BSE is CLOSED (after-hours, weekends, holidays): returns
+   *   "CLOSED • <dd MMM>, 15:30 IST" (or "CLOSED 15:30" when [compact] is true),
+   *   avoiding misleading evening local-fetch timestamps like "22:52:42 IST".
+   * - When NSE/BSE is OPEN: formats the actual exchange timestamp ([exchangeTimestampMillis])
+   *   in IST, falling back to [fallbackUpdatedMillis] only when unavailable.
+   */
+  fun formatExchangeQuoteTimestamp(
+    exchangeTimestampMillis: Long,
+    fallbackUpdatedMillis: Long = 0L,
+    nowMillis: Long = System.currentTimeMillis(),
+    includeDateWhenClosed: Boolean = true,
+    includeClosedPrefix: Boolean = true,
+    compact: Boolean = false
+  ): String {
+    if (!isIndianMarketOpen(nowMillis)) {
+      return when {
+        compact -> "CLOSED 15:30"
+        includeClosedPrefix && includeDateWhenClosed ->
+          "CLOSED • ${getLastTradingDateLabelIst(nowMillis)}, 15:30 IST"
+        includeClosedPrefix -> "CLOSED • 15:30 IST"
+        includeDateWhenClosed -> "${getLastTradingDateLabelIst(nowMillis)}, 15:30 IST"
+        else -> "15:30 IST"
+      }
+    }
+    val effectiveTs = exchangeTimestampMillis.takeIf { it > 0L } ?: fallbackUpdatedMillis
+    if (effectiveTs <= 0L) return "—"
+    val sdf = SimpleDateFormat("HH:mm:ss", Locale.US).apply {
+      timeZone = IST_TIME_ZONE
+    }
+    val timePart = sdf.format(Date(effectiveTs))
+    return if (compact) timePart else "$timePart IST"
+  }
+
+  /**
    * Parses a time string like "3:07 PM" or "15:07:20" on the current IST day and computes
    * the delay in seconds compared to [nowMillis].
    */

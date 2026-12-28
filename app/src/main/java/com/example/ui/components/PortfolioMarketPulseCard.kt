@@ -14,18 +14,26 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Newspaper
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Warning
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -35,6 +43,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -59,6 +69,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.remote.HeldStockQueryItem
 import com.example.data.remote.PortfolioPulseArticle
+import com.example.data.remote.PulseEventSentiment
 import com.example.data.remote.StockCorporateEvent
 import com.example.data.remote.StockEventType
 import com.example.data.repository.NewsHub
@@ -73,15 +84,19 @@ private enum class MarketPulseFilter(val label: String) {
     EVENTS("Events")
 }
 
-private sealed class PulseFeedEntry(val key: String) {
-    data class NewsEntry(val article: PortfolioPulseArticle) : PulseFeedEntry("news_${article.id}")
-    data class EventEntry(val event: StockCorporateEvent) : PulseFeedEntry("event_${event.id}")
+private sealed class PulseFeedEntry(val key: String, val timestampMillis: Long) {
+    data class NewsEntry(val article: PortfolioPulseArticle) :
+        PulseFeedEntry("news_${article.id}", article.publishedAtMillis)
+
+    data class EventEntry(val event: StockCorporateEvent) :
+        PulseFeedEntry("event_${event.id}", event.eventDateMillis)
 }
 
 /**
- * Shared "Market Pulse" news & corporate events feed backed by [NewsHub] so identical live
- * headlines, corporate events, timestamps, and refresh state appear across tabs with zero
- * duplicate network calls. Supports both compact card mode and full-height tab mode ([isFullTab] = true).
+ * Shared "Market Pulse" news & Regulation 30 corporate announcements feed backed by [NewsHub]
+ * and Room (`market_pulse_events`). Strictly sorts items by filing/published timestamp DESC,
+ * highlights Penalty / Alert and Order / Positive filings, includes a `Hide Routine` filter chip,
+ * and opens a full summary + PDF viewer dialog on tap.
  */
 @Composable
 fun PortfolioMarketPulseCard(
@@ -103,6 +118,10 @@ fun PortfolioMarketPulseCard(
     var activeFilter by rememberSaveable("market_pulse_filter") {
         mutableStateOf(MarketPulseFilter.ALL)
     }
+    var hideRoutine by rememberSaveable("market_pulse_hide_routine") {
+        mutableStateOf(false)
+    }
+    var selectedEvent by remember { mutableStateOf<StockCorporateEvent?>(null) }
     var refreshNonce by remember { mutableIntStateOf(0) }
 
     val heldQueryItems = remember(holdings) {
@@ -151,9 +170,9 @@ fun PortfolioMarketPulseCard(
         }
     }
 
-    val openArticle: (PortfolioPulseArticle) -> Unit = remember(context) {
-        { article ->
-            val safeUrl = article.url.trim()
+    val openSafeUrl: (String?) -> Unit = remember(context) {
+        { rawUrl ->
+            val safeUrl = rawUrl?.trim().orEmpty()
             if (safeUrl.startsWith("https://", ignoreCase = true)) {
                 runCatching {
                     val intent = Intent(Intent.ACTION_VIEW, Uri.parse(safeUrl)).apply {
@@ -165,8 +184,16 @@ fun PortfolioMarketPulseCard(
         }
     }
 
-    val articles = newsState.articles
-    val events = newsState.events
+    val articles = remember(newsState.articles) {
+        newsState.articles.sortedByDescending { it.publishedAtMillis }
+    }
+    val allEvents = newsState.events
+    val routineCount = remember(allEvents) { allEvents.count { it.isRoutine } }
+    val events = remember(allEvents, hideRoutine) {
+        val base = if (hideRoutine) allEvents.filterNot { it.isRoutine } else allEvents
+        base.sortedByDescending { it.eventDateMillis }
+    }
+
     val isLoadingAny = when (activeFilter) {
         MarketPulseFilter.ALL -> newsState.isLoading || newsState.isLoadingEvents
         MarketPulseFilter.NEWS -> newsState.isLoading
@@ -181,15 +208,15 @@ fun PortfolioMarketPulseCard(
         NewsHub.formatUpdatedLabel(lastUpdatedMs)
     }
 
+    // Strict filingTimestamp DESC across All, News, and Events
     val feedEntries = remember(activeFilter, articles, events) {
         when (activeFilter) {
             MarketPulseFilter.NEWS -> articles.map { PulseFeedEntry.NewsEntry(it) }
             MarketPulseFilter.EVENTS -> events.map { PulseFeedEntry.EventEntry(it) }
             MarketPulseFilter.ALL -> {
-                val upcomingEvents = events.filter { it.isUpcoming }.map { PulseFeedEntry.EventEntry(it) }
-                val newsItems = articles.map { PulseFeedEntry.NewsEntry(it) }
-                val pastEvents = events.filter { !it.isUpcoming }.map { PulseFeedEntry.EventEntry(it) }
-                upcomingEvents + newsItems + pastEvents
+                (articles.map { PulseFeedEntry.NewsEntry(it) } +
+                    events.map { PulseFeedEntry.EventEntry(it) })
+                    .sortedByDescending { it.timestampMillis }
             }
         }
     }
@@ -209,12 +236,24 @@ fun PortfolioMarketPulseCard(
         } else {
             "No recent 48-hour NSE headlines found for your held stocks."
         }
-        MarketPulseFilter.EVENTS -> if (!newsState.eventsErrorMessage.isNullOrBlank()) {
-            "Corporate events temporarily unavailable. Tap refresh to retry."
-        } else {
-            "No upcoming or recent corporate events found for your portfolio or watchlist."
+        MarketPulseFilter.EVENTS -> when {
+            hideRoutine && allEvents.isNotEmpty() ->
+                "All recent filings are routine compliance updates. Turn off Hide Routine to view them."
+            !newsState.eventsErrorMessage.isNullOrBlank() ->
+                "Corporate announcements temporarily unavailable. Tap refresh to retry."
+            else ->
+                "No recent Regulation 30 announcements or corporate actions found."
         }
-        MarketPulseFilter.ALL -> "No recent headlines or corporate events found. Tap refresh to retry."
+        MarketPulseFilter.ALL -> "No recent headlines or corporate announcements found. Tap refresh to retry."
+    }
+
+    selectedEvent?.let { event ->
+        PulseEventDetailDialog(
+            event = event,
+            marketColors = marketColors,
+            onDismiss = { selectedEvent = null },
+            onOpenAttachment = { url -> openSafeUrl(url) }
+        )
     }
 
     if (isFullTab) {
@@ -242,13 +281,28 @@ fun PortfolioMarketPulseCard(
                         onToggleExpand = {},
                         onRefresh = { refreshNonce++ }
                     )
-                    PulseFilterStrip(
-                        activeFilter = activeFilter,
-                        newsCount = articles.size,
-                        eventsCount = events.size,
-                        onSelectFilter = { activeFilter = it },
-                        modifier = Modifier.padding(start = 10.dp, end = 10.dp, bottom = 7.dp)
-                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 10.dp, end = 10.dp, bottom = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        PulseFilterStrip(
+                            activeFilter = activeFilter,
+                            newsCount = articles.size,
+                            eventsCount = events.size,
+                            onSelectFilter = { activeFilter = it },
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (activeFilter != MarketPulseFilter.NEWS) {
+                            HideRoutineChip(
+                                active = hideRoutine,
+                                routineCount = routineCount,
+                                onToggle = { hideRoutine = !hideRoutine }
+                            )
+                        }
+                    }
                     HorizontalDivider(
                         thickness = 0.75.dp,
                         color = marketColors.cardBorder.copy(alpha = 0.7f)
@@ -257,9 +311,9 @@ fun PortfolioMarketPulseCard(
                         isLoadingAny && feedEntries.isEmpty() -> {
                             Text(
                                 text = when (activeFilter) {
-                                    MarketPulseFilter.EVENTS -> "Fetching corporate actions & calendar events..."
+                                    MarketPulseFilter.EVENTS -> "Fetching NSE Regulation 30 announcements & corporate actions..."
                                     MarketPulseFilter.NEWS -> "Fetching live headlines for your held stocks..."
-                                    MarketPulseFilter.ALL -> "Fetching live news and corporate events..."
+                                    MarketPulseFilter.ALL -> "Fetching live news and Regulation 30 announcements..."
                                 },
                                 style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
                                 color = marketColors.subtleText,
@@ -300,11 +354,12 @@ fun PortfolioMarketPulseCard(
                                     when (entry) {
                                         is PulseFeedEntry.NewsEntry -> MarketPulseArticleRow(
                                             article = entry.article,
-                                            onClick = { openArticle(entry.article) }
+                                            onClick = { openSafeUrl(entry.article.url) }
                                         )
                                         is PulseFeedEntry.EventEntry -> MarketPulseEventRow(
                                             event = entry.event,
-                                            marketColors = marketColors
+                                            marketColors = marketColors,
+                                            onClick = { selectedEvent = entry.event }
                                         )
                                     }
                                 }
@@ -343,17 +398,32 @@ fun PortfolioMarketPulseCard(
                         .padding(start = 10.dp, end = 10.dp, bottom = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    PulseFilterStrip(
-                        activeFilter = activeFilter,
-                        newsCount = articles.size,
-                        eventsCount = events.size,
-                        onSelectFilter = { activeFilter = it },
-                        modifier = Modifier.padding(bottom = 2.dp)
-                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        PulseFilterStrip(
+                            activeFilter = activeFilter,
+                            newsCount = articles.size,
+                            eventsCount = events.size,
+                            onSelectFilter = { activeFilter = it },
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (activeFilter != MarketPulseFilter.NEWS) {
+                            HideRoutineChip(
+                                active = hideRoutine,
+                                routineCount = routineCount,
+                                onToggle = { hideRoutine = !hideRoutine }
+                            )
+                        }
+                    }
                     when {
                         isLoadingAny && feedEntries.isEmpty() -> {
                             Text(
-                                text = "Fetching live headlines and events...",
+                                text = "Fetching live headlines and announcements...",
                                 style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
                                 color = marketColors.subtleText,
                                 modifier = Modifier.padding(vertical = 4.dp)
@@ -379,11 +449,12 @@ fun PortfolioMarketPulseCard(
                                 when (entry) {
                                     is PulseFeedEntry.NewsEntry -> MarketPulseArticleRow(
                                         article = entry.article,
-                                        onClick = { openArticle(entry.article) }
+                                        onClick = { openSafeUrl(entry.article.url) }
                                     )
                                     is PulseFeedEntry.EventEntry -> MarketPulseEventRow(
                                         event = entry.event,
-                                        marketColors = marketColors
+                                        marketColors = marketColors,
+                                        onClick = { selectedEvent = entry.event }
                                     )
                                 }
                             }
@@ -391,6 +462,57 @@ fun PortfolioMarketPulseCard(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun HideRoutineChip(
+    active: Boolean,
+    routineCount: Int,
+    onToggle: () -> Unit
+) {
+    val marketColors = LocalMarketColors.current
+    val fg = if (active) MaterialTheme.colorScheme.primary else marketColors.subtleText
+    val bg = if (active) {
+        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+    } else {
+        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+    }
+    val borderColor = if (active) MaterialTheme.colorScheme.primary else marketColors.cardBorder
+
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = bg,
+        border = BorderStroke(0.75.dp, borderColor),
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(role = Role.Checkbox, onClick = onToggle)
+            .semantics { selected = active }
+            .testTag("market_pulse_hide_routine_chip")
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 6.dp)
+        ) {
+            Icon(
+                imageVector = if (active) Icons.Rounded.Check else Icons.Rounded.Tune,
+                contentDescription = if (active) "Show routine filings" else "Hide routine filings",
+                tint = fg,
+                modifier = Modifier.size(12.dp)
+            )
+            Text(
+                text = if (active && routineCount > 0) "Clean (-$routineCount)" else "Hide Routine",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 9.5.sp,
+                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
+                ),
+                color = fg,
+                maxLines = 1,
+                softWrap = false
+            )
         }
     }
 }
@@ -408,9 +530,7 @@ private fun PulseFilterStrip(
         shape = RoundedCornerShape(8.dp),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
         border = BorderStroke(0.75.dp, marketColors.cardBorder),
-        modifier = modifier
-            .fillMaxWidth()
-            .testTag("market_pulse_filter_strip")
+        modifier = modifier.testTag("market_pulse_filter_strip")
     ) {
         Row(
             modifier = Modifier
@@ -477,7 +597,7 @@ private fun MarketPulseHeaderRow(
                     Modifier
                 }
             )
-            .padding(horizontal = 10.dp, vertical = 7.dp)
+            .padding(horizontal = 10.dp, vertical = 4.dp)
             .testTag("market_pulse_header_toggle"),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
@@ -524,36 +644,32 @@ private fun MarketPulseHeaderRow(
 
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp)
+            horizontalArrangement = Arrangement.spacedBy(0.dp)
         ) {
             if (isLoading) {
                 CircularProgressIndicator(
                     strokeWidth = 1.8.dp,
                     modifier = Modifier
-                        .padding(horizontal = 6.dp)
+                        .padding(horizontal = 14.dp)
                         .size(14.dp)
                 )
             } else {
                 IconButton(
                     onClick = onRefresh,
-                    modifier = Modifier
-                        .size(30.dp)
-                        .testTag("market_pulse_refresh_button")
+                    modifier = Modifier.testTag("market_pulse_refresh_button")
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Refresh,
                         contentDescription = "Refresh Market Pulse feed",
                         tint = marketColors.subtleText,
-                        modifier = Modifier.size(15.dp)
+                        modifier = Modifier.size(16.dp)
                     )
                 }
             }
             if (showCollapse) {
                 IconButton(
                     onClick = onToggleExpand,
-                    modifier = Modifier
-                        .size(30.dp)
-                        .testTag("market_pulse_collapse_button")
+                    modifier = Modifier.testTag("market_pulse_collapse_button")
                 ) {
                     Icon(
                         imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
@@ -568,22 +684,43 @@ private fun MarketPulseHeaderRow(
 }
 
 @Composable
-private fun MarketPulseEventRow(
+private fun eventTypeColors(
     event: StockCorporateEvent,
     marketColors: MarketColors
+): Pair<Color, Color> = when {
+    event.sentiment == PulseEventSentiment.CRITICAL || event.type == StockEventType.PENALTY_ALERT ->
+        marketColors.loss to marketColors.lossContainer
+    event.type == StockEventType.ORDER_POSITIVE ||
+        event.type == StockEventType.DIVIDEND ||
+        event.type == StockEventType.BONUS ->
+        marketColors.gain to marketColors.gainContainer
+    event.type == StockEventType.EARNINGS ->
+        marketColors.vwapCyan to marketColors.vwapCyan.copy(alpha = 0.14f)
+    event.type == StockEventType.SPLIT ->
+        marketColors.emaPurple to marketColors.emaPurple.copy(alpha = 0.14f)
+    event.type == StockEventType.BOARD_MEETING ->
+        MaterialTheme.colorScheme.primary to MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+    else ->
+        marketColors.subtleText to MaterialTheme.colorScheme.surfaceVariant
+}
+
+@Composable
+private fun MarketPulseEventRow(
+    event: StockCorporateEvent,
+    marketColors: MarketColors,
+    onClick: () -> Unit
 ) {
-    val (typeFg, typeBg) = when (event.type) {
-        StockEventType.EARNINGS -> marketColors.vwapCyan to marketColors.vwapCyan.copy(alpha = 0.14f)
-        StockEventType.DIVIDEND -> marketColors.gain to marketColors.gainContainer
-        StockEventType.SPLIT -> marketColors.emaPurple to marketColors.emaPurple.copy(alpha = 0.14f)
-        StockEventType.BONUS -> marketColors.signalAmber to marketColors.signalAmberContainer
-        StockEventType.BOARD_MEETING -> MaterialTheme.colorScheme.primary to MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
-        StockEventType.AGM -> marketColors.subtleText to MaterialTheme.colorScheme.surfaceVariant
-    }
+    val (typeFg, typeBg) = eventTypeColors(event, marketColors)
+    val isCritical = event.sentiment == PulseEventSentiment.CRITICAL ||
+        event.type == StockEventType.PENALTY_ALERT
+    val showSummary = event.summary.isNotBlank() &&
+        !event.summary.equals(event.shortNote, ignoreCase = true)
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clickable(onClick = onClick)
             .padding(vertical = 6.dp)
             .testTag("market_pulse_event_${event.ticker}_${event.type.name.lowercase(Locale.US)}"),
         verticalArrangement = Arrangement.spacedBy(3.dp)
@@ -615,14 +752,27 @@ private fun MarketPulseEventRow(
                     shape = RoundedCornerShape(6.dp),
                     color = typeBg
                 ) {
-                    Text(
-                        text = event.type.label,
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
-                        fontWeight = FontWeight.Bold,
-                        color = typeFg,
-                        maxLines = 1,
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.5.dp),
                         modifier = Modifier.padding(horizontal = 5.5.dp, vertical = 1.5.dp)
-                    )
+                    ) {
+                        if (isCritical) {
+                            Icon(
+                                imageVector = Icons.Rounded.Warning,
+                                contentDescription = "Critical filing",
+                                tint = typeFg,
+                                modifier = Modifier.size(10.dp)
+                            )
+                        }
+                        Text(
+                            text = event.type.label,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                            fontWeight = FontWeight.Bold,
+                            color = typeFg,
+                            maxLines = 1
+                        )
+                    }
                 }
                 if (event.isUpcoming) {
                     Surface(
@@ -646,17 +796,29 @@ private fun MarketPulseEventRow(
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Schedule,
-                    contentDescription = "Event date",
-                    tint = marketColors.subtleText,
+                    contentDescription = "Filing date",
+                    tint = if (isCritical) typeFg else marketColors.subtleText,
                     modifier = Modifier.size(11.dp)
                 )
                 Text(
                     text = event.dateLabel,
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                    fontWeight = if (event.isUpcoming) FontWeight.SemiBold else FontWeight.Normal,
-                    color = if (event.isUpcoming) MaterialTheme.colorScheme.onSurface else marketColors.subtleText,
+                    fontWeight = if (event.isUpcoming || isCritical) FontWeight.SemiBold else FontWeight.Normal,
+                    color = when {
+                        isCritical -> typeFg
+                        event.isUpcoming -> MaterialTheme.colorScheme.onSurface
+                        else -> marketColors.subtleText
+                    },
                     maxLines = 1
                 )
+                if (!event.attachmentUrl.isNullOrBlank()) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                        contentDescription = "Has filing PDF",
+                        tint = marketColors.subtleText,
+                        modifier = Modifier.size(11.dp)
+                    )
+                }
             }
         }
         Text(
@@ -665,11 +827,122 @@ private fun MarketPulseEventRow(
                 fontSize = 11.5.sp,
                 lineHeight = 15.5.sp
             ),
-            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.9f),
+            fontWeight = if (isCritical) FontWeight.SemiBold else FontWeight.Medium,
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (isCritical) 1f else 0.92f),
             maxLines = 2,
             overflow = TextOverflow.Ellipsis
         )
+        if (showSummary) {
+            Text(
+                text = event.summary,
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontSize = 10.5.sp,
+                    lineHeight = 14.sp
+                ),
+                color = marketColors.subtleText,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
+}
+
+@Composable
+private fun PulseEventDetailDialog(
+    event: StockCorporateEvent,
+    marketColors: MarketColors,
+    onDismiss: () -> Unit,
+    onOpenAttachment: (String) -> Unit
+) {
+    val (typeFg, typeBg) = eventTypeColors(event, marketColors)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer
+                    ) {
+                        Text(
+                            text = event.ticker,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = typeBg
+                    ) {
+                        Text(
+                            text = event.type.label,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = typeFg,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+                Text(
+                    text = event.shortNote,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "${event.dateLabel} • Source: ${event.source}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = marketColors.subtleText
+                )
+                HorizontalDivider(color = marketColors.cardBorder.copy(alpha = 0.7f))
+                Text(
+                    text = event.summary.ifBlank { event.shortNote },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+        },
+        confirmButton = {
+            val attachment = event.attachmentUrl?.takeIf { it.startsWith("https://", ignoreCase = true) }
+            if (attachment != null) {
+                Button(
+                    onClick = { onOpenAttachment(attachment) },
+                    modifier = Modifier.testTag("market_pulse_open_pdf_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.size(6.dp))
+                    Text("Open PDF / Source")
+                }
+            } else {
+                TextButton(onClick = onDismiss) {
+                    Text("Close")
+                }
+            }
+        },
+        dismissButton = {
+            if (!event.attachmentUrl.isNullOrBlank()) {
+                TextButton(onClick = onDismiss) {
+                    Text("Close")
+                }
+            }
+        }
+    )
 }
 
 @Composable
@@ -682,6 +955,7 @@ private fun MarketPulseArticleRow(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 48.dp)
             .clickable(onClick = onClick)
             .padding(vertical = 6.dp)
             .testTag("market_pulse_article_${article.matchedTicker}"),

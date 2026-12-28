@@ -1306,7 +1306,14 @@ fun StockDetailScreen(
                     symbol = tickerLabel
                 )
 
-                // 5. Margin Score (MS)
+                // 5. Shareholding Pattern (immediately below Shareholding Score)
+                Spacer(modifier = Modifier.height(8.dp))
+                ShareholdingPatternCard(
+                    shareholding = uiState.deepFinancialData?.shareholding,
+                    isLoading = uiState.isLoadingFinancials
+                )
+
+                // 6. Margin Score (MS)
                 Spacer(modifier = Modifier.height(8.dp))
                 com.example.ui.components.MarginScoreBreakdownCard(
                     summary = uiState.marginSummary,
@@ -1314,7 +1321,7 @@ fun StockDetailScreen(
                     initiallyExpanded = true
                 )
 
-                // 6. Peer Comparison
+                // 7. Peer Comparison
                 Spacer(modifier = Modifier.height(8.dp))
                 PeerComparisonCard(
                     sector = stock?.metadata?.sector,
@@ -1323,13 +1330,6 @@ fun StockDetailScreen(
                     symbol = tickerLabel,
                     onSelectPeer = onOpenPeerStock,
                     initiallyExpanded = true
-                )
-
-                // 7. Shareholding Pattern
-                Spacer(modifier = Modifier.height(8.dp))
-                ShareholdingPatternCard(
-                    shareholding = uiState.deepFinancialData?.shareholding,
-                    isLoading = uiState.isLoadingFinancials
                 )
 
                 // 8. Financial Metrics

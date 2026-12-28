@@ -39,6 +39,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
@@ -123,7 +124,7 @@ class StockEnrichmentRepository(
     private val yahooApi: YahooFinanceApi = NetworkModule.yahooFinanceApi,
     private val yahooFallbackApi: YahooFinanceApi = NetworkModule.yahooFinanceFallbackApi,
     private val scannerApi: TradingViewScannerApi = NetworkModule.tradingViewScannerApi,
-    appContext: Context? = null
+    private val appContext: Context? = null
 ) {
     private val deepCache = ConcurrentHashMap<String, StockDeepFinancialData>()
     private val newsCache = ConcurrentHashMap<String, Pair<Long, NewsSentimentSummary>>()
@@ -235,17 +236,105 @@ class StockEnrichmentRepository(
     private fun publishShareholdingPdf(ticker: String, data: ShareholdingPatternData?, now: Long): ShareholdingPdfMetric? {
         val key = tickerKey(ticker)
         if (key.isEmpty() || data == null) return null
-        val metric = computeShareholdingPdfMetric(data, fetchedAtMillis = now) ?: return null
+        val freshMetric = computeShareholdingPdfMetric(data, fetchedAtMillis = now) ?: return null
+        var effectiveMetric = freshMetric
         var updatedSnapshot: Map<String, ShareholdingPdfMetric>? = null
         _shareholdingPdfBySymbol.update { current ->
+            val existing = current[key]
+            // Never overwrite valid non-null shareholding data with null or placeholder zeros.
+            val merged = if (existing != null) {
+                fun keepValid(freshVal: Double?, oldVal: Double?): Double? = when {
+                    freshVal != null && freshVal.isFinite() && freshVal > 0.0 -> freshVal
+                    oldVal != null && oldVal.isFinite() && oldVal > 0.0 -> oldVal
+                    else -> freshVal ?: oldVal
+                }
+                val promL = keepValid(freshMetric.promoterLatestPct, existing.promoterLatestPct)
+                val promP = keepValid(freshMetric.promoterPreviousPct, existing.promoterPreviousPct)
+                val fiiL = keepValid(freshMetric.fiiLatestPct, existing.fiiLatestPct)
+                val fiiP = keepValid(freshMetric.fiiPreviousPct, existing.fiiPreviousPct)
+                val diiL = keepValid(freshMetric.diiLatestPct, existing.diiLatestPct)
+                val diiP = keepValid(freshMetric.diiPreviousPct, existing.diiPreviousPct)
+                val latestPdf = if (promL != null && (fiiL != null || diiL != null)) {
+                    promL + (fiiL ?: 0.0) + (diiL ?: 0.0)
+                } else freshMetric.latestPdfPct
+                val prevPdf = if (promP != null && (fiiP != null || diiP != null)) {
+                    promP + (fiiP ?: 0.0) + (diiP ?: 0.0)
+                } else freshMetric.previousPdfPct
+                existing.copy(
+                    latestPdfPct = latestPdf,
+                    previousPdfPct = prevPdf,
+                    qoqChangePct = latestPdf - prevPdf,
+                    promoterLatestPct = promL,
+                    promoterPreviousPct = promP,
+                    fiiLatestPct = fiiL,
+                    fiiPreviousPct = fiiP,
+                    diiLatestPct = diiL,
+                    diiPreviousPct = diiP,
+                    promoterQoqPct = if (promL != null && promP != null) promL - promP else freshMetric.promoterQoqPct ?: existing.promoterQoqPct,
+                    fiiQoqPct = if (fiiL != null && fiiP != null) fiiL - fiiP else freshMetric.fiiQoqPct ?: existing.fiiQoqPct,
+                    diiQoqPct = if (diiL != null && diiP != null) diiL - diiP else freshMetric.diiQoqPct ?: existing.diiQoqPct,
+                    latestQuarterLabel = freshMetric.latestQuarterLabel ?: existing.latestQuarterLabel,
+                    previousQuarterLabel = freshMetric.previousQuarterLabel ?: existing.previousQuarterLabel,
+                    fetchedAtMillis = now
+                )
+            } else {
+                freshMetric
+            }
+            effectiveMetric = merged
             val next = HashMap<String, ShareholdingPdfMetric>(current.size + 2)
             next.putAll(current)
-            next[key] = metric
+            next[key] = merged
             updatedSnapshot = next
             next
         }
         updatedSnapshot?.let { persistPdfCacheSnapshot(it) }
-        return metric
+        // Immediately recalculate SS and TOT in UnifiedScoreEngine across all tabs.
+        val summary = com.example.domain.indicator.ShareholdingScoreCalculator.evaluate(effectiveMetric)
+        if (summary.hasData) {
+            com.example.domain.indicator.UnifiedScoreEngine.publishShareholdingUpdates(
+                mapOf("$key.NS" to summary, "$key.BO" to summary, key to summary)
+            )
+        }
+        // Persist quarterly shareholding to Room QualityFundamentalStock cache (7-day TTL) off main thread.
+        persistShareholdingToQualityRoom(key, effectiveMetric, summary, now)
+        return effectiveMetric
+    }
+
+    private fun persistShareholdingToQualityRoom(
+        ticker: String,
+        metric: ShareholdingPdfMetric,
+        summary: com.example.domain.model.ShareholdingScoreSummary,
+        nowMillis: Long
+    ) {
+        val ctx = appContext ?: return
+        kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
+            runCatching {
+                val dao = com.example.data.local.MarketDatabase.getInstance(ctx).qualityFundamentalStockDao()
+                val candidates = listOf("$ticker.NS", "$ticker.BO", ticker)
+                val rows = dao.getBySymbols(candidates)
+                if (rows.isEmpty()) return@runCatching
+                val updatedRows = rows.map { row ->
+                    fun keep(newV: Double?, oldV: Double?): Double? = when {
+                        newV != null && newV.isFinite() && newV > 0.0 -> newV
+                        oldV != null && oldV.isFinite() && oldV > 0.0 -> oldV
+                        else -> newV ?: oldV
+                    }
+                    row.copy(
+                        promoterHolding = keep(metric.promoterLatestPct, row.promoterHolding),
+                        fiiHolding = keep(metric.fiiLatestPct, row.fiiHolding),
+                        diiHolding = keep(metric.diiLatestPct, row.diiHolding),
+                        promoterQoqPct = metric.promoterQoqPct?.takeIf { it.isFinite() } ?: row.promoterQoqPct,
+                        fiiQoqPct = metric.fiiQoqPct?.takeIf { it.isFinite() } ?: row.fiiQoqPct,
+                        diiQoqPct = metric.diiQoqPct?.takeIf { it.isFinite() } ?: row.diiQoqPct,
+                        pdfLatestPct = metric.latestPdfPct.takeIf { it.isFinite() && it > 0.0 } ?: row.pdfLatestPct,
+                        pdfQoqPct = metric.qoqChangePct.takeIf { it.isFinite() } ?: row.pdfQoqPct,
+                        ssScore = if (summary.hasData) summary.score else row.ssScore,
+                        shareholdingBackfilledAtMillis = nowMillis
+                    )
+                }
+                dao.upsertAll(updatedRows)
+            }
+        }
     }
 
     suspend fun fetchShareholdingPdf(
@@ -256,7 +345,8 @@ class StockEnrichmentRepository(
         if (key.isEmpty()) return@withContext null
         val now = System.currentTimeMillis()
         val cached = _shareholdingPdfBySymbol.value[key]
-        val hasPerHolderQoq = cached?.promoterQoqPct != null
+        val hasPerHolderQoq = cached?.promoterQoqPct != null &&
+            (cached.fiiLatestPct ?: 0.0) + (cached.diiLatestPct ?: 0.0) > 0.5
         val shareholdingTtl = DataFreshnessPolicy.ttlMillisFor(DataTier.TIER_5_SHAREHOLDING, now)
         if (!forceRefresh && cached != null && hasPerHolderQoq &&
             (now - cached.fetchedAtMillis) < shareholdingTtl &&
@@ -1430,10 +1520,19 @@ class StockEnrichmentRepository(
         nseWarmMutex.withLock {
             val recheck = System.currentTimeMillis()
             if (!force && (recheck - lastNseWarmAtMillis) < NSE_WARM_TTL_MS) return@withLock
+            // 1. Always warm NSE homepage first to receive valid Akamai/bm_sv session cookies.
+            val homeReq = Request.Builder()
+                .url("https://www.nseindia.com")
+                .header("User-Agent", DESKTOP_UA)
+                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                .header("Accept-Language", "en-US,en;q=0.9")
+                .build()
+            runCatching { sessionClient.newCall(homeReq).execute().use { it.body?.close() } }
             val warmReq = Request.Builder()
                 .url("https://www.nseindia.com/companies-listing/corporate-filings-shareholding-pattern")
                 .header("User-Agent", DESKTOP_UA)
                 .header("Accept", "text/html,application/xhtml+xml")
+                .header("Referer", "https://www.nseindia.com/")
                 .header("Accept-Language", "en-US,en;q=0.9")
                 .build()
             runCatching { sessionClient.newCall(warmReq).execute().use { it.body?.close() } }
@@ -1449,38 +1548,97 @@ class StockEnrichmentRepository(
         val masterJson = executeNseGet(masterUrl) ?: run {
             ensureNseSessionWarmed(force = true)
             executeNseGet(masterUrl)
-        } ?: return@coroutineScope null
-        val records = runCatching { parseNseShareholdingMasterRecords(masterJson) }.getOrNull()
-        if (records.isNullOrEmpty()) return@coroutineScope null
-
-        val latestRec = records[0]
-        val prevRec = records.getOrNull(1)
-
-        // Fetch FII/DII/Non-Institutions split for latest & previous quarters in parallel
-        val latestSplitDeferred = async {
-            if (latestRec.fii != null && latestRec.dii != null) {
-                null
-            } else {
-                fetchQuarterSplit(latestRec)
-            }
         }
-        val prevSplitDeferred = async {
-            if (prevRec == null || (prevRec.fii != null && prevRec.dii != null)) {
-                null
-            } else {
-                fetchQuarterSplit(prevRec)
-            }
+        val nseData = if (!masterJson.isNullOrBlank()) {
+            val records = runCatching { parseNseShareholdingMasterRecords(masterJson) }.getOrNull()
+            if (!records.isNullOrEmpty()) {
+                val latestRec = records[0]
+                val prevRec = records.getOrNull(1)
+                val latestSplitDeferred = async {
+                    if (latestRec.fii != null && latestRec.dii != null) null else fetchQuarterSplit(latestRec)
+                }
+                val prevSplitDeferred = async {
+                    if (prevRec == null || (prevRec.fii != null && prevRec.dii != null)) null else fetchQuarterSplit(prevRec)
+                }
+                buildShareholdingDataFromMasterAndSplits(
+                    latest = latestRec,
+                    prev = prevRec,
+                    latestSplit = latestSplitDeferred.await(),
+                    prevSplit = prevSplitDeferred.await()
+                )
+            } else null
+        } else null
+
+        val nseFii = nseData?.rows?.firstOrNull { it.holderGroup.equals("FII", ignoreCase = true) }?.latestPct
+        val nseDii = nseData?.rows?.firstOrNull { it.holderGroup.equals("DII", ignoreCase = true) }?.latestPct
+        val nseIncomplete = nseData == null ||
+            nseFii == null ||
+            nseDii == null ||
+            (nseFii < 0.5 && nseDii < 0.5)
+
+        if (!nseIncomplete) {
+            return@coroutineScope nseData
         }
 
-        val latestSplit = latestSplitDeferred.await()
-        val prevSplit = prevSplitDeferred.await()
+        // Fallback: Screener.in #shareholding HTML table (fixes symbols like OIL returning incomplete/tiny splits)
+        val screenerFallback = runCatching { fetchScreenerShareholdingFallback(ticker) }.getOrNull()
+        if (screenerFallback != null) {
+            if (nseData == null) return@coroutineScope screenerFallback
+            val mergedRows = nseData.rows.map { nseRow ->
+                val scRow = screenerFallback.rows.firstOrNull { it.holderGroup.equals(nseRow.holderGroup, ignoreCase = true) }
+                val nseWeak = nseRow.latestPct == null ||
+                    ((nseRow.holderGroup.equals("FII", true) || nseRow.holderGroup.equals("DII", true)) && (nseRow.latestPct ?: 0.0) < 0.5 && (scRow?.latestPct ?: 0.0) >= 0.5)
+                if (nseWeak && scRow?.latestPct != null) scRow else nseRow
+            }
+            return@coroutineScope nseData.copy(
+                latestQuarterLabel = nseData.latestQuarterLabel ?: screenerFallback.latestQuarterLabel,
+                previousQuarterLabel = nseData.previousQuarterLabel ?: screenerFallback.previousQuarterLabel,
+                sourceLabel = "NSE / Screener.in Shareholding",
+                rows = mergedRows
+            )
+        }
+        return@coroutineScope nseData
+    }
 
-        buildShareholdingDataFromMasterAndSplits(
-            latest = latestRec,
-            prev = prevRec,
-            latestSplit = latestSplit,
-            prevSplit = prevSplit
+    private fun fetchScreenerShareholdingFallback(ticker: String): ShareholdingPatternData? {
+        val clean = tickerKey(ticker)
+        if (clean.isEmpty()) return null
+        val encoded = URLEncoder.encode(clean, "UTF-8")
+        val urls = listOf(
+            "https://www.screener.in/company/$encoded/",
+            "https://www.screener.in/company/$encoded/consolidated/"
         )
+        for (url in urls) {
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", DESKTOP_UA)
+                .header("Accept", "text/html,application/xhtml+xml")
+                .header("Accept-Language", "en-US,en;q=0.9")
+                .build()
+            val html = runCatching {
+                sessionClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) null else resp.body?.string()
+                }
+            }.getOrNull()
+            if (html.isNullOrBlank()) continue
+            val parsed = runCatching {
+                com.example.data.network.FinancialDataParser.parseScreenerShareholdingOnly(html)
+            }.getOrNull() ?: continue
+            if (parsed.promoterLatest == null && parsed.fiiLatest == null && parsed.diiLatest == null) continue
+            val rows = listOf(
+                FinancialAnalysisCalculator.buildShareholdingRow("Promoter", parsed.promoterLatest, parsed.promoterPrev),
+                FinancialAnalysisCalculator.buildShareholdingRow("FII", parsed.fiiLatest, parsed.fiiPrev),
+                FinancialAnalysisCalculator.buildShareholdingRow("DII", parsed.diiLatest, parsed.diiPrev),
+                FinancialAnalysisCalculator.buildShareholdingRow("Public", parsed.publicLatest, parsed.publicPrev)
+            )
+            return ShareholdingPatternData(
+                latestQuarterLabel = parsed.currQuarter,
+                previousQuarterLabel = parsed.prevQuarter,
+                sourceLabel = "Screener.in Shareholding",
+                rows = rows
+            )
+        }
+        return null
     }
 
     private suspend fun fetchQuarterSplit(record: NseQuarterMasterRecord): ShareholdingQuarterSplit? {
@@ -2268,24 +2426,24 @@ class StockEnrichmentRepository(
                     cat.contains("total shareholding of promoter") || cat == "promoter & promoter group" -> {
                         if (promoterSummary == null) promoterSummary = pct
                     }
-                    cat.contains("institutions (domestic)") ||
-                        cat.contains("sub-total (b)(1)") ||
-                        cat.contains("domestic institution") -> {
-                        if (diiSummary == null || pct > 0.0 || cat.contains("sub-total")) {
+                    cat.contains("sub-total (b)(1)") ||
+                        cat == "institutions (domestic)" ||
+                        cat.contains("total domestic institution") -> {
+                        if (diiSummary == null || pct > diiSummary!!) {
                             diiSummary = pct
                         }
                     }
-                    cat.contains("institutions (foreign)") ||
-                        cat.contains("sub-total (b)(2)") ||
-                        cat.contains("foreign institution") -> {
-                        if (fiiSummary == null || pct > 0.0 || cat.contains("sub-total")) {
+                    cat.contains("sub-total (b)(2)") ||
+                        cat == "institutions (foreign)" ||
+                        cat.contains("total foreign institution") -> {
+                        if (fiiSummary == null || pct > fiiSummary!!) {
                             fiiSummary = pct
                         }
                     }
                     cat.contains("sub-total (b)(4)") ||
                         cat == "non-institutions" ||
                         cat.contains("total non-institutions") -> {
-                        if (nonInstSummary == null || pct > 0.0 || cat.contains("sub-total")) {
+                        if (nonInstSummary == null || pct > nonInstSummary!!) {
                             nonInstSummary = pct
                         }
                     }

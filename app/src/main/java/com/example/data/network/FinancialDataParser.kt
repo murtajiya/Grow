@@ -247,6 +247,88 @@ object FinancialDataParser {
     )
   }
 
+  data class ParsedScreenerShareholding(
+    val promoterLatest: Double?,
+    val promoterPrev: Double?,
+    val fiiLatest: Double?,
+    val fiiPrev: Double?,
+    val diiLatest: Double?,
+    val diiPrev: Double?,
+    val publicLatest: Double?,
+    val publicPrev: Double?,
+    val currQuarter: String?,
+    val prevQuarter: String?
+  )
+
+  /**
+   * Parses ONLY the `#shareholding` (`#quarterly-shp`) HTML table from a Screener.in company page
+   * without requiring P&L rows to succeed. Returns null if none of Promoter/FII/DII/Public exist.
+   */
+  fun parseScreenerShareholdingOnly(html: String): ParsedScreenerShareholding? {
+    if (html.isBlank()) return null
+    val shSection = extractSectionHtml(html, "shareholding")
+    if (shSection.isBlank()) return null
+    val quarterlyShSection = run {
+      val qMatch = findIdAttributeStart(shSection, "quarterly-shp")
+      if (qMatch != -1) {
+        val yMatch = findIdAttributeStart(shSection, "yearly-shp", qMatch + 1)
+        if (yMatch != -1) shSection.substring(qMatch, yMatch) else shSection.substring(qMatch)
+      } else {
+        shSection
+      }
+    }
+    val parsedQuarterlySh = parseHtmlDataTable(quarterlyShSection)
+    val shTable = if (
+      findMatchingRow(parsedQuarterlySh.second, listOf("promoters", "promoter")) != null ||
+      findMatchingRow(parsedQuarterlySh.second, listOf("fiis", "fii", "fpis", "fpi", "foreign institutions", "foreign institutional", "foreign portfolio")) != null ||
+      findMatchingRow(parsedQuarterlySh.second, listOf("diis", "dii", "domestic institutions", "domestic institutional")) != null ||
+      findMatchingRow(parsedQuarterlySh.second, listOf("public")) != null
+    ) {
+      parsedQuarterlySh
+    } else {
+      parseHtmlDataTable(shSection)
+    }
+    val shHeaders = shTable.first
+    val promRow = findMatchingRow(shTable.second, listOf("promoters", "promoter"))
+    val fiiRow = findMatchingRow(shTable.second, listOf("fiis", "fii", "fpis", "fpi", "foreign institutions", "foreign institutional", "foreign portfolio"))
+    val diiRow = findMatchingRow(shTable.second, listOf("diis", "dii", "domestic institutions", "domestic institutional"))
+    val pubRow = findMatchingRow(shTable.second, listOf("public"))
+
+    val rawLatestShColIdx = listOfNotNull(promRow, fiiRow, diiRow, pubRow)
+      .maxOfOrNull { row -> row.indexOfLast { it != null } } ?: -1
+    if (rawLatestShColIdx < 0) return null
+    val latestShColIdx = if (shHeaders.isNotEmpty() && rawLatestShColIdx >= shHeaders.size) {
+      shHeaders.size - 1
+    } else {
+      rawLatestShColIdx
+    }
+    val prevShColIdx = if (latestShColIdx > 0) latestShColIdx - 1 else -1
+
+    val promoter = promRow?.getOrNull(latestShColIdx)?.takeIf { it.isFinite() && it in 0.0..100.0 }
+    val promoterPrev = if (prevShColIdx >= 0) promRow?.getOrNull(prevShColIdx)?.takeIf { it.isFinite() && it in 0.0..100.0 } else null
+    val fii = fiiRow?.getOrNull(latestShColIdx)?.takeIf { it.isFinite() && it in 0.0..100.0 }
+    val fiiPrev = if (prevShColIdx >= 0) fiiRow?.getOrNull(prevShColIdx)?.takeIf { it.isFinite() && it in 0.0..100.0 } else null
+    val dii = diiRow?.getOrNull(latestShColIdx)?.takeIf { it.isFinite() && it in 0.0..100.0 }
+    val diiPrev = if (prevShColIdx >= 0) diiRow?.getOrNull(prevShColIdx)?.takeIf { it.isFinite() && it in 0.0..100.0 } else null
+    val pub = pubRow?.getOrNull(latestShColIdx)?.takeIf { it.isFinite() && it in 0.0..100.0 }
+    val pubPrev = if (prevShColIdx >= 0) pubRow?.getOrNull(prevShColIdx)?.takeIf { it.isFinite() && it in 0.0..100.0 } else null
+
+    if (promoter == null && fii == null && dii == null && pub == null) return null
+
+    return ParsedScreenerShareholding(
+      promoterLatest = promoter,
+      promoterPrev = promoterPrev,
+      fiiLatest = fii,
+      fiiPrev = fiiPrev,
+      diiLatest = dii,
+      diiPrev = diiPrev,
+      publicLatest = pub,
+      publicPrev = pubPrev,
+      currQuarter = if (latestShColIdx in shHeaders.indices) shHeaders[latestShColIdx].takeIf { it.isNotBlank() } else null,
+      prevQuarter = if (prevShColIdx in shHeaders.indices) shHeaders[prevShColIdx].takeIf { it.isNotBlank() } else null
+    )
+  }
+
   /**
    * Parses Yahoo Finance Fundamentals Timeseries API JSON response into a [ParsedFinancialStatement].
    * Supports both nested `timeseries.result` payloads and flat/structured financial JSON arrays.

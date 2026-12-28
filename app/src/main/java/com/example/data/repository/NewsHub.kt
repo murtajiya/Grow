@@ -175,6 +175,16 @@ object NewsHub {
                 )
             }
 
+            // Show Room-cached filings instantly while checking TTL / fetching fresh data
+            if (_state.value.events.isEmpty()) {
+                val cached = StockEventsRepository.loadCachedEvents(normalizedSymbols)
+                if (cached.isNotEmpty()) {
+                    _state.update { prev ->
+                        if (prev.events.isEmpty()) prev.copy(events = cached) else prev
+                    }
+                }
+            }
+
             val result = StockEventsRepository.fetchCorporateEvents(
                 symbols = normalizedSymbols,
                 forceRefresh = forceRefresh

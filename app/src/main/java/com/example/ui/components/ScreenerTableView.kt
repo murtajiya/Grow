@@ -184,7 +184,8 @@ fun ScreenerTableView(
                         if (stock.lastUpdatedMillis > 0L) {
                             QuoteTimestampBadge(
                                 lastUpdatedMillis = stock.lastUpdatedMillis,
-                                isFromCache = stock.isFromCache
+                                isFromCache = stock.isFromCache,
+                                exchangeTimestampMillis = stock.exchangeTimestampMillis
                             )
                         }
                     }

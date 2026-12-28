@@ -76,5 +76,6 @@ data class QualityFundamentalStock(
     val patYoyPct: Double? = null,
     val growthBackfilledAtMillis: Long = 0L,
     val cagr3Y: Double? = null,
-    val perf3YBackfilledAtMillis: Long = 0L
+    val perf3YBackfilledAtMillis: Long = 0L,
+    val shareholdingBackfilledAtMillis: Long = 0L
 )

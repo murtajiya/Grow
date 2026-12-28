@@ -1193,7 +1193,8 @@ class MasterQualityRepository(
                 growthBackfilledAtMillis = previous?.growthBackfilledAtMillis ?: 0L,
                 cagr3Y = Return3YBackfillEngine.computeCagr3Y(unified.rsSummary.return3Y ?: previous?.return3Y)
                     ?: previous?.cagr3Y,
-                perf3YBackfilledAtMillis = previous?.perf3YBackfilledAtMillis ?: 0L
+                perf3YBackfilledAtMillis = previous?.perf3YBackfilledAtMillis ?: 0L,
+                shareholdingBackfilledAtMillis = previous?.shareholdingBackfilledAtMillis ?: 0L
             )
         }
 

@@ -91,13 +91,17 @@ object UnifiedScoreEngine {
         (SS_NEUTRAL_SCORE + (qoq * 50.0)).coerceIn(0.0, 100.0)
 
     /**
-     * Equal 25% weight pure-QoQ Shareholding Score (`SS`, 0..100):
-     * 1. Promoter QoQ (25%)
-     * 2. FII QoQ (25%)
-     * 3. DII QoQ (25%)
-     * 4. F% Combined QoQ = `promoterQoq + fiiQoq + diiQoq` (25%; uses [pdfQoq] when any split is absent)
+     * Count-based pure-QoQ Shareholding Score (`SS`, 0..100) evaluating the 4 QoQ changes:
+     * `promoterQoq`, `fiiQoq`, `diiQoq`, and `fPctQoq` (where `F% = Promoter + FII + DII`).
      *
-     * Skips `null` / non-finite components and re-normalizes remaining weights.
+     * Count how many available metrics have `QoQ >= 0.0%`:
+     * - 4/4 `>= 0%` → **100** (`Good`)
+     * - 3/4 `>= 0%` → **85** (`Good`)
+     * - 2/4 `>= 0%` → **70** (`Good`)
+     * - 1/4 `>= 0%` → **45** (`Average`)
+     * - 0/4 `>= 0%` → **20** (`Weak`)
+     *
+     * When fewer than 4 metrics are available, scales proportionally by `nonNegCount / availableCount`.
      * Returns `null` only when all 4 components are missing.
      */
     fun computeShareholdingScore(
@@ -114,32 +118,32 @@ object UnifiedScoreEngine {
             else -> pdfQoq?.takeIf { it.isFinite() }
         }
 
-        var weightedSum = 0.0
-        var totalWeight = 0.0
-        if (p != null) {
-            weightedSum += shareholdingSubScore(p) * SS_COMPONENT_WEIGHT
-            totalWeight += SS_COMPONENT_WEIGHT
-        }
-        if (f != null) {
-            weightedSum += shareholdingSubScore(f) * SS_COMPONENT_WEIGHT
-            totalWeight += SS_COMPONENT_WEIGHT
-        }
-        if (d != null) {
-            weightedSum += shareholdingSubScore(d) * SS_COMPONENT_WEIGHT
-            totalWeight += SS_COMPONENT_WEIGHT
-        }
-        if (fPctQoq != null) {
-            weightedSum += shareholdingSubScore(fPctQoq) * SS_COMPONENT_WEIGHT
-            totalWeight += SS_COMPONENT_WEIGHT
-        }
+        val available = listOfNotNull(p, f, d, fPctQoq)
+        if (available.isEmpty()) return null
 
-        if (totalWeight <= 0.0) return null
-        return (weightedSum / totalWeight).roundToInt().coerceIn(0, 100)
+        val nonNegCount = available.count { it >= 0.0 }
+        return if (available.size == 4) {
+            when (nonNegCount) {
+                4 -> 100
+                3 -> 85
+                2 -> 70
+                1 -> 45
+                else -> 20
+            }
+        } else {
+            val ratio = nonNegCount.toDouble() / available.size.toDouble()
+            when {
+                ratio >= 0.99 -> 100
+                ratio >= 0.70 -> 85
+                ratio >= 0.50 -> 70
+                nonNegCount > 0 -> 45
+                else -> 20
+            }
+        }
     }
 
     fun ratingForShareholdingScore(score: Int): ShareholdingScoreRating = when {
-        score >= 80 -> ShareholdingScoreRating.STRONG
-        score >= 65 -> ShareholdingScoreRating.GOOD
+        score >= 70 -> ShareholdingScoreRating.GOOD
         score >= 45 -> ShareholdingScoreRating.CAUTION
         else -> ShareholdingScoreRating.WEAK
     }

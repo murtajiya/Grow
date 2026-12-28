@@ -2864,10 +2864,13 @@ fun ShareholdingScoreBreakdownCard(
     modifier: Modifier = Modifier
 ) {
     val marketColors = LocalMarketColors.current
+    val unifiedScoresMap by UnifiedScoreEngine.scores.collectAsStateWithLifecycle()
+    val liveSs = UnifiedScoreEngine.resolve(unifiedScoresMap, symbol)?.ssSummary
+    val effectiveSummary = if (liveSs != null && liveSs.hasData) liveSs else summary
     var expanded by rememberSaveable("ss_breakdown_expanded_$symbol") { mutableStateOf(true) }
     val (ssColor, ssBg) = shareholdingScoreColors(
-        rating = summary.rating,
-        hasData = summary.hasData,
+        rating = effectiveSummary.rating,
+        hasData = effectiveSummary.hasData,
         marketColors = marketColors,
         neutralBg = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
     )
@@ -2910,8 +2913,8 @@ fun ShareholdingScoreBreakdownCard(
                         color = ssBg
                     ) {
                         Text(
-                            text = if (summary.hasData) {
-                                "SS ${summary.score}/100 • ${summary.rating.label}"
+                            text = if (effectiveSummary.hasData) {
+                                "SS ${effectiveSummary.score}/100 • ${effectiveSummary.rating.label}"
                             } else {
                                 "SS — • N/A"
                             },
@@ -2938,26 +2941,26 @@ fun ShareholdingScoreBreakdownCard(
                 ) {
                     ShareholdingDetailChip(
                         label = "Promoter",
-                        latestPct = summary.promoterLatestPct,
-                        qoqPct = summary.promoterQoqPct,
+                        latestPct = effectiveSummary.promoterLatestPct,
+                        qoqPct = effectiveSummary.promoterQoqPct,
                         modifier = Modifier.weight(1f)
                     )
                     ShareholdingDetailChip(
                         label = "FII",
-                        latestPct = summary.fiiLatestPct,
-                        qoqPct = summary.fiiQoqPct,
+                        latestPct = effectiveSummary.fiiLatestPct,
+                        qoqPct = effectiveSummary.fiiQoqPct,
                         modifier = Modifier.weight(1f)
                     )
                     ShareholdingDetailChip(
                         label = "DII",
-                        latestPct = summary.diiLatestPct,
-                        qoqPct = summary.diiQoqPct,
+                        latestPct = effectiveSummary.diiLatestPct,
+                        qoqPct = effectiveSummary.diiQoqPct,
                         modifier = Modifier.weight(1f)
                     )
                     ShareholdingDetailChip(
                         label = "F%",
-                        latestPct = summary.pdfLatestPct,
-                        qoqPct = summary.pdfQoqPct,
+                        latestPct = effectiveSummary.pdfLatestPct,
+                        qoqPct = effectiveSummary.pdfQoqPct,
                         modifier = Modifier.weight(1f)
                     )
                 }

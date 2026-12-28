@@ -17,9 +17,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         PortfolioPdfEntity::class,
         RecentSearchEntity::class,
         TierFreshnessEntity::class,
-        QualityFundamentalStock::class
+        QualityFundamentalStock::class,
+        MarketPulseEventEntity::class
     ],
-    version = 18,
+    version = 20,
     exportSchema = false
 )
 abstract class MarketDatabase : RoomDatabase() {
@@ -29,6 +30,7 @@ abstract class MarketDatabase : RoomDatabase() {
     abstract fun searchHistoryDao(): SearchHistoryDao
     abstract fun tierFreshnessDao(): TierFreshnessDao
     abstract fun qualityFundamentalStockDao(): QualityFundamentalStockDao
+    abstract fun marketPulseEventDao(): MarketPulseEventDao
 
     companion object {
         @Volatile
@@ -210,6 +212,44 @@ abstract class MarketDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_18_19 = object : Migration(18, 19) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `quality_fundamental_stocks` ADD COLUMN `shareholdingBackfilledAtMillis` INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
+        private val MIGRATION_19_20 = object : Migration(19, 20) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `market_pulse_events` (
+                        `id` TEXT NOT NULL,
+                        `symbol` TEXT NOT NULL,
+                        `ticker` TEXT NOT NULL,
+                        `type` TEXT NOT NULL,
+                        `sentiment` TEXT NOT NULL,
+                        `eventDateMillis` INTEGER NOT NULL,
+                        `dateLabel` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `summary` TEXT NOT NULL,
+                        `source` TEXT NOT NULL,
+                        `attachmentUrl` TEXT,
+                        `isUpcoming` INTEGER NOT NULL DEFAULT 0,
+                        `isRoutine` INTEGER NOT NULL DEFAULT 0,
+                        `fetchedAtMillis` INTEGER NOT NULL DEFAULT 0,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_market_pulse_events_ticker_eventDateMillis` ON `market_pulse_events` (`ticker`, `eventDateMillis`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_market_pulse_events_eventDateMillis` ON `market_pulse_events` (`eventDateMillis`)"
+                )
+            }
+        }
+
         fun getInstance(context: Context): MarketDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -227,7 +267,9 @@ abstract class MarketDatabase : RoomDatabase() {
                         MIGRATION_14_15,
                         MIGRATION_15_16,
                         MIGRATION_16_17,
-                        MIGRATION_17_18
+                        MIGRATION_17_18,
+                        MIGRATION_18_19,
+                        MIGRATION_19_20
                     )
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()

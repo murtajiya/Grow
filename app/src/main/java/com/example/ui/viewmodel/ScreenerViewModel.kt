@@ -2551,6 +2551,12 @@ class ScreenerViewModel(
             latestAlertSymbols
     ) {
         if (!syncInFlight.compareAndSet(false, true)) return
+        if (!silent) {
+            quoteHub?.triggerImmediatePoll(
+                extraSymbols = prioritySymbols,
+                forceRefresh = true
+            )
+        }
         viewModelScope.launch {
             try {
                 syncMetaFlow.update {
@@ -2569,6 +2575,11 @@ class ScreenerViewModel(
                 ) {
                     is MarketSyncResult.LiveSuccess -> {
                         val completedAt = System.currentTimeMillis()
+                        quoteHub?.notifyExternalPollResult(
+                            updatedCount = 1,
+                            exchangeTimestampMillis = marketRepository.getLatestExchangeTimestampMillis(),
+                            fetchedAtMillis = completedAt
+                        )
                         syncMetaFlow.update {
                             it.copy(
                                 isRefreshing = false,

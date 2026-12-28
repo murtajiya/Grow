@@ -13,8 +13,10 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -938,6 +940,7 @@ private fun sortCompactTableItems(
  * `EMA` hidden so every metric fits cleanly on screen without horizontal clipping, plus tap-to-sort
  * headers.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun TradingViewCompactTable(
     items: List<MultiModeStockItem>,
@@ -988,6 +991,7 @@ fun TradingViewCompactTable(
     var showTsTimeframeMenu by remember { mutableStateOf(false) }
     var showVgMetricMenu by remember { mutableStateOf(false) }
     var popoverStockSymbol by remember { mutableStateOf<String?>(null) }
+    var contextMenuStock by remember { mutableStateOf<MultiModeStockItem?>(null) }
 
     val effectiveSortCol = when {
         !isPortfolio && sortCol == CompactTableSortCol.PNL -> CompactTableSortCol.CHG
@@ -1057,7 +1061,6 @@ fun TradingViewCompactTable(
     val tsColWidth = 62.dp
     val scoreColWidth = 44.dp
     val ret3yColWidth = 62.dp
-    val deleteColWidth = 48.dp
     val dividerColor = marketColors.cardBorder.copy(alpha = 0.85f)
 
     Column(
@@ -1160,6 +1163,7 @@ fun TradingViewCompactTable(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .width(symbolColWidth)
+                        .background(MaterialTheme.colorScheme.surface)
                         .clickable { onTapHeader(CompactTableSortCol.SYMBOL) }
                         .padding(start = 6.dp, end = 4.dp, top = 8.dp, bottom = 8.dp)
                 ) {
@@ -1512,9 +1516,6 @@ fun TradingViewCompactTable(
                         }
                     }
                 }
-                if (onDeleteStock != null) {
-                    Spacer(modifier = Modifier.width(deleteColWidth))
-                }
             }
         }
 
@@ -1555,11 +1556,21 @@ fun TradingViewCompactTable(
                 val (tsFg, tsBg) = scoreColors(tsRating, marketColors)
                 val isPopoverOpen = popoverStockSymbol == item.symbol
 
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surface)
+                ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 48.dp)
-                        .clickable { onStockClick(item.symbol) }
+                        .combinedClickable(
+                            onClick = { onStockClick(item.symbol) },
+                            onLongClick = if (onDeleteStock != null) {
+                                { contextMenuStock = item }
+                            } else null
+                        )
                         .background(MaterialTheme.colorScheme.surface)
                         .testTag("tv_table_row_${item.ticker}"),
                     verticalAlignment = Alignment.CenterVertically
@@ -1567,6 +1578,7 @@ fun TradingViewCompactTable(
                     Column(
                         modifier = Modifier
                             .width(symbolColWidth)
+                            .background(MaterialTheme.colorScheme.surface)
                             .padding(start = 6.dp, end = 4.dp, top = 6.dp, bottom = 6.dp)
                     ) {
                         Text(
@@ -1668,8 +1680,12 @@ fun TradingViewCompactTable(
                                     }
                                 }
                                 CompactTableColumn.DETECTED -> {
-                                    val detectedShort = item.detectedAtMillis?.takeIf { it > 0L }?.let {
-                                        ScreenerNewStockAlertTracker.formatDetectionTimeIst(it).removeSuffix(" IST")
+                                    val detectedShort = item.detectedAtMillis?.takeIf { it > 0L }?.let { ts ->
+                                        if (com.example.util.MarketHoursUtil.isIndianMarketOpen(ts)) {
+                                            ScreenerNewStockAlertTracker.formatDetectionTimeIst(ts).removeSuffix(" IST")
+                                        } else {
+                                            "CLOSED 15:30"
+                                        }
                                     } ?: "—"
                                     Text(
                                         text = detectedShort,
@@ -1863,22 +1879,36 @@ fun TradingViewCompactTable(
                             }
                         }
                     }
-                    if (onDeleteStock != null) {
-                        IconButton(
-                            onClick = { onDeleteStock(item.symbol) },
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .width(deleteColWidth)
-                                .testTag("tv_table_delete_${item.ticker}")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.DeleteOutline,
-                                contentDescription = "Remove ${item.ticker}",
-                                tint = MaterialTheme.colorScheme.error,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
+                }
+                if (onDeleteStock != null && contextMenuStock?.symbol == item.symbol) {
+                    DropdownMenu(
+                        expanded = true,
+                        onDismissRequest = { contextMenuStock = null }
+                    ) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = "Remove ${item.ticker}",
+                                    color = MaterialTheme.colorScheme.error,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.DeleteOutline,
+                                    contentDescription = "Remove ${item.ticker}",
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                            onClick = {
+                                contextMenuStock = null
+                                onDeleteStock(item.symbol)
+                            },
+                            modifier = Modifier.testTag("tv_table_delete_${item.ticker}")
+                        )
                     }
+                }
                 }
                 HorizontalDivider(thickness = 0.5.dp, color = marketColors.cardBorder.copy(alpha = 0.45f))
             }

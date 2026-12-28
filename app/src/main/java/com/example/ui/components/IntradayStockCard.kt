@@ -191,7 +191,8 @@ fun IntradayStockCard(
                         if (stock.lastUpdatedMillis > 0L) {
                             QuoteTimestampBadge(
                                 lastUpdatedMillis = stock.lastUpdatedMillis,
-                                isFromCache = stock.isFromCache
+                                isFromCache = stock.isFromCache,
+                                exchangeTimestampMillis = stock.exchangeTimestampMillis
                             )
                         }
                     }
@@ -1030,15 +1031,21 @@ fun scoreColors(rating: ScoreRating, marketColors: MarketColors): Pair<Color, Co
 fun QuoteTimestampBadge(
     lastUpdatedMillis: Long,
     isFromCache: Boolean,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    exchangeTimestampMillis: Long = 0L
 ) {
-    if (lastUpdatedMillis <= 0L) return
+    if (lastUpdatedMillis <= 0L && exchangeTimestampMillis <= 0L) return
     val marketColors = LocalMarketColors.current
-    val isStale = FinancialAnalysisCalculator.isQuoteStale(
+    val isMarketOpen = com.example.util.MarketHoursUtil.isIndianMarketOpen()
+    val isStale = isMarketOpen && FinancialAnalysisCalculator.isQuoteStale(
         lastUpdatedMillis = lastUpdatedMillis,
         isFromCache = isFromCache
     )
-    val timeText = "${Formatters.formatUpdatedTime(lastUpdatedMillis)} IST"
+    val timeText = com.example.util.MarketHoursUtil.formatExchangeQuoteTimestamp(
+        exchangeTimestampMillis = exchangeTimestampMillis,
+        fallbackUpdatedMillis = lastUpdatedMillis,
+        includeDateWhenClosed = true
+    )
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(3.dp),

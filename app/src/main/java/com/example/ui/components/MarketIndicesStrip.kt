@@ -67,8 +67,13 @@ fun MarketIndicesStrip(
                 !isMarketOpen -> marketColors.subtleText
                 else -> marketColors.gain
             }
-            val timestampText = if (index.lastUpdatedMillis > 0L) {
-                "${Formatters.formatUpdatedTime(index.lastUpdatedMillis)} IST"
+            val timestampText = if (index.lastUpdatedMillis > 0L || !isMarketOpen) {
+                com.example.util.MarketHoursUtil.formatExchangeQuoteTimestamp(
+                    exchangeTimestampMillis = 0L,
+                    fallbackUpdatedMillis = index.lastUpdatedMillis,
+                    includeDateWhenClosed = true,
+                    includeClosedPrefix = false
+                )
             } else {
                 "—"
             }
