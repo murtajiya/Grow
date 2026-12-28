@@ -17,9 +17,13 @@ import com.example.domain.model.GrowwScreenerTab
 import com.example.domain.model.IntradayStock
 import com.example.domain.model.MarketCapMinFilter
 import com.example.domain.model.MarketIndex
+import com.example.domain.model.OhlcCandle
 import com.example.domain.model.PortfolioHolding
 import com.example.domain.model.SavedScreener
+import com.example.domain.model.ScoreRating
 import com.example.domain.model.StockPriceAlert
+import com.example.domain.indicator.TechnicalIndicators
+import com.example.domain.indicator.UnifiedScoreEngine
 import com.example.notifications.NewDetectedStockEntry
 import com.example.notifications.NewStockAlertNotificationItem
 import com.example.notifications.PriceAlertNotifier
@@ -51,6 +55,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Collections
 import java.util.Locale
@@ -112,6 +117,29 @@ data class FeedStatusSnapshot(
     val hasFetchFailed: Boolean = false
 )
 
+/**
+ * Single atomic live snapshot emitted simultaneously across ALL tabs via [QuoteHub.sharedLiveQuotes].
+ * Carries live quote fields, recomputed `TS` (Technical Score), recomputed `VG %` (Volume Gainer %),
+ * and the patched latest intraday candle tail so Price, TS, VG%, and Charts move together on the
+ * exact same frame.
+ */
+data class LiveQuoteSnapshot(
+    val symbol: String,
+    val ticker: String,
+    val ltp: Double,
+    val changePct: Double,
+    val volume: Long,
+    val dayHigh: Double,
+    val dayLow: Double,
+    val exchangeTimestampMillis: Long,
+    val fetchedAtMillis: Long,
+    val tsScore: Int?,
+    val tsRating: ScoreRating?,
+    val vgPct: Double?,
+    val vgScore: Int?,
+    val latestIntradayCandle: OhlcCandle?
+)
+
 class QuoteHub(
     private val appContext: Context,
     private val marketRepository: MarketRepository,
@@ -131,6 +159,7 @@ class QuoteHub(
     private val _quotes = MutableStateFlow<Map<String, IntradayStock>>(emptyMap())
     val quotes: StateFlow<Map<String, IntradayStock>> = _quotes.asStateFlow()
     val quotesFlow: StateFlow<Map<String, IntradayStock>> get() = quotes
+    val liveQuotes: StateFlow<Map<String, LiveQuoteSnapshot>> get() = sharedLiveQuotes
 
     private val _isBackgroundServiceActive = MutableStateFlow(false)
     private val _newStockAlertEvents = MutableSharedFlow<HubScreenerAlertEvent>(extraBufferCapacity = 32)
@@ -281,6 +310,7 @@ class QuoteHub(
 
     fun start() {
         if (!started.compareAndSet(false, true)) return
+        sharedInstance = this
         dataSaverEnabled = prefsRepository.getCachedDataSaverEnabledSync()
         _dataSaverState.value = dataSaverEnabled
         VolumeGainerEngine.initIfNeeded(appContext)
@@ -338,6 +368,9 @@ class QuoteHub(
                         }
                     }
                     _quotes.value = Collections.unmodifiableMap(map)
+                    if (_sharedLiveQuotes.value.isEmpty() && map.isNotEmpty()) {
+                        seedLiveSnapshotsFromStocks(map.values)
+                    }
                     if (maxExchangeTs > _lastExchangeTimestampMillis.value) {
                         _lastExchangeTimestampMillis.value = maxExchangeTs
                     }
@@ -558,22 +591,27 @@ class QuoteHub(
                         }
 
                         val marketStillOpen = MarketHoursUtil.isIndianMarketOpen()
-                        if (!marketStillOpen && !afterHoursAutoEnabled && _lastPollMillis.value > 0L) {
-                            if (com.example.service.LiveMarketForegroundService.isRunning()) {
-                                com.example.service.LiveMarketServiceController.stop(appContext)
-                            }
-                            wakeSignal.receive()
+                        if (!marketStillOpen && !afterHoursAutoEnabled &&
+                            com.example.service.LiveMarketForegroundService.isRunning()
+                        ) {
+                            com.example.service.LiveMarketServiceController.stop(appContext)
+                        }
+                        val nextDelayMs = if (!marketStillOpen && !afterHoursAutoEnabled) {
+                            MarketHoursUtil.millisUntilNextSessionOpen(
+                                nowMillis = System.currentTimeMillis(),
+                                maxDelayMs = CLOSED_MARKET_POLL_MS
+                            )
                         } else {
-                            val nextDelayMs = computeNextDelayMillis(
+                            computeNextDelayMillis(
                                 marketOpen = marketStillOpen,
                                 afterHoursEnabled = afterHoursAutoEnabled,
                                 isBackgroundOnly = isBgOnly,
                                 screenInteractive = GrowApplication.isScreenInteractive(),
                                 dataSaverEnabled = dataSaverEnabled
                             )
-                            withTimeoutOrNull(nextDelayMs) {
-                                wakeSignal.receive()
-                            }
+                        }
+                        withTimeoutOrNull(nextDelayMs) {
+                            wakeSignal.receive()
                         }
                     }
                 }
@@ -1017,17 +1055,22 @@ class QuoteHub(
         }
 
         return try {
-            val updated = marketRepository.pollFastLaneQuotes(
+            val freshBatch = marketRepository.pollFastLaneQuotesBatch(
                 visibleSymbols = symbols,
                 timeframe = timeframe,
                 forceRefresh = forceRefresh
             )
+            val updated = freshBatch.size
             val now = System.currentTimeMillis()
-            if (updated > 0) {
+            if (freshBatch.isNotEmpty()) {
+                publishAtomicLiveBatch(freshBatch = freshBatch, timeframe = timeframe, fetchedAtMillis = now)
                 _lastPollMillis.value = now
                 _lastFetchedAtMillis.value = now
                 _lastFetchFailed.value = false
-                val latestExchangeTs = marketRepository.getLatestExchangeTimestampMillis()
+                val latestExchangeTs = maxOf(
+                    marketRepository.getLatestExchangeTimestampMillis(),
+                    freshBatch.maxOfOrNull { it.exchangeTimestampMillis } ?: 0L
+                )
                 if (latestExchangeTs > _lastExchangeTimestampMillis.value) {
                     _lastExchangeTimestampMillis.value = latestExchangeTs
                 }
@@ -1050,6 +1093,143 @@ class QuoteHub(
         } finally {
             inFlightPolls.remove(sortedKey, deferred)
         }
+    }
+
+    private fun seedLiveSnapshotsFromStocks(stocks: Collection<IntradayStock>) {
+        if (stocks.isEmpty()) return
+        val tsMap = TechnicalScoreHub.scores.value
+        val vgMap = VolumeGainerEngine.results.value
+        val seeded = LinkedHashMap<String, LiveQuoteSnapshot>(stocks.size * 2)
+        for (stock in stocks) {
+            val fullSym = stock.metadata.symbol.trim().uppercase(Locale.US)
+            val baseTicker = fullSym.substringAfter(':').substringBefore('.')
+            if (fullSym.isEmpty()) continue
+            val ts = TechnicalScoreHub.resolve(tsMap, fullSym, activeTimeframe)
+                ?: TechnicalScoreHub.resolve(tsMap, fullSym, ChartTimeframe.M15)
+            val vg = VolumeGainerEngine.resolve(vgMap, fullSym)
+            val snap = LiveQuoteSnapshot(
+                symbol = fullSym,
+                ticker = baseTicker,
+                ltp = stock.lastPrice,
+                changePct = stock.changePercent,
+                volume = stock.volume,
+                dayHigh = stock.dayHigh,
+                dayLow = stock.dayLow,
+                exchangeTimestampMillis = stock.exchangeTimestampMillis,
+                fetchedAtMillis = stock.fetchedAtMillis,
+                tsScore = ts?.score ?: stock.technicals.technicalScore,
+                tsRating = ts?.scoreRating ?: TechnicalIndicators.ratingForScore(stock.technicals.technicalScore),
+                vgPct = vg?.prevChangePct ?: stock.volumeVsWeekAvgPercent,
+                vgScore = vg?.vgScore,
+                latestIntradayCandle = stock.candlesByTimeframe[activeTimeframe]?.lastOrNull()
+                    ?: stock.candles.lastOrNull()
+            )
+            seeded[fullSym] = snap
+            if (baseTicker.isNotEmpty()) seeded[baseTicker] = snap
+        }
+        if (seeded.isNotEmpty() && _sharedLiveQuotes.value.isEmpty()) {
+            _sharedLiveQuotes.value = Collections.unmodifiableMap(seeded)
+        }
+    }
+
+    /**
+     * Atomically computes `TS`, `VG %`, and patched latest intraday candle for [freshBatch] on
+     * [Dispatchers.Default], then emits ONE immutable map update to [_sharedLiveQuotes] and
+     * patches [_quotes] simultaneously so Price, TS, VG%, and Chart tick on the exact same frame
+     * across ALL tabs.
+     */
+    private suspend fun publishAtomicLiveBatch(
+        freshBatch: List<IntradayStock>,
+        timeframe: ChartTimeframe,
+        fetchedAtMillis: Long
+    ) = withContext(Dispatchers.Default) {
+        if (freshBatch.isEmpty()) return@withContext
+        val tsUpdates = runCatching {
+            TechnicalScoreHub.recomputeBatchImmediate(freshBatch, forceRecompute = true)
+        }.getOrDefault(emptyMap())
+        val vgUpdates = runCatching {
+            VolumeGainerEngine.recomputeBatchImmediate(freshBatch, forceRecompute = true)
+        }.getOrDefault(emptyMap())
+
+        val prevSnapshots = _sharedLiveQuotes.value
+        val nextSnapshots = LinkedHashMap<String, LiveQuoteSnapshot>(prevSnapshots.size + freshBatch.size * 2)
+        nextSnapshots.putAll(prevSnapshots)
+
+        val prevQuotes = _quotes.value
+        val nextQuotes = LinkedHashMap<String, IntradayStock>(prevQuotes.size + freshBatch.size)
+        nextQuotes.putAll(prevQuotes)
+
+        val bucketSec = when (timeframe) {
+            ChartTimeframe.M1 -> 60L
+            ChartTimeframe.M5 -> 300L
+            ChartTimeframe.M10 -> 600L
+            ChartTimeframe.M15 -> 900L
+            ChartTimeframe.M30 -> 1800L
+            ChartTimeframe.H1 -> 3600L
+            ChartTimeframe.D1 -> 86400L
+            ChartTimeframe.W1 -> 604800L
+        }
+        for (stock in freshBatch) {
+            val fullSym = stock.metadata.symbol.trim().uppercase(Locale.US)
+            val baseTicker = fullSym.substringAfter(':').substringBefore('.')
+            if (fullSym.isEmpty()) continue
+
+            val cachedCandle = marketRepository.getLatestIntradayCandle(fullSym)
+                ?: stock.candlesByTimeframe[timeframe]?.lastOrNull()
+                ?: stock.candles.lastOrNull()
+            val patchedCandle = if (cachedCandle != null) {
+                MarketRepository.patchCandlesWithLiveQuote(
+                    candles = listOf(cachedCandle),
+                    livePrice = stock.lastPrice,
+                    liveVolume = stock.volume,
+                    intervalSeconds = bucketSec,
+                    nowMillis = fetchedAtMillis
+                ).lastOrNull() ?: cachedCandle
+            } else {
+                null
+            }
+
+            val tsResult = TechnicalScoreHub.resolve(tsUpdates, fullSym, timeframe)
+                ?: TechnicalScoreHub.resolve(tsUpdates, fullSym, ChartTimeframe.M15)
+                ?: TechnicalScoreHub.getScore(fullSym, timeframe)
+            val vgResult = vgUpdates[baseTicker] ?: VolumeGainerEngine.get(fullSym)
+
+            val resolvedTsScore = tsResult?.score ?: stock.technicals.technicalScore
+            val resolvedTsRating = tsResult?.scoreRating ?: TechnicalIndicators.ratingForScore(resolvedTsScore)
+            val resolvedVgPct = vgResult?.prevChangePct ?: stock.volumeVsWeekAvgPercent
+
+            val snap = LiveQuoteSnapshot(
+                symbol = fullSym,
+                ticker = baseTicker,
+                ltp = stock.lastPrice,
+                changePct = stock.changePercent,
+                volume = stock.volume,
+                dayHigh = stock.dayHigh,
+                dayLow = stock.dayLow,
+                exchangeTimestampMillis = stock.exchangeTimestampMillis,
+                fetchedAtMillis = fetchedAtMillis,
+                tsScore = resolvedTsScore,
+                tsRating = resolvedTsRating,
+                vgPct = resolvedVgPct,
+                vgScore = vgResult?.vgScore,
+                latestIntradayCandle = patchedCandle
+            )
+            nextSnapshots[fullSym] = snap
+            if (baseTicker.isNotEmpty()) nextSnapshots[baseTicker] = snap
+
+            val updatedStock = stock.copy(
+                technicals = stock.technicals.copy(
+                    technicalScore = resolvedTsScore
+                ),
+                volumeVsWeekAvgPercent = resolvedVgPct
+            )
+            nextQuotes[fullSym] = updatedStock
+            UnifiedScoreEngine.invalidate(fullSym)
+        }
+
+        // Single atomic emission for Price + TS + VG% + latest candle tail
+        _sharedLiveQuotes.value = Collections.unmodifiableMap(nextSnapshots)
+        _quotes.value = Collections.unmodifiableMap(nextQuotes)
     }
 
     fun buildTrackedSymbolUnion(extraSymbols: Collection<String> = emptyList()): Set<String> {
@@ -1183,8 +1363,24 @@ class QuoteHub(
 
     companion object {
         private const val TAG = "MarketDataHub"
-        const val FOREGROUND_OPEN_POLL_MS = 2_500L // 2.5s Scalp / Live mode
-        const val DATA_SAVER_OPEN_POLL_MS = DataFreshnessPolicy.TIER_1_LIVE_SAVER_MS // 10s Data Saver (default ON)
+
+        @Volatile
+        var sharedInstance: QuoteHub? = null
+
+        private val _sharedLiveQuotes = MutableStateFlow<Map<String, LiveQuoteSnapshot>>(emptyMap())
+        val sharedLiveQuotes: StateFlow<Map<String, LiveQuoteSnapshot>> = _sharedLiveQuotes.asStateFlow()
+
+        fun resolveLiveSnapshot(
+            map: Map<String, LiveQuoteSnapshot>,
+            rawSymbol: String
+        ): LiveQuoteSnapshot? {
+            if (map.isEmpty() || rawSymbol.isBlank()) return null
+            val clean = rawSymbol.trim().uppercase(Locale.US)
+            return map[clean] ?: map[clean.substringAfter(':').substringBefore('.')]
+        }
+
+        const val FOREGROUND_OPEN_POLL_MS = 5_000L // 5s live market polling (bypasses stale TTLs)
+        const val DATA_SAVER_OPEN_POLL_MS = 8_000L // 8s Data Saver live market polling (5–10s window)
         const val BACKGROUND_ALERTS_MIN_INTERVAL_MS = 5L * 60L * 1000L // <= 1 req / 5 min when backgrounded with armed alerts
         const val BACKGROUND_SCREEN_ON_POLL_MS = BACKGROUND_ALERTS_MIN_INTERVAL_MS
         const val BACKGROUND_SCREEN_OFF_POLL_MS = BACKGROUND_ALERTS_MIN_INTERVAL_MS
@@ -1195,7 +1391,7 @@ class QuoteHub(
         const val UNIVERSE_SWEEP_SCREEN_OFF_MS = BACKGROUND_ALERTS_MIN_INTERVAL_MS
         const val CLOSED_MARKET_POLL_MS = 60_000L
         const val CLOSED_MARKET_FRESHNESS_TICK_MS = 5 * 60_000L
-        const val INDICES_OPEN_POLL_MS = 30_000L
+        const val INDICES_OPEN_POLL_MS = 10_000L
         const val INDICES_CLOSED_POLL_MS = 60_000L
         const val WIDGET_PUSH_MIN_INTERVAL_MS = 30_000L
         const val LIVE_THRESHOLD_MS = 20_000L

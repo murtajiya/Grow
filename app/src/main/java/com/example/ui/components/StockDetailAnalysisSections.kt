@@ -2865,8 +2865,8 @@ fun ShareholdingScoreBreakdownCard(
 ) {
     val marketColors = LocalMarketColors.current
     val unifiedScoresMap by UnifiedScoreEngine.scores.collectAsStateWithLifecycle()
-    val liveSs = UnifiedScoreEngine.resolve(unifiedScoresMap, symbol)?.ssSummary
-    val effectiveSummary = if (liveSs != null && liveSs.hasData) liveSs else summary
+    val liveEntry = UnifiedScoreEngine.resolve(unifiedScoresMap, symbol)
+    val effectiveSummary = liveEntry?.ssSummary ?: summary
     var expanded by rememberSaveable("ss_breakdown_expanded_$symbol") { mutableStateOf(true) }
     val (ssColor, ssBg) = shareholdingScoreColors(
         rating = effectiveSummary.rating,
@@ -2914,7 +2914,7 @@ fun ShareholdingScoreBreakdownCard(
                     ) {
                         Text(
                             text = if (effectiveSummary.hasData) {
-                                "SS ${effectiveSummary.score}/100 • ${effectiveSummary.rating.label}"
+                                "SS ${effectiveSummary.score}/100 • ${effectiveSummary.displayTierLabel}"
                             } else {
                                 "SS — • N/A"
                             },

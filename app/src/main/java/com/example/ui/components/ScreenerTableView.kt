@@ -2,6 +2,7 @@ package com.example.ui.components
 
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.repository.QuoteHub
 import com.example.data.repository.TechnicalScoreHub
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -134,20 +135,37 @@ fun ScreenerTableView(
 
         val hubScores by TechnicalScoreHub.scores.collectAsStateWithLifecycle()
         val unifiedScores by com.example.domain.indicator.UnifiedScoreEngine.scores.collectAsStateWithLifecycle()
+        val liveQuotes by QuoteHub.sharedLiveQuotes.collectAsStateWithLifecycle()
 
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize()
         ) {
-            items(uniqueStocks, key = { it.metadata.symbol }) { stock ->
+            items(uniqueStocks, key = { it.metadata.symbol }) { rawStock ->
+                val liveSnap = QuoteHub.resolveLiveSnapshot(liveQuotes, rawStock.metadata.symbol)
+                val stock = if (liveSnap != null) {
+                    val nextLtp = if (liveSnap.ltp.isFinite() && liveSnap.ltp > 0.0) liveSnap.ltp else rawStock.lastPrice
+                    val nextChgPct = if (liveSnap.changePct.isFinite()) liveSnap.changePct else rawStock.changePercent
+                    rawStock.copy(
+                        lastPrice = nextLtp,
+                        changePercent = nextChgPct,
+                        volume = if (liveSnap.volume > 0L) liveSnap.volume else rawStock.volume,
+                        exchangeTimestampMillis = liveSnap.exchangeTimestampMillis.takeIf { it > 0L } ?: rawStock.exchangeTimestampMillis,
+                        lastUpdatedMillis = liveSnap.fetchedAtMillis.takeIf { it > 0L } ?: rawStock.lastUpdatedMillis,
+                        isFromCache = if (liveSnap.fetchedAtMillis > 0L) false else rawStock.isFromCache,
+                        volumeVsWeekAvgPercent = liveSnap.vgPct ?: rawStock.volumeVsWeekAvgPercent
+                    )
+                } else {
+                    rawStock
+                }
                 val isPositive = stock.change >= 0
                 val changeColor = if (isPositive) marketColors.gain else marketColors.loss
                 val volWeekColor = if (stock.volumeVsWeekAvgPercent >= 0) marketColors.gain else marketColors.loss
                 val uScores = com.example.domain.indicator.UnifiedScoreEngine.resolve(unifiedScores, stock.metadata.symbol)
                 val hubTs = TechnicalScoreHub.resolve(hubScores, stock.metadata.symbol, "15m")
                     ?: TechnicalScoreHub.resolve(hubScores, stock.metadata.symbol, "1D")
-                val effectiveTsScore = hubTs?.score ?: uScores?.tsScore ?: stock.technicals.technicalScore
-                val effectiveTsRating = hubTs?.scoreRating ?: uScores?.tsRating ?: stock.technicals.technicalRating
+                val effectiveTsScore = liveSnap?.tsScore ?: hubTs?.score ?: uScores?.tsScore ?: stock.technicals.technicalScore
+                val effectiveTsRating = liveSnap?.tsRating ?: hubTs?.scoreRating ?: uScores?.tsRating ?: stock.technicals.technicalRating
                 val effectiveFsScore = uScores?.fsScore ?: stock.fundamentalSummary.fundamentalScore
                 val effectiveFsRating = uScores?.fsRating ?: stock.fundamentalSummary.fundamentalRating
                 val (tsColor, tsBg) = scoreColors(effectiveTsRating, marketColors)

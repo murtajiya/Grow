@@ -1,6 +1,10 @@
 package com.example.util
 
+import android.os.Build
 import java.text.SimpleDateFormat
+import java.time.DayOfWeek
+import java.time.Instant
+import java.time.ZoneId
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
@@ -243,16 +247,89 @@ object MarketHoursUtil {
     return String.format(Locale.US, "%02d:%02d %s IST", h12, minute, amPm)
   }
 
+  private fun istDateTimeFields(nowMillis: Long): IstDateTimeFields {
+    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      val zdt = Instant.ofEpochMilli(nowMillis).atZone(ZoneId.of(IST_ZONE_ID))
+      val calDow = when (zdt.dayOfWeek) {
+        DayOfWeek.SUNDAY -> Calendar.SUNDAY
+        DayOfWeek.MONDAY -> Calendar.MONDAY
+        DayOfWeek.TUESDAY -> Calendar.TUESDAY
+        DayOfWeek.WEDNESDAY -> Calendar.WEDNESDAY
+        DayOfWeek.THURSDAY -> Calendar.THURSDAY
+        DayOfWeek.FRIDAY -> Calendar.FRIDAY
+        DayOfWeek.SATURDAY -> Calendar.SATURDAY
+      }
+      val iso = String.format(Locale.US, "%04d-%02d-%02d", zdt.year, zdt.monthValue, zdt.dayOfMonth)
+      IstDateTimeFields(
+        dateIso = iso,
+        dayOfWeekCalendar = calDow,
+        hour = zdt.hour,
+        minute = zdt.minute,
+        second = zdt.second
+      )
+    } else {
+      val cal = istCalendar(nowMillis)
+      IstDateTimeFields(
+        dateIso = formatDateIso(cal),
+        dayOfWeekCalendar = cal.get(Calendar.DAY_OF_WEEK),
+        hour = cal.get(Calendar.HOUR_OF_DAY),
+        minute = cal.get(Calendar.MINUTE),
+        second = cal.get(Calendar.SECOND)
+      )
+    }
+  }
+
+  private data class IstDateTimeFields(
+    val dateIso: String,
+    val dayOfWeekCalendar: Int,
+    val hour: Int,
+    val minute: Int,
+    val second: Int
+  )
+
+  /**
+   * Computes milliseconds until the next IST market session check, capped at [maxDelayMs]
+   * so polling never sleeps past 09:00 / 09:15 IST even if the app opened before market hours.
+   */
+  fun millisUntilNextSessionOpen(
+    nowMillis: Long = System.currentTimeMillis(),
+    maxDelayMs: Long = 60_000L
+  ): Long {
+    val fields = istDateTimeFields(nowMillis)
+    val isWeekend = fields.dayOfWeekCalendar == Calendar.SATURDAY || fields.dayOfWeekCalendar == Calendar.SUNDAY
+    val isHoliday = officialNseBseHolidays.containsKey(fields.dateIso)
+    val currentSec = fields.hour * 3600L + fields.minute * 60L + fields.second
+    if (!isWeekend && !isHoliday && currentSec < PRE_MARKET_OPEN_SECOND) {
+      val waitMs = (PRE_MARKET_OPEN_SECOND - currentSec) * 1000L
+      return waitMs.coerceIn(1_000L, maxDelayMs)
+    }
+    if (!isWeekend && !isHoliday && currentSec < REGULAR_OPEN_SECOND) {
+      val waitMs = (REGULAR_OPEN_SECOND - currentSec) * 1000L
+      return waitMs.coerceIn(1_000L, maxDelayMs)
+    }
+    val special = specialTradingSessions[fields.dateIso]
+    if (special != null) {
+      val specialStartSec = special.startMinuteOfDay * 60L
+      if (currentSec < specialStartSec) {
+        return ((specialStartSec - currentSec) * 1000L).coerceIn(1_000L, maxDelayMs)
+      }
+    }
+    return maxDelayMs
+  }
+
   /**
    * Evaluates the Indian stock market session status at the given timestamp (defaults to current time in IST).
+   * Explicitly uses [ZoneId.of]("Asia/Kolkata") on API 26+ (with IST [TimeZone] fallback on API 24–25)
+   * so market-hours detection is immune to device timezone settings.
    * Note: Market closes at 03:30 PM sharp (minute 930), so valid regular open minutes are 555 until 930 (09:15:00 to 15:29:59).
    */
   fun evaluateMarketSession(nowMillis: Long = System.currentTimeMillis()): MarketSessionInfo {
     val cal = istCalendar(nowMillis)
-    val dateIso = formatDateIso(cal)
-    val dayOfWeek = cal.get(Calendar.DAY_OF_WEEK)
-    val hour = cal.get(Calendar.HOUR_OF_DAY)
-    val minute = cal.get(Calendar.MINUTE)
+    val ist = istDateTimeFields(nowMillis)
+    val dateIso = ist.dateIso
+    val dayOfWeek = ist.dayOfWeekCalendar
+    val hour = ist.hour
+    val minute = ist.minute
     val currentMinuteOfDay = hour * 60 + minute
     val currentTimeStr = formatTime12h(cal)
 

@@ -387,9 +387,12 @@ class CloudSyncRepository private constructor(
         userId: String,
         limit: Long = MAX_LIVE_SCREENER_DOCS
     ): Flow<SyncedScreenersBundle> = flow<SyncedScreenersBundle> {
-        if (shouldSkipFirestoreNetwork()) return@flow
+        if (shouldSkipFirestoreNetwork()) {
+            SyncDiagnosticsStore.logWarn("Skipping screeners/tabs listener: offline or backoff active for uid=$userId")
+            return@flow
+        }
         if (!awaitValidAuthUser(userId)) {
-            Log.w(TAG, "Skipping screeners/tabs listener: valid auth token unavailable for $userId")
+            SyncDiagnosticsStore.logWarn("Skipping screeners/tabs listener: valid auth token unavailable for uid=$userId")
             return@flow
         }
         runCatching { db.enableNetwork() }
@@ -417,7 +420,10 @@ class CloudSyncRepository private constructor(
                             }
                             continue
                         }
-                        val screener = doc.toSavedScreenerOrNull() ?: continue
+                        val screener = doc.toSavedScreenerOrNull() ?: run {
+                            SyncDiagnosticsStore.logWarn("Skipped unreadable screener doc id=${doc.id} path=${doc.reference.path}")
+                            continue
+                        }
                         if (isBuiltIn || screener.id.startsWith("builtin_")) {
                             legacyBuiltIns[screener.screenerTab] = screener
                         } else {
@@ -429,6 +435,7 @@ class CloudSyncRepository private constructor(
                 }
                 .catch { err ->
                     if (err is CancellationException) throw err
+                    SyncDiagnosticsStore.logPullFail("users/$userId/screeners", err)
                     if (isDnsOrConnectivityError(err)) {
                         tripFirestoreNetworkBackoff(err, "screeners")
                     } else {
@@ -455,13 +462,17 @@ class CloudSyncRepository private constructor(
                             tabFromDoc?.let { deletedBuiltIns.add(it) }
                             continue
                         }
-                        val tabCfg = doc.toSavedScreenerOrNull() ?: continue
+                        val tabCfg = doc.toSavedScreenerOrNull() ?: run {
+                            SyncDiagnosticsStore.logWarn("Skipped unreadable tab doc id=${doc.id} path=${doc.reference.path}")
+                            continue
+                        }
                         builtIns[tabCfg.screenerTab] = tabCfg
                     }
                     (builtIns as Map<GrowwScreenerTab, SavedScreener>) to (deletedBuiltIns as Set<GrowwScreenerTab>)
                 }
                 .catch { err ->
                     if (err is CancellationException) throw err
+                    SyncDiagnosticsStore.logPullFail("users/$userId/tabs", err)
                     if (isDnsOrConnectivityError(err)) {
                         tripFirestoreNetworkBackoff(err, "tabs")
                     } else {
@@ -477,6 +488,7 @@ class CloudSyncRepository private constructor(
             }
             .catch { err ->
                 if (err is CancellationException) throw err
+                SyncDiagnosticsStore.logPullFail("users/$userId/meta/deletedTabs", err)
                 if (isDnsOrConnectivityError(err)) {
                     tripFirestoreNetworkBackoff(err, "deletedTabs")
                 }
@@ -1220,7 +1232,8 @@ class CloudSyncRepository private constructor(
                             val payload = screener.copy(sortOrder = idx, isDeleted = false).toFirestoreMap(
                                 userId = userId,
                                 isBuiltIn = false,
-                                includeCreatedAt = true
+                                includeCreatedAt = true,
+                                preserveZeroUpdatedAt = true
                             )
                             ops.add { batch -> batch.set(ref, payload, SetOptions.merge()) }
                         }
@@ -1243,7 +1256,8 @@ class CloudSyncRepository private constructor(
                         ).toFirestoreMap(
                             userId = userId,
                             isBuiltIn = true,
-                            includeCreatedAt = true
+                            includeCreatedAt = true,
+                            preserveZeroUpdatedAt = true
                         )
                         ops.add { batch -> batch.set(ref, payload, SetOptions.merge()) }
                     }
@@ -1351,23 +1365,37 @@ class CloudSyncRepository private constructor(
     suspend fun saveScreener(
         userId: String,
         screener: SavedScreener,
-        isBuiltIn: Boolean
+        isBuiltIn: Boolean,
+        preserveZeroUpdatedAt: Boolean = false
     ) = withContext(Dispatchers.IO) {
         val stableId = if (isBuiltIn) {
             builtInDocId(screener.screenerTab)
         } else {
             sanitizeDocId(screener.id)
         }
+        val effectiveUpdatedAt = if (preserveZeroUpdatedAt) {
+            screener.updatedAtMillis.coerceAtLeast(0L)
+        } else {
+            screener.updatedAtMillis.takeIf { it > 0L } ?: System.currentTimeMillis()
+        }
         val stampedScreener = screener.copy(
-            id = if (isBuiltIn) builtInDocId(screener.screenerTab) else screener.id,
-            updatedAtMillis = screener.updatedAtMillis.takeIf { it > 0L } ?: System.currentTimeMillis()
+            id = (if (isBuiltIn) builtInDocId(screener.screenerTab) else screener.id).take(96),
+            updatedAtMillis = effectiveUpdatedAt
         )
+        val conditionCount = stampedScreener.conditionConfig.toEffectiveFilterGroups()
+            .sumOf { g -> g.conditions.count { it.enabled } }
         val docRef = screenersCollection(userId).document(stableId)
         if (!awaitValidAuthUser(userId)) {
-            throw CloudPathException(
-                docRef.path,
-                IllegalStateException("Google Sign-In session is not ready.")
+            val authErr = IllegalStateException("Google Sign-In session is not ready.")
+            SyncDiagnosticsStore.logPushFail(
+                uid = userId,
+                path = docRef.path,
+                screenerId = stampedScreener.id,
+                conditionCount = conditionCount,
+                updatedAt = effectiveUpdatedAt,
+                error = authErr
             )
+            throw CloudPathException(docRef.path, authErr)
         }
         val cacheKey = screenerCacheKey(userId, stableId)
         try {
@@ -1387,7 +1415,8 @@ class CloudSyncRepository private constructor(
                 userId = userId,
                 isBuiltIn = isBuiltIn,
                 includeCreatedAt = true,
-                existingCreatedAt = cachedCreatedAt
+                existingCreatedAt = cachedCreatedAt,
+                preserveZeroUpdatedAt = preserveZeroUpdatedAt
             )
             // Hard overwrite (no SetOptions.merge()) so stale nested conditionConfig/filterGroups keys are removed.
             try {
@@ -1406,7 +1435,8 @@ class CloudSyncRepository private constructor(
                                 userId = userId,
                                 isBuiltIn = isBuiltIn,
                                 includeCreatedAt = true,
-                                existingCreatedAt = serverCreatedAt
+                                existingCreatedAt = serverCreatedAt,
+                                preserveZeroUpdatedAt = preserveZeroUpdatedAt
                             )
                         ).await()
                     } else {
@@ -1424,9 +1454,24 @@ class CloudSyncRepository private constructor(
             } else {
                 removeIdsFromDeletedTabs(userId, listOf(stampedScreener.id, stableId))
             }
+            SyncDiagnosticsStore.logPushOk(
+                uid = userId,
+                path = docRef.path,
+                screenerId = stampedScreener.id,
+                conditionCount = conditionCount,
+                updatedAt = effectiveUpdatedAt
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            SyncDiagnosticsStore.logPushFail(
+                uid = userId,
+                path = docRef.path,
+                screenerId = stampedScreener.id,
+                conditionCount = conditionCount,
+                updatedAt = effectiveUpdatedAt,
+                error = e
+            )
             handleFirestoreError(e, OperationType.WRITE, docRef.path)
             throw CloudPathException(docRef.path, e)
         }
@@ -1580,9 +1625,15 @@ class CloudSyncRepository private constructor(
         activeSymbols: List<String>,
         updatedAtMillis: Long = System.currentTimeMillis()
     ) = withContext(Dispatchers.IO) {
-        if (shouldSkipFirestoreNetwork()) return@withContext
         val docRef = masterQualityDoc(userId)
-        if (!awaitValidAuthUser(userId)) return@withContext
+        if (shouldSkipFirestoreNetwork()) {
+            SyncDiagnosticsStore.logPushSkip(userId, docRef.path, "master_quality_latest", "offline_or_backoff")
+            return@withContext
+        }
+        if (!awaitValidAuthUser(userId)) {
+            SyncDiagnosticsStore.logPushSkip(userId, docRef.path, "master_quality_latest", "auth_not_ready")
+            return@withContext
+        }
         val cleanTickers = activeSymbols
             .map { it.substringBefore('.').trim().uppercase(Locale.US) }
             .filter { it.isNotEmpty() }
@@ -1590,7 +1641,7 @@ class CloudSyncRepository private constructor(
             .sorted()
             .take(3000)
         if (cleanTickers.size <= 1) {
-            Log.w(TAG, "Refusing to push collapsed Master Quality pool (${cleanTickers.size} symbols) to Firestore")
+            SyncDiagnosticsStore.logPushSkip(userId, docRef.path, "master_quality_latest", "collapsed_pool_${cleanTickers.size}")
             return@withContext
         }
         try {
@@ -1633,18 +1684,37 @@ class CloudSyncRepository private constructor(
                 }
             }
             markFirestoreHealthy()
+            SyncDiagnosticsStore.logPushOk(
+                uid = userId,
+                path = docRef.path,
+                screenerId = "master_quality_latest",
+                conditionCount = cleanTickers.size,
+                updatedAt = updatedAtMillis.coerceAtLeast(0L),
+                mqActiveCount = cleanTickers.size
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            SyncDiagnosticsStore.logPushFail(
+                uid = userId,
+                path = docRef.path,
+                screenerId = "master_quality_latest",
+                conditionCount = cleanTickers.size,
+                updatedAt = updatedAtMillis.coerceAtLeast(0L),
+                error = e
+            )
             handleFirestoreError(e, OperationType.WRITE, docRef.path)
             Log.w(TAG, "syncMasterQualityPool failed: ${e.message}")
         }
     }
 
     fun observeMasterQualityPool(userId: String): Flow<RemoteMasterQualityPool?> = flow {
-        if (shouldSkipFirestoreNetwork()) return@flow
+        if (shouldSkipFirestoreNetwork()) {
+            SyncDiagnosticsStore.logWarn("Skipping master_quality listener: offline or backoff active for uid=$userId")
+            return@flow
+        }
         if (!awaitValidAuthUser(userId)) {
-            Log.w(TAG, "Skipping master_quality listener: valid auth token unavailable for $userId")
+            SyncDiagnosticsStore.logWarn("Skipping master_quality listener: valid auth token unavailable for uid=$userId")
             return@flow
         }
         runCatching { db.enableNetwork() }
@@ -1658,6 +1728,7 @@ class CloudSyncRepository private constructor(
                 }
                 .catch { err ->
                     if (err is CancellationException) throw err
+                    SyncDiagnosticsStore.logPullFail("users/$userId/master_quality/latest", err)
                     if (isDnsOrConnectivityError(err)) {
                         tripFirestoreNetworkBackoff(err, "master_quality")
                     } else {
@@ -1690,6 +1761,24 @@ class CloudSyncRepository private constructor(
                         ),
                         SetOptions.merge()
                     ).await()
+                }.onFailure { err ->
+                    SyncDiagnosticsStore.logPushFail(userId, docRef.path, tabDocId(tab), 0, System.currentTimeMillis(), err)
+                }
+            }
+            // Also clear any tombstone stored under users/{uid}/screeners/builtin_{tab}
+            val legacyRef = screenersCollection(userId).document(builtInDocId(tab))
+            val existingLegacy = runCatching { legacyRef.get(Source.SERVER).await() }.getOrNull()
+            if (existingLegacy?.exists() == true && existingLegacy.getBoolean("isDeleted") == true) {
+                runCatching {
+                    legacyRef.set(
+                        mapOf(
+                            "isDeleted" to false,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        ),
+                        SetOptions.merge()
+                    ).await()
+                }.onFailure { err ->
+                    SyncDiagnosticsStore.logPushFail(userId, legacyRef.path, builtInDocId(tab), 0, System.currentTimeMillis(), err)
                 }
             }
         }
@@ -1710,16 +1799,36 @@ class CloudSyncRepository private constructor(
         coroutineScope {
             val screenersDef = async { screenersCollection(userId).limit(MAX_LIVE_SCREENER_DOCS).get(Source.SERVER).await() }
             val tabsDef = async {
-                runCatching { tabsCollection(userId).limit(50L).get(Source.SERVER).await() }.getOrNull()
+                runCatching { tabsCollection(userId).limit(50L).get(Source.SERVER).await() }
+                    .onFailure { err ->
+                        if (err is CancellationException) throw err
+                        SyncDiagnosticsStore.logPullFail("users/$userId/tabs", err)
+                    }
+                    .getOrNull()
             }
             val deletedDef = async {
-                runCatching { metaDeletedTabsDoc(userId).get(Source.SERVER).await() }.getOrNull()
+                runCatching { metaDeletedTabsDoc(userId).get(Source.SERVER).await() }
+                    .onFailure { err ->
+                        if (err is CancellationException) throw err
+                        SyncDiagnosticsStore.logPullFail("users/$userId/meta/deletedTabs", err)
+                    }
+                    .getOrNull()
             }
             val watchlistDef = async {
-                runCatching { watchlistCollection(userId).limit(MAX_LIVE_WATCHLIST_DOCS).get(Source.SERVER).await() }.getOrNull()
+                runCatching { watchlistCollection(userId).limit(MAX_LIVE_WATCHLIST_DOCS).get(Source.SERVER).await() }
+                    .onFailure { err ->
+                        if (err is CancellationException) throw err
+                        SyncDiagnosticsStore.logPullFail("users/$userId/watchlist", err)
+                    }
+                    .getOrNull()
             }
             val masterQualityDef = async {
-                runCatching { masterQualityDoc(userId).get(Source.SERVER).await() }.getOrNull()
+                runCatching { masterQualityDoc(userId).get(Source.SERVER).await() }
+                    .onFailure { err ->
+                        if (err is CancellationException) throw err
+                        SyncDiagnosticsStore.logPullFail("users/$userId/master_quality/latest", err)
+                    }
+                    .getOrNull()
             }
 
             val screenerSnap = screenersDef.await()
@@ -1751,7 +1860,10 @@ class CloudSyncRepository private constructor(
                     }
                     continue
                 }
-                val screener = doc.toSavedScreenerOrNull() ?: continue
+                val screener = doc.toSavedScreenerOrNull() ?: run {
+                    SyncDiagnosticsStore.logWarn("forcePull skipped unreadable screener doc id=${doc.id}")
+                    continue
+                }
                 if (isBuiltIn || screener.id.startsWith("builtin_")) {
                     legacyBuiltIns[screener.screenerTab] = screener
                 } else {
@@ -1771,7 +1883,10 @@ class CloudSyncRepository private constructor(
                     tabFromDoc?.let { allDeletedBuiltIns.add(it) }
                     return@forEach
                 }
-                val tabCfg = doc.toSavedScreenerOrNull() ?: return@forEach
+                val tabCfg = doc.toSavedScreenerOrNull() ?: run {
+                    SyncDiagnosticsStore.logWarn("forcePull skipped unreadable tab doc id=${doc.id}")
+                    return@forEach
+                }
                 syncedTabs[tabCfg.screenerTab] = tabCfg
             }
 
@@ -2152,7 +2267,8 @@ private fun SavedScreener.toFirestoreMap(
     userId: String,
     isBuiltIn: Boolean,
     includeCreatedAt: Boolean,
-    existingCreatedAt: Timestamp? = null
+    existingCreatedAt: Timestamp? = null,
+    preserveZeroUpdatedAt: Boolean = false
 ): Map<String, Any> {
     val resolvedBasePool = com.example.domain.model.ScreenerBasePool.normalize(basePoolMode)
     val effectiveGroups = conditionConfig.toEffectiveFilterGroups().take(25)
@@ -2167,16 +2283,20 @@ private fun SavedScreener.toFirestoreMap(
             effectiveGroups
         )
     } catch (e: Exception) {
-        Log.e("CloudSyncRepository", "Failed to encode conditionGroupsJson for $name: ${e.message}", e)
+        SyncDiagnosticsStore.logWarn("Failed to encode conditionGroupsJson for id=$id name=$name: ${e.message}", e)
         "[]"
     }.take(195_000)
     val activeGroupCount = effectiveGroups.count { g -> g.conditions.any { it.enabled } }
         .takeIf { it > 0 } ?: effectiveGroups.size
     val activeRuleCount = normalizedConfig.enabledSectionCount().coerceIn(0, 500)
-    val effectiveUpdatedAtMillis = updatedAtMillis.takeIf { it > 0L } ?: System.currentTimeMillis()
+    val effectiveUpdatedAtMillis = if (preserveZeroUpdatedAt) {
+        updatedAtMillis.coerceAtLeast(0L)
+    } else {
+        updatedAtMillis.takeIf { it > 0L } ?: System.currentTimeMillis()
+    }
     return buildMap {
         put("userId", userId)
-        put("id", id.trim().take(128).ifEmpty { if (isBuiltIn) CloudSyncRepository.builtInDocId(screenerTab) else screenerTab.name })
+        put("id", id.trim().take(96).ifEmpty { if (isBuiltIn) CloudSyncRepository.builtInDocId(screenerTab) else screenerTab.name })
         put("name", name.trim().take(80).ifEmpty { screenerTab.label })
         put("isBuiltIn", isBuiltIn)
         put("screenerTab", screenerTab.name)
@@ -2200,6 +2320,7 @@ private fun SavedScreener.toFirestoreMap(
         put("sortOption", sortOption.name)
         put("conditionConfig", normalizedConfig.toFirestoreMap(overrideFilterGroups = effectiveGroups))
         put("conditionGroupsJson", serializedConditionGroupsJson)
+        put("groupJoinMode", normalizedConfig.groupJoinMode.name)
         put("groupCount", activeGroupCount.coerceIn(0, 50))
         put("activeRuleCount", activeRuleCount)
         tsTimeframe?.trim()?.takeIf { it.isNotEmpty() }?.let { put("tsTimeframe", it.take(16)) }
@@ -2411,8 +2532,8 @@ private fun ScreenerConditionConfig.toFirestoreMap(
         put("priceRangeEnabled", priceRangeEnabled)
         put("priceRangeJoin", priceRangeJoin.name)
         put("priceRanges", priceRanges.map { it.name })
-        priceRangeMin?.takeIf { it >= 0.0 }?.let { put("priceRangeMin", it) }
-        priceRangeMax?.takeIf { it >= 0.0 }?.let { put("priceRangeMax", it) }
+        priceRangeMin?.takeIf { it.isFinite() && it >= 0.0 }?.let { put("priceRangeMin", it) }
+        priceRangeMax?.takeIf { it.isFinite() && it >= 0.0 }?.let { put("priceRangeMax", it) }
         put("sectorEnabled", sectorEnabled)
         put("sectorJoin", sectorJoin.name)
         put("sectors", sectors.take(30))
@@ -2512,6 +2633,7 @@ private fun ScreenerConditionConfig.toFirestoreMap(
                 )
             }
         )
+        put("groupJoinMode", groupJoinMode.name)
         put(
             "filterGroups",
             (overrideFilterGroups ?: filterGroups).take(25).map { group ->
@@ -2529,6 +2651,7 @@ private fun ScreenerConditionConfig.toFirestoreMap(
                     "title" to group.title.take(120),
                     "matchMode" to group.matchMode.name,
                     "minPassN" to group.minPassN.coerceIn(1, 50),
+                    "enabled" to group.enabled,
                     "conditionsJson" to encodedConditions
                 )
             }
@@ -2553,7 +2676,10 @@ private fun DocumentSnapshot.toRemoteMasterQualityPoolOrNull(): RemoteMasterQual
 }
 
 private fun DocumentSnapshot.toSavedScreenerOrNull(): SavedScreener? {
-    val data = data ?: return null
+    val data = data ?: run {
+        SyncDiagnosticsStore.logWarn("toSavedScreenerOrNull: null data for doc id=$id")
+        return null
+    }
     val tab = enumOrDefault(data["screenerTab"] as? String, GrowwScreenerTab.INTRADAY)
     val resolvedId = (data["id"] as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: id
     val name = (data["name"] as? String)?.takeIf { it.isNotBlank() } ?: tab.label
@@ -2567,13 +2693,16 @@ private fun DocumentSnapshot.toSavedScreenerOrNull(): SavedScreener? {
                 topLevelGroupsJson
             )
         }.onFailure { err ->
-            Log.e("CloudSyncRepository", "Failed to decode conditionGroupsJson for $name: ${err.message}")
+            SyncDiagnosticsStore.logWarn("Failed to decode conditionGroupsJson for id=$resolvedId name=$name: ${err.message}", err)
         }.getOrDefault(emptyList())
         if (decodedGroups.isNotEmpty()) {
+            val topJoinMode = enumOrNull<ConditionLogic>(data["groupJoinMode"] as? String)
+                ?: parsedConditionConfig.groupJoinMode
             // Top-level conditionGroupsJson is the authoritative full serialized group state.
             parsedConditionConfig = parsedConditionConfig.copy(
                 isCustomized = true,
-                filterGroups = decodedGroups
+                filterGroups = decodedGroups,
+                groupJoinMode = topJoinMode
             )
         }
     }
@@ -2951,6 +3080,8 @@ private fun Map<*, *>.toScreenerConditionConfig(): ScreenerConditionConfig {
                         ListSerializer(ScreenerConditionInstance.serializer()),
                         conditionsJson
                     )
+                }.onFailure { err ->
+                    SyncDiagnosticsStore.logWarn("Failed to decode filterGroup[$idx] ($groupId) conditionsJson: ${err.message}", err)
                 }.getOrDefault(emptyList())
             } else {
                 emptyList()
@@ -2960,9 +3091,11 @@ private fun Map<*, *>.toScreenerConditionConfig(): ScreenerConditionConfig {
                 title = title,
                 matchMode = matchMode,
                 minPassN = minPassN,
-                conditions = conditions
+                conditions = conditions,
+                enabled = (m["enabled"] as? Boolean) ?: true
             )
-        }.orEmpty()
+        }.orEmpty(),
+        groupJoinMode = enumOrDefault(this["groupJoinMode"] as? String, ConditionLogic.AND)
     )
 }
 
@@ -3006,6 +3139,7 @@ private fun com.example.notifications.NewStockAlertNotificationItem.toAlertHisto
         "price" to safePrice,
         "changePct" to safeChangePct,
         "isRead" to isRead,
+        "matchedGroups" to matchedGroups.take(10),
         "updatedAt" to FieldValue.serverTimestamp()
     )
 }
@@ -3024,6 +3158,7 @@ private fun DocumentSnapshot.toAlertHistoryItemOrNull(): com.example.notificatio
     val price = (map["price"] as? Number)?.toDouble()?.safeFirestoreDouble(0.0)?.coerceAtLeast(0.0) ?: 0.0
     val changePct = (map["changePct"] as? Number)?.toDouble()?.safeFirestoreDouble(0.0) ?: 0.0
     val isRead = (map["isRead"] as? Boolean) ?: false
+    val matchedGroups = stringList(map["matchedGroups"]).take(10)
     return com.example.notifications.NewStockAlertNotificationItem(
         id = key,
         symbol = symbol,
@@ -3036,6 +3171,7 @@ private fun DocumentSnapshot.toAlertHistoryItemOrNull(): com.example.notificatio
         detectedPrice = price,
         detectedChangePercent = changePct,
         isRead = isRead,
-        hitCount = hitCount
+        hitCount = hitCount,
+        matchedGroups = matchedGroups
     )
 }

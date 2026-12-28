@@ -352,4 +352,47 @@ class VolumeGainerEngineTest {
                 VolumeGainerEngine.resetForTest()
             }
         }
+
+    @Test
+    fun `prev change pct trusts live current volume even when today bar mirrors yesterday volume`() {
+        // Monday 2026-12-28 13:36 IST (08:06 UTC)
+        val mondayIst1336Millis = 1798445160L * 1000L
+        val fridaySec = mondayIst1336Millis / 1000L - 3L * 86_400L
+        val thursdaySec = fridaySec - 86_400L
+        val poisonedTodaySec = mondayIst1336Millis / 1000L
+
+        val bars = listOf(
+            DailyVolumeBar(timestampSec = thursdaySec, volume = 50_000L),
+            DailyVolumeBar(timestampSec = fridaySec, volume = 114_000L),
+            DailyVolumeBar(timestampSec = poisonedTodaySec, volume = 114_000L) // poisoned copy of yesterday
+        )
+
+        // Live cumulative volume today is 57,000 vs yesterday's 114,000 => -50.0% (NOT 0.0%)
+        val res = VolumeGainerEngine.computeFromDailyVolumeBars(
+            symbol = "TEST",
+            rawDailyBars = bars,
+            currentVolume = 57_000L,
+            fallbackPrevVolume = 60_000L,
+            referenceTimeMillis = mondayIst1336Millis
+        )
+        assertEquals(57_000L, res.currentVolume)
+        assertNotNull(res.prevChangePct)
+        assertEquals(-50.0, res.prevChangePct!!, 0.01)
+
+        // When live volume equals previous day's completed candle volume during live hours, Prev = 0.0%
+        val barsCompletedOnly = listOf(
+            DailyVolumeBar(timestampSec = thursdaySec, volume = 50_000L),
+            DailyVolumeBar(timestampSec = fridaySec, volume = 114_000L)
+        )
+        val resExact = VolumeGainerEngine.computeFromDailyVolumeBars(
+            symbol = "TEST",
+            rawDailyBars = barsCompletedOnly,
+            currentVolume = 171_000L,
+            referenceTimeMillis = mondayIst1336Millis
+        )
+        assertEquals(171_000L, resExact.currentVolume)
+        assertNotNull(resExact.prevChangePct)
+        assertEquals(50.0, resExact.prevChangePct!!, 0.01)
+    }
 }
+

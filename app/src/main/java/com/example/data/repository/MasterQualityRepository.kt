@@ -487,32 +487,21 @@ class MasterQualityRepository(
                 val pdfQoq = row.pdfQoqPct ?: livePdf?.takeIf {
                     it.latestPdfPct > 0.0 || it.previousPdfPct > 0.0 || kotlin.math.abs(it.qoqChangePct) > 1e-9
                 }?.qoqChangePct
-                val newSs = com.example.domain.indicator.UnifiedScoreEngine.computeShareholdingScore(
-                    promoterQoq = pQoq,
-                    fiiQoq = fQoq,
-                    diiQoq = dQoq,
-                    pdfQoq = pdfQoq
+                val ssSummary = com.example.domain.indicator.UnifiedScoreEngine.evaluateShareholdingSummary(
+                    promoterLatestPct = row.promoterHolding ?: livePdf?.promoterLatestPct,
+                    promoterQoqPct = pQoq,
+                    fiiLatestPct = row.fiiHolding ?: livePdf?.fiiLatestPct,
+                    fiiQoqPct = fQoq,
+                    diiLatestPct = row.diiHolding ?: livePdf?.diiLatestPct,
+                    diiQoqPct = dQoq,
+                    pdfLatestPct = row.pdfLatestPct ?: livePdf?.latestPdfPct,
+                    pdfQoqPct = pdfQoq,
+                    latestQuarterLabel = livePdf?.latestQuarterLabel,
+                    previousQuarterLabel = livePdf?.previousQuarterLabel
                 )
-                if (newSs != null) {
-                    val combinedFPct = when {
-                        pQoq != null && fQoq != null && dQoq != null -> pQoq + fQoq + dQoq
-                        else -> pdfQoq
-                    }
-                    ssUpdates[row.symbol] = com.example.domain.model.ShareholdingScoreSummary(
-                        score = newSs,
-                        rating = com.example.domain.indicator.UnifiedScoreEngine.ratingForShareholdingScore(newSs),
-                        promoterLatestPct = row.promoterHolding ?: livePdf?.promoterLatestPct,
-                        promoterQoqPct = pQoq,
-                        fiiLatestPct = row.fiiHolding ?: livePdf?.fiiLatestPct,
-                        fiiQoqPct = fQoq,
-                        diiLatestPct = row.diiHolding ?: livePdf?.diiLatestPct,
-                        diiQoqPct = dQoq,
-                        pdfLatestPct = row.pdfLatestPct ?: livePdf?.latestPdfPct,
-                        pdfQoqPct = combinedFPct,
-                        latestQuarterLabel = livePdf?.latestQuarterLabel,
-                        previousQuarterLabel = livePdf?.previousQuarterLabel,
-                        hasData = true
-                    )
+                val newSs = ssSummary.takeIf { it.hasData }?.score
+                if (ssSummary.hasData) {
+                    ssUpdates[row.symbol] = ssSummary
                 }
                 val nextOpQoq = row.opProfitQoqPct ?: mergedFunds.ebitdaQoqGrowthPct
                 val nextOpQoy = row.opProfitQoyPct ?: mergedFunds.ebitdaQoqYoyGrowthPct

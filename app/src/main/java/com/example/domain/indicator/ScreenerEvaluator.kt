@@ -4,6 +4,8 @@ import com.example.domain.model.ChangePercentFilter
 import com.example.domain.model.ChartTimeframe
 import com.example.domain.model.ConditionLogic
 import com.example.domain.model.ConditionMatchMode
+import com.example.domain.model.DynamicIndicatorMetric
+import com.example.domain.model.DynamicIndicatorRule
 import com.example.domain.model.FundamentalGrowthConditionRule
 import com.example.domain.model.FundamentalGrowthMetric
 import com.example.domain.model.FundamentalMetrics
@@ -45,6 +47,7 @@ import com.example.domain.model.ScreenerPreset
 import com.example.domain.model.ShareholdingQoqConditionRule
 import com.example.domain.model.ShareholdingQoqMetric
 import com.example.domain.model.SortOption
+import com.example.data.repository.QuoteHub
 import com.example.data.repository.VolumeGainerEngine
 import com.example.domain.model.VolumeConditionRule
 import com.example.domain.model.VolumeGainerOperator
@@ -120,7 +123,7 @@ data class ScreenerCriteria(
     val matchSummaryBadge: String
         get() {
             if (conditionConfig.isCustomized && conditionConfig.hasFilterGroups()) {
-                val activeGroups = conditionConfig.filterGroups.filter { g -> g.conditions.any { it.enabled } }
+                val activeGroups = conditionConfig.filterGroups.filter { g -> g.enabled && g.conditions.any { it.enabled } }
                 return when {
                     activeGroups.isEmpty() -> "ALL"
                     activeGroups.size == 1 -> {
@@ -132,7 +135,10 @@ data class ScreenerCriteria(
                             ConditionMatchMode.AT_LEAST_N -> "ANY ${g.minPassN.coerceIn(1, cnt)}/$cnt"
                         }
                     }
-                    else -> "${activeGroups.size} Groups"
+                    else -> {
+                        val joinLabel = if (conditionConfig.groupJoinMode == ConditionLogic.OR) "OR" else "AND"
+                        "${activeGroups.size} Groups • $joinLabel"
+                    }
                 }
             }
             return when (effectiveMatchMode) {
@@ -188,6 +194,7 @@ data class ScreenerCriteria(
                 if (conditionConfig.hasEnabledConditionType(ScreenerConditionType.RETURN_PERIODS)) add("RS")
                 if (conditionConfig.hasEnabledConditionType(ScreenerConditionType.MARGIN_SCORE)) add("MS")
                 if (conditionConfig.hasEnabledConditionType(ScreenerConditionType.UNIFIED_SCORE_GATE)) add("5-Score")
+                if (conditionConfig.hasEnabledConditionType(ScreenerConditionType.DYNAMIC_INDICATORS)) add("Dynamic")
                 if (conditionConfig.hasFilterGroups() || conditionConfig.overallMatchMode != ConditionMatchMode.ALL) {
                     add(matchSummaryBadge)
                 }
@@ -939,7 +946,219 @@ object ScreenerEvaluator {
                 )
             }
             ScreenerConditionType.UNIFIED_SCORE_GATE -> evaluateUnifiedScoreGate(stock, sec)
+            ScreenerConditionType.DYNAMIC_INDICATORS -> evaluateDynamicIndicatorSection(stock, sec)
         }
+    }
+
+    /**
+     * Evaluates a list of [DynamicIndicatorRule]s strictly from cached candles and live
+     * [QuoteHub] / [VolumeGainerEngine] / [TechnicalScoreHub] snapshots (0 extra network calls).
+     */
+    fun evaluateDynamicIndicatorSection(
+        stock: IntradayStock,
+        cfg: ScreenerConditionConfig
+    ): Boolean {
+        val activeRules = cfg.dynamicIndicatorRules.filter { it.enabled }
+        if (activeRules.isEmpty()) return true
+        val results = activeRules.map { rule -> evaluateDynamicIndicatorRule(stock, rule) }
+        return evaluateMatchCount(
+            results = results,
+            mode = cfg.dynamicIndicatorsMatchMode,
+            minMatchCount = cfg.dynamicIndicatorsMinMatchCount.coerceIn(1, activeRules.size)
+        )
+    }
+
+    fun evaluateDynamicIndicatorRule(
+        stock: IntradayStock,
+        rule: DynamicIndicatorRule
+    ): Boolean {
+        if (!rule.enabled) return true
+        val symbol = stock.metadata.symbol
+        val live = QuoteHub.resolveLiveSnapshot(QuoteHub.sharedLiveQuotes.value, symbol)
+        val liveLtp = live?.ltp?.takeIf { it.isFinite() && it > 0.0 }
+            ?: stock.lastPrice.takeIf { it.isFinite() && it > 0.0 }
+            ?: return false
+        val liveChangePct = live?.changePct?.takeIf { it.isFinite() }
+            ?: stock.changePercent.takeIf { it.isFinite() }
+
+        return when (rule.metric) {
+            DynamicIndicatorMetric.PREV_DAY_OHLC4 -> {
+                val prevOhlc4 = resolvePrevDayOhlc4(stock) ?: return false
+                prevOhlc4 > 0.0 && liveLtp > prevOhlc4
+            }
+            DynamicIndicatorMetric.MAX_DIST_EMA20 -> {
+                val tf = rule.timeframe
+                val ema20 = resolveEmaValue(stock, tf, 20, liveLtp) ?: return false
+                if (!ema20.isFinite() || ema20 <= 0.0) return false
+                val maxPct = rule.maxValue?.takeIf { it.isFinite() }
+                    ?: if (tf.isIntraday) 3.0 else 6.0
+                val distPct = ((liveLtp - ema20) / ema20) * 100.0
+                distPct <= maxPct
+            }
+            DynamicIndicatorMetric.CHANGE_1D_RANGE -> {
+                val chg = liveChangePct ?: return false
+                val minOk = rule.minValue?.takeIf { it.isFinite() }?.let { chg >= it } ?: true
+                val maxOk = rule.maxValue?.takeIf { it.isFinite() }?.let { chg <= it } ?: true
+                minOk && maxOk
+            }
+            DynamicIndicatorMetric.RSI_14_RANGE -> {
+                val rsi = resolveRsi14(stock, rule.timeframe) ?: return false
+                if (!rsi.isFinite()) return false
+                val minOk = rule.minValue?.takeIf { it.isFinite() }?.let { rsi >= it } ?: true
+                val maxOk = rule.maxValue?.takeIf { it.isFinite() }?.let { rsi <= it } ?: true
+                minOk && maxOk
+            }
+            DynamicIndicatorMetric.LTP_ABOVE_VWAP -> {
+                val vwap = resolveSessionVwap(stock, rule.timeframe) ?: return false
+                vwap.isFinite() && vwap > 0.0 && liveLtp > vwap
+            }
+            DynamicIndicatorMetric.BREAKOUT_N_HIGH -> {
+                val lookbackN = rule.period.coerceIn(2, 200)
+                val candles = resolveOhlcCandles(stock, rule.timeframe)
+                if (candles.size < 2) return false
+                // Exclude the current forming bar so live LTP can break above prior N completed highs
+                val priorBars = candles.dropLast(1).takeLast(lookbackN)
+                if (priorBars.isEmpty()) return false
+                var highestHigh = Double.NEGATIVE_INFINITY
+                for (bar in priorBars) {
+                    if (bar.high.isFinite() && bar.high > highestHigh) highestHigh = bar.high
+                }
+                highestHigh.isFinite() && highestHigh > 0.0 && liveLtp > highestHigh
+            }
+            DynamicIndicatorMetric.VG_PCT_MIN -> {
+                val vgPct = live?.vgPct?.takeIf { it.isFinite() }
+                    ?: VolumeGainerEngine.getResult(symbol)?.prevChangePct?.takeIf { it.isFinite() }
+                    ?: stock.volumeVsWeekAvgPercent.takeIf { it.isFinite() }
+                    ?: return false
+                val minVg = rule.minValue?.takeIf { it.isFinite() } ?: 0.0
+                vgPct >= minVg
+            }
+            DynamicIndicatorMetric.TS_MIN -> {
+                val tfScore = TechnicalScoreHub.getScore(symbol, rule.timeframe.label)?.score
+                    ?: stock.technicalsByTimeframe[rule.timeframe]?.technicalScore
+                    ?: live?.tsScore
+                    ?: stock.technicals.technicalScore
+                val minTs = rule.minValue?.takeIf { it.isFinite() } ?: 65.0
+                tfScore.toDouble() >= minTs
+            }
+            DynamicIndicatorMetric.CLOSE_GT_EMA -> {
+                val period = rule.emaPeriod.coerceIn(2, 200)
+                val ema = resolveEmaValue(stock, rule.timeframe, period, liveLtp) ?: return false
+                ema.isFinite() && ema > 0.0 && liveLtp > ema
+            }
+            DynamicIndicatorMetric.EMA_CROSS -> {
+                val fast = rule.emaPeriod.coerceIn(2, 200)
+                val slow = rule.compareEmaPeriod.coerceIn(2, 200)
+                val emaRule = MaCrossConditionRule(
+                    id = rule.id,
+                    timeframe = rule.timeframe,
+                    maType = MovingAverageType.EMA,
+                    leftMaType = MovingAverageType.EMA,
+                    leftPeriod = fast,
+                    rightMaType = MovingAverageType.EMA,
+                    rightPeriod = slow,
+                    operator = RuleComparisonOperator.GREATER_THAN,
+                    enabled = true
+                )
+                evaluateMaCrossRule(stock, emaRule)
+            }
+        }
+    }
+
+    private fun resolveEmaValue(
+        stock: IntradayStock,
+        timeframe: ChartTimeframe,
+        period: Int,
+        livePrice: Double
+    ): Double? {
+        TechnicalScoreHub.getEmaValue(stock.metadata.symbol, timeframe, period)
+            ?.takeIf { it.isFinite() && it > 0.0 }
+            ?.let { return it }
+        val candles = resolveOhlcCandles(stock, timeframe)
+        if (candles.isNotEmpty()) {
+            MultiTimeframeTechnicalCalculator.computeLatestEmaValue(
+                rawCandles = candles,
+                period = period,
+                livePrice = livePrice
+            )?.takeIf { it.isFinite() && it > 0.0 }?.let { return it }
+        }
+        if (timeframe == ChartTimeframe.D1) {
+            return when (period) {
+                20 -> stock.technicals.ema20Series.lastOrNull()?.takeIf { it.isFinite() && it > 0.0 }
+                50 -> stock.technicals.ema50Series.lastOrNull()?.takeIf { it.isFinite() && it > 0.0 }
+                else -> null
+            }
+        }
+        return null
+    }
+
+    private fun resolveRsi14(stock: IntradayStock, timeframe: ChartTimeframe): Double? {
+        val candles = resolveOhlcCandles(stock, timeframe)
+        if (candles.size >= 15) {
+            val rsi = TechnicalIndicators.computeRsi(candles.map { it.close }, 14)
+            if (rsi.isFinite()) return rsi
+        }
+        stock.technicalsByTimeframe[timeframe]?.rsi14?.takeIf { it.isFinite() }?.let { return it }
+        return stock.technicals.rsi14.takeIf { it.isFinite() }
+    }
+
+    private fun resolveSessionVwap(stock: IntradayStock, timeframe: ChartTimeframe): Double? {
+        val candles = resolveOhlcCandles(stock, timeframe)
+        if (candles.isNotEmpty()) {
+            val lastDay = istEpochDayKey(candles.last().timestampSec * 1000L)
+            val session = if (timeframe.isIntraday && lastDay > 0L) {
+                candles.filter { istEpochDayKey(it.timestampSec * 1000L) == lastDay }.ifEmpty { candles }
+            } else {
+                candles
+            }
+            val vwap = TechnicalIndicators.computeVwapSeries(session).lastOrNull()
+            if (vwap != null && vwap.isFinite() && vwap > 0.0) return vwap
+        }
+        stock.technicalsByTimeframe[timeframe]?.vwap?.takeIf { it.isFinite() && it > 0.0 }?.let { return it }
+        return stock.technicals.vwap.takeIf { it.isFinite() && it > 0.0 }
+    }
+
+    private fun resolvePrevDayOhlc4(stock: IntradayStock): Double? {
+        val todayKey = istEpochDayKey(System.currentTimeMillis())
+        val daily = resolveOhlcCandles(stock, ChartTimeframe.D1)
+        if (daily.isNotEmpty()) {
+            val prevDaily = daily.lastOrNull { bar ->
+                val dayKey = istEpochDayKey(bar.timestampSec * 1000L)
+                dayKey > 0L && dayKey < todayKey
+            } ?: if (daily.size >= 2) daily[daily.lastIndex - 1] else null
+            if (prevDaily != null &&
+                prevDaily.open.isFinite() && prevDaily.high.isFinite() &&
+                prevDaily.low.isFinite() && prevDaily.close.isFinite() &&
+                prevDaily.close > 0.0
+            ) {
+                return (prevDaily.open + prevDaily.high + prevDaily.low + prevDaily.close) / 4.0
+            }
+        }
+        val intradayCandidates = listOf(ChartTimeframe.M15, ChartTimeframe.M5, ChartTimeframe.M30, ChartTimeframe.H1)
+        for (tf in intradayCandidates) {
+            val bars = resolveOhlcCandles(stock, tf)
+            if (bars.isEmpty()) continue
+            val prevDayKey = bars.asSequence()
+                .map { istEpochDayKey(it.timestampSec * 1000L) }
+                .filter { it > 0L && it < todayKey }
+                .maxOrNull() ?: continue
+            val prevBars = bars.filter { istEpochDayKey(it.timestampSec * 1000L) == prevDayKey }
+            if (prevBars.isEmpty()) continue
+            val o = prevBars.first().open
+            val h = prevBars.maxOf { it.high }
+            val l = prevBars.minOf { it.low }
+            val c = prevBars.last().close
+            if (o.isFinite() && h.isFinite() && l.isFinite() && c.isFinite() && c > 0.0) {
+                return (o + h + l + c) / 4.0
+            }
+        }
+        return null
+    }
+
+    private fun istEpochDayKey(timestampMillis: Long): Long {
+        if (timestampMillis <= 0L) return 0L
+        val istOffsetMs = 19_800_000L // UTC +05:30
+        return (timestampMillis + istOffsetMs) / 86_400_000L
     }
 
     /**
@@ -958,7 +1177,6 @@ object ScreenerEvaluator {
 
         val stockScores = UnifiedScoreEngine.resolve(scoresMap, stock.metadata.symbol)
             ?: UnifiedScoreEngine.resolveOrCompute(stock, scoresMap = scoresMap)
-
         var passedCount = 0
         for (rule in activeRules) {
             val rawScore: Double? = when (rule.metric) {
@@ -988,29 +1206,88 @@ object ScreenerEvaluator {
     }
 
     /**
-     * Evaluates Chartink-style nested Filter Groups in sequence:
-     * Group 1 AND Group 2 AND Group 3 AND ...
-     * Each group independently evaluates ALL / ANY / AT_LEAST_N over its enabled child conditions.
-     * Groups with zero enabled child conditions (such as an untouched optional pool) are skipped.
+     * Evaluates Chartink-style nested Filter Groups (Sub-Screeners):
+     * - Respects per-group `enabled` toggle (disabled groups are skipped cleanly).
+     * - Supports `ConditionLogic.AND` (all enabled groups must pass) and `ConditionLogic.OR`
+     *   (stock passes if ANY enabled group matches).
+     * - Each group independently evaluates ALL / ANY / AT_LEAST_N over its enabled child conditions.
      */
-    fun evaluateFilterGroups(stock: IntradayStock, groups: List<ScreenerFilterGroup>): Boolean {
-        for (group in groups) {
-            val activeConditions = group.conditions.filter { it.enabled }
-            if (activeConditions.isEmpty()) continue
-            val results = activeConditions.map { inst -> evaluateConditionInstance(stock, inst) }
-            val passed = evaluateMatchCount(
-                results = results,
-                mode = group.matchMode,
-                minMatchCount = group.minPassN.coerceIn(1, activeConditions.size)
-            )
-            if (!passed) return false
+    fun evaluateFilterGroups(
+        stock: IntradayStock,
+        groups: List<ScreenerFilterGroup>,
+        joinMode: ConditionLogic = ConditionLogic.AND
+    ): Boolean {
+        val activeGroups = groups.filter { g -> g.enabled && g.conditions.any { it.enabled } }
+        if (activeGroups.isEmpty()) return true
+        return if (joinMode == ConditionLogic.OR) {
+            activeGroups.any { group -> evaluateSingleFilterGroup(stock, group) }
+        } else {
+            activeGroups.all { group -> evaluateSingleFilterGroup(stock, group) }
         }
-        return true
+    }
+
+    private fun evaluateSingleFilterGroup(
+        stock: IntradayStock,
+        group: ScreenerFilterGroup
+    ): Boolean {
+        val activeConditions = group.conditions.filter { it.enabled }
+        if (activeConditions.isEmpty()) return true
+        val results = activeConditions.map { inst -> evaluateConditionInstance(stock, inst) }
+        return evaluateMatchCount(
+            results = results,
+            mode = group.matchMode,
+            minMatchCount = group.minPassN.coerceIn(1, activeConditions.size)
+        )
+    }
+
+    /**
+     * Returns the display titles of all enabled sub-screener groups that matched [stock].
+     * Used to badge matching rows inside Screener, Cards, Table, Heatmap, and New Stocks Watchlist.
+     */
+    fun matchedFilterGroupTitles(
+        stock: IntradayStock,
+        cfg: ScreenerConditionConfig
+    ): List<String> {
+        if (cfg.filterGroups.isEmpty()) return emptyList()
+        val activeGroups = cfg.filterGroups.withIndex()
+            .filter { (_, g) -> g.enabled && g.conditions.any { it.enabled } }
+        if (activeGroups.isEmpty()) return emptyList()
+        val matched = ArrayList<String>(activeGroups.size)
+        for ((idx, group) in activeGroups) {
+            val passed = runCatching { evaluateSingleFilterGroup(stock, group) }.getOrDefault(false)
+            if (passed) {
+                matched.add(group.title.trim().ifBlank { "Group ${idx + 1}" })
+            } else if (cfg.groupJoinMode == ConditionLogic.AND) {
+                return emptyList()
+            }
+        }
+        return matched
+    }
+
+    /**
+     * Computes a compact `symbol -> matched sub-screener group titles` map for [stocks].
+     * Only populates entries when the screener has 2+ active groups (or explicitly named OR groups).
+     */
+    fun computeMatchedGroupsBySymbol(
+        stocks: List<IntradayStock>,
+        cfg: ScreenerConditionConfig
+    ): Map<String, List<String>> {
+        if (!cfg.isCustomized || cfg.filterGroups.isEmpty() || stocks.isEmpty()) return emptyMap()
+        val activeGroups = cfg.filterGroups.filter { g -> g.enabled && g.conditions.any { it.enabled } }
+        if (activeGroups.size < 2 && cfg.groupJoinMode != ConditionLogic.OR) return emptyMap()
+        val map = HashMap<String, List<String>>(stocks.size)
+        for (stock in stocks) {
+            val titles = matchedFilterGroupTitles(stock, cfg)
+            if (titles.isNotEmpty()) {
+                map[stock.metadata.symbol] = titles
+            }
+        }
+        return map
     }
 
     fun evaluateConditionConfig(stock: IntradayStock, cfg: ScreenerConditionConfig): Boolean {
         if (cfg.filterGroups.isNotEmpty()) {
-            return evaluateFilterGroups(stock, cfg.filterGroups)
+            return evaluateFilterGroups(stock, cfg.filterGroups, cfg.groupJoinMode)
         }
         val topLevel = buildList<Pair<Boolean, ConditionLogic>> {
             if (cfg.marketCapEnabled) {
@@ -1245,6 +1522,10 @@ object ScreenerEvaluator {
             if (cfg.unifiedScoreGateEnabled) {
                 add(evaluateUnifiedScoreGate(stock, cfg) to cfg.unifiedScoreGateJoin)
             }
+
+            if (cfg.dynamicIndicatorsEnabled) {
+                add(evaluateDynamicIndicatorSection(stock, cfg) to cfg.dynamicIndicatorsJoin)
+            }
         }
 
         if (topLevel.isEmpty()) return true
@@ -1285,9 +1566,12 @@ object ScreenerEvaluator {
         }
 
         if (cfg.filterGroups.isNotEmpty()) {
+            // Do not short-circuit OR-joined sub-screeners on a single group's condition.
+            if (cfg.groupJoinMode == ConditionLogic.OR) return true
             // Fast pre-filter for nested Chartink-style filter groups: fail fast on mandatory ALL-mode
             // Market Cap / Fundamental / Technical / Margin checks without rejecting stocks awaiting OHLC or PDF hydration.
             for (group in cfg.filterGroups) {
+                if (!group.enabled) continue
                 val active = group.conditions.filter { it.enabled }
                 if (active.isEmpty()) continue
                 if (group.matchMode == ConditionMatchMode.ALL) {
@@ -1323,7 +1607,8 @@ object ScreenerEvaluator {
                 cfg.shareholdingPdfEnabled to cfg.shareholdingPdfJoin,
                 cfg.returnPeriodEnabled to cfg.returnPeriodJoin,
                 cfg.marginScoreEnabled to cfg.marginScoreJoin,
-                cfg.unifiedScoreGateEnabled to cfg.unifiedScoreGateJoin
+                cfg.unifiedScoreGateEnabled to cfg.unifiedScoreGateJoin,
+                cfg.dynamicIndicatorsEnabled to cfg.dynamicIndicatorsJoin
             ).drop(1).any { (enabled, join) -> enabled && join == ConditionLogic.OR }
 
         if (hasTopLevelOr) {

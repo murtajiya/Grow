@@ -28,7 +28,8 @@ data class NewDetectedStockEntry(
     val screenerId: String,
     val screenerName: String,
     val detectedPrice: Double = 0.0,
-    val detectedChangePercent: Double = 0.0
+    val detectedChangePercent: Double = 0.0,
+    val matchedGroups: List<String> = emptyList()
 )
 
 @Serializable
@@ -44,7 +45,8 @@ data class NewStockAlertNotificationItem(
     val detectedPrice: Double = 0.0,
     val detectedChangePercent: Double = 0.0,
     val isRead: Boolean = false,
-    val hitCount: Int = 1
+    val hitCount: Int = 1,
+    val matchedGroups: List<String> = emptyList()
 )
 
 data class NewStockDiffResult(
@@ -218,7 +220,8 @@ object ScreenerNewStockAlertTracker {
         screenerId: String,
         screenerName: String,
         newStocks: List<IntradayStock>,
-        detectedAtMillis: Long
+        detectedAtMillis: Long,
+        matchedGroupsBySymbol: Map<String, List<String>> = emptyMap()
     ): List<NewDetectedStockEntry> {
         return newStocks.map { stock ->
             val symbol = stock.metadata.symbol
@@ -233,7 +236,8 @@ object ScreenerNewStockAlertTracker {
                 screenerId = screenerId,
                 screenerName = screenerName,
                 detectedPrice = stock.lastPrice,
-                detectedChangePercent = stock.changePercent
+                detectedChangePercent = stock.changePercent,
+                matchedGroups = matchedGroupsBySymbol[symbol].orEmpty()
             )
         }
     }
@@ -242,7 +246,8 @@ object ScreenerNewStockAlertTracker {
         screenerId: String,
         screenerName: String,
         newStocks: List<IntradayStock>,
-        detectedAtMillis: Long
+        detectedAtMillis: Long,
+        matchedGroupsBySymbol: Map<String, List<String>> = emptyMap()
     ): List<NewStockAlertNotificationItem> {
         return newStocks.map { stock ->
             val symbol = stock.metadata.symbol
@@ -260,7 +265,8 @@ object ScreenerNewStockAlertTracker {
                 detectedPrice = stock.lastPrice,
                 detectedChangePercent = stock.changePercent,
                 isRead = false,
-                hitCount = 1
+                hitCount = 1,
+                matchedGroups = matchedGroupsBySymbol[symbol].orEmpty()
             )
         }
     }
@@ -364,7 +370,8 @@ object ScreenerNewStockAlertTracker {
                     detectedPrice = if (raw.detectedPrice > 0.0) raw.detectedPrice else prev.detectedPrice,
                     detectedChangePercent = raw.detectedChangePercent,
                     isRead = false,
-                    hitCount = (prev.hitCount + incomingHits).coerceAtLeast(1)
+                    hitCount = (prev.hitCount + incomingHits).coerceAtLeast(1),
+                    matchedGroups = raw.matchedGroups.ifEmpty { prev.matchedGroups }
                 )
             } else {
                 byKey[key] = prev.copy(
@@ -391,7 +398,8 @@ object ScreenerNewStockAlertTracker {
             screenerId = item.screenerId,
             screenerName = item.screenerName,
             detectedPrice = item.detectedPrice,
-            detectedChangePercent = item.detectedChangePercent
+            detectedChangePercent = item.detectedChangePercent,
+            matchedGroups = item.matchedGroups
         )
 
     /**
@@ -411,7 +419,8 @@ object ScreenerNewStockAlertTracker {
             detectedPrice = entry.detectedPrice,
             detectedChangePercent = entry.detectedChangePercent,
             isRead = false,
-            hitCount = 1
+            hitCount = 1,
+            matchedGroups = entry.matchedGroups
         )
 
     /**

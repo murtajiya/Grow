@@ -40,8 +40,11 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.repository.MarketRepository
+import com.example.data.repository.QuoteHub
 import com.example.domain.indicator.ExchangeDeduplicator
 import com.example.domain.model.ChartPeriodTimeframe
 import com.example.domain.model.FundamentalMetrics
@@ -63,6 +66,7 @@ import com.example.ui.components.TradingViewCompactTable
 import com.example.ui.components.TradingViewDisplayMode
 import com.example.ui.components.TradingViewModeSwitcherBar
 import com.example.ui.components.TradingViewWideChartsList
+import com.example.ui.components.applyLiveQuoteSnapshot
 import com.example.ui.components.rememberPersistedTradingViewMode
 import com.example.ui.components.toMultiModeStockItem
 import com.example.ui.theme.LocalMarketColors
@@ -113,18 +117,21 @@ fun NewStocksWatchlistScreen(
     // Strict zero-network cache map used lazily by visible Cards when liveStock.candles is empty.
     val cachedCardCandles = remember { mutableStateMapOf<String, List<OhlcCandle>>() }
 
-    val multiModeItems = remember(orderedEntries, liveBySymbol, liveByTicker) {
+    val liveQuotes by QuoteHub.sharedLiveQuotes.collectAsStateWithLifecycle()
+
+    val multiModeItems = remember(orderedEntries, liveBySymbol, liveByTicker, liveQuotes) {
         orderedEntries.map { entry ->
             val symUpper = entry.symbol.uppercase(Locale.US)
             val normTicker = ExchangeDeduplicator.normalizeTicker(entry.ticker, entry.symbol)
             val liveStock = liveBySymbol[symUpper] ?: liveByTicker[normTicker]
-            if (liveStock != null) {
+            val baseItem = if (liveStock != null) {
                 liveStock.toMultiModeStockItem().copy(
                     symbol = entry.symbol,
                     ltp = liveStock.lastPrice.takeIf { it.isFinite() && it > 0.0 } ?: entry.detectedPrice,
                     changePct = liveStock.changePercent.takeIf { it.isFinite() } ?: entry.detectedChangePercent,
                     sourceScreenerName = entry.screenerName.ifBlank { null },
-                    detectedAtMillis = entry.detectedAtMillis
+                    detectedAtMillis = entry.detectedAtMillis,
+                    matchedGroups = entry.matchedGroups
                 )
             } else {
                 MultiModeStockItem(
@@ -135,9 +142,11 @@ fun NewStocksWatchlistScreen(
                     ltp = entry.detectedPrice.takeIf { it.isFinite() } ?: 0.0,
                     changePct = entry.detectedChangePercent.takeIf { it.isFinite() } ?: 0.0,
                     sourceScreenerName = entry.screenerName.ifBlank { null },
-                    detectedAtMillis = entry.detectedAtMillis
+                    detectedAtMillis = entry.detectedAtMillis,
+                    matchedGroups = entry.matchedGroups
                 )
             }
+            baseItem.applyLiveQuoteSnapshot(QuoteHub.resolveLiveSnapshot(liveQuotes, entry.symbol))
         }
     }
 
@@ -366,12 +375,19 @@ fun NewStocksWatchlistScreen(
                             }
                             val detectedText = ScreenerNewStockAlertTracker.formatDetectionDateTimeIst(entry.detectedAtMillis)
 
+                            val combinedBadge = buildList {
+                                entry.screenerName.takeIf { it.isNotBlank() }?.let(::add)
+                                if (entry.matchedGroups.isNotEmpty()) {
+                                    add(entry.matchedGroups.joinToString(" • "))
+                                }
+                            }.joinToString(" | ").ifBlank { null }
+
                             IntradayStockCard(
                                 stock = cardStock,
                                 isPinned = false,
                                 onClick = { onStockClick(entry.symbol) },
                                 onTogglePin = {},
-                                badgeText = entry.screenerName.ifBlank { null },
+                                badgeText = combinedBadge,
                                 subtitleMetaText = "Detected $detectedText",
                                 onDelete = { onRemoveStock(entry.symbol) },
                                 compact = true,

@@ -24,9 +24,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Layers
@@ -48,6 +51,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -68,6 +72,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.domain.model.ConditionLogic
 import com.example.domain.model.ConditionMatchMode
 import com.example.domain.model.MarginFilterMetric
 import com.example.domain.model.MarginScoreConditionRule
@@ -83,6 +88,7 @@ import com.example.domain.model.ShareholdingQoqConditionRule
 import com.example.domain.model.ShareholdingQoqMetric
 import com.example.domain.model.createDefaultConditionInstance
 import com.example.domain.model.defaultDown52WHighRules
+import com.example.domain.model.defaultDynamicIndicatorRules
 import com.example.domain.model.defaultMarginScoreRules
 import com.example.domain.model.defaultMarketCapRules
 import com.example.domain.model.defaultReturnPeriodRules
@@ -117,6 +123,7 @@ fun FilterBottomSheet(
         mutableStateOf(activeScreenerName)
     }
     var addConditionTargetGroupId by remember { mutableStateOf<String?>(null) }
+    var renameTargetGroup by remember { mutableStateOf<ScreenerFilterGroup?>(null) }
     var expandedByInstanceId by remember { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val focusManager = LocalFocusManager.current
@@ -333,44 +340,84 @@ fun FilterBottomSheet(
                 }
 
                 item(key = "nested_engine_summary") {
-                    val activeGroupCount = effectiveGroups.count { g -> g.conditions.any { it.enabled } }
-                    val activeFilterCount = effectiveGroups.sumOf { g -> g.conditions.count { it.enabled } }
+                    val activeGroupCount = effectiveGroups.count { g -> g.enabled && g.conditions.any { it.enabled } }
+                    val activeFilterCount = effectiveGroups.filter { it.enabled }.sumOf { g -> g.conditions.count { it.enabled } }
+                    val isOrJoin = conditionConfig.groupJoinMode == ConditionLogic.OR
                     Surface(
                         shape = RoundedCornerShape(10.dp),
                         color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.35f),
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Row(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 10.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Row(
+                                modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier.weight(1f)
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Layers,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(16.dp)
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Layers,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = if (isOrJoin) {
+                                            "Sub-Screeners joined with OR (matches ANY enabled group)"
+                                        } else {
+                                            "Sub-Screeners joined with AND (matches ALL enabled groups)"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                                 Text(
-                                    text = "Filter Groups evaluated in sequence (Group 1 AND Group 2 AND ...)",
+                                    text = "$activeGroupCount grp • $activeFilterCount on",
                                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
                                 )
                             }
-                            Text(
-                                text = "$activeGroupCount grp • $activeFilterCount on",
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "Between groups:",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                    color = marketColors.subtleText
+                                )
+                                CompactTogglePill(
+                                    label = "AND (All groups)",
+                                    selected = !isOrJoin,
+                                    onClick = {
+                                        onUpdateConditionConfig { cfg ->
+                                            cfg.copy(isCustomized = true, groupJoinMode = ConditionLogic.AND)
+                                        }
+                                    },
+                                    testTag = "group_join_and_pill"
+                                )
+                                CompactTogglePill(
+                                    label = "OR (Any group)",
+                                    selected = isOrJoin,
+                                    onClick = {
+                                        onUpdateConditionConfig { cfg ->
+                                            cfg.copy(isCustomized = true, groupJoinMode = ConditionLogic.OR)
+                                        }
+                                    },
+                                    testTag = "group_join_or_pill"
+                                )
+                            }
                         }
                     }
                 }
@@ -379,6 +426,7 @@ fun FilterBottomSheet(
                     items = effectiveGroups,
                     key = { index, group -> "filter_group_${index}_${group.groupId}" }
                 ) { index, group ->
+                    val joinLabel = if (conditionConfig.groupJoinMode == ConditionLogic.OR) "OR" else "AND"
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -397,14 +445,38 @@ fun FilterBottomSheet(
                                 )
                                 Surface(
                                     shape = RoundedCornerShape(999.dp),
-                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f))
+                                    color = if (joinLabel == "OR") {
+                                        MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.85f)
+                                    } else {
+                                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+                                    },
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (joinLabel == "OR") {
+                                            MaterialTheme.colorScheme.tertiary.copy(alpha = 0.5f)
+                                        } else {
+                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
+                                        }
+                                    ),
+                                    onClick = {
+                                        val nextJoin = if (joinLabel == "OR") ConditionLogic.AND else ConditionLogic.OR
+                                        onUpdateConditionConfig { cfg ->
+                                            cfg.copy(isCustomized = true, groupJoinMode = nextJoin)
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("group_divider_join_${group.groupId}")
                                 ) {
                                     Text(
-                                        text = "AND",
+                                        text = joinLabel,
                                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
                                         fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.primary,
+                                        color = if (joinLabel == "OR") {
+                                            MaterialTheme.colorScheme.onTertiaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.primary
+                                        },
                                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp)
                                     )
                                 }
@@ -418,7 +490,35 @@ fun FilterBottomSheet(
                         FilterGroupBlockCard(
                             groupIndex = index,
                             group = group,
+                            canMoveUp = index > 0,
+                            canMoveDown = index < effectiveGroups.lastIndex,
                             canDeleteGroup = effectiveGroups.size > 1,
+                            onToggleGroupEnabled = { checked ->
+                                updateGroups { groups ->
+                                    groups.map { g ->
+                                        if (g.groupId == group.groupId) g.copy(enabled = checked) else g
+                                    }
+                                }
+                            },
+                            onRenameGroup = { renameTargetGroup = group },
+                            onMoveUp = {
+                                updateGroups { groups ->
+                                    val i = groups.indexOfFirst { it.groupId == group.groupId }
+                                    if (i <= 0) groups else groups.toMutableList().apply {
+                                        val item = removeAt(i)
+                                        add(i - 1, item)
+                                    }
+                                }
+                            },
+                            onMoveDown = {
+                                updateGroups { groups ->
+                                    val i = groups.indexOfFirst { it.groupId == group.groupId }
+                                    if (i < 0 || i >= groups.lastIndex) groups else groups.toMutableList().apply {
+                                        val item = removeAt(i)
+                                        add(i + 1, item)
+                                    }
+                                }
+                            },
                             onSelectMatchMode = { mode ->
                                 updateGroups { groups ->
                                     groups.map { g ->
@@ -498,10 +598,11 @@ fun FilterBottomSheet(
                             updateGroups { groups ->
                                 groups + ScreenerFilterGroup(
                                     groupId = newGroupId,
-                                    title = "Custom Filter Group $nextIdx",
-                                    matchMode = ConditionMatchMode.AT_LEAST_N,
+                                    title = "Sub-Screener $nextIdx",
+                                    matchMode = ConditionMatchMode.ALL,
                                     minPassN = 1,
-                                    conditions = emptyList()
+                                    conditions = emptyList(),
+                                    enabled = true
                                 )
                             }
                             addConditionTargetGroupId = newGroupId
@@ -510,7 +611,7 @@ fun FilterBottomSheet(
                         border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(44.dp)
+                            .height(48.dp)
                             .testTag("add_filter_group_button")
                     ) {
                         Icon(
@@ -520,7 +621,7 @@ fun FilterBottomSheet(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = "+ Add \"Pass Any N\" Group",
+                            text = "+ Add Sub-Screener Group",
                             fontWeight = FontWeight.Bold
                         )
                     }
@@ -598,6 +699,44 @@ fun FilterBottomSheet(
             }
         )
     }
+    val targetGroupToRename = renameTargetGroup
+    if (targetGroupToRename != null) {
+        var nameInput by remember(targetGroupToRename.groupId) { mutableStateOf(targetGroupToRename.title) }
+        AlertDialog(
+            onDismissRequest = { renameTargetGroup = null },
+            title = { Text("Rename Sub-Screener") },
+            text = {
+                OutlinedTextField(
+                    value = nameInput,
+                    onValueChange = { nameInput = it },
+                    label = { Text("Group Name (e.g. Pullback, Breakout)") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("rename_group_input")
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val cleaned = nameInput.trim().take(48)
+                        if (cleaned.isNotEmpty()) {
+                            updateGroups { groups ->
+                                groups.map { g ->
+                                    if (g.groupId == targetGroupToRename.groupId) g.copy(title = cleaned) else g
+                                }
+                            }
+                        }
+                        renameTargetGroup = null
+                    },
+                    modifier = Modifier.testTag("rename_group_confirm")
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameTargetGroup = null }) { Text("Cancel") }
+            }
+        )
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -605,7 +744,13 @@ fun FilterBottomSheet(
 private fun FilterGroupBlockCard(
     groupIndex: Int,
     group: ScreenerFilterGroup,
+    canMoveUp: Boolean,
+    canMoveDown: Boolean,
     canDeleteGroup: Boolean,
+    onToggleGroupEnabled: (Boolean) -> Unit,
+    onRenameGroup: () -> Unit,
+    onMoveUp: () -> Unit,
+    onMoveDown: () -> Unit,
     onSelectMatchMode: (ConditionMatchMode) -> Unit,
     onChangeMinPassN: (Int) -> Unit,
     onDeleteGroup: () -> Unit,
@@ -620,7 +765,7 @@ private fun FilterGroupBlockCard(
     val maxN = enabledCount.coerceAtLeast(1)
     val clampedN = group.minPassN.coerceIn(1, maxN)
     val isAnyNMode = group.matchMode == ConditionMatchMode.AT_LEAST_N || group.matchMode == ConditionMatchMode.ANY
-    val isActiveGroup = enabledCount > 0
+    val isActiveGroup = group.enabled && enabledCount > 0
 
     Surface(
         shape = RoundedCornerShape(14.dp),
@@ -647,7 +792,7 @@ private fun FilterGroupBlockCard(
                 .padding(10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // Group Title Row
+            // Group Title Row with Rename, Reorder, Delete, and Enable/Disable Switch
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -667,7 +812,13 @@ private fun FilterGroupBlockCard(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
-                    if (!isActiveGroup) {
+                    if (!group.enabled) {
+                        Text(
+                            text = "Disabled — skipped during scan",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            color = marketColors.subtleText
+                        )
+                    } else if (!isActiveGroup) {
                         Text(
                             text = "Optional (0 active — toggle any condition below to activate)",
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
@@ -675,18 +826,64 @@ private fun FilterGroupBlockCard(
                         )
                     }
                 }
+                Switch(
+                    checked = group.enabled,
+                    onCheckedChange = onToggleGroupEnabled,
+                    modifier = Modifier.testTag("toggle_group_enabled_${group.groupId}")
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(
+                    onClick = onRenameGroup,
+                    modifier = Modifier.testTag("rename_group_${group.groupId}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Edit,
+                        contentDescription = "Rename sub-screener group",
+                        tint = marketColors.subtleText,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                if (canMoveUp) {
+                    IconButton(
+                        onClick = onMoveUp,
+                        modifier = Modifier.testTag("move_up_group_${group.groupId}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ArrowUpward,
+                            contentDescription = "Move group up",
+                            tint = marketColors.subtleText,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+                if (canMoveDown) {
+                    IconButton(
+                        onClick = onMoveDown,
+                        modifier = Modifier.testTag("move_down_group_${group.groupId}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ArrowDownward,
+                            contentDescription = "Move group down",
+                            tint = marketColors.subtleText,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
                 if (canDeleteGroup) {
                     IconButton(
                         onClick = onDeleteGroup,
-                        modifier = Modifier
-                            .size(32.dp)
-                            .testTag("delete_group_${group.groupId}")
+                        modifier = Modifier.testTag("delete_group_${group.groupId}")
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.DeleteOutline,
                             contentDescription = "Delete filter group",
                             tint = MaterialTheme.colorScheme.error.copy(alpha = 0.85f),
-                            modifier = Modifier.size(17.dp)
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                 }
@@ -909,6 +1106,13 @@ private fun toggleConditionInstanceEnabled(
             } else base
             sec.copy(unifiedScoreGateEnabled = true, unifiedScoreGateRules = ensured)
         }
+        ScreenerConditionType.DYNAMIC_INDICATORS -> {
+            val base = sec.dynamicIndicatorRules.ifEmpty { defaultDynamicIndicatorRules() }
+            val ensured = if (base.none { it.enabled }) {
+                base.map { it.copy(enabled = true) }
+            } else base
+            sec.copy(dynamicIndicatorsEnabled = true, dynamicIndicatorRules = ensured)
+        }
         else -> return instance.copy(enabled = true)
     }
     return instance.applySectionConfig(updatedSec).copy(enabled = true)
@@ -1014,6 +1218,12 @@ private fun buildConditionInstanceSubtitle(instance: ScreenerConditionInstance):
             if (active == 0) "MS, OPM%, NPM%, EBITDA%, Δ%" else "$active metric(s) active"
         }
         ScreenerConditionType.UNIFIED_SCORE_GATE -> buildUnifiedScoreGateSubtitle(sec)
+        ScreenerConditionType.DYNAMIC_INDICATORS -> {
+            val active = sec.dynamicIndicatorRules.filter { it.enabled }
+            if (active.isEmpty()) "0 active rules"
+            else active.take(2).joinToString(" • ") { formatDynamicIndicatorRuleSummary(it) } +
+                if (active.size > 2) " +${active.size - 2}" else ""
+        }
     }
 }
 
@@ -1224,6 +1434,10 @@ private fun ConditionInstanceCard(
                             cfg = sectionCfg,
                             onUpdate = onUpdateSectionConfig
                         )
+                        ScreenerConditionType.DYNAMIC_INDICATORS -> DynamicIndicatorSectionEditor(
+                            cfg = sectionCfg,
+                            onUpdate = onUpdateSectionConfig
+                        )
                     }
                 }
             }
@@ -1260,6 +1474,7 @@ private fun AddConditionPickerDialog(
             ConditionPickerOption("ret", ScreenerConditionType.RETURN_PERIODS, "11. Multi-Period Returns (RS)", "1D% to 5Y% return thresholds"),
             ConditionPickerOption("ms", ScreenerConditionType.MARGIN_SCORE, "12. Margin Score (MS)", "MS, OPM%, NPM%, EBITDA%, Margin Δ%"),
             ConditionPickerOption("usg", ScreenerConditionType.UNIFIED_SCORE_GATE, "14. Unified Scores Gate (Any N of 5)", "Match Any N of FS, RS, SS, MS, MAS (0–100)"),
+            ConditionPickerOption("dyn", ScreenerConditionType.DYNAMIC_INDICATORS, "15. Dynamic Indicators (RSI, VWAP, Breakout, 1D%)", "Prev OHLC/4, Dist EMA20, Close>EMA, 1D%, RSI, VWAP, High(N), VG%, TS"),
             ConditionPickerOption("h52", ScreenerConditionType.DOWN_52W_HIGH, "5. Down from 52-Week High", "Pullback % below 52W High"),
             ConditionPickerOption("l52", ScreenerConditionType.UP_52W_LOW, "6. Up from 52-Week Low", "Recovery % above 52W Low"),
             ConditionPickerOption("pi", ScreenerConditionType.PRICE_INDICATORS, "9. Price Indicators", "Multi-TF OHLC, BB, Supertrend, Ichimoku, Max/Min")

@@ -2,6 +2,7 @@ package com.example.ui.components
 
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.repository.QuoteHub
 import com.example.data.repository.TechnicalScoreHub
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -64,7 +65,24 @@ fun IntradayStockCard(
     compact: Boolean = false
 ) {
     val marketColors = LocalMarketColors.current
-    val isPositive = stock.change >= 0
+    val liveQuotes by QuoteHub.sharedLiveQuotes.collectAsStateWithLifecycle()
+    val liveSnap = QuoteHub.resolveLiveSnapshot(liveQuotes, stock.metadata.symbol)
+    val liveStock = if (liveSnap != null) {
+        stock.copy(
+            lastPrice = if (liveSnap.ltp.isFinite() && liveSnap.ltp > 0.0) liveSnap.ltp else stock.lastPrice,
+            changePercent = if (liveSnap.changePct.isFinite()) liveSnap.changePct else stock.changePercent,
+            volume = if (liveSnap.volume > 0L) liveSnap.volume else stock.volume,
+            dayHigh = if (liveSnap.dayHigh > 0.0) liveSnap.dayHigh else stock.dayHigh,
+            dayLow = if (liveSnap.dayLow > 0.0) liveSnap.dayLow else stock.dayLow,
+            exchangeTimestampMillis = liveSnap.exchangeTimestampMillis.takeIf { it > 0L } ?: stock.exchangeTimestampMillis,
+            lastUpdatedMillis = liveSnap.fetchedAtMillis.takeIf { it > 0L } ?: stock.lastUpdatedMillis,
+            isFromCache = if (liveSnap.fetchedAtMillis > 0L) false else stock.isFromCache,
+            volumeVsWeekAvgPercent = liveSnap.vgPct ?: stock.volumeVsWeekAvgPercent
+        )
+    } else {
+        stock
+    }
+    val isPositive = liveStock.changePercent >= 0.0
     val deltaColor = if (isPositive) marketColors.gain else marketColors.loss
     val deltaBg = if (isPositive) marketColors.gainContainer else marketColors.lossContainer
 
@@ -188,11 +206,11 @@ fun IntradayStockCard(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
-                        if (stock.lastUpdatedMillis > 0L) {
+                        if (liveStock.lastUpdatedMillis > 0L) {
                             QuoteTimestampBadge(
-                                lastUpdatedMillis = stock.lastUpdatedMillis,
-                                isFromCache = stock.isFromCache,
-                                exchangeTimestampMillis = stock.exchangeTimestampMillis
+                                lastUpdatedMillis = liveStock.lastUpdatedMillis,
+                                isFromCache = liveStock.isFromCache,
+                                exchangeTimestampMillis = liveStock.exchangeTimestampMillis
                             )
                         }
                     }
@@ -220,9 +238,9 @@ fun IntradayStockCard(
                 ) {
                     Text(
                         text = if (compact) {
-                            "₹${Formatters.formatNumber(stock.lastPrice, 1)}"
+                            "₹${Formatters.formatNumber(liveStock.lastPrice, 1)}"
                         } else {
-                            Formatters.formatSignedPercent(stock.changePercent)
+                            Formatters.formatSignedPercent(liveStock.changePercent)
                         },
                         style = TabularPriceStyle.copy(
                             fontSize = if (compact) 10.5.sp else 11.sp,
@@ -288,8 +306,8 @@ fun IntradayStockCard(
             val uScores = com.example.domain.indicator.UnifiedScoreEngine.resolve(unifiedScores, stock.metadata.symbol)
             val hubTs = TechnicalScoreHub.resolve(hubScores, stock.metadata.symbol, "15m")
                 ?: TechnicalScoreHub.resolve(hubScores, stock.metadata.symbol, "1D")
-            val effectiveTsScore = hubTs?.score ?: uScores?.tsScore ?: stock.technicals.technicalScore
-            val effectiveTsRating = hubTs?.scoreRating ?: uScores?.tsRating ?: stock.technicals.technicalRating
+            val effectiveTsScore = liveSnap?.tsScore ?: hubTs?.score ?: uScores?.tsScore ?: liveStock.technicals.technicalScore
+            val effectiveTsRating = liveSnap?.tsRating ?: hubTs?.scoreRating ?: uScores?.tsRating ?: liveStock.technicals.technicalRating
             val effectiveFsScore = uScores?.fsScore ?: stock.fundamentalSummary.fundamentalScore
             val effectiveFsRating = uScores?.fsRating ?: stock.fundamentalSummary.fundamentalRating
             val effectiveMas = uScores?.masScore

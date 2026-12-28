@@ -68,7 +68,10 @@ data class StockScores(
     val tsTimeframe: ChartTimeframe,
     val payloadTimestampMillis: Long = 0L,
     val totalScore: Int? = null
-)
+) {
+    val ssTier: String?
+        get() = ssScore?.let { UnifiedScoreEngine.shareholdingTierLabel(it) }
+}
 
 /**
  * Single Source of Truth for ALL stock scores (`FS`, `RS`, `SS`, `MS`, `MAS`, `TS`).
@@ -91,18 +94,22 @@ object UnifiedScoreEngine {
         (SS_NEUTRAL_SCORE + (qoq * 50.0)).coerceIn(0.0, 100.0)
 
     /**
-     * Count-based pure-QoQ Shareholding Score (`SS`, 0..100) evaluating the 4 QoQ changes:
-     * `promoterQoq`, `fiiQoq`, `diiQoq`, and `fPctQoq` (where `F% = Promoter + FII + DII`).
+     * Single source of truth for Shareholding Score (`SS`, 0..100) evaluating `promoterQoq`,
+     * `fiiQoq`, `diiQoq`, and `fPctQoq = promoterQoq + fiiQoq + diiQoq`.
      *
-     * Count how many available metrics have `QoQ >= 0.0%`:
-     * - 4/4 `>= 0%` → **100** (`Good`)
-     * - 3/4 `>= 0%` → **85** (`Good`)
-     * - 2/4 `>= 0%` → **70** (`Good`)
-     * - 1/4 `>= 0%` → **45** (`Average`)
-     * - 0/4 `>= 0%` → **20** (`Weak`)
-     *
-     * When fewer than 4 metrics are available, scales proportionally by `nonNegCount / availableCount`.
-     * Returns `null` only when all 4 components are missing.
+     * - Returns `null` when ALL inputs are `null` so new IPOs / missing-data stocks are never penalized.
+     * - Counts `posCount` = number of non-null `[promoterQoq, fiiQoq, diiQoq]` that are `>= -0.05%`
+     *   (rounding / ESOP tolerance).
+     * - Exact score & tier mapping (no gaps):
+     *   - All non-null `>= 0.0%` AND `fPctQoq >= 0.0%` -> **100** (`Very Strong`)
+     *   - `posCount >= 2` AND `fPctQoq >= -0.50%` -> **80** (`Strong`)
+     *   - `posCount == 1` AND `fPctQoq >= -0.50%` -> **60** (`Stable`)
+     *   - `posCount == 0` AND `fPctQoq >= -0.50%` -> **55** (`Stable`)
+     *   - `posCount >= 1` AND `fPctQoq in -0.80 until -0.50` -> **50** (`Average`)
+     *   - `posCount >= 2` AND `fPctQoq < -0.80%` -> **50** (`Average`)
+     *   - `posCount == 1` AND `fPctQoq < -0.80%` -> **35** (`Caution`)
+     *   - `posCount == 0` AND `fPctQoq in -0.80 until -0.50` -> **35** (`Caution`)
+     *   - `posCount == 0` AND `fPctQoq < -0.80%` -> **15** (`Weak`)
      */
     fun computeShareholdingScore(
         promoterQoq: Double?,
@@ -113,39 +120,112 @@ object UnifiedScoreEngine {
         val p = promoterQoq?.takeIf { it.isFinite() }
         val f = fiiQoq?.takeIf { it.isFinite() }
         val d = diiQoq?.takeIf { it.isFinite() }
+        val splits = listOfNotNull(p, f, d)
         val fPctQoq = when {
             p != null && f != null && d != null -> p + f + d
-            else -> pdfQoq?.takeIf { it.isFinite() }
+            pdfQoq != null && pdfQoq.isFinite() -> pdfQoq
+            splits.isNotEmpty() -> splits.sum()
+            else -> null
         }
 
-        val available = listOfNotNull(p, f, d, fPctQoq)
-        if (available.isEmpty()) return null
+        if (splits.isEmpty() && fPctQoq == null) return null
 
-        val nonNegCount = available.count { it >= 0.0 }
-        return if (available.size == 4) {
-            when (nonNegCount) {
-                4 -> 100
-                3 -> 85
-                2 -> 70
-                1 -> 45
-                else -> 20
+        val fPct = fPctQoq ?: splits.sum()
+        if (splits.isEmpty()) {
+            return when {
+                fPct >= 0.0 -> 100
+                fPct >= -0.50 -> 55
+                fPct >= -0.80 -> 35
+                else -> 15
             }
-        } else {
-            val ratio = nonNegCount.toDouble() / available.size.toDouble()
-            when {
-                ratio >= 0.99 -> 100
-                ratio >= 0.70 -> 85
-                ratio >= 0.50 -> 70
-                nonNegCount > 0 -> 45
-                else -> 20
-            }
+        }
+
+        val posCount = splits.count { it >= -0.05 }
+        val allNonNeg = splits.all { it >= 0.0 }
+        return when {
+            allNonNeg && fPct >= 0.0 -> 100
+            posCount >= 2 && fPct >= -0.50 -> 80
+            posCount == 1 && fPct >= -0.50 -> 60
+            posCount == 0 && fPct >= -0.50 -> 55
+            posCount >= 1 && fPct >= -0.80 -> 50
+            posCount >= 2 -> 50
+            posCount == 1 -> 35
+            fPct >= -0.80 -> 35
+            else -> 15
         }
     }
 
+    fun shareholdingTierLabel(score: Int): String = when {
+        score >= 100 -> "Very Strong"
+        score >= 80 -> "Strong"
+        score >= 55 -> "Stable"
+        score >= 50 -> "Average"
+        score >= 35 -> "Caution"
+        else -> "Weak"
+    }
+
     fun ratingForShareholdingScore(score: Int): ShareholdingScoreRating = when {
-        score >= 70 -> ShareholdingScoreRating.GOOD
-        score >= 45 -> ShareholdingScoreRating.CAUTION
+        score >= 80 -> ShareholdingScoreRating.STRONG
+        score >= 55 -> ShareholdingScoreRating.GOOD
+        score >= 35 -> ShareholdingScoreRating.CAUTION
         else -> ShareholdingScoreRating.WEAK
+    }
+
+    fun evaluateShareholdingSummary(
+        promoterLatestPct: Double? = null,
+        promoterQoqPct: Double? = null,
+        fiiLatestPct: Double? = null,
+        fiiQoqPct: Double? = null,
+        diiLatestPct: Double? = null,
+        diiQoqPct: Double? = null,
+        pdfLatestPct: Double? = null,
+        pdfQoqPct: Double? = null,
+        latestQuarterLabel: String? = null,
+        previousQuarterLabel: String? = null
+    ): ShareholdingScoreSummary {
+        val p = promoterQoqPct?.takeIf { it.isFinite() }
+        val f = fiiQoqPct?.takeIf { it.isFinite() }
+        val d = diiQoqPct?.takeIf { it.isFinite() }
+        val splits = listOfNotNull(p, f, d)
+        val combinedFPctQoq = when {
+            p != null && f != null && d != null -> p + f + d
+            pdfQoqPct != null && pdfQoqPct.isFinite() -> pdfQoqPct
+            splits.isNotEmpty() -> splits.sum()
+            else -> null
+        }
+
+        val finalScore = computeShareholdingScore(
+            promoterQoq = p,
+            fiiQoq = f,
+            diiQoq = d,
+            pdfQoq = pdfQoqPct
+        ) ?: return ShareholdingScoreSummary(
+            promoterLatestPct = promoterLatestPct?.takeIf { it.isFinite() },
+            fiiLatestPct = fiiLatestPct?.takeIf { it.isFinite() },
+            diiLatestPct = diiLatestPct?.takeIf { it.isFinite() },
+            pdfLatestPct = pdfLatestPct?.takeIf { it.isFinite() },
+            latestQuarterLabel = latestQuarterLabel,
+            previousQuarterLabel = previousQuarterLabel,
+            hasData = false,
+            tierLabel = null
+        )
+
+        return ShareholdingScoreSummary(
+            score = finalScore,
+            rating = ratingForShareholdingScore(finalScore),
+            promoterLatestPct = promoterLatestPct?.takeIf { it.isFinite() },
+            promoterQoqPct = p,
+            fiiLatestPct = fiiLatestPct?.takeIf { it.isFinite() },
+            fiiQoqPct = f,
+            diiLatestPct = diiLatestPct?.takeIf { it.isFinite() },
+            diiQoqPct = d,
+            pdfLatestPct = pdfLatestPct?.takeIf { it.isFinite() },
+            pdfQoqPct = combinedFPctQoq,
+            latestQuarterLabel = latestQuarterLabel,
+            previousQuarterLabel = previousQuarterLabel,
+            hasData = true,
+            tierLabel = shareholdingTierLabel(finalScore)
+        )
     }
 
     /**
@@ -431,21 +511,30 @@ object UnifiedScoreEngine {
             val norm = normalizeSymbol(rawSymbol)
             if (norm.isEmpty()) continue
             val existing = cache[norm] ?: cache[norm.substringBefore('.')] ?: continue
-            if (existing.ssScore != summary.score ||
-                existing.ssRating != summary.rating ||
-                existing.ssSummary.pdfQoqPct != summary.pdfQoqPct ||
-                existing.ssSummary.promoterQoqPct != summary.promoterQoqPct ||
-                existing.ssSummary.fiiQoqPct != summary.fiiQoqPct ||
-                existing.ssSummary.diiQoqPct != summary.diiQoqPct
+            val normalized = if (summary.tierLabel.isNullOrBlank()) {
+                summary.copy(
+                    rating = ratingForShareholdingScore(summary.score),
+                    tierLabel = shareholdingTierLabel(summary.score)
+                )
+            } else {
+                summary
+            }
+            if (existing.ssScore != normalized.score ||
+                existing.ssRating != normalized.rating ||
+                existing.ssSummary.tierLabel != normalized.tierLabel ||
+                existing.ssSummary.pdfQoqPct != normalized.pdfQoqPct ||
+                existing.ssSummary.promoterQoqPct != normalized.promoterQoqPct ||
+                existing.ssSummary.fiiQoqPct != normalized.fiiQoqPct ||
+                existing.ssSummary.diiQoqPct != normalized.diiQoqPct
             ) {
                 cache[existing.symbol] = existing.copy(
-                    ssScore = summary.score,
-                    ssRating = summary.rating,
-                    ssSummary = summary,
+                    ssScore = normalized.score,
+                    ssRating = normalized.rating,
+                    ssSummary = normalized,
                     totalScore = computeTotalScore(
                         fsScore = existing.fsScore,
                         rsScore = existing.rsScore,
-                        ssScore = summary.score,
+                        ssScore = normalized.score,
                         msScore = existing.msScore,
                         masScore = existing.masScore
                     )

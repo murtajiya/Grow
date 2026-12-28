@@ -149,7 +149,8 @@ data class ScreenerUiState(
     val qualityUniverseActiveCount: Int = 0,
     val qualityUniverseDroppedCount: Int = 0,
     val qualityUniverseLastScanDateIst: String = "",
-    val isRefreshingQualityList: Boolean = false
+    val isRefreshingQualityList: Boolean = false,
+    val matchedGroupsBySymbol: Map<String, List<String>> = emptyMap()
 ) {
     fun displayNameForTab(tab: GrowwScreenerTab): String =
         builtInConfigs[tab]?.name?.trim()?.takeIf { it.isNotEmpty() } ?: tab.label
@@ -240,6 +241,8 @@ class ScreenerViewModel(
     private val qualitySummaryFlow = MutableStateFlow(com.example.data.repository.MasterQualitySummary())
     @Volatile
     private var didReevalFsFromCacheThisSession: Boolean = false
+    @Volatile
+    private var hasReceivedInitialCloudMqSnapshot: Boolean = false
     private var latestStocksForQuality: List<IntradayStock> = emptyList()
     private var latestSavedScreeners: List<SavedScreener> = emptyList()
     private var latestBuiltInConfigs: Map<GrowwScreenerTab, SavedScreener> = emptyMap()
@@ -486,6 +489,13 @@ class ScreenerViewModel(
             if (err is CancellationException) throw err
             Log.w("ScreenerViewModel", "Screener filter evaluation error: ${err.message}")
         }.getOrElse { emptyList() }
+        val matchedGroupsMap = if (isAtlasLiveSelected) {
+            emptyMap()
+        } else {
+            runCatching {
+                ScreenerEvaluator.computeMatchedGroupsBySymbol(growFiltered, filters.conditionConfig)
+            }.getOrDefault(emptyMap())
+        }
 
         val filtered = if (isAtlasLiveSelected) {
             if (atlasSnapshot.symbolsInOrder.isEmpty()) {
@@ -624,7 +634,8 @@ class ScreenerViewModel(
             qualityUniverseActiveCount = qualitySummary.activeCount,
             qualityUniverseDroppedCount = qualitySummary.removedCount,
             qualityUniverseLastScanDateIst = qualitySummary.lastRefreshedDate,
-            isRefreshingQualityList = isRefreshingQuality
+            isRefreshingQualityList = isRefreshingQuality,
+            matchedGroupsBySymbol = matchedGroupsMap
         )
     }.flowOn(Dispatchers.Default)
         .catch { e ->
@@ -657,7 +668,7 @@ class ScreenerViewModel(
                         latestBuiltInConfigs = latestBuiltInConfigs + migration.migratedBuiltIns
                         migration.migratedBuiltIns.forEach { (tab, cfg) ->
                             pendingBuiltInUpserts[tab] = cfg
-                            syncScreenerToCloud(cfg, isBuiltIn = true)
+                            syncScreenerToCloud(cfg, isBuiltIn = true, preserveZeroUpdatedAt = true)
                         }
                     }
                     if (migration.migratedSavedScreeners.isNotEmpty()) {
@@ -667,7 +678,7 @@ class ScreenerViewModel(
                         )
                         migration.migratedSavedScreeners.forEach { saved ->
                             pendingSavedUpserts[saved.id] = saved
-                            syncScreenerToCloud(saved, isBuiltIn = false)
+                            syncScreenerToCloud(saved, isBuiltIn = false, preserveZeroUpdatedAt = true)
                         }
                     }
                 }
@@ -739,12 +750,52 @@ class ScreenerViewModel(
                     .collect { activeMap ->
                         qualityActiveStocksFlow.value = activeMap
                         quoteHub?.updateScreenerPoolSymbols(activeMap.keys)
+                        if (activeMap.isNotEmpty()) {
+                            kotlinx.coroutines.withContext(Dispatchers.Default) {
+                                val ssUpdates = HashMap<String, com.example.domain.model.ShareholdingScoreSummary>(activeMap.size)
+                                for ((sym, row) in activeMap) {
+                                    val incomingSplits = listOfNotNull(
+                                        row.promoterQoqPct?.takeIf { it.isFinite() },
+                                        row.fiiQoqPct?.takeIf { it.isFinite() },
+                                        row.diiQoqPct?.takeIf { it.isFinite() }
+                                    ).size
+                                    val existing = com.example.domain.indicator.UnifiedScoreEngine.getCached(sym)
+                                    val existingSplits = existing?.ssSummary?.let { s ->
+                                        listOfNotNull(s.promoterQoqPct, s.fiiQoqPct, s.diiQoqPct).size
+                                    } ?: 0
+                                    if (existing != null && existing.ssScore != null && incomingSplits < existingSplits) {
+                                        continue
+                                    }
+                                    val summary = com.example.domain.indicator.UnifiedScoreEngine.evaluateShareholdingSummary(
+                                        promoterLatestPct = row.promoterHolding,
+                                        promoterQoqPct = row.promoterQoqPct,
+                                        fiiLatestPct = row.fiiHolding,
+                                        fiiQoqPct = row.fiiQoqPct,
+                                        diiLatestPct = row.diiHolding,
+                                        diiQoqPct = row.diiQoqPct,
+                                        pdfLatestPct = row.pdfLatestPct,
+                                        pdfQoqPct = row.pdfQoqPct
+                                    )
+                                    if (summary.hasData) {
+                                        ssUpdates[sym] = summary
+                                    }
+                                }
+                                if (ssUpdates.isNotEmpty()) {
+                                    com.example.domain.indicator.UnifiedScoreEngine.publishShareholdingUpdates(ssUpdates)
+                                }
+                            }
+                        }
                     }
             }
             viewModelScope.launch(Dispatchers.IO) {
                 qRepo.observeSummary()
                     .catch { e -> Log.w("ScreenerViewModel", "Master Quality summary stream error: ${e.message}") }
-                    .collect { summary -> qualitySummaryFlow.value = summary }
+                    .collect { summary ->
+                        qualitySummaryFlow.value = summary
+                        com.example.data.repository.SyncDiagnosticsStore.updateCounts(
+                            mqActiveCount = summary.activeCount
+                        )
+                    }
             }
             viewModelScope.launch(Dispatchers.IO) {
                 combine(
@@ -833,8 +884,15 @@ class ScreenerViewModel(
                             }.getOrNull()
                             if (updated != null) {
                                 qualitySummaryFlow.value = updated
-                                if (!reevalNeeded && updated.activeCount > 1) {
+                                val cloudGateOpen = cloudSyncRepository == null ||
+                                    currentUserId == null ||
+                                    hasReceivedInitialCloudMqSnapshot
+                                if (!reevalNeeded && updated.activeCount > 1 && cloudGateOpen) {
                                     syncMasterQualitySymbolsToCloud(updated.lastRefreshedDate, updated.lastEvaluatedAtMillis)
+                                } else if (!reevalNeeded && updated.activeCount > 1) {
+                                    com.example.data.repository.SyncDiagnosticsStore.logWarn(
+                                        "Deferred startup MQ push until initial cloud snapshot arrives (localActive=${updated.activeCount})"
+                                    )
                                 }
                             }
                         }
@@ -1032,12 +1090,17 @@ class ScreenerViewModel(
                         }
 
                         if (diff.newMatches.isNotEmpty()) {
+                            val matchedGroupsBySym = ScreenerEvaluator.computeMatchedGroupsBySymbol(
+                                stocks = diff.newMatches,
+                                cfg = criteria.conditionConfig
+                            )
                             watchlistAdditions.addAll(
                                 ScreenerNewStockAlertTracker.toDetectedWatchlistEntries(
                                     screenerId = screenerId,
                                     screenerName = screenerName,
                                     newStocks = diff.newMatches,
-                                    detectedAtMillis = nowMillis
+                                    detectedAtMillis = nowMillis,
+                                    matchedGroupsBySymbol = matchedGroupsBySym
                                 )
                             )
                             historyAdditions.addAll(
@@ -1045,7 +1108,8 @@ class ScreenerViewModel(
                                     screenerId = screenerId,
                                     screenerName = screenerName,
                                     newStocks = diff.newMatches,
-                                    detectedAtMillis = nowMillis
+                                    detectedAtMillis = nowMillis,
+                                    matchedGroupsBySymbol = matchedGroupsBySym
                                 )
                             )
                             newStockEvents.add(
@@ -1934,12 +1998,15 @@ class ScreenerViewModel(
                 }
 
                 // Push any newer or missing local screeners to Firestore so both devices converge immediately
+                val pushErrors = mutableListOf<String>()
                 savedToPush.forEach { screener ->
                     runCatching {
                         syncRepo.saveScreener(uid, screener, isBuiltIn = false)
                         pendingSavedUpserts.remove(screener.id, screener)
                     }.onFailure { err ->
-                        Log.w("ScreenerViewModel", "Force sync push failed for ${screener.id}: ${err.message}")
+                        val msg = CloudSyncRepository.formatCloudSyncError("users/$uid/screeners/${screener.id}", err)
+                        pushErrors.add(msg)
+                        Log.w("ScreenerViewModel", "Force sync push failed for ${screener.id}: $msg")
                     }
                 }
                 builtInsToPush.forEach { cfg ->
@@ -1947,10 +2014,15 @@ class ScreenerViewModel(
                         syncRepo.saveScreener(uid, cfg, isBuiltIn = true)
                         pendingBuiltInUpserts.remove(cfg.screenerTab, cfg)
                     }.onFailure { err ->
-                        Log.w("ScreenerViewModel", "Force sync push failed for ${cfg.screenerTab}: ${err.message}")
+                        val msg = CloudSyncRepository.formatCloudSyncError("users/$uid/screeners/${cfg.screenerTab}", err)
+                        pushErrors.add(msg)
+                        Log.w("ScreenerViewModel", "Force sync push failed for ${cfg.screenerTab}: $msg")
                     }
                 }
 
+                val prevSavedSnapshot = latestSavedScreeners
+                val prevBuiltInsSnapshot = latestBuiltInConfigs
+                val didLocalChange = cleanedSaved != prevSavedSnapshot || mergedBuiltIns != prevBuiltInsSnapshot
                 latestSavedScreeners = cleanedSaved
                 latestBuiltInConfigs = mergedBuiltIns
                 latestDeletedBuiltInTabs = reconciledDeletedBuiltIns
@@ -1960,8 +2032,27 @@ class ScreenerViewModel(
                         builtIns = mergedBuiltIns,
                         deletedBuiltIns = reconciledDeletedBuiltIns
                     )
-                }.onFailure { if (it is CancellationException) throw it }
+                }.onFailure { err ->
+                    if (err is CancellationException) throw err
+                    com.example.data.repository.SyncDiagnosticsStore.logPullFail("local_datastore_screeners", err)
+                }
                 reconcileCloudAlertIds(cleanedSaved, mergedBuiltIns)
+                val maxRemoteTs = maxOf(
+                    pulled.savedScreeners.maxOfOrNull { it.updatedAtMillis } ?: 0L,
+                    pulled.builtInConfigs.values.maxOfOrNull { it.updatedAtMillis } ?: 0L
+                )
+                val maxLocalTs = maxOf(
+                    prevSavedSnapshot.maxOfOrNull { it.updatedAtMillis } ?: 0L,
+                    prevBuiltInsSnapshot.values.maxOfOrNull { it.updatedAtMillis } ?: 0L
+                )
+                com.example.data.repository.SyncDiagnosticsStore.logPullOk(
+                    path = "users/$uid/screeners+tabs(force)",
+                    docCount = pulled.savedScreeners.size + pulled.builtInConfigs.size,
+                    remoteUpdatedAt = maxRemoteTs,
+                    localUpdatedAt = maxLocalTs,
+                    action = if (didLocalChange) "UPDATED" else "SKIPPED",
+                    screenerCount = cleanedSaved.size
+                )
 
                 // Reconcile Master Quality ACTIVE stock list (LWW)
                 var qualityActiveCount = qualitySummaryFlow.value.activeCount
@@ -1971,6 +2062,7 @@ class ScreenerViewModel(
                     val remotePool = pulled.masterQualityPool
                     val remoteTs = remotePool?.updatedAtMillis ?: 0L
                     val remoteSymbols = remotePool?.activeSymbols.orEmpty()
+                    hasReceivedInitialCloudMqSnapshot = true
                     if (remoteSymbols.isNotEmpty() && (remoteTs > localTs || localActiveSymbols.isEmpty())) {
                         val universeStocks = latestStocksForQuality.ifEmpty {
                             runCatching { marketRepository.observeStocks().first() }.getOrDefault(emptyList())
@@ -1983,12 +2075,31 @@ class ScreenerViewModel(
                                 universeStocks = universeStocks,
                                 forceApplyIfDifferent = true
                             )
+                        }.onFailure { err ->
+                            if (err is CancellationException) throw err
+                            com.example.data.repository.SyncDiagnosticsStore.logPullFail("users/$uid/master_quality/latest(apply)", err)
                         }.getOrNull()
                         if (applied != null) {
                             qualitySummaryFlow.value = applied
                             qualityActiveCount = applied.activeCount
+                            com.example.data.repository.SyncDiagnosticsStore.logPullOk(
+                                path = "users/$uid/master_quality/latest(force)",
+                                docCount = remoteSymbols.size,
+                                remoteUpdatedAt = remoteTs,
+                                localUpdatedAt = localTs,
+                                action = "UPDATED",
+                                mqActiveCount = applied.activeCount
+                            )
                         } else {
                             qualityActiveCount = remoteSymbols.size
+                            com.example.data.repository.SyncDiagnosticsStore.logPullOk(
+                                path = "users/$uid/master_quality/latest(force)",
+                                docCount = remoteSymbols.size,
+                                remoteUpdatedAt = remoteTs,
+                                localUpdatedAt = localTs,
+                                action = "SKIPPED",
+                                mqActiveCount = localActiveSymbols.size
+                            )
                         }
                     } else if (localActiveSymbols.size > 1 && (remotePool == null || remoteSymbols.isEmpty() || localTs > remoteTs)) {
                         runCatching {
@@ -1999,11 +2110,21 @@ class ScreenerViewModel(
                                 updatedAtMillis = localTs.takeIf { it > 0L } ?: System.currentTimeMillis()
                             )
                         }.onFailure { err ->
-                            Log.w("ScreenerViewModel", "Force sync Master Quality push failed: ${err.message}")
+                            val msg = CloudSyncRepository.formatCloudSyncError("users/$uid/master_quality/latest", err)
+                            pushErrors.add(msg)
+                            Log.w("ScreenerViewModel", "Force sync Master Quality push failed: $msg")
                         }
                         qualityActiveCount = localActiveSymbols.size
                     } else if (localActiveSymbols.isNotEmpty()) {
                         qualityActiveCount = localActiveSymbols.size
+                    }
+                    com.example.data.repository.SyncDiagnosticsStore.updateCounts(
+                        mqActiveCount = qualityActiveCount
+                    )
+                }
+                if (pushErrors.isNotEmpty()) {
+                    syncMetaFlow.update {
+                        it.copy(cloudSyncError = pushErrors.first())
                     }
                 }
 
@@ -2130,6 +2251,7 @@ class ScreenerViewModel(
                 forceRefreshToken = forceRefreshToken
             )
             if (!authReady) {
+                com.example.data.repository.SyncDiagnosticsStore.logWarn("Auth token not ready for users/$userId — realtime listeners not attached")
                 syncMetaFlow.update {
                     it.copy(
                         isCloudSynced = false,
@@ -2152,6 +2274,14 @@ class ScreenerViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                com.example.data.repository.SyncDiagnosticsStore.logPushFail(
+                    uid = userId,
+                    path = "users/$userId/meta/syncState",
+                    screenerId = "seedFromLocalIfNeeded",
+                    conditionCount = 0,
+                    updatedAt = System.currentTimeMillis(),
+                    error = e
+                )
                 syncMetaFlow.update {
                     it.copy(
                         isCloudSynced = false,
@@ -2310,6 +2440,11 @@ class ScreenerViewModel(
                         }
                         val cleanedBuiltIns: Map<GrowwScreenerTab, SavedScreener> = mergedBuiltIns
 
+                        val prevSavedSnap = latestSavedScreeners
+                        val prevBuiltInsSnap = latestBuiltInConfigs
+                        val didScreenersChange = cleanedSaved != prevSavedSnap ||
+                            cleanedBuiltIns != prevBuiltInsSnap ||
+                            reconciledDeletedBuiltIns != latestDeletedBuiltInTabs
                         latestSavedScreeners = cleanedSaved
                         latestBuiltInConfigs = cleanedBuiltIns
                         latestDeletedBuiltInTabs = reconciledDeletedBuiltIns
@@ -2319,8 +2454,27 @@ class ScreenerViewModel(
                                 builtIns = cleanedBuiltIns,
                                 deletedBuiltIns = reconciledDeletedBuiltIns
                             )
-                        }.onFailure { if (it is CancellationException) throw it }
+                        }.onFailure { err ->
+                            if (err is CancellationException) throw err
+                            com.example.data.repository.SyncDiagnosticsStore.logPullFail("local_datastore_screeners", err)
+                        }
                         reconcileCloudAlertIds(cleanedSaved, cleanedBuiltIns)
+                        val maxRemoteTs = maxOf(
+                            bundle.savedScreeners.maxOfOrNull { it.updatedAtMillis } ?: 0L,
+                            bundle.builtInConfigs.values.maxOfOrNull { it.updatedAtMillis } ?: 0L
+                        )
+                        val maxLocalTs = maxOf(
+                            prevSavedSnap.maxOfOrNull { it.updatedAtMillis } ?: 0L,
+                            prevBuiltInsSnap.values.maxOfOrNull { it.updatedAtMillis } ?: 0L
+                        )
+                        com.example.data.repository.SyncDiagnosticsStore.logPullOk(
+                            path = "users/$userId/screeners+tabs",
+                            docCount = bundle.savedScreeners.size + bundle.builtInConfigs.size,
+                            remoteUpdatedAt = maxRemoteTs,
+                            localUpdatedAt = maxLocalTs,
+                            action = if (didScreenersChange) "UPDATED" else "SKIPPED",
+                            screenerCount = cleanedSaved.size
+                        )
 
                         val remoteActiveUpdatedAt = if (activeId != null) {
                             remoteSavedById[activeId]?.updatedAtMillis ?: 0L
@@ -2407,10 +2561,32 @@ class ScreenerViewModel(
                         .catch { error ->
                             val firestoreErr = unwrapFirestoreError(error)
                             if (firestoreErr == null && error is CancellationException) throw error
+                            com.example.data.repository.SyncDiagnosticsStore.logPullFail("users/$userId/master_quality/latest", error)
                             Log.w("ScreenerVM", "Master Quality cloud sync error: ${error.message}")
+                            syncMetaFlow.update {
+                                it.copy(
+                                    isCloudSynced = false,
+                                    cloudSyncError = CloudSyncRepository.formatCloudSyncError(
+                                        "users/$userId/master_quality/latest",
+                                        error
+                                    )
+                                )
+                            }
                         }
                         .collect { remotePool ->
-                            if (remotePool == null || remotePool.activeSymbols.isEmpty()) return@collect
+                            hasReceivedInitialCloudMqSnapshot = true
+                            val (_, localTs) = qRepo.getLastScanMeta()
+                            if (remotePool == null || remotePool.activeSymbols.isEmpty()) {
+                                com.example.data.repository.SyncDiagnosticsStore.logPullOk(
+                                    path = "users/$userId/master_quality/latest",
+                                    docCount = 0,
+                                    remoteUpdatedAt = 0L,
+                                    localUpdatedAt = localTs,
+                                    action = "SKIPPED",
+                                    mqActiveCount = qualitySummaryFlow.value.activeCount
+                                )
+                                return@collect
+                            }
                             val universeStocks = latestStocksForQuality.ifEmpty {
                                 runCatching { marketRepository.observeStocks().first() }.getOrDefault(emptyList())
                             }
@@ -2422,9 +2598,29 @@ class ScreenerViewModel(
                                     universeStocks = universeStocks,
                                     forceApplyIfDifferent = false
                                 )
+                            }.onFailure { err ->
+                                if (err is CancellationException) throw err
+                                com.example.data.repository.SyncDiagnosticsStore.logPullFail("users/$userId/master_quality/latest(apply)", err)
                             }.getOrNull()
                             if (applied != null) {
                                 qualitySummaryFlow.value = applied
+                                com.example.data.repository.SyncDiagnosticsStore.logPullOk(
+                                    path = "users/$userId/master_quality/latest",
+                                    docCount = remotePool.activeSymbols.size,
+                                    remoteUpdatedAt = remotePool.updatedAtMillis,
+                                    localUpdatedAt = localTs,
+                                    action = "UPDATED",
+                                    mqActiveCount = applied.activeCount
+                                )
+                            } else {
+                                com.example.data.repository.SyncDiagnosticsStore.logPullOk(
+                                    path = "users/$userId/master_quality/latest",
+                                    docCount = remotePool.activeSymbols.size,
+                                    remoteUpdatedAt = remotePool.updatedAtMillis,
+                                    localUpdatedAt = localTs,
+                                    action = "SKIPPED",
+                                    mqActiveCount = qualitySummaryFlow.value.activeCount
+                                )
                             }
                         }
                 }
@@ -3260,7 +3456,11 @@ class ScreenerViewModel(
         }
     }
 
-    private suspend fun syncScreenerToCloud(screener: SavedScreener, isBuiltIn: Boolean) {
+    private suspend fun syncScreenerToCloud(
+        screener: SavedScreener,
+        isBuiltIn: Boolean,
+        preserveZeroUpdatedAt: Boolean = false
+    ) {
         val syncRepo = cloudSyncRepository ?: return
         val uid = currentUserId ?: return
         val path = if (isBuiltIn) {
@@ -3269,7 +3469,12 @@ class ScreenerViewModel(
             "users/$uid/screeners/${CloudSyncRepository.sanitizeDocId(screener.id)}"
         }
         try {
-            syncRepo.saveScreener(uid, screener, isBuiltIn = isBuiltIn)
+            syncRepo.saveScreener(
+                userId = uid,
+                screener = screener,
+                isBuiltIn = isBuiltIn,
+                preserveZeroUpdatedAt = preserveZeroUpdatedAt
+            )
             if (isBuiltIn) {
                 pendingBuiltInUpserts.remove(screener.screenerTab, screener)
             } else {
@@ -3847,6 +4052,16 @@ class ScreenerViewModel(
             r.copy(
                 smaPeriod = r.smaPeriod.coerceIn(1, 200),
                 thresholdVolume = r.thresholdVolume.safeFinite(50_000.0).coerceAtLeast(0.0)
+            )
+        },
+        dynamicIndicatorsMinMatchCount = dynamicIndicatorsMinMatchCount.coerceIn(1, dynamicIndicatorRules.size.coerceAtLeast(1)),
+        dynamicIndicatorRules = dynamicIndicatorRules.take(25).map { r ->
+            r.copy(
+                period = r.period.coerceIn(2, 200),
+                emaPeriod = r.emaPeriod.coerceIn(2, 200),
+                compareEmaPeriod = r.compareEmaPeriod.coerceIn(2, 200),
+                minValue = r.minValue?.takeIf { it.isFinite() },
+                maxValue = r.maxValue?.takeIf { it.isFinite() }
             )
         },
         filterGroups = filterGroups.take(25).map { group ->

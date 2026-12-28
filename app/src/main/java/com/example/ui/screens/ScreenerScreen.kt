@@ -2432,11 +2432,15 @@ fun ScreenerScreen(
             )
         }
 
-        val multiModeItems = remember(uiState.filteredStocks, tvDisplayMode) {
+        val multiModeItems = remember(uiState.filteredStocks, uiState.matchedGroupsBySymbol, tvDisplayMode) {
             if (tvDisplayMode == TradingViewDisplayMode.CARDS) {
                 emptyList()
             } else {
-                uiState.filteredStocks.map { it.toMultiModeStockItem() }
+                uiState.filteredStocks.map { stock ->
+                    stock.toMultiModeStockItem().copy(
+                        matchedGroups = uiState.matchedGroupsBySymbol[stock.metadata.symbol].orEmpty()
+                    )
+                }
             }
         }
 
@@ -2557,6 +2561,7 @@ fun ScreenerScreen(
             else -> {
                 AdaptiveStockList(
                     stocks = uiState.filteredStocks,
+                    matchedGroupsBySymbol = uiState.matchedGroupsBySymbol,
                     screenerTab = uiState.filters.screenerTab,
                     watchlistSymbols = uiState.watchlistSymbols,
                     isWideLayout = isWideLayout,
@@ -2572,6 +2577,7 @@ fun ScreenerScreen(
 @Composable
 private fun AdaptiveStockList(
     stocks: List<IntradayStock>,
+    matchedGroupsBySymbol: Map<String, List<String>>,
     screenerTab: GrowwScreenerTab,
     watchlistSymbols: Set<String>,
     isWideLayout: Boolean,
@@ -2583,11 +2589,15 @@ private fun AdaptiveStockList(
     val listState = rememberLazyListState()
     val gridState = rememberLazyGridState()
 
-    fun badgeFor(stock: IntradayStock): String? = when (screenerTab) {
-        GrowwScreenerTab.INTRADAY -> null
-        GrowwScreenerTab.MOST_BOUGHT -> stock.metadata.mostBoughtRank.takeIf { it != Int.MAX_VALUE }?.let { "#$it Bought" }
-        GrowwScreenerTab.MTF_MOST_TRADED -> stock.metadata.mtfLeverage?.let { "MTF ${it}x" }
-        GrowwScreenerTab.VOLUME_SHOCKERS -> "Vol ${Formatters.formatSignedPercent(stock.volumeVsWeekAvgPercent)}"
+    fun badgeFor(stock: IntradayStock): String? {
+        val groups = matchedGroupsBySymbol[stock.metadata.symbol].orEmpty()
+        if (groups.isNotEmpty()) return groups.joinToString(" • ")
+        return when (screenerTab) {
+            GrowwScreenerTab.INTRADAY -> null
+            GrowwScreenerTab.MOST_BOUGHT -> stock.metadata.mostBoughtRank.takeIf { it != Int.MAX_VALUE }?.let { "#$it Bought" }
+            GrowwScreenerTab.MTF_MOST_TRADED -> stock.metadata.mtfLeverage?.let { "MTF ${it}x" }
+            GrowwScreenerTab.VOLUME_SHOCKERS -> "Vol ${Formatters.formatSignedPercent(stock.volumeVsWeekAvgPercent)}"
+        }
     }
 
     if (isWideLayout) {

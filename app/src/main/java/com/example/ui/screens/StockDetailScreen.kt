@@ -610,7 +610,11 @@ fun StockDetailScreen(
                 }
 
                 // Compact Shareholding Score (SS) Badge + Promoter / FII / DII / F% Strip directly below RS
-                val ssSummary = uiState.shareholdingScore
+                val headerUnifiedMap by UnifiedScoreEngine.scores.collectAsStateWithLifecycle()
+                val headerUnified = remember(headerUnifiedMap, stock?.metadata?.symbol, tickerLabel) {
+                    UnifiedScoreEngine.resolve(headerUnifiedMap, stock?.metadata?.symbol ?: tickerLabel)
+                }
+                val ssSummary = headerUnified?.ssSummary ?: uiState.shareholdingScore
                 val (ssColor, ssBg) = shareholdingScoreColors(
                     rating = ssSummary.rating,
                     hasData = ssSummary.hasData,
@@ -633,7 +637,7 @@ fun StockDetailScreen(
                     ) {
                         Text(
                             text = if (ssSummary.hasData) {
-                                "SS ${ssSummary.score} · ${ssSummary.rating.label}"
+                                "SS ${ssSummary.score} · ${ssSummary.displayTierLabel}"
                             } else {
                                 "SS —"
                             },
@@ -1170,14 +1174,23 @@ fun StockDetailScreen(
                     val uScores = remember(unifiedMap, stock.metadata.symbol) {
                         UnifiedScoreEngine.resolve(unifiedMap, stock.metadata.symbol)
                     }
-                    val detailTotal = uScores?.totalScore ?: UnifiedScoreEngine.computeTotalScore(
-                        fsScore = uScores?.fsScore ?: stock.fundamentalSummary.fundamentalScore,
-                        rsScore = uScores?.rsScore ?: (uiState.returnSummary ?: stock.returnSummary)
-                            .takeIf { it.hasAnyMultiPeriodData }?.returnScore,
-                        ssScore = uScores?.ssScore ?: uiState.shareholdingScore.takeIf { it.hasData }?.score,
-                        msScore = uScores?.msScore ?: uiState.marginSummary.takeIf { it.hasData }?.score,
-                        masScore = uScores?.masScore
-                    )
+                    val detailSsScore = if (uScores != null) {
+                        uScores.ssScore
+                    } else {
+                        uiState.shareholdingScore.takeIf { it.hasData }?.score
+                    }
+                    val detailTotal = if (uScores != null) {
+                        uScores.totalScore
+                    } else {
+                        UnifiedScoreEngine.computeTotalScore(
+                            fsScore = stock.fundamentalSummary.fundamentalScore,
+                            rsScore = (uiState.returnSummary ?: stock.returnSummary)
+                                .takeIf { it.hasAnyMultiPeriodData }?.returnScore,
+                            ssScore = detailSsScore,
+                            msScore = uiState.marginSummary.takeIf { it.hasData }?.score,
+                            masScore = null
+                        )
+                    }
                     if (detailTotal != null || uScores != null) {
                         Spacer(modifier = Modifier.height(6.dp))
                         val totalTint = when {
@@ -1225,7 +1238,7 @@ fun StockDetailScreen(
                                     "FS" to (uScores?.fsScore ?: stock.fundamentalSummary.fundamentalScore),
                                     "RS" to (uScores?.rsScore ?: (uiState.returnSummary ?: stock.returnSummary)
                                         .takeIf { it.hasAnyMultiPeriodData }?.returnScore),
-                                    "SS" to (uScores?.ssScore ?: uiState.shareholdingScore.takeIf { it.hasData }?.score),
+                                    "SS" to detailSsScore,
                                     "MS" to (uScores?.msScore ?: uiState.marginSummary.takeIf { it.hasData }?.score),
                                     "MAS" to uScores?.masScore
                                 ).forEach { (label, scoreVal) ->

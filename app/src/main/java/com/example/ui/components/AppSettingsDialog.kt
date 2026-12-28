@@ -47,6 +47,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.BuildConfig
 import com.example.data.remote.DataUsageTracker
+import com.example.data.repository.SyncDiagnosticsStore
 import com.example.ui.theme.AppThemeMode
 import com.example.ui.theme.LocalMarketColors
 import java.util.Locale
@@ -73,6 +74,7 @@ fun AppSettingsDialog(
 ) {
     val marketColors = LocalMarketColors.current
     val dataUsage by DataUsageTracker.snapshot.collectAsStateWithLifecycle()
+    val syncDiagnostics by SyncDiagnosticsStore.snapshot.collectAsStateWithLifecycle()
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -406,6 +408,12 @@ fun AppSettingsDialog(
                                     text = userEmail,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = marketColors.subtleText
+                                )
+                                Text(
+                                    text = syncDiagnostics.formatCompactLine(),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                    color = marketColors.subtleText,
+                                    modifier = Modifier.testTag("settings_sync_diagnostics_line")
                                 )
                             }
                             if (!cloudSyncError.isNullOrBlank()) {

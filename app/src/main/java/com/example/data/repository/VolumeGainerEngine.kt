@@ -9,6 +9,7 @@ import com.example.domain.model.ChartTimeframe
 import com.example.domain.model.IntradayStock
 import com.example.domain.model.OhlcCandle
 import com.example.domain.model.PriceIndicatorTimeframe
+import com.example.util.MarketHoursUtil
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -501,8 +502,9 @@ object VolumeGainerEngine {
         val dailyBars = normalizeDailyVolumeBars(rawDailyBars)
 
         val todayIstDay = istDay(referenceTimeMillis / 1000L)
-        val dow = (((todayIstDay + 4L) % 7L) + 7L).toInt() % 7 // 0=Sun..6=Sat (1970-01-01 was Thu)
+        val dow = ((((todayIstDay + 4L) % 7L) + 7L) % 7L).toInt() // 0=Sun..6=Sat (1970-01-01 was Thu)
         val isTradingWeekday = dow in 1..5
+        val isMarketOpenNow = MarketHoursUtil.isIndianMarketOpen(referenceTimeMillis)
 
         var effectiveCurrentVol = currentVolume.coerceAtLeast(0L)
         val completedVolumes: List<Long> = if (dailyBars.isNotEmpty()) {
@@ -510,16 +512,33 @@ object VolumeGainerEngine {
             val lastBarIstDay = istDay(lastBar.timestampSec)
             when {
                 lastBarIstDay >= todayIstDay -> {
-                    // Exclude today's incomplete/live bar from the SMA denominator
-                    if (lastBar.volume > effectiveCurrentVol) {
+                    // Exclude today's incomplete/live bar from both Prev and SMA denominators.
+                    // Trust live positive currentVolume instead of overwriting it with a possibly
+                    // stale or poisoned today bar volume copied from yesterday.
+                    if (effectiveCurrentVol <= 0L) {
                         effectiveCurrentVol = lastBar.volume
                     }
-                    dailyBars.subList(0, dailyBars.lastIndex).map { it.volume }
+                    val priorBars = dailyBars.subList(0, dailyBars.lastIndex)
+                    // Extra guard: if live volume is still unavailable (<= 0) and today's bar
+                    // was poisoned with yesterday's exact volume, step back one bar rather than
+                    // emitting a bogus 0.0%.
+                    if (currentVolume <= 0L && priorBars.size >= 2 &&
+                        lastBar.volume == priorBars.last().volume
+                    ) {
+                        priorBars.subList(0, priorBars.lastIndex).map { it.volume }
+                    } else {
+                        priorBars.map { it.volume }
+                    }
+                }
+                isMarketOpenNow && effectiveCurrentVol > 0L -> {
+                    // During active market hours, lastBar (istDay < today) IS the previous trading
+                    // day's completed candle. Never drop it even if live volume happens to equal it.
+                    dailyBars.map { it.volume }
                 }
                 (!isTradingWeekday || effectiveCurrentVol <= 0L || effectiveCurrentVol == lastBar.volume) &&
                     dailyBars.size >= 2 -> {
                     // Weekend, holiday, or pre-open snapshot where last completed bar IS the latest session
-                    if (lastBar.volume > effectiveCurrentVol) {
+                    if (effectiveCurrentVol <= 0L) {
                         effectiveCurrentVol = lastBar.volume
                     }
                     dailyBars.subList(0, dailyBars.lastIndex).map { it.volume }
@@ -704,7 +723,19 @@ object VolumeGainerEngine {
             val norm = key.removePrefix(KEY_PREFIX_BARS)
             if (norm.isEmpty()) continue
             val encoded = value as? String ?: continue
-            val bars = decodeCompactBars(encoded)
+            val rawBars = decodeCompactBars(encoded)
+            if (rawBars.isEmpty()) continue
+            val todayIst = istDay(nowMillis / 1000L)
+            // Heal any previously poisoned disk-cached bar where a synthetic today bar copied
+            // yesterday's exact volume (from old MarketRepository max(volume, lastDaily.volume)).
+            val bars = if (rawBars.size >= 2 &&
+                istDay(rawBars.last().timestampSec) >= todayIst &&
+                rawBars.last().volume == rawBars[rawBars.lastIndex - 1].volume
+            ) {
+                rawBars.dropLast(1)
+            } else {
+                rawBars
+            }
             if (bars.isEmpty()) continue
             val day = prefs.getLong("$KEY_PREFIX_DAY$norm", 0L)
             val ts = prefs.getLong("$KEY_PREFIX_TS$norm", 0L)
@@ -784,7 +815,23 @@ object VolumeGainerEngine {
         mergeUpdates(mapOf(norm to result))
     }
 
-    private fun processStockBatch(stocks: List<IntradayStock>) {
+    /**
+     * Immediately recomputes live [VolumeGainerResult] entries for a polled batch (intended for
+     * `Dispatchers.Default`), merges them into [results], and returns them so [QuoteHub] emits
+     * Price, TS, VG%, and live candle on the exact same frame.
+     */
+    fun recomputeBatchImmediate(
+        stocks: List<IntradayStock>,
+        forceRecompute: Boolean = true
+    ): Map<String, VolumeGainerResult> {
+        if (stocks.isEmpty()) return emptyMap()
+        return processStockBatch(stocks, forceRecompute = forceRecompute)
+    }
+
+    private fun processStockBatch(
+        stocks: List<IntradayStock>,
+        forceRecompute: Boolean = false
+    ): Map<String, VolumeGainerResult> {
         val updates = LinkedHashMap<String, VolumeGainerResult>(stocks.size)
         for (stock in stocks) {
             val norm = normalizeSymbol(stock.metadata.symbol)
@@ -803,7 +850,7 @@ object VolumeGainerEngine {
             val cachedEntry = dailyBarsCache[norm]
             val cachedSize = cachedEntry?.bars?.size ?: 0
             val sig = buildStockSignature(stock, stockDaily.size, cachedSize)
-            if (lastStockSignature[norm] == sig) continue
+            if (!forceRecompute && lastStockSignature[norm] == sig) continue
             lastStockSignature[norm] = sig
 
             val effectiveDaily = mergeDailyVolumeBars(cachedEntry?.bars.orEmpty(), stockDaily)
@@ -830,6 +877,7 @@ object VolumeGainerEngine {
         if (updates.isNotEmpty()) {
             mergeUpdates(updates)
         }
+        return updates
     }
 
     private fun mergeUpdates(updates: Map<String, VolumeGainerResult>) {
@@ -875,13 +923,17 @@ object VolumeGainerEngine {
         val full = stock.candlesByPriceTimeframe[PriceIndicatorTimeframe.D1]
         val chosen = if (!full.isNullOrEmpty()) full else stock.candlesByTimeframe[ChartTimeframe.D1].orEmpty()
         if (chosen.isEmpty()) return emptyList()
-        return chosen.mapNotNull { candle ->
-            if (candle.timestampSec > 0L && candle.volume > 0L) {
-                DailyVolumeBar(timestampSec = candle.timestampSec, volume = candle.volume)
-            } else {
-                null
-            }
+        val refMillis = stock.lastUpdatedMillis.takeIf { it > 0L } ?: System.currentTimeMillis()
+        val todayIst = istDay(refMillis / 1000L)
+        val out = ArrayList<DailyVolumeBar>(chosen.size)
+        for (candle in chosen) {
+            if (candle.timestampSec <= 0L || candle.volume <= 0L) continue
+            // Never absorb today's incomplete/synthetic live bar into the historical daily volume cache;
+            // live currentVolume is always supplied separately to computeFromDailyVolumeBars.
+            if (istDay(candle.timestampSec) >= todayIst) continue
+            out.add(DailyVolumeBar(timestampSec = candle.timestampSec, volume = candle.volume))
         }
+        return out
     }
 
     private fun buildStockSignature(

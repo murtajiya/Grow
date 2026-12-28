@@ -115,6 +115,7 @@ class UserPreferencesRepository(private val context: Context) {
         val LAST_MASTER_SCAN_DATE = stringPreferencesKey("last_master_scan_date")
         val LAST_MASTER_SCAN_UPDATED_AT = longPreferencesKey("last_master_scan_updated_at")
         val MASTER_QUALITY_SEEDED = booleanPreferencesKey("master_quality_seeded")
+        val DYNAMIC_SETUPS_SEEDED = booleanPreferencesKey("dynamic_setups_seeded")
         val CORRUPTED_TICKS_PURGED_V1 = booleanPreferencesKey("corrupted_ticks_purged_v1")
     }
 
@@ -244,23 +245,46 @@ class UserPreferencesRepository(private val context: Context) {
                 screeners = existing,
                 defaultCreatedAtMillis = System.currentTimeMillis()
             )
-            val needsSeedUpdate = normalized != existing || prefs[Keys.MASTER_QUALITY_SEEDED] != true
+            val dynamicId = com.example.domain.indicator.DYNAMIC_SETUPS_SCREENER_ID
+            val hasDynamicEntry = existing.any { it.id == dynamicId }
+            val needDynamicSeed = prefs[Keys.DYNAMIC_SETUPS_SEEDED] != true && !hasDynamicEntry
+            val needsSeedUpdate = normalized != existing ||
+                prefs[Keys.MASTER_QUALITY_SEEDED] != true ||
+                needDynamicSeed
             val masterId = com.example.domain.indicator.MASTER_QUALITY_SCREENER_ID
             val currentAlerts = prefs[Keys.SCREENER_ALERT_IDS] ?: emptySet()
-            if (masterId in currentAlerts) {
-                prefs[Keys.SCREENER_ALERT_IDS] = currentAlerts - masterId
+            val manuallyDisabled = prefs[Keys.MANUALLY_DISABLED_ALERT_IDS] ?: emptySet()
+            var nextAlerts = currentAlerts - masterId
+            if (needDynamicSeed && dynamicId !in manuallyDisabled) {
+                nextAlerts = nextAlerts + dynamicId
+            }
+            if (nextAlerts != currentAlerts) {
+                prefs[Keys.SCREENER_ALERT_IDS] = nextAlerts
             }
             if (needsSeedUpdate) {
-                val withProvided = if (normalized.any { com.example.domain.indicator.isMasterQualityScreener(it) }) {
+                var withProvided = if (normalized.any { com.example.domain.indicator.isMasterQualityScreener(it) }) {
                     normalized
                 } else {
                     normalized + listOf(defaultScreenerProvider())
                 }
+                if (needDynamicSeed) {
+                    val dynamicSeed = com.example.domain.indicator.defaultDynamicSetupsScreener(
+                        createdAtMillis = System.currentTimeMillis()
+                    )
+                    withProvided = com.example.domain.indicator.pinAndNormalizeMasterScreener(
+                        screeners = listOf(dynamicSeed) + withProvided,
+                        defaultCreatedAtMillis = System.currentTimeMillis()
+                    )
+                }
                 prefs[Keys.SAVED_SCREENERS_JSON] = json.encodeToString(withProvided)
                 prefs[Keys.MASTER_QUALITY_SEEDED] = true
+                prefs[Keys.DYNAMIC_SETUPS_SEEDED] = true
                 fastStore.saveSavedScreeners(withProvided)
                 result = withProvided
             } else {
+                if (prefs[Keys.DYNAMIC_SETUPS_SEEDED] != true) {
+                    prefs[Keys.DYNAMIC_SETUPS_SEEDED] = true
+                }
                 result = existing
             }
         }

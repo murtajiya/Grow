@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.repository.QuoteHub
 import com.example.data.repository.TechnicalScoreHub
 import com.example.data.repository.VolumeGainerBand
 import com.example.data.repository.VolumeGainerEngine
@@ -74,7 +75,6 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.domain.indicator.ShareholdingScoreCalculator
 import com.example.domain.model.AiPortfolioReview
 import com.example.domain.model.AiStockAnalysis
 import com.example.domain.model.ChartTimeframe
@@ -405,8 +405,7 @@ internal fun computeFallbackActionVerdict(
         unified.tsScore.toDouble()
     )
     unified.rsScore?.let { scores.add(it.toDouble()) }
-    val effectiveSs = unified.ssScore ?: shareholdingScore?.takeIf { it.hasData }?.score
-    effectiveSs?.let { scores.add(it.toDouble()) }
+    unified.ssScore?.let { scores.add(it.toDouble()) }
     unified.msScore?.let { scores.add(it.toDouble()) }
     unified.masScore?.let { scores.add(it.toDouble()) }
     val base = scores.average()
@@ -486,7 +485,35 @@ fun PortfolioHoldingCard(
 ) {
     val marketColors = LocalMarketColors.current
     val holding = item.holding
-    val stock = item.stock
+    val liveQuotes by QuoteHub.sharedLiveQuotes.collectAsStateWithLifecycle()
+    val liveSnap = QuoteHub.resolveLiveSnapshot(liveQuotes, holding.symbol)
+    val stock = item.stock?.let { raw ->
+        if (liveSnap != null) {
+            raw.copy(
+                lastPrice = if (liveSnap.ltp.isFinite() && liveSnap.ltp > 0.0) liveSnap.ltp else raw.lastPrice,
+                changePercent = if (liveSnap.changePct.isFinite()) liveSnap.changePct else raw.changePercent,
+                volume = if (liveSnap.volume > 0L) liveSnap.volume else raw.volume,
+                exchangeTimestampMillis = liveSnap.exchangeTimestampMillis.takeIf { it > 0L } ?: raw.exchangeTimestampMillis,
+                lastUpdatedMillis = liveSnap.fetchedAtMillis.takeIf { it > 0L } ?: raw.lastUpdatedMillis,
+                isFromCache = if (liveSnap.fetchedAtMillis > 0L) false else raw.isFromCache,
+                volumeVsWeekAvgPercent = liveSnap.vgPct ?: raw.volumeVsWeekAvgPercent
+            )
+        } else {
+            raw
+        }
+    }
+    val liveCurrentValue = if (stock != null && holding.quantity > 0.0 && stock.lastPrice > 0.0) {
+        holding.quantity * stock.lastPrice
+    } else {
+        item.currentValue
+    }
+    val liveInvested = if (holding.quantity > 0.0 && holding.avgBuyPrice > 0.0) {
+        holding.quantity * holding.avgBuyPrice
+    } else {
+        item.investedValue
+    }
+    val livePnl = liveCurrentValue - liveInvested
+    val livePnlPercent = if (liveInvested > 0.0) (livePnl / liveInvested) * 100.0 else item.pnlPercent
     val ticker = stock?.metadata?.ticker ?: holding.symbol.substringBefore('.')
     var isAnalysisExpanded by rememberSaveable("ai_swot_expanded_${holding.symbol}") { mutableStateOf(false) }
 
@@ -642,7 +669,7 @@ fun PortfolioHoldingCard(
             Spacer(modifier = Modifier.height(8.dp))
 
             // Box 1 — Holding Snapshot: Qty | Avg Buy | Value | P&L
-            val pnlPositive = item.pnl >= 0.0
+            val pnlPositive = livePnl >= 0.0
             val pnlColor = if (pnlPositive) marketColors.gain else marketColors.loss
             HoldingParameterBox(borderColor = marketColors.cardBorder) {
                 Row(
@@ -661,12 +688,12 @@ fun PortfolioHoldingCard(
                     )
                     PortfolioMetricItem(
                         label = "Value",
-                        value = Formatters.formatInr(item.currentValue, 0),
+                        value = Formatters.formatInr(liveCurrentValue, 0),
                         modifier = Modifier.weight(1.1f)
                     )
                     PortfolioMetricItem(
                         label = "P&L",
-                        value = "${Formatters.formatSignedPercent(item.pnlPercent)}",
+                        value = "${Formatters.formatSignedPercent(livePnlPercent)}",
                         valueColor = pnlColor,
                         modifier = Modifier.weight(0.9f)
                     )
@@ -680,8 +707,8 @@ fun PortfolioHoldingCard(
                 val hubScores by TechnicalScoreHub.scores.collectAsStateWithLifecycle()
                 val hubHeaderTs = TechnicalScoreHub.resolve(hubScores, holding.symbol, ChartTimeframe.M15)
                     ?: TechnicalScoreHub.resolve(hubScores, holding.symbol, ChartTimeframe.D1)
-                val hdrTsScore = hubHeaderTs?.score ?: stock.technicals.technicalScore
-                val hdrTsRating = hubHeaderTs?.scoreRating ?: stock.technicals.technicalRating
+                val hdrTsScore = liveSnap?.tsScore ?: hubHeaderTs?.score ?: stock.technicals.technicalScore
+                val hdrTsRating = liveSnap?.tsRating ?: hubHeaderTs?.scoreRating ?: stock.technicals.technicalRating
                 val hdrRsi = hubHeaderTs?.rsi ?: stock.technicals.rsi14
                 val hdrMacdBullish = hubHeaderTs?.isMacdBullish ?: stock.technicals.isMacdBullish
                 val (hdrTsColor, hdrTsBg) = scoreColors(hdrTsRating, marketColors)
@@ -778,8 +805,12 @@ fun PortfolioHoldingCard(
                 // Box 2b — Volume Gainer (VG): Header + Prev & SMA 5/10/20/30/50/100/200 grid
                 val vgMap by VolumeGainerEngine.results.collectAsStateWithLifecycle()
                 val vg = remember(vgMap, holding.symbol, stock) {
-                    VolumeGainerEngine.resolve(vgMap, holding.symbol)
-                        ?: VolumeGainerEngine.computeImmediate(stock)
+                    val resolved = VolumeGainerEngine.resolve(vgMap, holding.symbol)
+                    if (resolved != null && (stock.volume <= 0L || resolved.currentVolume == stock.volume)) {
+                        resolved
+                    } else {
+                        VolumeGainerEngine.computeImmediate(stock)
+                    }
                 }
                 VolumeGainerHoldingBox(
                     ticker = ticker,
@@ -1051,7 +1082,7 @@ fun PortfolioHoldingCard(
                 Spacer(modifier = Modifier.height(8.dp))
 
                 // Box 5 — Shareholding Score (SS): Header + Promoter / FII / DII / F%
-                val ss = uScores?.ssSummary?.takeIf { it.hasData } ?: item.shareholdingScore
+                val ss = uScores?.ssSummary ?: item.shareholdingScore
                 val (ssColor, ssBg) = shareholdingScoreColors(
                     rating = ss.rating,
                     hasData = ss.hasData,
@@ -1082,7 +1113,7 @@ fun PortfolioHoldingCard(
                         ) {
                             Text(
                                 text = if (ss.hasData) {
-                                    "SS ${ss.score}/100 • ${ss.rating.label}"
+                                    "SS ${ss.score}/100 • ${ss.displayTierLabel}"
                                 } else {
                                     "SS — • N/A"
                                 },

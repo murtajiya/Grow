@@ -2,13 +2,11 @@ package com.example.domain.indicator
 
 import com.example.domain.model.ShareholdingPatternData
 import com.example.domain.model.ShareholdingPdfMetric
-import com.example.domain.model.ShareholdingScoreRating
 import com.example.domain.model.ShareholdingScoreSummary
 
 /**
- * Computes the Shareholding Score (SS, 0–100) by delegating strictly to
- * [UnifiedScoreEngine.computeShareholdingScore] (equal 25% weight pure-QoQ formula across
- * Promoter, FII, DII, and Combined F%).
+ * Adapter that extracts QoQ shareholding inputs and delegates strictly to
+ * [UnifiedScoreEngine.evaluateShareholdingSummary] / [UnifiedScoreEngine.computeShareholdingScore].
  */
 object ShareholdingScoreCalculator {
 
@@ -96,50 +94,18 @@ object ShareholdingScoreCalculator {
         pdfQoq: Double?,
         latestQuarterLabel: String?,
         previousQuarterLabel: String?
-    ): ShareholdingScoreSummary {
-        val p = promoterQoq?.takeIf { it.isFinite() }
-        val f = fiiQoq?.takeIf { it.isFinite() }
-        val d = diiQoq?.takeIf { it.isFinite() }
-        val combinedFPctQoq = when {
-            p != null && f != null && d != null -> p + f + d
-            else -> pdfQoq?.takeIf { it.isFinite() }
-        }
-
-        val finalScore = UnifiedScoreEngine.computeShareholdingScore(
-            promoterQoq = p,
-            fiiQoq = f,
-            diiQoq = d,
-            pdfQoq = pdfQoq
-        )
-
-        if (finalScore == null) {
-            return ShareholdingScoreSummary(
-                promoterLatestPct = promoterLatest,
-                fiiLatestPct = fiiLatest,
-                diiLatestPct = diiLatest,
-                pdfLatestPct = pdfLatest,
-                latestQuarterLabel = latestQuarterLabel,
-                previousQuarterLabel = previousQuarterLabel,
-                hasData = false
-            )
-        }
-
-        return ShareholdingScoreSummary(
-            score = finalScore,
-            rating = UnifiedScoreEngine.ratingForShareholdingScore(finalScore),
-            promoterLatestPct = promoterLatest,
-            promoterQoqPct = p,
-            fiiLatestPct = fiiLatest,
-            fiiQoqPct = f,
-            diiLatestPct = diiLatest,
-            diiQoqPct = d,
-            pdfLatestPct = pdfLatest,
-            pdfQoqPct = combinedFPctQoq,
-            latestQuarterLabel = latestQuarterLabel,
-            previousQuarterLabel = previousQuarterLabel,
-            hasData = true
-        )
-    }
+    ): ShareholdingScoreSummary = UnifiedScoreEngine.evaluateShareholdingSummary(
+        promoterLatestPct = promoterLatest,
+        promoterQoqPct = promoterQoq,
+        fiiLatestPct = fiiLatest,
+        fiiQoqPct = fiiQoq,
+        diiLatestPct = diiLatest,
+        diiQoqPct = diiQoq,
+        pdfLatestPct = pdfLatest,
+        pdfQoqPct = pdfQoq,
+        latestQuarterLabel = latestQuarterLabel,
+        previousQuarterLabel = previousQuarterLabel
+    )
 
     private fun diffOrNull(latest: Double?, previous: Double?): Double? {
         if (latest == null || previous == null) return null

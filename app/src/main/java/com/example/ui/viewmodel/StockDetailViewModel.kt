@@ -10,8 +10,10 @@ import com.example.data.remote.PortfolioAiRepository
 import com.example.data.remote.StockFundamentalAiService
 import com.example.data.remote.unwrapFirestoreError
 import com.example.data.repository.CloudSyncRepository
+import com.example.data.repository.LiveQuoteSnapshot
 import com.example.data.repository.MarketRepository
 import com.example.data.repository.MasterQualityRepository
+import com.example.data.repository.QuoteHub
 import com.example.data.repository.StockEnrichmentRepository
 import com.example.data.repository.SwotAnalysisRepository
 import com.example.domain.indicator.ExchangeDeduplicator
@@ -190,7 +192,8 @@ private data class StockResearchBundle(
     val alerts: List<StockPriceAlert>,
     val pdfBySymbol: Map<String, ShareholdingPdfMetric> = emptyMap(),
     val verifiedTickMillis: Long = 0L,
-    val unifiedScores: Map<String, StockScores> = emptyMap()
+    val unifiedScores: Map<String, StockScores> = emptyMap(),
+    val liveSnapshot: LiveQuoteSnapshot? = null
 )
 
 class StockDetailViewModel(
@@ -224,14 +227,26 @@ class StockDetailViewModel(
         stockAlertsFlow,
         enrichmentRepository.shareholdingPdfBySymbol,
         marketRepository.verifiedQuoteTickFlow,
-        UnifiedScoreEngine.scores
-    ) { research, alerts, pdfMap, verifiedTick, unifiedScores ->
+        UnifiedScoreEngine.scores,
+        QuoteHub.sharedLiveQuotes
+    ) { args ->
+        val research = args[0] as ResearchControls
+        @Suppress("UNCHECKED_CAST")
+        val alerts = args[1] as List<StockPriceAlert>
+        @Suppress("UNCHECKED_CAST")
+        val pdfMap = args[2] as Map<String, ShareholdingPdfMetric>
+        val verifiedTick = args[3] as Long
+        @Suppress("UNCHECKED_CAST")
+        val unifiedScores = args[4] as Map<String, StockScores>
+        @Suppress("UNCHECKED_CAST")
+        val liveQuotesMap = args[5] as Map<String, LiveQuoteSnapshot>
         StockResearchBundle(
             research = research,
             alerts = alerts,
             pdfBySymbol = pdfMap,
             verifiedTickMillis = verifiedTick,
-            unifiedScores = unifiedScores
+            unifiedScores = unifiedScores,
+            liveSnapshot = QuoteHub.resolveLiveSnapshot(liveQuotesMap, symbol)
         )
     }
 
@@ -241,7 +256,26 @@ class StockDetailViewModel(
         prefsRepository.chartIndicatorSettings,
         controlsFlow,
         combinedResearchFlow
-    ) { stock, watchlist, savedSettings, controls, researchBundle ->
+    ) { rawStock, watchlist, savedSettings, controls, researchBundle ->
+        val liveSnap = researchBundle.liveSnapshot
+        val stock = if (rawStock != null && liveSnap != null) {
+            rawStock.copy(
+                lastPrice = if (liveSnap.ltp.isFinite() && liveSnap.ltp > 0.0) liveSnap.ltp else rawStock.lastPrice,
+                changePercent = if (liveSnap.changePct.isFinite()) liveSnap.changePct else rawStock.changePercent,
+                volume = if (liveSnap.volume > 0L) liveSnap.volume else rawStock.volume,
+                dayHigh = if (liveSnap.dayHigh > 0.0) liveSnap.dayHigh else rawStock.dayHigh,
+                dayLow = if (liveSnap.dayLow > 0.0) liveSnap.dayLow else rawStock.dayLow,
+                exchangeTimestampMillis = liveSnap.exchangeTimestampMillis.takeIf { it > 0L } ?: rawStock.exchangeTimestampMillis,
+                lastUpdatedMillis = liveSnap.fetchedAtMillis.takeIf { it > 0L } ?: rawStock.lastUpdatedMillis,
+                isFromCache = if (liveSnap.fetchedAtMillis > 0L) false else rawStock.isFromCache,
+                volumeVsWeekAvgPercent = liveSnap.vgPct ?: rawStock.volumeVsWeekAvgPercent,
+                technicals = liveSnap.tsScore?.let { ts ->
+                    rawStock.technicals.copy(technicalScore = ts)
+                } ?: rawStock.technicals
+            )
+        } else {
+            rawStock
+        }
         val period = controls.selectedPeriod ?: savedSettings.resolvedPeriod()
         val activeInterval = controls.selectedInterval
             ?: (if (controls.selectedPeriod == null) savedSettings.resolvedInterval() else null)
@@ -962,7 +996,9 @@ class StockDetailViewModel(
                 } else {
                     peerPdf?.qoqChangePct
                 }
-            val ss = unified?.ssScore ?: if (isCurrent && currentShareholdingScore.hasData) {
+            val ss = if (unified != null) {
+                unified.ssScore
+            } else if (isCurrent && currentShareholdingScore.hasData) {
                 currentShareholdingScore.score
             } else {
                 ShareholdingScoreCalculator.evaluate(peerPdf).takeIf { it.hasData }?.score

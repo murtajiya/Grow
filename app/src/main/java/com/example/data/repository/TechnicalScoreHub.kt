@@ -359,7 +359,24 @@ object TechnicalScoreHub {
         )
     }
 
-    private fun processStockBatch(stocks: List<IntradayStock>) {
+    /**
+     * Immediately computes updated [TechnicalScoreResult] entries for a live batch on the caller's
+     * coroutine context (intended for `Dispatchers.Default`), merges them into [scores], and
+     * returns the per-symbol updates so [QuoteHub] can emit Price, TS, VG%, and live candle on the
+     * exact same frame.
+     */
+    fun recomputeBatchImmediate(
+        stocks: List<IntradayStock>,
+        forceRecompute: Boolean = true
+    ): Map<String, TechnicalScoreResult> {
+        if (stocks.isEmpty()) return emptyMap()
+        return processStockBatch(stocks, forceRecompute = forceRecompute)
+    }
+
+    private fun processStockBatch(
+        stocks: List<IntradayStock>,
+        forceRecompute: Boolean = false
+    ): Map<String, TechnicalScoreResult> {
         val now = System.currentTimeMillis()
         val updates = LinkedHashMap<String, TechnicalScoreResult>(stocks.size * 4)
         for (stock in stocks) {
@@ -367,7 +384,7 @@ object TechnicalScoreHub {
             if (normSym.isEmpty()) continue
 
             val sig = buildStockSignature(stock)
-            if (lastStockSignature[normSym] == sig) continue
+            if (!forceRecompute && lastStockSignature[normSym] == sig) continue
             lastStockSignature[normSym] = sig
 
             val baseTech = stock.technicals
@@ -453,6 +470,7 @@ object TechnicalScoreHub {
         if (updates.isNotEmpty()) {
             mergeUpdates(updates)
         }
+        return updates
     }
 
     private fun mergeUpdates(updates: Map<String, TechnicalScoreResult>) {

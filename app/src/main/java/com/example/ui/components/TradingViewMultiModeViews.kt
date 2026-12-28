@@ -1,6 +1,8 @@
 package com.example.ui.components
 
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.repository.LiveQuoteSnapshot
+import com.example.data.repository.QuoteHub
 import com.example.data.repository.TechnicalScoreHub
 import com.example.data.repository.TechnicalScoreResult
 import com.example.data.repository.VolumeGainerEngine
@@ -204,8 +206,34 @@ data class MultiModeStockItem(
     val initialCandles: List<OhlcCandle> = emptyList(),
     val currentVolume: Long = 0L,
     val sourceScreenerName: String? = null,
-    val detectedAtMillis: Long? = null
+    val detectedAtMillis: Long? = null,
+    val matchedGroups: List<String> = emptyList()
 )
+
+/**
+ * Overlays the single shared atomic [LiveQuoteSnapshot] from [QuoteHub.sharedLiveQuotes] so
+ * Price (`ltp`), `1D%`, `volume`, `TS`, and `VG %` tick on the exact same frame across all tabs.
+ */
+fun MultiModeStockItem.applyLiveQuoteSnapshot(live: LiveQuoteSnapshot?): MultiModeStockItem {
+    if (live == null) return this
+    val nextLtp = if (live.ltp.isFinite() && live.ltp > 0.0) live.ltp else ltp
+    val nextChangePct = if (live.changePct.isFinite()) live.changePct else changePct
+    val nextVolume = if (live.volume > 0L) live.volume else currentVolume
+    val nextTs = live.tsScore ?: ts
+    val nextVg = live.vgPct ?: volumeChangePct
+    if (nextLtp == ltp && nextChangePct == changePct && nextVolume == currentVolume &&
+        nextTs == ts && nextVg == volumeChangePct
+    ) {
+        return this
+    }
+    return copy(
+        ltp = nextLtp,
+        changePct = nextChangePct,
+        currentVolume = nextVolume,
+        ts = nextTs,
+        volumeChangePct = nextVg
+    )
+}
 
 private fun resolveVolumeChangePercent(stock: IntradayStock): Double? {
     if (stock.weekAvgVolume > 0L && stock.volume > 0L) {
@@ -315,9 +343,12 @@ fun PortfolioHoldingUi.toMultiModeStockItem(): MultiModeStockItem {
         rs = unified?.rsScore,
         return3Y = unified?.rsSummary?.return3Y?.takeIf { it.isFinite() }
             ?: st?.returnSummary?.return3Y?.takeIf { it.isFinite() },
-        fPct = unified?.ssSummary?.pdfQoqPct?.takeIf { it.isFinite() }
-            ?: effectivePdf?.qoqChangePct?.takeIf { it.isFinite() },
-        ss = unified?.ssScore ?: shareholdingScore.takeIf { it.hasData }?.score,
+        fPct = if (unified != null) {
+            unified.ssSummary.pdfQoqPct?.takeIf { it.isFinite() }
+        } else {
+            effectivePdf?.qoqChangePct?.takeIf { it.isFinite() }
+        },
+        ss = if (unified != null) unified.ssScore else shareholdingScore.takeIf { it.hasData }?.score,
         ms = unified?.msScore,
         mas = unified?.masScore,
         total = unified?.totalScore,
@@ -810,19 +841,34 @@ private fun sortCompactTableItems(
     val unique = items.distinctBy { it.symbol }
     fun fsOf(item: MultiModeStockItem): Int =
         com.example.domain.indicator.UnifiedScoreEngine.resolve(unifiedMap, item.symbol)?.fsScore ?: item.fs
-    fun rsOf(item: MultiModeStockItem): Int? =
-        com.example.domain.indicator.UnifiedScoreEngine.resolve(unifiedMap, item.symbol)?.rsScore ?: item.rs
-    fun ret3yOf(item: MultiModeStockItem): Double? =
-        com.example.domain.indicator.UnifiedScoreEngine.resolve(unifiedMap, item.symbol)?.rsSummary?.return3Y?.takeIf { it.isFinite() }
-            ?: item.return3Y?.takeIf { it.isFinite() }
-    fun ssOf(item: MultiModeStockItem): Int? =
-        com.example.domain.indicator.UnifiedScoreEngine.resolve(unifiedMap, item.symbol)?.ssScore ?: item.ss
-    fun msOf(item: MultiModeStockItem): Int? =
-        com.example.domain.indicator.UnifiedScoreEngine.resolve(unifiedMap, item.symbol)?.msScore ?: item.ms
-    fun masOf(item: MultiModeStockItem): Int? =
-        com.example.domain.indicator.UnifiedScoreEngine.resolve(unifiedMap, item.symbol)?.masScore ?: item.mas
-    fun totalOf(item: MultiModeStockItem): Int? =
-        com.example.domain.indicator.UnifiedScoreEngine.resolve(unifiedMap, item.symbol)?.totalScore ?: item.total
+    fun rsOf(item: MultiModeStockItem): Int? {
+        val u = com.example.domain.indicator.UnifiedScoreEngine.resolve(unifiedMap, item.symbol)
+        return if (u != null) u.rsScore else item.rs
+    }
+    fun ret3yOf(item: MultiModeStockItem): Double? {
+        val u = com.example.domain.indicator.UnifiedScoreEngine.resolve(unifiedMap, item.symbol)
+        return if (u != null) u.rsSummary.return3Y?.takeIf { it.isFinite() } else item.return3Y?.takeIf { it.isFinite() }
+    }
+    fun fPctOf(item: MultiModeStockItem): Double? {
+        val u = com.example.domain.indicator.UnifiedScoreEngine.resolve(unifiedMap, item.symbol)
+        return if (u != null) u.ssSummary.pdfQoqPct?.takeIf { it.isFinite() } else item.fPct?.takeIf { it.isFinite() }
+    }
+    fun ssOf(item: MultiModeStockItem): Int? {
+        val u = com.example.domain.indicator.UnifiedScoreEngine.resolve(unifiedMap, item.symbol)
+        return if (u != null) u.ssScore else item.ss
+    }
+    fun msOf(item: MultiModeStockItem): Int? {
+        val u = com.example.domain.indicator.UnifiedScoreEngine.resolve(unifiedMap, item.symbol)
+        return if (u != null) u.msScore else item.ms
+    }
+    fun masOf(item: MultiModeStockItem): Int? {
+        val u = com.example.domain.indicator.UnifiedScoreEngine.resolve(unifiedMap, item.symbol)
+        return if (u != null) u.masScore else item.mas
+    }
+    fun totalOf(item: MultiModeStockItem): Int? {
+        val u = com.example.domain.indicator.UnifiedScoreEngine.resolve(unifiedMap, item.symbol)
+        return if (u != null) u.totalScore else item.total
+    }
     return when (sortCol) {
         CompactTableSortCol.SYMBOL -> unique.sortedWith(
             if (sortAsc) compareBy { it.ticker.uppercase(Locale.US) }
@@ -897,10 +943,10 @@ private fun sortCompactTableItems(
                 )
         )
         CompactTableSortCol.F_PCT -> unique.sortedWith(
-            compareBy<MultiModeStockItem> { it.fPct == null }
+            compareBy<MultiModeStockItem> { fPctOf(it) == null }
                 .thenComparing(
-                    if (sortAsc) compareBy { it.fPct ?: 0.0 }
-                    else compareByDescending { it.fPct ?: 0.0 }
+                    if (sortAsc) compareBy { fPctOf(it) ?: 0.0 }
+                    else compareByDescending { fPctOf(it) ?: 0.0 }
                 )
         )
         CompactTableSortCol.SS -> unique.sortedWith(
@@ -1007,12 +1053,20 @@ fun TradingViewCompactTable(
     val hubScores by TechnicalScoreHub.scores.collectAsStateWithLifecycle()
     val vgMap by VolumeGainerEngine.results.collectAsStateWithLifecycle()
     val unifiedMap by com.example.domain.indicator.UnifiedScoreEngine.scores.collectAsStateWithLifecycle()
+    val liveQuotes by QuoteHub.sharedLiveQuotes.collectAsStateWithLifecycle()
+
+    val liveItems = remember(items, liveQuotes) {
+        if (liveQuotes.isEmpty()) items
+        else items.map { item ->
+            item.applyLiveQuoteSnapshot(QuoteHub.resolveLiveSnapshot(liveQuotes, item.symbol))
+        }
+    }
 
     var sortedItems by remember {
         mutableStateOf(
-            if (items.size <= 150) {
+            if (liveItems.size <= 150) {
                 sortCompactTableItems(
-                    items = items,
+                    items = liveItems,
                     sortCol = effectiveSortCol,
                     sortAsc = sortAsc,
                     tsTimeframe = selectedTsTimeframe,
@@ -1027,10 +1081,10 @@ fun TradingViewCompactTable(
         )
     }
 
-    LaunchedEffect(items, effectiveSortCol, sortAsc, selectedTsTimeframe, hubScores, selectedVgMetric, vgMap, unifiedMap) {
+    LaunchedEffect(liveItems, effectiveSortCol, sortAsc, selectedTsTimeframe, hubScores, selectedVgMetric, vgMap, unifiedMap) {
         val computed = withContext(Dispatchers.Default) {
             sortCompactTableItems(
-                items = items,
+                items = liveItems,
                 sortCol = effectiveSortCol,
                 sortAsc = sortAsc,
                 tsTimeframe = selectedTsTimeframe,
@@ -1597,6 +1651,27 @@ fun TradingViewCompactTable(
                             color = marketColors.subtleText,
                             maxLines = 1
                         )
+                        if (item.matchedGroups.isNotEmpty()) {
+                            Surface(
+                                shape = RoundedCornerShape(4.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+                                modifier = Modifier.padding(top = 2.dp)
+                            ) {
+                                Text(
+                                    text = item.matchedGroups.joinToString(" • "),
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 8.5.sp,
+                                        fontWeight = FontWeight.Bold
+                                    ),
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .padding(horizontal = 4.dp, vertical = 1.dp)
+                                        .testTag("tv_table_group_badge_${item.ticker}")
+                                )
+                            }
+                        }
                     }
                     Box(
                         modifier = Modifier
@@ -1614,13 +1689,13 @@ fun TradingViewCompactTable(
                     ) {
                         val rowScores = com.example.domain.indicator.UnifiedScoreEngine.resolve(unifiedMap, item.symbol)
                         val rowFs = rowScores?.fsScore ?: item.fs
-                        val rowRs = rowScores?.rsScore ?: item.rs
-                        val rowRet3Y = rowScores?.rsSummary?.return3Y?.takeIf { it.isFinite() } ?: item.return3Y?.takeIf { it.isFinite() }
-                        val rowFPct = rowScores?.ssSummary?.pdfQoqPct?.takeIf { it.isFinite() } ?: item.fPct
-                        val rowSs = rowScores?.ssScore ?: item.ss
-                        val rowMs = rowScores?.msScore ?: item.ms
-                        val rowMas = rowScores?.masScore ?: item.mas
-                        val rowTotal = rowScores?.totalScore ?: item.total
+                        val rowRs = if (rowScores != null) rowScores.rsScore else item.rs
+                        val rowRet3Y = if (rowScores != null) rowScores.rsSummary.return3Y?.takeIf { it.isFinite() } else item.return3Y?.takeIf { it.isFinite() }
+                        val rowFPct = if (rowScores != null) rowScores.ssSummary.pdfQoqPct?.takeIf { it.isFinite() } else item.fPct
+                        val rowSs = if (rowScores != null) rowScores.ssScore else item.ss
+                        val rowMs = if (rowScores != null) rowScores.msScore else item.ms
+                        val rowMas = if (rowScores != null) rowScores.masScore else item.mas
+                        val rowTotal = if (rowScores != null) rowScores.totalScore else item.total
                         val scoreTextStyle = TabularPriceStyle.copy(
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium,
@@ -2544,6 +2619,7 @@ fun TradingViewWideChartsList(
     var showSupportResistance by rememberSaveable("charts_sr_enabled") { mutableStateOf(true) }
 
     val hubScores by TechnicalScoreHub.scores.collectAsStateWithLifecycle()
+    val liveQuotes by QuoteHub.sharedLiveQuotes.collectAsStateWithLifecycle()
 
     // Base single-fetch 5m (range=5d) cache per symbol + zero-network cached 1D candles for S/R
     val base5mCache = remember { mutableStateMapOf<String, List<OhlcCandle>>() }
@@ -2968,19 +3044,29 @@ fun TradingViewWideChartsList(
                 items = uniqueItems,
                 key = { it.symbol },
                 contentType = { "tv_wide_chart_card" }
-            ) { item ->
+            ) { baseItem ->
+                val liveSnap = QuoteHub.resolveLiveSnapshot(liveQuotes, baseItem.symbol)
+                val item = remember(baseItem, liveSnap) {
+                    baseItem.applyLiveQuoteSnapshot(liveSnap)
+                }
                 val cacheKey = "${item.symbol}|${selectedTf.label}|$showEma50And200"
                 val chartSeries = candlesCache[cacheKey]
                     ?: initialSeriesCache["${item.symbol}|$showEma50And200"]
                     ?: CachedChartSeries(candles = item.initialCandles.takeLast(70))
-                val liveCandles = remember(chartSeries.candles, item.ltp, selectedTf.bucketSeconds) {
-                    if (chartSeries.candles.isNotEmpty() && item.ltp.isFinite() && item.ltp > 0.0 &&
-                        MarketHoursUtil.isIndianMarketOpen() && GrowApplication.isActivePollingAllowed()
-                    ) {
+                val liveCandles = remember(
+                    chartSeries.candles,
+                    item.ltp,
+                    item.currentVolume,
+                    liveSnap?.fetchedAtMillis,
+                    selectedTf.bucketSeconds
+                ) {
+                    if (chartSeries.candles.isNotEmpty() && item.ltp.isFinite() && item.ltp > 0.0) {
                         MarketRepository.patchCandlesWithLiveQuote(
                             candles = chartSeries.candles,
                             livePrice = item.ltp,
-                            intervalSeconds = selectedTf.bucketSeconds
+                            liveVolume = item.currentVolume,
+                            intervalSeconds = selectedTf.bucketSeconds,
+                            nowMillis = liveSnap?.fetchedAtMillis?.takeIf { it > 0L } ?: System.currentTimeMillis()
                         )
                     } else {
                         chartSeries.candles
@@ -3051,8 +3137,8 @@ fun TradingViewWideChartsList(
                                     }
                                 }
                                 val hubChartTs = TechnicalScoreHub.resolve(hubScores, item.symbol, selectedTf.label)
-                                val chartTsScore = hubChartTs?.score ?: item.ts
-                                val chartTsRating = hubChartTs?.scoreRating ?: TechnicalIndicators.ratingForScore(chartTsScore)
+                                val chartTsScore = liveSnap?.tsScore ?: hubChartTs?.score ?: item.ts
+                                val chartTsRating = liveSnap?.tsRating ?: hubChartTs?.scoreRating ?: TechnicalIndicators.ratingForScore(chartTsScore)
                                 val (tsFg, tsBg) = scoreColors(chartTsRating, marketColors)
                                 MiniScoreChip("TS $chartTsScore · ${chartTsRating.label}", tsFg, tsBg)
                                 MiniScoreChip("FS ${item.fs}", compactScoreColor(item.fs, marketColors))
@@ -3572,9 +3658,12 @@ fun TradingViewCompactHeatmap(
     var sizingToggle by rememberSaveable { mutableStateOf(HeatmapSizingToggle.EQUAL) }
     val vgMap by VolumeGainerEngine.results.collectAsStateWithLifecycle()
     val hubScores by TechnicalScoreHub.scores.collectAsStateWithLifecycle()
+    val liveQuotes by QuoteHub.sharedLiveQuotes.collectAsStateWithLifecycle()
 
-    val sorted = remember(items, metricToggle, isPortfolio, preserveInputOrder) {
-        val unique = items.distinctBy { it.symbol }
+    val sorted = remember(items, liveQuotes, metricToggle, isPortfolio, preserveInputOrder) {
+        val unique = items.distinctBy { it.symbol }.map { item ->
+            item.applyLiveQuoteSnapshot(QuoteHub.resolveLiveSnapshot(liveQuotes, item.symbol))
+        }
         if (preserveInputOrder) {
             unique
         } else {
@@ -3771,6 +3860,18 @@ fun TradingViewCompactHeatmap(
                                             fontFeatureSettings = "tnum"
                                         ),
                                         color = Color.White.copy(alpha = 0.92f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                if (item.matchedGroups.isNotEmpty()) {
+                                    Text(
+                                        text = item.matchedGroups.joinToString(" • "),
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 8.sp,
+                                            fontWeight = FontWeight.Bold
+                                        ),
+                                        color = Color.White.copy(alpha = 0.95f),
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )

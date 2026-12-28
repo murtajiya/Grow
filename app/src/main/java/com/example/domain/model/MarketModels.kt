@@ -92,8 +92,12 @@ data class ShareholdingScoreSummary(
     val pdfQoqPct: Double? = null,
     val latestQuarterLabel: String? = null,
     val previousQuarterLabel: String? = null,
-    val hasData: Boolean = false
-)
+    val hasData: Boolean = false,
+    val tierLabel: String? = null
+) {
+    val displayTierLabel: String
+        get() = tierLabel?.takeIf { it.isNotBlank() } ?: rating.label
+}
 
 @Serializable
 enum class MarginScoreRating(val label: String, val shortCode: String) {
@@ -1020,8 +1024,54 @@ enum class ScreenerConditionType(
     RETURN_PERIODS(11, "11. Multi-Period Returns (RS)", "Multi-Period Returns"),
     MARGIN_SCORE(12, "12. Margin Score (MS)", "Margin Score (MS)"),
     VOLUME_SMA(13, "13. Volume SMA(n) > n", "Volume SMA(n)"),
-    UNIFIED_SCORE_GATE(14, "14. Unified Scores Gate (Any N of 5)", "Unified Scores Gate")
+    UNIFIED_SCORE_GATE(14, "14. Unified Scores Gate (Any N of 5)", "Unified Scores Gate"),
+    DYNAMIC_INDICATORS(15, "15. Dynamic Indicators (RSI, VWAP, Breakout, 1D%)", "Dynamic Indicators")
 }
+
+@Serializable
+enum class DynamicIndicatorMetric(
+    val shortLabel: String,
+    val label: String,
+    val supportsTimeframe: Boolean = true,
+    val isRange: Boolean = false
+) {
+    PREV_DAY_OHLC4("Prev OHLC/4", "LTP > Prev Day OHLC/4", supportsTimeframe = false),
+    MAX_DIST_EMA20("EMA20 Dist%", "Max Distance from EMA 20 (%)", supportsTimeframe = true),
+    CHANGE_1D_RANGE("1D %", "1D % Change", supportsTimeframe = false, isRange = true),
+    RSI_14_RANGE("RSI (14)", "RSI (14)", supportsTimeframe = true, isRange = true),
+    LTP_ABOVE_VWAP("VWAP", "LTP > VWAP (Intraday)", supportsTimeframe = true),
+    BREAKOUT_N_HIGH("Breakout N", "LTP > Highest High (N periods)", supportsTimeframe = true),
+    VG_PCT_MIN("VG %", "VG% >= min%", supportsTimeframe = false),
+    TS_MIN("TS", "Technical Score (TS) >= min", supportsTimeframe = true),
+    CLOSE_GT_EMA("Close > EMA", "Close > EMA N", supportsTimeframe = true),
+    EMA_CROSS("EMA Cross", "EMA Fast > EMA Slow", supportsTimeframe = true)
+}
+
+@Serializable
+data class DynamicIndicatorRule(
+    val id: String = "dyn_1",
+    val metric: DynamicIndicatorMetric = DynamicIndicatorMetric.CHANGE_1D_RANGE,
+    val timeframe: ChartTimeframe = ChartTimeframe.M15,
+    val enabled: Boolean = true,
+    val minValue: Double? = null,
+    val maxValue: Double? = null,
+    val period: Int = 20,
+    val emaPeriod: Int = 10,
+    val compareEmaPeriod: Int = 20,
+    val operator: PriceMaComparisonOperator = PriceMaComparisonOperator.GTE,
+    val label: String? = null
+)
+
+fun defaultDynamicIndicatorRules(idPrefix: String = "dyn"): List<DynamicIndicatorRule> = listOf(
+    DynamicIndicatorRule(
+        id = "${idPrefix}_chg1d",
+        metric = DynamicIndicatorMetric.CHANGE_1D_RANGE,
+        timeframe = ChartTimeframe.D1,
+        enabled = true,
+        minValue = 0.0,
+        maxValue = 4.5
+    )
+)
 
 fun ScreenerConditionType.inlineUnifiedScoreMetric(): UnifiedScoreMetric? = when (this) {
     ScreenerConditionType.FUNDAMENTAL_SCORE -> UnifiedScoreMetric.FS
@@ -1107,6 +1157,9 @@ data class ScreenerConditionInstance(
     val unifiedScoreGateRules: List<UnifiedScoreGateRule>? = null,
     val unifiedScoreGateMatchMode: ConditionMatchMode = ConditionMatchMode.AT_LEAST_N,
     val unifiedScoreGateMinMatchCount: Int = 3,
+    val dynamicIndicatorRules: List<DynamicIndicatorRule>? = null,
+    val dynamicIndicatorsMatchMode: ConditionMatchMode = ConditionMatchMode.ALL,
+    val dynamicIndicatorsMinMatchCount: Int = 1,
     val inlineScoreEnabled: Boolean = false,
     val inlineScoreOperator: PriceMaComparisonOperator = PriceMaComparisonOperator.GTE,
     val inlineScoreThreshold: Double = 60.0
@@ -1255,6 +1308,15 @@ data class ScreenerConditionInstance(
             unifiedScoreGateMatchMode = unifiedScoreGateMatchMode,
             unifiedScoreGateMinMatchCount = unifiedScoreGateMinMatchCount
         )
+        ScreenerConditionType.DYNAMIC_INDICATORS -> ScreenerConditionConfig(
+            isCustomized = true,
+            marketCapEnabled = false,
+            dynamicIndicatorsEnabled = enabled,
+            dynamicIndicatorRules = dynamicIndicatorRules?.ifEmpty { defaultDynamicIndicatorRules() }
+                ?: defaultDynamicIndicatorRules(),
+            dynamicIndicatorsMatchMode = dynamicIndicatorsMatchMode,
+            dynamicIndicatorsMinMatchCount = dynamicIndicatorsMinMatchCount
+        )
     }
 
     fun applySectionConfig(updated: ScreenerConditionConfig): ScreenerConditionInstance = when (type) {
@@ -1364,6 +1426,12 @@ data class ScreenerConditionInstance(
             unifiedScoreGateMatchMode = updated.unifiedScoreGateMatchMode,
             unifiedScoreGateMinMatchCount = updated.unifiedScoreGateMinMatchCount
         )
+        ScreenerConditionType.DYNAMIC_INDICATORS -> copy(
+            enabled = updated.dynamicIndicatorsEnabled,
+            dynamicIndicatorRules = updated.dynamicIndicatorRules,
+            dynamicIndicatorsMatchMode = updated.dynamicIndicatorsMatchMode,
+            dynamicIndicatorsMinMatchCount = updated.dynamicIndicatorsMinMatchCount
+        )
     }
 }
 
@@ -1373,7 +1441,8 @@ data class ScreenerFilterGroup(
     val title: String = "",
     val matchMode: ConditionMatchMode = ConditionMatchMode.ALL,
     val minPassN: Int = 1,
-    val conditions: List<ScreenerConditionInstance> = emptyList()
+    val conditions: List<ScreenerConditionInstance> = emptyList(),
+    val enabled: Boolean = true
 ) {
     fun activeConditionCount(): Int = conditions.count { it.enabled }
 }
@@ -1617,6 +1686,15 @@ fun createDefaultConditionInstance(
         unifiedScoreGateRules = defaultUnifiedScoreGateRules(idPrefix = "${instanceId}_usg"),
         unifiedScoreGateMatchMode = ConditionMatchMode.AT_LEAST_N,
         unifiedScoreGateMinMatchCount = 3
+    )
+    ScreenerConditionType.DYNAMIC_INDICATORS -> ScreenerConditionInstance(
+        instanceId = instanceId,
+        type = type,
+        enabled = enabled,
+        labelHint = "RSI, VWAP, Breakout, 1D%",
+        dynamicIndicatorRules = defaultDynamicIndicatorRules(idPrefix = "${instanceId}_dyn"),
+        dynamicIndicatorsMatchMode = ConditionMatchMode.ALL,
+        dynamicIndicatorsMinMatchCount = 1
     )
 }
 
@@ -1868,22 +1946,28 @@ data class ScreenerConditionConfig(
     val unifiedScoreGateMatchMode: ConditionMatchMode = ConditionMatchMode.AT_LEAST_N,
     val unifiedScoreGateMinMatchCount: Int = 3,
     val unifiedScoreGateRules: List<UnifiedScoreGateRule> = defaultUnifiedScoreGateRules(),
+    val dynamicIndicatorsEnabled: Boolean = false,
+    val dynamicIndicatorsJoin: ConditionLogic = ConditionLogic.AND,
+    val dynamicIndicatorsMatchMode: ConditionMatchMode = ConditionMatchMode.ALL,
+    val dynamicIndicatorsMinMatchCount: Int = 1,
+    val dynamicIndicatorRules: List<DynamicIndicatorRule> = defaultDynamicIndicatorRules(),
     val inlineScoreEnabled: Boolean = false,
     val inlineScoreOperator: PriceMaComparisonOperator = PriceMaComparisonOperator.GTE,
     val inlineScoreThreshold: Double = 60.0,
-    val filterGroups: List<ScreenerFilterGroup> = emptyList()
+    val filterGroups: List<ScreenerFilterGroup> = emptyList(),
+    val groupJoinMode: ConditionLogic = ConditionLogic.AND
 ) {
     fun hasFilterGroups(): Boolean = filterGroups.isNotEmpty()
 
     fun allEnabledInstances(): List<ScreenerConditionInstance> =
         if (filterGroups.isNotEmpty()) {
-            filterGroups.flatMap { g -> g.conditions.filter { it.enabled } }
+            filterGroups.filter { it.enabled }.flatMap { g -> g.conditions.filter { it.enabled } }
         } else {
             emptyList()
         }
 
     fun hasEnabledConditionType(type: ScreenerConditionType): Boolean = if (filterGroups.isNotEmpty()) {
-        filterGroups.any { g -> g.conditions.any { it.enabled && it.type == type } }
+        filterGroups.any { g -> g.enabled && g.conditions.any { it.enabled && it.type == type } }
     } else {
         when (type) {
             ScreenerConditionType.MARKET_CAP -> marketCapEnabled
@@ -1900,6 +1984,7 @@ data class ScreenerConditionConfig(
             ScreenerConditionType.RETURN_PERIODS -> returnPeriodEnabled
             ScreenerConditionType.MARGIN_SCORE -> marginScoreEnabled
             ScreenerConditionType.UNIFIED_SCORE_GATE -> unifiedScoreGateEnabled
+            ScreenerConditionType.DYNAMIC_INDICATORS -> dynamicIndicatorsEnabled
         }
     }
 
@@ -1937,6 +2022,7 @@ data class ScreenerConditionConfig(
         addLegacy(ScreenerConditionType.RETURN_PERIODS, returnPeriodEnabled, "legacy_ret")
         addLegacy(ScreenerConditionType.MARGIN_SCORE, marginScoreEnabled, "legacy_ms")
         addLegacy(ScreenerConditionType.UNIFIED_SCORE_GATE, unifiedScoreGateEnabled, "legacy_usg")
+        addLegacy(ScreenerConditionType.DYNAMIC_INDICATORS, dynamicIndicatorsEnabled, "legacy_dyn")
 
         if (legacyActive.isEmpty()) return defaultChartinkFilterGroups()
 
@@ -1977,7 +2063,7 @@ data class ScreenerConditionConfig(
 
     fun enabledSectionCount(): Int {
         if (filterGroups.isNotEmpty()) {
-            return filterGroups.sumOf { g -> g.conditions.count { it.enabled } }
+            return filterGroups.filter { it.enabled }.sumOf { g -> g.conditions.count { it.enabled } }
         }
         return listOf(
             marketCapEnabled,
@@ -1993,7 +2079,8 @@ data class ScreenerConditionConfig(
             shareholdingPdfEnabled,
             returnPeriodEnabled,
             marginScoreEnabled,
-            unifiedScoreGateEnabled
+            unifiedScoreGateEnabled,
+            dynamicIndicatorsEnabled
         ).count { it }
     }
 

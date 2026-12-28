@@ -8,7 +8,6 @@ import com.example.domain.model.ChartTimeframe
 import com.example.domain.model.CorporateAnnouncement
 import com.example.domain.model.IntradayStock
 import com.example.domain.model.NewsSentimentSummary
-import com.example.domain.indicator.ShareholdingScoreCalculator
 import com.example.domain.model.PortfolioHolding
 import com.example.domain.model.StockActionVerdict
 import com.example.domain.model.StockDeepFinancialData
@@ -686,7 +685,7 @@ class PortfolioAiRepository internal constructor(
         }
         val ss = unified.ssSummary
         val ssLine = if (ss.hasData) {
-            "Shareholding Score (SS): ${ss.score}/100 (${ss.rating.label})"
+            "Shareholding Score (SS): ${ss.score}/100 (${ss.displayTierLabel})"
         } else {
             "Shareholding Score (SS): N/A"
         }

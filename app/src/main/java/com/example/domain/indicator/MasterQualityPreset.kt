@@ -28,12 +28,16 @@ import com.example.domain.model.ScreenerFilterGroup
 import com.example.domain.model.ShareholdingQoqConditionRule
 import com.example.domain.model.ShareholdingQoqMetric
 import com.example.domain.model.SortOption
+import com.example.domain.model.DynamicIndicatorMetric
+import com.example.domain.model.DynamicIndicatorRule
 import com.example.domain.model.VolumeSmaConditionRule
 import com.example.domain.model.defaultUnifiedScoreGateRules
 
 const val MASTER_QUALITY_SCREENER_ID = "system_master_quality_screener"
 const val MASTER_QUALITY_SCREENER_NAME = "Master Quality Screener"
 const val LEGACY_QUALITY_FUNDAMENTAL_SCREENER_ID = "default_quality_fundamental"
+const val DYNAMIC_SETUPS_SCREENER_ID = "default_dynamic_setups"
+const val DYNAMIC_SETUPS_SCREENER_NAME = "Dynamic Setups"
 
 fun isMasterQualityScreenerId(id: String?): Boolean =
     id == MASTER_QUALITY_SCREENER_ID
@@ -41,8 +45,297 @@ fun isMasterQualityScreenerId(id: String?): Boolean =
 fun isMasterQualityScreener(screener: SavedScreener?): Boolean =
     screener != null && (screener.id == MASTER_QUALITY_SCREENER_ID || screener.isSystemMaster)
 
+fun isDynamicSetupsScreenerId(id: String?): Boolean =
+    id == DYNAMIC_SETUPS_SCREENER_ID
+
 fun isLegacyQualityScreenerId(id: String?): Boolean =
     id == LEGACY_QUALITY_FUNDAMENTAL_SCREENER_ID
+
+fun defaultDynamicSetupsFilterGroups(): List<ScreenerFilterGroup> = listOf(
+    ScreenerFilterGroup(
+        groupId = "ds_grp_pullback",
+        title = "Pullback",
+        matchMode = ConditionMatchMode.ALL,
+        minPassN = 1,
+        enabled = true,
+        conditions = listOf(
+            ScreenerConditionInstance(
+                instanceId = "ds_pb_dyn",
+                type = ScreenerConditionType.DYNAMIC_INDICATORS,
+                enabled = true,
+                labelHint = "Daily EMA50, Intraday Trend, RSI, 1D%, VG%",
+                dynamicIndicatorsMatchMode = ConditionMatchMode.ALL,
+                dynamicIndicatorsMinMatchCount = 1,
+                dynamicIndicatorRules = listOf(
+                    DynamicIndicatorRule(
+                        id = "ds_pb_ltp_ema50",
+                        metric = DynamicIndicatorMetric.CLOSE_GT_EMA,
+                        timeframe = ChartTimeframe.D1,
+                        emaPeriod = 50,
+                        enabled = true,
+                        label = "LTP > EMA 50 (Daily)"
+                    ),
+                    DynamicIndicatorRule(
+                        id = "ds_pb_ema_cross",
+                        metric = DynamicIndicatorMetric.EMA_CROSS,
+                        timeframe = ChartTimeframe.M15,
+                        emaPeriod = 10,
+                        compareEmaPeriod = 20,
+                        enabled = true,
+                        label = "EMA 10 > EMA 20"
+                    ),
+                    DynamicIndicatorRule(
+                        id = "ds_pb_close_ema10",
+                        metric = DynamicIndicatorMetric.CLOSE_GT_EMA,
+                        timeframe = ChartTimeframe.M15,
+                        emaPeriod = 10,
+                        enabled = true,
+                        label = "Close > EMA 10"
+                    ),
+                    DynamicIndicatorRule(
+                        id = "ds_pb_close_ema20",
+                        metric = DynamicIndicatorMetric.CLOSE_GT_EMA,
+                        timeframe = ChartTimeframe.M15,
+                        emaPeriod = 20,
+                        enabled = true,
+                        label = "Close > EMA 20"
+                    ),
+                    DynamicIndicatorRule(
+                        id = "ds_pb_rsi",
+                        metric = DynamicIndicatorMetric.RSI_14_RANGE,
+                        timeframe = ChartTimeframe.M15,
+                        minValue = 45.0,
+                        maxValue = 60.0,
+                        enabled = true,
+                        label = "RSI (14) 45–60"
+                    ),
+                    DynamicIndicatorRule(
+                        id = "ds_pb_chg1d",
+                        metric = DynamicIndicatorMetric.CHANGE_1D_RANGE,
+                        timeframe = ChartTimeframe.D1,
+                        minValue = -1.0,
+                        maxValue = 2.5,
+                        enabled = true,
+                        label = "1D % −1.0% to +2.5%"
+                    ),
+                    DynamicIndicatorRule(
+                        id = "ds_pb_vg",
+                        metric = DynamicIndicatorMetric.VG_PCT_MIN,
+                        timeframe = ChartTimeframe.D1,
+                        minValue = 0.0,
+                        enabled = true,
+                        label = "VG% ≥ 0%"
+                    )
+                )
+            )
+        )
+    ),
+    ScreenerFilterGroup(
+        groupId = "ds_grp_intraday",
+        title = "Intraday",
+        matchMode = ConditionMatchMode.ALL,
+        minPassN = 1,
+        enabled = true,
+        conditions = listOf(
+            ScreenerConditionInstance(
+                instanceId = "ds_id_dyn",
+                type = ScreenerConditionType.DYNAMIC_INDICATORS,
+                enabled = true,
+                labelHint = "VWAP, Trend, TS ≥ 65, 1D%, VG%",
+                dynamicIndicatorsMatchMode = ConditionMatchMode.ALL,
+                dynamicIndicatorsMinMatchCount = 1,
+                dynamicIndicatorRules = listOf(
+                    DynamicIndicatorRule(
+                        id = "ds_id_vwap",
+                        metric = DynamicIndicatorMetric.LTP_ABOVE_VWAP,
+                        timeframe = ChartTimeframe.M15,
+                        enabled = true,
+                        label = "LTP > VWAP"
+                    ),
+                    DynamicIndicatorRule(
+                        id = "ds_id_ema_cross",
+                        metric = DynamicIndicatorMetric.EMA_CROSS,
+                        timeframe = ChartTimeframe.M15,
+                        emaPeriod = 10,
+                        compareEmaPeriod = 20,
+                        enabled = true,
+                        label = "EMA 10 > EMA 20"
+                    ),
+                    DynamicIndicatorRule(
+                        id = "ds_id_close_ema10",
+                        metric = DynamicIndicatorMetric.CLOSE_GT_EMA,
+                        timeframe = ChartTimeframe.M15,
+                        emaPeriod = 10,
+                        enabled = true,
+                        label = "Close > EMA 10"
+                    ),
+                    DynamicIndicatorRule(
+                        id = "ds_id_close_ema20",
+                        metric = DynamicIndicatorMetric.CLOSE_GT_EMA,
+                        timeframe = ChartTimeframe.M15,
+                        emaPeriod = 20,
+                        enabled = true,
+                        label = "Close > EMA 20"
+                    ),
+                    DynamicIndicatorRule(
+                        id = "ds_id_ts",
+                        metric = DynamicIndicatorMetric.TS_MIN,
+                        timeframe = ChartTimeframe.M15,
+                        minValue = 65.0,
+                        enabled = true,
+                        label = "TS ≥ 65"
+                    ),
+                    DynamicIndicatorRule(
+                        id = "ds_id_chg1d",
+                        metric = DynamicIndicatorMetric.CHANGE_1D_RANGE,
+                        timeframe = ChartTimeframe.D1,
+                        minValue = 0.5,
+                        maxValue = 2.5,
+                        enabled = true,
+                        label = "1D % +0.5% to +2.5%"
+                    ),
+                    DynamicIndicatorRule(
+                        id = "ds_id_vg",
+                        metric = DynamicIndicatorMetric.VG_PCT_MIN,
+                        timeframe = ChartTimeframe.D1,
+                        minValue = 25.0,
+                        enabled = true,
+                        label = "VG% ≥ +25%"
+                    )
+                )
+            )
+        )
+    ),
+    ScreenerFilterGroup(
+        groupId = "ds_grp_breakout",
+        title = "Breakout",
+        matchMode = ConditionMatchMode.ALL,
+        minPassN = 1,
+        enabled = true,
+        conditions = listOf(
+            ScreenerConditionInstance(
+                instanceId = "ds_bo_dyn",
+                type = ScreenerConditionType.DYNAMIC_INDICATORS,
+                enabled = true,
+                labelHint = "Prev OHLC/4, High(N), Trend, VG%",
+                dynamicIndicatorsMatchMode = ConditionMatchMode.ALL,
+                dynamicIndicatorsMinMatchCount = 1,
+                dynamicIndicatorRules = listOf(
+                    DynamicIndicatorRule(
+                        id = "ds_bo_prev_ohlc4",
+                        metric = DynamicIndicatorMetric.PREV_DAY_OHLC4,
+                        timeframe = ChartTimeframe.D1,
+                        enabled = true,
+                        label = "LTP > Prev Day OHLC/4"
+                    ),
+                    DynamicIndicatorRule(
+                        id = "ds_bo_high_n",
+                        metric = DynamicIndicatorMetric.BREAKOUT_N_HIGH,
+                        timeframe = ChartTimeframe.M15,
+                        period = 20,
+                        enabled = true,
+                        label = "LTP > Highest High (20)"
+                    ),
+                    DynamicIndicatorRule(
+                        id = "ds_bo_ema_cross",
+                        metric = DynamicIndicatorMetric.EMA_CROSS,
+                        timeframe = ChartTimeframe.M15,
+                        emaPeriod = 10,
+                        compareEmaPeriod = 20,
+                        enabled = true,
+                        label = "EMA 10 > EMA 20"
+                    ),
+                    DynamicIndicatorRule(
+                        id = "ds_bo_close_ema10",
+                        metric = DynamicIndicatorMetric.CLOSE_GT_EMA,
+                        timeframe = ChartTimeframe.M15,
+                        emaPeriod = 10,
+                        enabled = true,
+                        label = "Close > EMA 10"
+                    ),
+                    DynamicIndicatorRule(
+                        id = "ds_bo_close_ema20",
+                        metric = DynamicIndicatorMetric.CLOSE_GT_EMA,
+                        timeframe = ChartTimeframe.M15,
+                        emaPeriod = 20,
+                        enabled = true,
+                        label = "Close > EMA 20"
+                    ),
+                    DynamicIndicatorRule(
+                        id = "ds_bo_vg",
+                        metric = DynamicIndicatorMetric.VG_PCT_MIN,
+                        timeframe = ChartTimeframe.D1,
+                        minValue = 25.0,
+                        enabled = true,
+                        label = "VG% ≥ +25%"
+                    )
+                )
+            ),
+            ScreenerConditionInstance(
+                instanceId = "ds_bo_guardrails",
+                type = ScreenerConditionType.DYNAMIC_INDICATORS,
+                enabled = true,
+                labelHint = "Anti-Overextension Guardrails",
+                dynamicIndicatorsMatchMode = ConditionMatchMode.ALL,
+                dynamicIndicatorsMinMatchCount = 1,
+                dynamicIndicatorRules = listOf(
+                    DynamicIndicatorRule(
+                        id = "ds_bo_gr_chg1d",
+                        metric = DynamicIndicatorMetric.CHANGE_1D_RANGE,
+                        timeframe = ChartTimeframe.D1,
+                        minValue = null,
+                        maxValue = 4.5,
+                        enabled = true,
+                        label = "Guardrail: 1D% ≤ +4.5%"
+                    ),
+                    DynamicIndicatorRule(
+                        id = "ds_bo_gr_rsi",
+                        metric = DynamicIndicatorMetric.RSI_14_RANGE,
+                        timeframe = ChartTimeframe.M15,
+                        minValue = null,
+                        maxValue = 68.0,
+                        enabled = true,
+                        label = "Guardrail: RSI (14) ≤ 68"
+                    ),
+                    DynamicIndicatorRule(
+                        id = "ds_bo_gr_dist_ema20",
+                        metric = DynamicIndicatorMetric.MAX_DIST_EMA20,
+                        timeframe = ChartTimeframe.M15,
+                        maxValue = 3.0,
+                        enabled = true,
+                        label = "Guardrail: Dist EMA20 ≤ +3.0%"
+                    )
+                )
+            )
+        )
+    )
+)
+
+fun defaultDynamicSetupsScreener(createdAtMillis: Long = 0L): SavedScreener = SavedScreener(
+    id = DYNAMIC_SETUPS_SCREENER_ID,
+    name = DYNAMIC_SETUPS_SCREENER_NAME,
+    screenerTab = GrowwScreenerTab.INTRADAY,
+    timeframe = ChartTimeframe.M15,
+    conditionLogic = ConditionLogic.OR,
+    conditionMatchMode = ConditionMatchMode.ANY,
+    minMatchCount = 1,
+    marketCapMin = MarketCapMinFilter.ALL,
+    sortOption = SortOption.CHANGE_DESC,
+    conditionConfig = ScreenerConditionConfig(
+        isCustomized = true,
+        marketCapEnabled = false,
+        groupJoinMode = ConditionLogic.OR,
+        filterGroups = defaultDynamicSetupsFilterGroups()
+    ),
+    createdAtMillis = createdAtMillis,
+    updatedAtMillis = 0L,
+    sortOrder = 0,
+    isDeleted = false,
+    isSystemMaster = false,
+    canDelete = true,
+    basePoolMode = ScreenerBasePool.MASTER_QUALITY,
+    alertEnabled = true
+)
 
 fun normalizeMasterScreenerFlags(screener: SavedScreener): SavedScreener {
     return if (isMasterQualityScreener(screener)) {

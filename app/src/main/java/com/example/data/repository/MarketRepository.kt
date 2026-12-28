@@ -158,7 +158,7 @@ class MarketRepository(
     private val fastSymbolCache = ConcurrentHashMap<String, Pair<Long, IntradayStock>>()
     private val inFlightFastSymbols = ConcurrentHashMap<String, CompletableDeferred<List<IntradayStock>>>()
     private val inFlightSingleQuotes = ConcurrentHashMap<String, CompletableDeferred<RealTimeEquityQuote?>>()
-    private val inFlightFastLanePolls = ConcurrentHashMap<String, CompletableDeferred<Int>>()
+    private val inFlightFastLanePolls = ConcurrentHashMap<String, CompletableDeferred<List<IntradayStock>>>()
     private val inFlightSearchQueries = ConcurrentHashMap<String, CompletableDeferred<List<IntradayStock>>>()
     private val searchQueryCache = ConcurrentHashMap<String, Pair<Long, List<IntradayStock>>>()
     private val searchResolvedEntitiesBySymbol = ConcurrentHashMap<String, StockSnapshotEntity>()
@@ -2164,7 +2164,23 @@ class MarketRepository(
         visibleSymbols: Set<String>,
         timeframe: ChartTimeframe = ChartTimeframe.M5,
         forceRefresh: Boolean = false
-    ): Int = withContext(Dispatchers.IO) {
+    ): Int = pollFastLaneQuotesBatch(
+        visibleSymbols = visibleSymbols,
+        timeframe = timeframe,
+        forceRefresh = forceRefresh
+    ).size
+
+    /**
+     * Same Fast Lane batch poller as [pollFastLaneQuotes], returning the exact fresh
+     * [IntradayStock] batch so [QuoteHub] can immediately patch the latest intraday candle,
+     * recompute `TS` and `VG %` on `Dispatchers.Default`, and emit one atomic update to
+     * `QuoteHub.sharedLiveQuotes` on the same frame.
+     */
+    suspend fun pollFastLaneQuotesBatch(
+        visibleSymbols: Set<String>,
+        timeframe: ChartTimeframe = ChartTimeframe.M5,
+        forceRefresh: Boolean = false
+    ): List<IntradayStock> = withContext(Dispatchers.IO) {
         val coalesceKey = buildString(128) {
             append(timeframe.name)
             append('|')
@@ -2185,15 +2201,15 @@ class MarketRepository(
                     append(',')
                 }
         }
-        val inFlightDeferred = CompletableDeferred<Int>()
+        val inFlightDeferred = CompletableDeferred<List<IntradayStock>>()
         val existingPoll = inFlightFastLanePolls.putIfAbsent(coalesceKey, inFlightDeferred)
         if (existingPoll != null) {
-            return@withContext runCatching { existingPoll.await() }.getOrDefault(0)
+            return@withContext runCatching { existingPoll.await() }.getOrDefault(emptyList())
         }
 
         try {
             val missingFromDb = LinkedHashSet<String>()
-            val updatedCount = fastLaneMutex.withLock {
+            val freshDomains = fastLaneMutex.withLock {
                 val now = System.currentTimeMillis()
                 val existingBySymbol = loadExistingBySymbol()
                 if (existingBySymbol.isEmpty()) {
@@ -2203,7 +2219,7 @@ class MarketRepository(
                             if (clean.isNotEmpty() && missingFromDb.size < 20) missingFromDb.add(clean)
                         }
                     }
-                    return@withLock 0
+                    return@withLock emptyList()
                 }
 
                 val openChart = activeOpenChartSymbol.get()
@@ -2231,16 +2247,17 @@ class MarketRepository(
                     }
                     resolvedTargets.add(resolved)
                 }
-                if (resolvedTargets.isEmpty()) return@withLock 0
+                if (resolvedTargets.isEmpty()) return@withLock emptyList()
 
                 val updatedBySymbol = HashMap<String, StockSnapshotEntity>(resolvedTargets.size * 2)
 
                 // 1. Primary: NSE Direct Session-Cookie Batch Feed (NIFTY 500)
+                val bypassCache = forceRefresh || com.example.util.MarketHoursUtil.isIndianMarketOpen(now)
                 val nseBatch = fetchDirectNseLiveQuotesIfDue(
                     existingBySymbol = existingBySymbol,
                     timeframe = timeframe,
                     nowMillis = now,
-                    force = forceRefresh
+                    force = bypassCache
                 )
                 for ((sym, rtEntity) in nseBatch) {
                     if (sym !in resolvedTargets) continue
@@ -2288,7 +2305,7 @@ class MarketRepository(
                     }
                 }
 
-                // 4. Per-symbol 0-delay fallback for any still-missing/BSE `.BO` symbol
+                // 3. Per-symbol 0-delay fallback for any still-missing/BSE `.BO` symbol
                 missingTargets = resolvedTargets.filterTo(LinkedHashSet()) { it !in updatedBySymbol }
                 if (missingTargets.isNotEmpty()) {
                     val perSymbolCap = if (forceRefresh) 16 else 10
@@ -2320,28 +2337,28 @@ class MarketRepository(
                     }
                 }
 
-                if (updatedBySymbol.isEmpty()) return@withLock 0
+                if (updatedBySymbol.isEmpty()) return@withLock emptyList()
 
                 val updatedList = updatedBySymbol.values.toList()
+                val domains = ArrayList<IntradayStock>(updatedList.size)
                 for (entity in updatedList) {
                     val meta = resolveMetadata(entity)
                     val domain = entity.toDomain(meta, isFromCache = false)
                     fastSymbolCache[entity.symbol.uppercase(Locale.US)] = now to domain
-                    if (openChart != null && entity.symbol.equals(openChart, ignoreCase = true)) {
-                        patchCachedChartsWithLiveQuote(
-                            symbol = entity.symbol,
-                            livePrice = entity.lastPrice,
-                            liveVolume = entity.volume,
-                            nowMillis = now
-                        )
-                    }
+                    patchCachedChartsWithLiveQuote(
+                        symbol = entity.symbol,
+                        livePrice = entity.lastPrice,
+                        liveVolume = entity.volume,
+                        nowMillis = now
+                    )
+                    domains.add(domain)
                 }
                 upsertDifferential(existingBySymbol, updatedList)
                 _verifiedQuoteTickFlow.value = now
-                updatedList.size
+                domains
             }
 
-            val totalUpdated = if (forceRefresh && missingFromDb.isNotEmpty()) {
+            val finalBatch = if (forceRefresh && missingFromDb.isNotEmpty()) {
                 val fetchedMissing = runCatching {
                     refreshSymbolsFast(
                         symbols = missingFromDb,
@@ -2349,18 +2366,18 @@ class MarketRepository(
                         forceRefresh = true
                     )
                 }.getOrElse { emptyList() }
-                updatedCount + fetchedMissing.size
+                if (fetchedMissing.isEmpty()) freshDomains else (freshDomains + fetchedMissing)
             } else {
-                updatedCount
+                freshDomains
             }
-            inFlightDeferred.complete(totalUpdated)
-            totalUpdated
+            inFlightDeferred.complete(finalBatch)
+            finalBatch
         } catch (e: CancellationException) {
             inFlightDeferred.cancel(e)
             throw e
         } catch (t: Throwable) {
-            inFlightDeferred.complete(0)
-            0
+            inFlightDeferred.complete(emptyList())
+            emptyList()
         } finally {
             inFlightFastLanePolls.remove(coalesceKey, inFlightDeferred)
         }
@@ -6280,13 +6297,21 @@ class MarketRepository(
             val liveDailyCandles = if (rawDaily.isNotEmpty()) {
                 val lastDaily = rawDaily.last()
                 val lastDailyIst = (lastDaily.timestampSec + 19800L) / 86400L
+                // CRITICAL: NEVER copy yesterday's full-day volume (lastDaily.volume) onto a new trading day's
+                // live candle! Only fall back to lastDaily.volume when replacing an already-today bar and
+                // no live quote volume has arrived yet.
+                val liveBarVolume = if (lastDailyIst == todayIstDay) {
+                    if (volume > 0L) volume else lastDaily.volume
+                } else {
+                    volume.coerceAtLeast(0L)
+                }
                 val liveBar = OhlcCandle(
                     timestampSec = lastUpdatedMillis / 1000L,
                     open = openPrice,
                     high = max(dayHigh, lastPrice),
                     low = min(dayLow, lastPrice),
                     close = lastPrice,
-                    volume = max(volume, lastDaily.volume)
+                    volume = liveBarVolume
                 )
                 when {
                     lastDailyIst == todayIstDay -> {
@@ -6295,7 +6320,7 @@ class MarketRepository(
                         copy.add(liveBar)
                         copy
                     }
-                    isTradingWeekday && lastDailyIst < todayIstDay -> {
+                    isTradingWeekday && lastDailyIst < todayIstDay && liveBarVolume > 0L -> {
                         val copy = ArrayList<OhlcCandle>(rawDaily.size + 1)
                         copy.addAll(rawDaily)
                         copy.add(liveBar)
@@ -6736,6 +6761,22 @@ class MarketRepository(
         }
         prefsRepository.setCorruptedTicksPurgedV1(true)
         repairedCount
+    }
+
+    fun getLatestIntradayCandle(symbol: String): OhlcCandle? {
+        val clean = symbol.trim().uppercase(Locale.US)
+        if (clean.isEmpty()) return null
+        val prefix = "$clean|"
+        synchronized(chartCacheLock) {
+            val intradayKeys = chartPeriodCache.keys.filter { key ->
+                key.startsWith(prefix, ignoreCase = true) &&
+                    resolveIntervalSecondsFromCacheKey(key) < 86_400L
+            }
+            val chosenKey = intradayKeys.firstOrNull { it.endsWith("__${ChartCandleInterval.M5.name}") }
+                ?: intradayKeys.firstOrNull { it.endsWith("__${ChartCandleInterval.M15.name}") }
+                ?: intradayKeys.firstOrNull()
+            return chosenKey?.let { chartPeriodCache[it]?.candles?.lastOrNull() }
+        }
     }
 
     private fun patchCachedChartsWithLiveQuote(

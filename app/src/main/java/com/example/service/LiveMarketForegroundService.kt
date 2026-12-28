@@ -539,12 +539,17 @@ class LiveMarketForegroundService : Service() {
                         baselinesChanged = true
 
                         if (diff.newMatches.isNotEmpty()) {
+                            val matchedGroupsBySym = ScreenerEvaluator.computeMatchedGroupsBySymbol(
+                                stocks = diff.newMatches,
+                                cfg = target.criteria.conditionConfig
+                            )
                             allWatchlistAdditions.addAll(
                                 ScreenerNewStockAlertTracker.toDetectedWatchlistEntries(
                                     screenerId = target.id,
                                     screenerName = target.name,
                                     newStocks = diff.newMatches,
-                                    detectedAtMillis = nowMillis
+                                    detectedAtMillis = nowMillis,
+                                    matchedGroupsBySymbol = matchedGroupsBySym
                                 )
                             )
                             allHistoryAdditions.addAll(
@@ -552,7 +557,8 @@ class LiveMarketForegroundService : Service() {
                                     screenerId = target.id,
                                     screenerName = target.name,
                                     newStocks = diff.newMatches,
-                                    detectedAtMillis = nowMillis
+                                    detectedAtMillis = nowMillis,
+                                    matchedGroupsBySymbol = matchedGroupsBySym
                                 )
                             )
                             if (canNotify) {
