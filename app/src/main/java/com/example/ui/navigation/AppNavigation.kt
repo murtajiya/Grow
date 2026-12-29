@@ -822,7 +822,10 @@ fun IntradayPulseApp(
                                     prefsRepository.saveDataSaverEnabled(enabled)
                                 }
                             },
-                            onSelectTableTsTimeframe = screenerViewModel::setTableTsTimeframe
+                            onSelectTableTsTimeframe = screenerViewModel::setTableTsTimeframe,
+                            onSelectAllScreeners = screenerViewModel::selectAllScreenersTab,
+                            onOpenScreenerFromAllScreeners = screenerViewModel::openScreenerFromAllScreeners,
+                            onBackToAllScreeners = screenerViewModel::backToAllScreeners
                         )
                     }
 

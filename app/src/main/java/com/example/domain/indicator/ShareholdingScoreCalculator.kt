@@ -59,15 +59,12 @@ object ShareholdingScoreCalculator {
         val diiQoq = diiRow?.qoqChangePp?.takeIf { it.isFinite() }
             ?: diffOrNull(diiLatest, diiPrev)
 
-        val hasLatestPdf = promoterLatest != null && (fiiLatest != null || diiLatest != null)
-        val hasPrevPdf = promoterPrev != null && (fiiPrev != null || diiPrev != null)
-        val pdfLatest = if (hasLatestPdf) {
-            (promoterLatest ?: 0.0) + (fiiLatest ?: 0.0) + (diiLatest ?: 0.0)
-        } else null
-        val pdfPrev = if (hasPrevPdf) {
-            (promoterPrev ?: 0.0) + (fiiPrev ?: 0.0) + (diiPrev ?: 0.0)
-        } else null
-        val pdfQoq = diffOrNull(pdfLatest, pdfPrev)
+        val latestParts = listOfNotNull(promoterLatest, fiiLatest, diiLatest)
+        val prevParts = listOfNotNull(promoterPrev, fiiPrev, diiPrev)
+        val qoqParts = listOfNotNull(promoterQoq, fiiQoq, diiQoq)
+        val pdfLatest = if (latestParts.isNotEmpty()) latestParts.sum() else null
+        val pdfPrev = if (prevParts.isNotEmpty()) prevParts.sum() else null
+        val pdfQoq = if (qoqParts.isNotEmpty()) qoqParts.sum() else diffOrNull(pdfLatest, pdfPrev)
 
         return evaluateCore(
             promoterLatest = promoterLatest,

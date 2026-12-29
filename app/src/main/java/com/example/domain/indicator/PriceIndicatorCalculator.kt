@@ -1,5 +1,6 @@
 package com.example.domain.indicator
 
+import com.example.data.repository.QuoteHub
 import com.example.domain.model.ChartTimeframe
 import com.example.domain.model.IntradayStock
 import com.example.domain.model.OhlcCandle
@@ -80,6 +81,11 @@ object PriceIndicatorCalculator {
                     highs, lows, closes, timestamps, timeframe, isR1 = false,
                     seedPrevDayHigh, seedPrevDayLow, seedPrevDayClose
                 )
+                PriceIndicatorSource.MIDDLE_BB -> computeSmaSeries(closes, period = 20)
+                PriceIndicatorSource.ICHIMOKU_TENKAN -> computeKijunSeries(highs, lows, period = 9)
+                // SMA/EMA are parameterized by operand.period and resolved in computeReading()
+                PriceIndicatorSource.SMA,
+                PriceIndicatorSource.EMA -> closes
             }
             computed.compareAndSet(idx, null, result)
             return computed.get(idx) ?: result
@@ -170,7 +176,28 @@ object PriceIndicatorCalculator {
         if (raw.isEmpty()) return emptyList()
 
         val sorted = if (raw.size >= 2 && !isSortedByTime(raw)) raw.sortedBy { it.timestampSec } else raw
-        if (useIncompleteCandle) return sorted
+        if (useIncompleteCandle) {
+            // Overlay live QuoteHub LTP (or stock.lastPrice) onto the forming candle so Live Candle (LTP)
+            // mode reacts in real time for intraday and breakout alerts.
+            val liveLtp = QuoteHub.resolveLiveSnapshot(QuoteHub.sharedLiveQuotes.value, stock.metadata.symbol)
+                ?.ltp?.takeIf { it.isFinite() && it > 0.0 }
+                ?: stock.lastPrice.takeIf { it.isFinite() && it > 0.0 }
+            if (liveLtp != null && sorted.isNotEmpty()) {
+                val last = sorted.last()
+                if (abs(last.close - liveLtp) > 1e-6 || liveLtp > last.high || liveLtp < last.low) {
+                    val patched = last.copy(
+                        close = liveLtp,
+                        high = max(last.high, liveLtp),
+                        low = min(last.low, liveLtp)
+                    )
+                    val out = ArrayList<OhlcCandle>(sorted.size)
+                    out.addAll(sorted.subList(0, sorted.lastIndex))
+                    out.add(patched)
+                    return out
+                }
+            }
+            return sorted
+        }
 
         val refSecIntoDay = MarketHoursUtil.istSecondsIntoDay(referenceTimeSec)
         val (refYm, refMonthCompleted) = if (timeframe == PriceIndicatorTimeframe.MO1) {
@@ -268,12 +295,17 @@ object PriceIndicatorCalculator {
         }
 
         val bundle = getOrComputeBundle(stock, operand.timeframe, candles)
-        val series = bundle.seriesFor(operand.source)
+        val series = when (operand.source) {
+            PriceIndicatorSource.SMA -> computeSmaSeries(bundle.closes, period.coerceIn(1, 500))
+            PriceIndicatorSource.EMA -> computeEmaSeries(bundle.closes, period.coerceIn(1, 500))
+            else -> bundle.seriesFor(operand.source)
+        }
+        val evalOperand = if (operand.source.usesPeriod) operand.copy(period = 1) else operand
 
         val currentVal = evaluateSeriesAtAnchor(
             candles = candles,
             series = series,
-            operand = operand,
+            operand = evalOperand,
             anchorIdx = candles.lastIndex
         ) ?: return null
 
@@ -281,7 +313,7 @@ object PriceIndicatorCalculator {
             evaluateSeriesAtAnchor(
                 candles = candles,
                 series = series,
-                operand = operand,
+                operand = evalOperand,
                 anchorIdx = candles.lastIndex - 1
             )
         } else null
@@ -637,6 +669,36 @@ object PriceIndicatorCalculator {
             }
             val stdDev = sqrt(sqDiff / pDouble)
             out[i] = if (upper) mean + multiplier * stdDev else mean - multiplier * stdDev
+        }
+        return out
+    }
+
+    private fun computeSmaSeries(closes: DoubleArray, period: Int): DoubleArray {
+        val n = closes.size
+        val out = DoubleArray(n) { Double.NaN }
+        if (period <= 0 || n < period) return out
+        var sum = 0.0
+        for (i in 0 until period) sum += closes[i]
+        out[period - 1] = sum / period.toDouble()
+        for (i in period until n) {
+            sum += closes[i] - closes[i - period]
+            out[i] = sum / period.toDouble()
+        }
+        return out
+    }
+
+    private fun computeEmaSeries(closes: DoubleArray, period: Int): DoubleArray {
+        val n = closes.size
+        val out = DoubleArray(n) { Double.NaN }
+        if (period <= 0 || n < period) return out
+        var seed = 0.0
+        for (i in 0 until period) seed += closes[i]
+        var ema = seed / period.toDouble()
+        out[period - 1] = ema
+        val k = 2.0 / (period + 1.0)
+        for (i in period until n) {
+            ema = closes[i] * k + ema * (1.0 - k)
+            out[i] = ema
         }
         return out
     }

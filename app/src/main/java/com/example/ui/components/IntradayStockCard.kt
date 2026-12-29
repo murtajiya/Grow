@@ -348,8 +348,9 @@ fun IntradayStockCard(
                 marketColors = marketColors,
                 neutralBg = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
             )
-            val (pdfColor, pdfBg) = shareholdingPdfColors(
-                metric = stock.shareholdingPdf,
+            val effectiveFPctQoq = uScores?.ssSummary?.pdfQoqPct?.takeIf { it.isFinite() }
+            val (pdfColor, pdfBg) = shareholdingFPctColors(
+                qoqPct = effectiveFPctQoq,
                 marketColors = marketColors,
                 neutralBg = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
             )
@@ -418,7 +419,7 @@ fun IntradayStockCard(
                             .testTag("screener_rs_${stock.metadata.ticker}")
                     )
                     CompactPdfPair(
-                        value = formatCompactShareholdingPdfValue(stock.shareholdingPdf),
+                        value = formatCompactShareholdingFPctValue(effectiveFPctQoq),
                         textColor = pdfColor,
                         bgColor = pdfBg,
                         modifier = Modifier
@@ -531,7 +532,7 @@ fun IntradayStockCard(
                             .testTag("screener_rs_${stock.metadata.ticker}")
                     )
                     PdfBadgeColumn(
-                        value = formatShareholdingPdfValue(stock.shareholdingPdf),
+                        value = formatShareholdingFPctValue(effectiveFPctQoq),
                         textColor = pdfColor,
                         bgColor = pdfBg,
                         modifier = Modifier
@@ -861,14 +862,17 @@ private fun PdfBadgeColumn(
     }
 }
 
-fun formatShareholdingPdfValue(metric: ShareholdingPdfMetric?): String {
-    val qoq = metric?.qoqChangePct?.takeIf { it.isFinite() } ?: return "—"
+fun formatShareholdingFPctValue(qoqPct: Double?): String {
+    val qoq = qoqPct?.takeIf { it.isFinite() } ?: return "—"
     val sign = if (qoq >= 0.0) "+" else ""
     return String.format(Locale.US, "%s%.2f%%", sign, qoq)
 }
 
-private fun formatCompactShareholdingPdfValue(metric: ShareholdingPdfMetric?): String {
-    val qoq = metric?.qoqChangePct?.takeIf { it.isFinite() } ?: return "—"
+fun formatShareholdingPdfValue(metric: ShareholdingPdfMetric?): String =
+    formatShareholdingFPctValue(metric?.qoqChangePct)
+
+private fun formatCompactShareholdingFPctValue(qoqPct: Double?): String {
+    val qoq = qoqPct?.takeIf { it.isFinite() } ?: return "—"
     val sign = if (qoq >= 0.0) "+" else ""
     return String.format(Locale.US, "%s%.1f%%", sign, qoq)
 }
@@ -893,12 +897,12 @@ private fun formatCompactCardUnsignedPercent(value: Double): String {
     }
 }
 
-fun shareholdingPdfColors(
-    metric: ShareholdingPdfMetric?,
+fun shareholdingFPctColors(
+    qoqPct: Double?,
     marketColors: MarketColors,
     neutralBg: Color
 ): Pair<Color, Color> {
-    val qoq = metric?.qoqChangePct?.takeIf { it.isFinite() }
+    val qoq = qoqPct?.takeIf { it.isFinite() }
         ?: return marketColors.subtleText to neutralBg
     return if (qoq >= 0.0) {
         marketColors.gain to marketColors.gainContainer
@@ -906,6 +910,16 @@ fun shareholdingPdfColors(
         marketColors.loss to marketColors.lossContainer
     }
 }
+
+fun shareholdingPdfColors(
+    metric: ShareholdingPdfMetric?,
+    marketColors: MarketColors,
+    neutralBg: Color
+): Pair<Color, Color> = shareholdingFPctColors(
+    qoqPct = metric?.qoqChangePct,
+    marketColors = marketColors,
+    neutralBg = neutralBg
+)
 
 @Composable
 private fun CompactReturnScorePair(

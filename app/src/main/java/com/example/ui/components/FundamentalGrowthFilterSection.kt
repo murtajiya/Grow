@@ -322,7 +322,7 @@ private fun FundamentalGrowthRuleItem(
                 }
             }
 
-            AnimatedVisibility(visible = rule.enabled) {
+            if (rule.enabled) {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)

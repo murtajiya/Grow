@@ -298,8 +298,7 @@ fun IntradayStock.toMultiModeStockItem(): MultiModeStockItem {
         rs = unified.rsScore,
         return3Y = unified.rsSummary.return3Y?.takeIf { it.isFinite() }
             ?: returnSummary.return3Y?.takeIf { it.isFinite() },
-        fPct = unified.ssSummary.pdfQoqPct?.takeIf { it.isFinite() }
-            ?: shareholdingPdf?.qoqChangePct?.takeIf { it.isFinite() },
+        fPct = unified.ssSummary.pdfQoqPct?.takeIf { it.isFinite() },
         ss = unified.ssScore,
         ms = unified.msScore,
         mas = unified.masScore,
@@ -343,12 +342,8 @@ fun PortfolioHoldingUi.toMultiModeStockItem(): MultiModeStockItem {
         rs = unified?.rsScore,
         return3Y = unified?.rsSummary?.return3Y?.takeIf { it.isFinite() }
             ?: st?.returnSummary?.return3Y?.takeIf { it.isFinite() },
-        fPct = if (unified != null) {
-            unified.ssSummary.pdfQoqPct?.takeIf { it.isFinite() }
-        } else {
-            effectivePdf?.qoqChangePct?.takeIf { it.isFinite() }
-        },
-        ss = if (unified != null) unified.ssScore else shareholdingScore.takeIf { it.hasData }?.score,
+        fPct = unified?.ssSummary?.pdfQoqPct?.takeIf { it.isFinite() },
+        ss = unified?.ssScore,
         ms = unified?.msScore,
         mas = unified?.masScore,
         total = unified?.totalScore,

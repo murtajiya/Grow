@@ -26,6 +26,12 @@
 -keepclasseswithmembers @kotlinx.serialization.Serializable class * {
     kotlinx.serialization.KSerializer serializer(...);
 }
+-keep class kotlinx.serialization.SealedClassSerializer { *; }
+-keep class kotlinx.serialization.PolymorphicSerializer { *; }
+-keep class com.example.domain.model.ScreenerNode { *; }
+-keep class com.example.domain.model.ScreenerNode$** { *; }
+-keep class com.example.domain.model.Operand { *; }
+-keep class com.example.domain.model.Operand$** { *; }
 
 # ---- Retrofit 2 & OkHttp 4 ----
 -keepattributes Exceptions

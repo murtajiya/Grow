@@ -990,16 +990,13 @@ class StockDetailViewModel(
 
             val peerKey = StockEnrichmentRepository.tickerKey(candidate.metadata.symbol)
             val peerPdf = pdfBySymbol[peerKey] ?: candidate.shareholdingPdf
-            val fPct = unified?.ssSummary?.pdfQoqPct
-                ?: if (isCurrent && currentShareholdingScore.hasData) {
-                    currentShareholdingScore.pdfQoqPct ?: peerPdf?.qoqChangePct
-                } else {
-                    peerPdf?.qoqChangePct
-                }
+            val fPct = if (unified != null) {
+                unified.ssSummary.pdfQoqPct?.takeIf { it.isFinite() }
+            } else {
+                ShareholdingScoreCalculator.evaluate(peerPdf).pdfQoqPct?.takeIf { it.isFinite() }
+            }
             val ss = if (unified != null) {
                 unified.ssScore
-            } else if (isCurrent && currentShareholdingScore.hasData) {
-                currentShareholdingScore.score
             } else {
                 ShareholdingScoreCalculator.evaluate(peerPdf).takeIf { it.hasData }?.score
             }
@@ -1171,11 +1168,24 @@ class StockDetailViewModel(
         }
         val hasReturns = row.return1W != null || row.return1M != null || row.return3M != null ||
             row.return6M != null || row.return1Y != null || row.return3Y != null || row.return5Y != null
-        val pdfMetric = if (row.pdfLatestPct != null && row.pdfQoqPct != null) {
+        val rowQoqSplits = listOfNotNull(
+            row.promoterQoqPct?.takeIf { it.isFinite() },
+            row.fiiQoqPct?.takeIf { it.isFinite() },
+            row.diiQoqPct?.takeIf { it.isFinite() }
+        )
+        val resolvedRowFPct = when {
+            rowQoqSplits.isNotEmpty() -> rowQoqSplits.sum()
+            row.pdfQoqPct != null && row.pdfQoqPct.isFinite() -> row.pdfQoqPct
+            else -> null
+        }
+        val pdfMetric = if (resolvedRowFPct != null) {
+            val resolvedLatest = row.pdfLatestPct?.takeIf { it.isFinite() }
+                ?: listOfNotNull(row.promoterHolding, row.fiiHolding, row.diiHolding).takeIf { it.isNotEmpty() }?.sum()
+                ?: 0.0
             ShareholdingPdfMetric(
-                latestPdfPct = row.pdfLatestPct,
-                previousPdfPct = row.pdfLatestPct - row.pdfQoqPct,
-                qoqChangePct = row.pdfQoqPct,
+                latestPdfPct = resolvedLatest,
+                previousPdfPct = resolvedLatest - resolvedRowFPct,
+                qoqChangePct = resolvedRowFPct,
                 promoterLatestPct = row.promoterHolding,
                 fiiLatestPct = row.fiiHolding,
                 diiLatestPct = row.diiHolding,

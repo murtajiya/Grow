@@ -160,6 +160,7 @@ class GrowApplication : Application(), ViewModelStoreOwner {
     override fun onCreate() {
         MarketHoursUtil.ensureIstDefaultTimeZone()
         super.onCreate()
+        com.example.util.CrashLogStore.install(applicationContext)
         com.example.data.remote.NetworkModule.init(applicationContext)
         com.example.data.remote.DataFreshnessPolicy.attachDao(database.tierFreshnessDao())
         com.example.data.remote.StockEventsRepository.attachDao(database.marketPulseEventDao())

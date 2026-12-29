@@ -255,7 +255,11 @@ class UserPreferencesRepository(private val context: Context) {
             val currentAlerts = prefs[Keys.SCREENER_ALERT_IDS] ?: emptySet()
             val manuallyDisabled = prefs[Keys.MANUALLY_DISABLED_ALERT_IDS] ?: emptySet()
             var nextAlerts = currentAlerts - masterId
-            if (needDynamicSeed && dynamicId !in manuallyDisabled) {
+            val dynamicJustSeededOrUpgraded = needDynamicSeed || existing.any {
+                it.id == dynamicId && it.updatedAtMillis == 0L &&
+                    it.conditionConfig.filterGroups.none { g -> g.groupId == com.example.domain.indicator.DYNAMIC_SETUPS_BTST_GROUP_ID }
+            }
+            if (dynamicJustSeededOrUpgraded && dynamicId !in manuallyDisabled) {
                 nextAlerts = nextAlerts + dynamicId
             }
             if (nextAlerts != currentAlerts) {
@@ -276,7 +280,9 @@ class UserPreferencesRepository(private val context: Context) {
                         defaultCreatedAtMillis = System.currentTimeMillis()
                     )
                 }
-                prefs[Keys.SAVED_SCREENERS_JSON] = json.encodeToString(withProvided)
+                runCatching { json.encodeToString(withProvided) }.getOrNull()?.let { encoded ->
+                    prefs[Keys.SAVED_SCREENERS_JSON] = encoded
+                }
                 prefs[Keys.MASTER_QUALITY_SEEDED] = true
                 prefs[Keys.DYNAMIC_SETUPS_SEEDED] = true
                 fastStore.saveSavedScreeners(withProvided)
@@ -524,7 +530,9 @@ class UserPreferencesRepository(private val context: Context) {
                 existing + safe
             }
             val pinned = com.example.domain.indicator.pinAndNormalizeMasterScreener(updated)
-            prefs[Keys.SAVED_SCREENERS_JSON] = json.encodeToString(pinned)
+            runCatching { json.encodeToString(pinned) }.getOrNull()?.let { encoded ->
+                prefs[Keys.SAVED_SCREENERS_JSON] = encoded
+            }
             fastStore.saveSavedScreeners(pinned)
         }
     }
@@ -536,7 +544,9 @@ class UserPreferencesRepository(private val context: Context) {
             val target = existing.firstOrNull { it.id == id }
             if (target != null && (target.isSystemMaster || !target.canDelete)) return@edit
             val updated = existing.filterNot { it.id == id }
-            prefs[Keys.SAVED_SCREENERS_JSON] = json.encodeToString(updated)
+            runCatching { json.encodeToString(updated) }.getOrNull()?.let { encoded ->
+                prefs[Keys.SAVED_SCREENERS_JSON] = encoded
+            }
             fastStore.saveSavedScreeners(updated)
             val currentAlerts = prefs[Keys.SCREENER_ALERT_IDS] ?: emptySet()
             if (id in currentAlerts) {
@@ -586,9 +596,9 @@ class UserPreferencesRepository(private val context: Context) {
                 }
             }
             if (migratedBuiltIns.isNotEmpty()) {
-                prefs[Keys.BUILT_IN_CONFIGS_JSON] = json.encodeToString(
-                    migratedBuiltIns.mapKeys { it.key.name }
-                )
+                runCatching { json.encodeToString(migratedBuiltIns.values.toList()) }.getOrNull()?.let { encoded ->
+                    prefs[Keys.BUILT_IN_CONFIGS_JSON] = encoded
+                }
                 fastStore.saveBuiltInConfigs(migratedBuiltIns)
             }
 
@@ -609,7 +619,9 @@ class UserPreferencesRepository(private val context: Context) {
             }
             val pinnedSaved = com.example.domain.indicator.pinAndNormalizeMasterScreener(migratedSaved)
             if (pinnedSaved.isNotEmpty()) {
-                prefs[Keys.SAVED_SCREENERS_JSON] = json.encodeToString(pinnedSaved)
+                runCatching { json.encodeToString(pinnedSaved) }.getOrNull()?.let { encoded ->
+                    prefs[Keys.SAVED_SCREENERS_JSON] = encoded
+                }
                 fastStore.saveSavedScreeners(pinnedSaved)
             }
 
@@ -955,7 +967,9 @@ class UserPreferencesRepository(private val context: Context) {
         context.dataStore.edit { prefs ->
             val current = decodeBuiltInConfigs(prefs[Keys.BUILT_IN_CONFIGS_JSON]).toMutableMap()
             current[tab] = config
-            prefs[Keys.BUILT_IN_CONFIGS_JSON] = json.encodeToString(current.values.toList())
+            runCatching { json.encodeToString(current.values.toList()) }.getOrNull()?.let { encoded ->
+                prefs[Keys.BUILT_IN_CONFIGS_JSON] = encoded
+            }
             fastStore.saveBuiltInConfigs(current)
         }
     }
@@ -964,7 +978,9 @@ class UserPreferencesRepository(private val context: Context) {
         context.dataStore.edit { prefs ->
             val current = decodeBuiltInConfigs(prefs[Keys.BUILT_IN_CONFIGS_JSON]).toMutableMap()
             current.remove(tab)
-            prefs[Keys.BUILT_IN_CONFIGS_JSON] = json.encodeToString(current.values.toList())
+            runCatching { json.encodeToString(current.values.toList()) }.getOrNull()?.let { encoded ->
+                prefs[Keys.BUILT_IN_CONFIGS_JSON] = encoded
+            }
             fastStore.saveBuiltInConfigs(current)
         }
     }
@@ -1006,8 +1022,12 @@ class UserPreferencesRepository(private val context: Context) {
         fastStore.saveSavedScreeners(saved)
         fastStore.saveBuiltInConfigs(builtIns)
         context.dataStore.edit { prefs ->
-            prefs[Keys.SAVED_SCREENERS_JSON] = json.encodeToString(saved)
-            prefs[Keys.BUILT_IN_CONFIGS_JSON] = json.encodeToString(builtIns.values.toList())
+            runCatching { json.encodeToString(saved) }.getOrNull()?.let { encoded ->
+                prefs[Keys.SAVED_SCREENERS_JSON] = encoded
+            }
+            runCatching { json.encodeToString(builtIns.values.toList()) }.getOrNull()?.let { encoded ->
+                prefs[Keys.BUILT_IN_CONFIGS_JSON] = encoded
+            }
         }
     }
 
@@ -1023,8 +1043,12 @@ class UserPreferencesRepository(private val context: Context) {
         fastStore.saveSavedScreeners(dedupedSaved)
         fastStore.saveBuiltInConfigs(builtIns)
         context.dataStore.edit { prefs ->
-            prefs[Keys.SAVED_SCREENERS_JSON] = json.encodeToString(dedupedSaved)
-            prefs[Keys.BUILT_IN_CONFIGS_JSON] = json.encodeToString(builtIns.values.toList())
+            runCatching { json.encodeToString(dedupedSaved) }.getOrNull()?.let { encoded ->
+                prefs[Keys.SAVED_SCREENERS_JSON] = encoded
+            }
+            runCatching { json.encodeToString(builtIns.values.toList()) }.getOrNull()?.let { encoded ->
+                prefs[Keys.BUILT_IN_CONFIGS_JSON] = encoded
+            }
             prefs[Keys.DELETED_BUILT_IN_TABS] = deletedBuiltIns.map { it.name }.toSet()
         }
     }
@@ -1204,16 +1228,24 @@ class UserPreferencesRepository(private val context: Context) {
         }
     }
 
-    private fun SavedScreener.sanitizedForActiveConditions(): SavedScreener = copy(
-        selectedPresets = emptyList(),
-        selectedCaps = emptyList(),
-        selectedSectors = emptyList(),
-        selectedRsiZones = emptyList(),
-        selectedMacdFilters = emptyList(),
-        selectedChanges = emptyList(),
-        selectedPriceRanges = emptyList(),
-        conditionConfig = conditionConfig.withoutRemovedConditions()
-    )
+    private fun SavedScreener.sanitizedForActiveConditions(): SavedScreener {
+        val cleaned = runCatching { conditionConfig.withoutRemovedConditions() }.getOrDefault(conditionConfig)
+        val migrated = if (cleaned.rootNode == null && (cleaned.isCustomized || cleaned.filterGroups.isNotEmpty())) {
+            runCatching { cleaned.copy(rootNode = cleaned.toEffectiveRootNode()) }.getOrDefault(cleaned)
+        } else {
+            cleaned
+        }
+        return copy(
+            selectedPresets = emptyList(),
+            selectedCaps = emptyList(),
+            selectedSectors = emptyList(),
+            selectedRsiZones = emptyList(),
+            selectedMacdFilters = emptyList(),
+            selectedChanges = emptyList(),
+            selectedPriceRanges = emptyList(),
+            conditionConfig = migrated
+        )
+    }
 
     private fun decodePortfolioHoldings(raw: String?): List<PortfolioHolding> {
         if (raw.isNullOrBlank()) return emptyList()

@@ -61,6 +61,7 @@ private val DYNAMIC_TF_OPTIONS = listOf(
 
 private val BREAKOUT_LOOKBACK_OPTIONS = listOf(5, 10, 20, 50)
 private val EMA_PERIOD_OPTIONS = listOf(10, 20, 50)
+private val CLOSE_NEAR_HIGH_PRESETS = listOf(70.0, 75.0, 80.0, 85.0)
 
 fun formatDynamicIndicatorRuleSummary(rule: DynamicIndicatorRule): String {
     val tf = rule.timeframe.label
@@ -90,6 +91,12 @@ fun formatDynamicIndicatorRuleSummary(rule: DynamicIndicatorRule): String {
         DynamicIndicatorMetric.TS_MIN -> "$tf TS ≥ ${fmtDynNum(rule.minValue ?: 65.0)}"
         DynamicIndicatorMetric.CLOSE_GT_EMA -> "$tf Close > EMA ${rule.emaPeriod}"
         DynamicIndicatorMetric.EMA_CROSS -> "$tf EMA ${rule.emaPeriod} > EMA ${rule.compareEmaPeriod}"
+        DynamicIndicatorMetric.GREEN_CANDLE -> "$tf Green Candle (Close > Open)"
+        DynamicIndicatorMetric.CLOSE_NEAR_HIGH -> {
+            val pct = (rule.minValue ?: 75.0).coerceIn(1.0, 100.0)
+            val topPct = (100.0 - pct).coerceAtLeast(0.0)
+            "$tf Close Near High (Top ${fmtDynNum(topPct)}%)"
+        }
     }
 }
 
@@ -154,6 +161,7 @@ fun DynamicIndicatorSectionEditor(
                 DynamicIndicatorMetric.RSI_14_RANGE -> 45.0
                 DynamicIndicatorMetric.VG_PCT_MIN -> 25.0
                 DynamicIndicatorMetric.TS_MIN -> 65.0
+                DynamicIndicatorMetric.CLOSE_NEAR_HIGH -> 75.0
                 else -> null
             },
             maxValue = when (metric) {
@@ -538,8 +546,70 @@ private fun DynamicIndicatorRuleCard(
                     )
                 }
 
+                DynamicIndicatorMetric.CLOSE_NEAR_HIGH -> {
+                    val currentPct = (rule.minValue ?: 75.0).coerceIn(1.0, 100.0)
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "Top Range:",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                color = marketColors.subtleText,
+                                modifier = Modifier.align(Alignment.CenterVertically)
+                            )
+                            CLOSE_NEAR_HIGH_PRESETS.forEach { presetPct ->
+                                val selected = abs(currentPct - presetPct) < 0.05
+                                val topWick = (100.0 - presetPct).toInt()
+                                Surface(
+                                    shape = RoundedCornerShape(7.dp),
+                                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (selected) MaterialTheme.colorScheme.primary else marketColors.cardBorder
+                                    ),
+                                    onClick = { onUpdateRule(rule.copy(minValue = presetPct)) },
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("dyn_cnh_${rule.id}_${presetPct.toInt()}")
+                                ) {
+                                    Text(
+                                        text = "${presetPct.toInt()}% (Top $topWick%)",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 10.sp,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                        ),
+                                        color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+                        }
+                        DynamicNumericField(
+                            label = "Min Range Position % (75 = Top 25%)",
+                            value = rule.minValue ?: 75.0,
+                            onValueChanged = { v ->
+                                onUpdateRule(rule.copy(minValue = v?.coerceIn(1.0, 100.0)))
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            testTag = "dyn_cnh_val_${rule.id}"
+                        )
+                    }
+                }
+
+                DynamicIndicatorMetric.LTP_ABOVE_VWAP -> {
+                    if (!rule.timeframe.isIntraday) {
+                        Text(
+                            text = "Auto-skipped on ${rule.timeframe.label} (BTST mode).",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            color = marketColors.subtleText
+                        )
+                    }
+                }
+
                 DynamicIndicatorMetric.PREV_DAY_OHLC4,
-                DynamicIndicatorMetric.LTP_ABOVE_VWAP -> Unit
+                DynamicIndicatorMetric.GREEN_CANDLE -> Unit
             }
         }
     }

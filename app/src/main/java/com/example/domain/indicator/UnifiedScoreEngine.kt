@@ -122,9 +122,8 @@ object UnifiedScoreEngine {
         val d = diiQoq?.takeIf { it.isFinite() }
         val splits = listOfNotNull(p, f, d)
         val fPctQoq = when {
-            p != null && f != null && d != null -> p + f + d
-            pdfQoq != null && pdfQoq.isFinite() -> pdfQoq
             splits.isNotEmpty() -> splits.sum()
+            pdfQoq != null && pdfQoq.isFinite() -> pdfQoq
             else -> null
         }
 
@@ -188,9 +187,8 @@ object UnifiedScoreEngine {
         val d = diiQoqPct?.takeIf { it.isFinite() }
         val splits = listOfNotNull(p, f, d)
         val combinedFPctQoq = when {
-            p != null && f != null && d != null -> p + f + d
-            pdfQoqPct != null && pdfQoqPct.isFinite() -> pdfQoqPct
             splits.isNotEmpty() -> splits.sum()
+            pdfQoqPct != null && pdfQoqPct.isFinite() -> pdfQoqPct
             else -> null
         }
 
@@ -262,16 +260,31 @@ object UnifiedScoreEngine {
     private val _scores = MutableStateFlow<Map<String, StockScores>>(emptyMap())
     val scores: StateFlow<Map<String, StockScores>> = _scores.asStateFlow()
 
-    fun normalizeSymbol(symbol: String): String =
-        symbol.trim().uppercase(Locale.US)
+    fun normalizeSymbol(symbol: String): String {
+        var s = symbol.trim().uppercase(Locale.US)
+        if (s.isEmpty()) return ""
+        if (s.startsWith("NSE:")) s = s.removePrefix("NSE:")
+        else if (s.startsWith("BSE:")) s = s.removePrefix("BSE:")
+        s = s.trim()
+        if (s.endsWith(".NS")) s = s.removeSuffix(".NS")
+        else if (s.endsWith(".BO")) s = s.removeSuffix(".BO")
+        if (s.endsWith("-EQ")) s = s.removeSuffix("-EQ")
+        return s.trim()
+    }
 
     fun resolve(
         map: Map<String, StockScores>,
         symbol: String
     ): StockScores? {
         if (symbol.isBlank()) return null
-        val norm = normalizeSymbol(symbol)
-        return map[norm] ?: map[norm.substringBefore('.')]
+        val trimmed = symbol.trim().uppercase(Locale.US)
+        map[trimmed]?.let { return it }
+        val norm = normalizeSymbol(trimmed)
+        if (norm.isEmpty()) return null
+        return map[norm]
+            ?: map["$norm.NS"]
+            ?: map["$norm.BO"]
+            ?: map[norm.substringBefore('.')]
     }
 
     fun getCached(symbol: String): StockScores? = resolve(cache, symbol)
@@ -280,6 +293,8 @@ object UnifiedScoreEngine {
         val norm = normalizeSymbol(symbol)
         fsMemo.remove(norm)
         cache.remove(norm)
+        cache.remove("$norm.NS")
+        cache.remove("$norm.BO")
     }
 
     fun clearCache() {
@@ -510,7 +525,7 @@ object UnifiedScoreEngine {
             if (!summary.hasData) continue
             val norm = normalizeSymbol(rawSymbol)
             if (norm.isEmpty()) continue
-            val existing = cache[norm] ?: cache[norm.substringBefore('.')] ?: continue
+            val existing = resolve(cache, rawSymbol) ?: continue
             val normalized = if (summary.tierLabel.isNullOrBlank()) {
                 summary.copy(
                     rating = ratingForShareholdingScore(summary.score),
@@ -559,7 +574,7 @@ object UnifiedScoreEngine {
             if (!rawPerf3Y.isFinite()) continue
             val norm = normalizeSymbol(rawSymbol)
             if (norm.isEmpty()) continue
-            val existing = cache[norm] ?: cache[norm.substringBefore('.')] ?: continue
+            val existing = resolve(cache, rawSymbol) ?: continue
             if (existing.rsSummary.return3Y == null ||
                 kotlin.math.abs((existing.rsSummary.return3Y ?: 0.0) - rawPerf3Y) > 1e-4
             ) {

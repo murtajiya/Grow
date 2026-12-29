@@ -233,7 +233,12 @@ class StockEnrichmentRepository(
         }
     }
 
-    private fun publishShareholdingPdf(ticker: String, data: ShareholdingPatternData?, now: Long): ShareholdingPdfMetric? {
+    private fun publishShareholdingPdf(
+        ticker: String,
+        data: ShareholdingPatternData?,
+        now: Long,
+        sourceTag: String = "NSE"
+    ): ShareholdingPdfMetric? {
         val key = tickerKey(ticker)
         if (key.isEmpty() || data == null) return null
         val freshMetric = computeShareholdingPdfMetric(data, fetchedAtMillis = now) ?: return null
@@ -254,25 +259,28 @@ class StockEnrichmentRepository(
                 val fiiP = keepValid(freshMetric.fiiPreviousPct, existing.fiiPreviousPct)
                 val diiL = keepValid(freshMetric.diiLatestPct, existing.diiLatestPct)
                 val diiP = keepValid(freshMetric.diiPreviousPct, existing.diiPreviousPct)
-                val latestPdf = if (promL != null && (fiiL != null || diiL != null)) {
-                    promL + (fiiL ?: 0.0) + (diiL ?: 0.0)
-                } else freshMetric.latestPdfPct
-                val prevPdf = if (promP != null && (fiiP != null || diiP != null)) {
-                    promP + (fiiP ?: 0.0) + (diiP ?: 0.0)
-                } else freshMetric.previousPdfPct
+                val promQoq = if (promL != null && promP != null) promL - promP else freshMetric.promoterQoqPct ?: existing.promoterQoqPct
+                val fiiQoq = if (fiiL != null && fiiP != null) fiiL - fiiP else freshMetric.fiiQoqPct ?: existing.fiiQoqPct
+                val diiQoq = if (diiL != null && diiP != null) diiL - diiP else freshMetric.diiQoqPct ?: existing.diiQoqPct
+                val latestParts = listOfNotNull(promL, fiiL, diiL)
+                val prevParts = listOfNotNull(promP, fiiP, diiP)
+                val qoqParts = listOfNotNull(promQoq, fiiQoq, diiQoq).filter { it.isFinite() }
+                val latestPdf = if (latestParts.isNotEmpty()) latestParts.sum() else freshMetric.latestPdfPct
+                val prevPdf = if (prevParts.isNotEmpty()) prevParts.sum() else freshMetric.previousPdfPct
+                val qoqPdf = if (qoqParts.isNotEmpty()) qoqParts.sum() else (latestPdf - prevPdf)
                 existing.copy(
                     latestPdfPct = latestPdf,
                     previousPdfPct = prevPdf,
-                    qoqChangePct = latestPdf - prevPdf,
+                    qoqChangePct = qoqPdf,
                     promoterLatestPct = promL,
                     promoterPreviousPct = promP,
                     fiiLatestPct = fiiL,
                     fiiPreviousPct = fiiP,
                     diiLatestPct = diiL,
                     diiPreviousPct = diiP,
-                    promoterQoqPct = if (promL != null && promP != null) promL - promP else freshMetric.promoterQoqPct ?: existing.promoterQoqPct,
-                    fiiQoqPct = if (fiiL != null && fiiP != null) fiiL - fiiP else freshMetric.fiiQoqPct ?: existing.fiiQoqPct,
-                    diiQoqPct = if (diiL != null && diiP != null) diiL - diiP else freshMetric.diiQoqPct ?: existing.diiQoqPct,
+                    promoterQoqPct = promQoq,
+                    fiiQoqPct = fiiQoq,
+                    diiQoqPct = diiQoq,
                     latestQuarterLabel = freshMetric.latestQuarterLabel ?: existing.latestQuarterLabel,
                     previousQuarterLabel = freshMetric.previousQuarterLabel ?: existing.previousQuarterLabel,
                     fetchedAtMillis = now
@@ -292,7 +300,15 @@ class StockEnrichmentRepository(
         val summary = com.example.domain.indicator.ShareholdingScoreCalculator.evaluate(effectiveMetric)
         if (summary.hasData) {
             com.example.domain.indicator.UnifiedScoreEngine.publishShareholdingUpdates(
-                mapOf("$key.NS" to summary, "$key.BO" to summary, key to summary)
+                mapOf(key to summary)
+            )
+        }
+        if (ssDebugLoggedCount.getAndIncrement() < 5) {
+            Log.d(
+                SS_DEBUG_TAG,
+                "symbol=$key promoterQoq=${effectiveMetric.promoterQoqPct} fiiQoq=${effectiveMetric.fiiQoqPct} " +
+                    "diiQoq=${effectiveMetric.diiQoqPct} fPctQoq=${summary.pdfQoqPct} " +
+                    "ssScore=${summary.takeIf { it.hasData }?.score} source=$sourceTag"
             )
         }
         // Persist quarterly shareholding to Room QualityFundamentalStock cache (7-day TTL) off main thread.
@@ -345,13 +361,22 @@ class StockEnrichmentRepository(
         if (key.isEmpty()) return@withContext null
         val now = System.currentTimeMillis()
         val cached = _shareholdingPdfBySymbol.value[key]
-        val hasPerHolderQoq = cached?.promoterQoqPct != null &&
-            (cached.fiiLatestPct ?: 0.0) + (cached.diiLatestPct ?: 0.0) > 0.5
+        val hasAnySplitQoq = cached != null &&
+            (cached.promoterQoqPct != null || cached.fiiQoqPct != null || cached.diiQoqPct != null)
         val shareholdingTtl = DataFreshnessPolicy.ttlMillisFor(DataTier.TIER_5_SHAREHOLDING, now)
-        if (!forceRefresh && cached != null && hasPerHolderQoq &&
+        if (!forceRefresh && cached != null && hasAnySplitQoq &&
             (now - cached.fetchedAtMillis) < shareholdingTtl &&
             !DataFreshnessPolicy.shouldFetch(key, DataTier.TIER_5_SHAREHOLDING, now, lastFetchedOverride = cached.fetchedAtMillis)
         ) {
+            if (ssDebugLoggedCount.getAndIncrement() < 5) {
+                val cachedSummary = com.example.domain.indicator.ShareholdingScoreCalculator.evaluate(cached)
+                Log.d(
+                    SS_DEBUG_TAG,
+                    "symbol=$key promoterQoq=${cached.promoterQoqPct} fiiQoq=${cached.fiiQoqPct} " +
+                        "diiQoq=${cached.diiQoqPct} fPctQoq=${cachedSummary.pdfQoqPct} " +
+                        "ssScore=${cachedSummary.takeIf { it.hasData }?.score} source=CACHE"
+                )
+            }
             return@withContext cached
         }
         val lastAttempt = pdfAttemptedAtByTicker[key]
@@ -364,7 +389,12 @@ class StockEnrichmentRepository(
         try {
             pdfAttemptedAtByTicker[key] = now
             val data = withTimeoutOrNull(10_500L) { fetchNseShareholding(key) }
-            val published = publishShareholdingPdf(key, data, System.currentTimeMillis())
+            val resolvedSource = when {
+                data?.sourceLabel?.contains("Screener.in", ignoreCase = true) == true -> "Screener.in"
+                data != null -> "NSE"
+                else -> "NONE"
+            }
+            val published = publishShareholdingPdf(key, data, System.currentTimeMillis(), sourceTag = resolvedSource)
             if (published != null) {
                 DataFreshnessPolicy.markFetched(key, DataTier.TIER_5_SHAREHOLDING, published.fetchedAtMillis)
             }
@@ -1571,7 +1601,12 @@ class StockEnrichmentRepository(
 
         val nseFii = nseData?.rows?.firstOrNull { it.holderGroup.equals("FII", ignoreCase = true) }?.latestPct
         val nseDii = nseData?.rows?.firstOrNull { it.holderGroup.equals("DII", ignoreCase = true) }?.latestPct
+        val nseHasAnyQoq = nseData?.rows?.any {
+            (it.holderGroup.equals("Promoter", true) || it.holderGroup.equals("FII", true) || it.holderGroup.equals("DII", true)) &&
+                it.latestPct != null && it.previousPct != null
+        } == true
         val nseIncomplete = nseData == null ||
+            !nseHasAnyQoq ||
             nseFii == null ||
             nseDii == null ||
             (nseFii < 0.5 && nseDii < 0.5)
@@ -1806,14 +1841,17 @@ class StockEnrichmentRepository(
         private const val DESKTOP_UA =
             "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
 
+        private const val SS_DEBUG_TAG = "GROW_SS_DEBUG"
+        private val ssDebugLoggedCount = java.util.concurrent.atomic.AtomicInteger(0)
+
         fun tickerKey(symbolOrTicker: String): String =
-            symbolOrTicker.substringBefore('.').trim().uppercase(Locale.US)
+            com.example.domain.indicator.UnifiedScoreEngine.normalizeSymbol(symbolOrTicker)
 
         /**
          * Computes institutional + promoter shareholding PDF (Promoter% + FII% + DII%)
-         * and QoQ change F% = Latest Quarter PDF - Previous Quarter PDF from genuine
-         * NSE/SEBI quarterly shareholding filings. Returns null if genuine Promoter or
-         * institutional FII/DII data is missing for either quarter.
+         * and QoQ change F% = sum of non-null holder QoQ splits from genuine NSE/SEBI or
+         * Screener.in quarterly shareholding filings. Requires at least one holder split
+         * with valid QoQ data so widely-held banks (missing Promoter) are never dropped.
          */
         fun computeShareholdingPdfMetric(
             data: ShareholdingPatternData,
@@ -1823,28 +1861,26 @@ class StockEnrichmentRepository(
             val fiiRow = data.rows.firstOrNull { it.holderGroup.equals("FII", ignoreCase = true) }
             val diiRow = data.rows.firstOrNull { it.holderGroup.equals("DII", ignoreCase = true) }
 
-            val promoterLatest = promoterRow?.latestPct?.takeIf { it.isFinite() } ?: return null
-            val promoterPrev = promoterRow.previousPct?.takeIf { it.isFinite() } ?: return null
-
+            val promoterLatest = promoterRow?.latestPct?.takeIf { it.isFinite() }
+            val promoterPrev = promoterRow?.previousPct?.takeIf { it.isFinite() }
             val fiiLatest = fiiRow?.latestPct?.takeIf { it.isFinite() }
             val fiiPrev = fiiRow?.previousPct?.takeIf { it.isFinite() }
             val diiLatest = diiRow?.latestPct?.takeIf { it.isFinite() }
             val diiPrev = diiRow?.previousPct?.takeIf { it.isFinite() }
 
-            // Require genuine institutional (FII or DII) data in BOTH quarters so F% is never skewed by a missing split
-            val hasLatestInst = fiiLatest != null || diiLatest != null
-            val hasPrevInst = fiiPrev != null || diiPrev != null
-            if (!hasLatestInst || !hasPrevInst) return null
+            val promoterQoq = if (promoterLatest != null && promoterPrev != null) promoterLatest - promoterPrev else null
+            val fiiQoq = if (fiiLatest != null && fiiPrev != null) fiiLatest - fiiPrev else null
+            val diiQoq = if (diiLatest != null && diiPrev != null) diiLatest - diiPrev else null
 
-            val latestPdf = promoterLatest + (fiiLatest ?: 0.0) + (diiLatest ?: 0.0)
-            val prevPdf = promoterPrev + (fiiPrev ?: 0.0) + (diiPrev ?: 0.0)
+            val nonNullQoqs = listOfNotNull(promoterQoq, fiiQoq, diiQoq)
+            if (nonNullQoqs.isEmpty()) return null
+
+            val latestPdf = listOfNotNull(promoterLatest, fiiLatest, diiLatest).sum()
+            val prevPdf = listOfNotNull(promoterPrev, fiiPrev, diiPrev).sum()
             if (!latestPdf.isFinite() || !prevPdf.isFinite()) return null
             if (latestPdf !in 0.0..100.5 || prevPdf !in 0.0..100.5) return null
 
-            val qoqChange = latestPdf - prevPdf
-            val promoterQoq = promoterLatest - promoterPrev
-            val fiiQoq = if (fiiLatest != null && fiiPrev != null) fiiLatest - fiiPrev else null
-            val diiQoq = if (diiLatest != null && diiPrev != null) diiLatest - diiPrev else null
+            val qoqChange = nonNullQoqs.sum()
             return ShareholdingPdfMetric(
                 latestPdfPct = latestPdf,
                 previousPdfPct = prevPdf,

@@ -235,8 +235,9 @@ fun ScreenerTableView(
                             marketColors = marketColors,
                             neutralBg = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
                         )
-                        val (pdfColor, pdfBg) = shareholdingPdfColors(
-                            metric = stock.shareholdingPdf,
+                        val effectiveFPctQoq = uScores?.ssSummary?.pdfQoqPct?.takeIf { it.isFinite() }
+                        val (pdfColor, pdfBg) = shareholdingFPctColors(
+                            qoqPct = effectiveFPctQoq,
                             marketColors = marketColors,
                             neutralBg = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
                         )
@@ -255,7 +256,7 @@ fun ScreenerTableView(
                             valueKey = rs.takeIf { it.hasAnyMultiPeriodData }?.returnScore
                         )
                         ScorePillCell(
-                            text = formatShareholdingPdfValue(stock.shareholdingPdf),
+                            text = formatShareholdingFPctValue(effectiveFPctQoq),
                             width = 82.dp,
                             textColor = pdfColor,
                             bgColor = pdfBg

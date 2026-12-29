@@ -100,10 +100,40 @@ val Icons.Rounded.CompareArrows: ImageVector
         "M9.01,14H2v2h7.01v3L13,15l-3.99,-4v3zM14.99,13v-3H22V8h-7.01V5L11,9l3.99,4z"
     )
 
+val Icons.Rounded.ChevronRight: ImageVector
+    get() = LocalMaterialIconCache.getOrBuild(
+        "Rounded.ChevronRight",
+        "M9.29,6.71c-0.39,0.39 -0.39,1.02 0,1.41L13.17,12l-3.88,3.88c-0.39,0.39 -0.39,1.02 0,1.41 0.39,0.39 1.02,0.39 1.41,0l4.59,-4.59c0.39,-0.39 0.39,-1.02 0,-1.41L10.7,6.7c-0.38,-0.38 -1.02,-0.38 -1.41,0.01z"
+    )
+
 val Icons.Rounded.ContentCopy: ImageVector
     get() = LocalMaterialIconCache.getOrBuild(
         "Rounded.ContentCopy",
         "M16,1H4c-1.1,0 -2,0.9 -2,2v14h2V3h12V1zM19,5H8c-1.1,0 -2,0.9 -2,2v14c0,1.1 0.9,2 2,2h11c1.1,0 2,-0.9 2,-2V7c0,-1.1 -0.9,-2 -2,-2zM19,21H8V7h11v14z"
+    )
+
+val Icons.Rounded.ContentPaste: ImageVector
+    get() = LocalMaterialIconCache.getOrBuild(
+        "Rounded.ContentPaste",
+        "M19,2h-4.18C14.4,0.84 13.3,0 12,0c-1.3,0 -2.4,0.84 -2.82,2H5c-1.1,0 -2,0.9 -2,2v16c0,1.1 0.9,2 2,2h14c1.1,0 2,-0.9 2,-2V4c0,-1.1 -0.9,-2 -2,-2zM12,2c0.55,0 1,0.45 1,1s-0.45,1 -1,1 -1,-0.45 -1,-1 0.45,-1 1,-1zM18,20H6c-0.55,0 -1,-0.45 -1,-1V5c0,-0.55 0.45,-1 1,-1h1v1c0,1.1 0.9,2 2,2h6c1.1,0 2,-0.9 2,-2V4h1c0.55,0 1,0.45 1,1v14c0,0.55 -0.45,1 -1,1z"
+    )
+
+val Icons.Rounded.CreateNewFolder: ImageVector
+    get() = LocalMaterialIconCache.getOrBuild(
+        "Rounded.CreateNewFolder",
+        "M20,6h-8l-1.41,-1.41C10.21,4.21 9.7,4 9.17,4H4c-1.11,0 -1.99,0.89 -1.99,2L2,18c0,1.11 0.89,2 2,2h16c1.1,0 2,-0.9 2,-2V8c0,-1.1 -0.9,-2 -2,-2zM18,14h-2v2c0,0.55 -0.45,1 -1,1s-1,-0.45 -1,-1v-2h-2c-0.55,0 -1,-0.45 -1,-1s0.45,-1 1,-1h2v-2c0,-0.55 0.45,-1 1,-1s1,0.45 1,1v2h2c0.55,0 1,0.45 1,1s-0.45,1 -1,1z"
+    )
+
+val Icons.Rounded.FileCopy: ImageVector
+    get() = LocalMaterialIconCache.getOrBuild(
+        "Rounded.FileCopy",
+        "M15,1H4c-1.1,0 -2,0.9 -2,2v13c0,0.55 0.45,1 1,1s1,-0.45 1,-1V4c0,-0.55 0.45,-1 1,-1h10c0.55,0 1,-0.45 1,-1s-0.45,-1 -1,-1zM15.59,5.59L20.41,10.41c0.38,0.38 0.59,0.88 0.59,1.41V21c0,1.1 -0.9,2 -2,2H7.99C6.89,23 6,22.1 6,21L6.01,7c0,-1.1 0.89,-2 1.99,-2h6.17c0.53,0 1.04,0.21 1.42,0.59zM15,12h4.5L14,6.5V11c0,0.55 0.45,1 1,1z"
+    )
+
+val Icons.Rounded.Functions: ImageVector
+    get() = LocalMaterialIconCache.getOrBuild(
+        "Rounded.Functions",
+        "M16.5,4H7.56C6.7,4 6,4.7 6,5.56c0,0.28 0.12,0.55 0.32,0.74L12.5,12l-6.18,5.7c-0.2,0.19 -0.32,0.46 -0.32,0.74C6,19.3 6.7,20 7.56,20h8.94c0.83,0 1.5,-0.67 1.5,-1.5S17.33,17 16.5,17H11l3.59,-3.59c0.78,-0.78 0.78,-2.05 0,-2.83L11,7h5.5C17.33,7 18,6.33 18,5.5S17.33,4 16.5,4z"
     )
 
 val Icons.Rounded.DarkMode: ImageVector

@@ -78,6 +78,8 @@ import com.example.domain.model.PriceMaComparisonOperator
 import com.example.domain.model.PriceMaOperand
 import com.example.domain.model.PriceVsMaConditionRule
 import com.example.domain.model.RuleComparisonOperator
+import com.example.domain.model.DynamicIndicatorMetric
+import com.example.domain.model.DynamicIndicatorRule
 import com.example.domain.model.ScoreRating
 import com.example.domain.model.ScreenerConditionConfig
 import com.example.domain.model.TechnicalScoreConditionRule
@@ -91,6 +93,7 @@ import com.example.domain.model.defaultMarketCapRules
 import com.example.domain.model.defaultUp52WLowRules
 import com.example.domain.model.defaultVolumeSmaConditionRules
 import com.example.ui.theme.LocalMarketColors
+import androidx.compose.material3.HorizontalDivider
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -205,24 +208,32 @@ internal fun GroupLogicBar(
     ) {
         Row(
             modifier = Modifier
-                .weight(1f, fill = false)
-                .horizontalScroll(rememberScrollState()),
+                .weight(1f, fill = false),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = "Group:",
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                color = marketColors.subtleText,
-                maxLines = 1,
-                softWrap = false
-            )
-            CompactTogglePill(
-                label = "Match ALL (AND)",
-                selected = effectiveMode == ConditionMatchMode.ALL,
-                onClick = onSelectMatchAll,
-                testTag = "${testTagPrefix}_mode_all"
-            )
+            Row(
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Group:",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                    color = marketColors.subtleText,
+                    maxLines = 1,
+                    softWrap = false
+                )
+                CompactTogglePill(
+                    label = "Match ALL (AND)",
+                    selected = effectiveMode == ConditionMatchMode.ALL,
+                    onClick = onSelectMatchAll,
+                    testTag = "${testTagPrefix}_mode_all"
+                )
+            }
+            // Anchored outside horizontalScroll so DropdownMenu positions safely inside ModalBottomSheet
             Box {
                 Surface(
                     shape = RoundedCornerShape(7.dp),
@@ -792,8 +803,8 @@ internal fun MarketCapSectionEditor(
             testTagPrefix = "mcap_group"
         )
 
-        rules.forEach { rule ->
-            key(rule.id) {
+        rules.forEachIndexed { ruleIndex, rule ->
+            key("${ruleIndex}_${rule.id}") {
                 val summary = when (rule.operator) {
                     RuleComparisonOperator.BETWEEN ->
                         "MCap between ${formatCompactNumber(rule.minCr)} and ${formatCompactNumber(rule.maxCr)} Cr"
@@ -939,49 +950,15 @@ internal fun VolumeSectionEditor(
     cfg: ScreenerConditionConfig,
     onUpdate: ((ScreenerConditionConfig) -> ScreenerConditionConfig) -> Unit
 ) {
+    val hasRelVol = cfg.volumeRules.isNotEmpty()
+    val hasVolSma = cfg.volumeSmaRules.isNotEmpty()
+    val showRelVol = hasRelVol || !hasVolSma
     val rules = cfg.volumeRules.ifEmpty { com.example.domain.model.defaultVolumeConditionRules() }
     val offsetOptions = listOf(0 to "Curr", 1 to "1 ago", 2 to "2 ago", 3 to "3 ago", 5 to "5 ago")
+    val marketColors = LocalMarketColors.current
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        GroupLogicBar(
-            matchMode = cfg.volumeRulesMatchMode,
-            minMatchCount = cfg.volumeRulesMinMatchCount,
-            conditionCount = rules.size,
-            onSelectMatchAll = {
-                onUpdate { c ->
-                    val live = c.volumeRules.ifEmpty { com.example.domain.model.defaultVolumeConditionRules() }
-                    c.copy(volumeEnabled = true, volumeRules = live, volumeRulesMatchMode = ConditionMatchMode.ALL)
-                }
-            },
-            onSelectMatchAnyN = { n ->
-                onUpdate { c ->
-                    val live = c.volumeRules.ifEmpty { com.example.domain.model.defaultVolumeConditionRules() }
-                    c.copy(
-                        volumeEnabled = true,
-                        volumeRules = live,
-                        volumeRulesMatchMode = ConditionMatchMode.AT_LEAST_N,
-                        volumeRulesMinMatchCount = n.coerceIn(1, live.size.coerceAtLeast(1))
-                    )
-                }
-            },
-            onAddRule = {
-                val newRule = VolumeConditionRule(
-                    id = nextRuleId("vol"),
-                    candlesAgo = 1,
-                    smaPeriod = 20,
-                    multiplier = 2.0,
-                    timeframe = ChartTimeframe.D1,
-                    operator = RuleComparisonOperator.GREATER_THAN
-                )
-                onUpdate { c ->
-                    val live = c.volumeRules.ifEmpty { com.example.domain.model.defaultVolumeConditionRules() }
-                    c.copy(volumeEnabled = true, volumeRules = live.appendRuleCapped(newRule))
-                }
-            },
-            testTagPrefix = "vol_group"
-        )
-
-        val marketColors = LocalMarketColors.current
+        // Unified #2 quick-add bar for Relative Volume vs Volume SMA(n)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -989,59 +966,174 @@ internal fun VolumeSectionEditor(
             horizontalArrangement = Arrangement.spacedBy(5.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = "Quick Presets:",
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                fontWeight = FontWeight.SemiBold,
-                color = marketColors.subtleText,
-                maxLines = 1,
-                softWrap = false
-            )
-            VolumeGainerPresetMetric.entries.forEach { preset ->
+            if (!hasRelVol) {
                 Surface(
                     shape = RoundedCornerShape(7.dp),
                     color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
                     onClick = {
-                        val newRule = VolumeConditionRule(
-                            id = nextRuleId("vg"),
-                            candlesAgo = 1,
-                            smaPeriod = preset.smaPeriod,
-                            multiplier = 1.0,
-                            timeframe = ChartTimeframe.D1,
-                            operator = RuleComparisonOperator.GREATER_THAN,
-                            vgMetric = preset,
-                            vgOperator = VolumeGainerOperator.GT,
-                            vgThreshold = preset.defaultThreshold
-                        )
                         onUpdate { c ->
-                            val live = c.volumeRules.ifEmpty { com.example.domain.model.defaultVolumeConditionRules() }
-                            c.copy(volumeEnabled = true, volumeRules = live.appendRuleCapped(newRule))
+                            c.copy(
+                                volumeEnabled = true,
+                                volumeRules = com.example.domain.model.defaultVolumeConditionRules()
+                            )
                         }
                     },
                     modifier = Modifier
-                        .height(26.dp)
-                        .testTag("vol_vg_preset_${preset.name.lowercase(Locale.US)}")
+                        .minimumInteractiveComponentSize()
+                        .height(28.dp)
+                        .testTag("vol_add_rel_vol")
                 ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier.padding(horizontal = 8.dp)
-                    ) {
+                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 9.dp)) {
                         Text(
-                            text = preset.label,
+                            text = "+ Relative Vol",
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSecondaryContainer,
-                            maxLines = 1,
-                            softWrap = false
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+            if (!hasVolSma) {
+                Surface(
+                    shape = RoundedCornerShape(7.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                    onClick = {
+                        onUpdate { c ->
+                            c.copy(
+                                volumeEnabled = true,
+                                volumeSmaEnabled = true,
+                                volumeSmaRules = defaultVolumeSmaConditionRules()
+                            )
+                        }
+                    },
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .height(28.dp)
+                        .testTag("vol_add_vol_sma")
+                ) {
+                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 9.dp)) {
+                        Text(
+                            text = "+ Vol SMA(n) > Threshold",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            maxLines = 1
                         )
                     }
                 }
             }
         }
 
-        rules.forEach { rule ->
-            key(rule.id) {
+        if (showRelVol) {
+            if (hasVolSma) {
+                Text(
+                    text = "Relative Volume & Volume Gainer",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    fontWeight = FontWeight.Bold,
+                    color = marketColors.subtleText
+                )
+            }
+            GroupLogicBar(
+                matchMode = cfg.volumeRulesMatchMode,
+                minMatchCount = cfg.volumeRulesMinMatchCount,
+                conditionCount = rules.size,
+                onSelectMatchAll = {
+                    onUpdate { c ->
+                        val live = c.volumeRules.ifEmpty { com.example.domain.model.defaultVolumeConditionRules() }
+                        c.copy(volumeEnabled = true, volumeRules = live, volumeRulesMatchMode = ConditionMatchMode.ALL)
+                    }
+                },
+                onSelectMatchAnyN = { n ->
+                    onUpdate { c ->
+                        val live = c.volumeRules.ifEmpty { com.example.domain.model.defaultVolumeConditionRules() }
+                        c.copy(
+                            volumeEnabled = true,
+                            volumeRules = live,
+                            volumeRulesMatchMode = ConditionMatchMode.AT_LEAST_N,
+                            volumeRulesMinMatchCount = n.coerceIn(1, live.size.coerceAtLeast(1))
+                        )
+                    }
+                },
+                onAddRule = {
+                    val newRule = VolumeConditionRule(
+                        id = nextRuleId("vol"),
+                        candlesAgo = 1,
+                        smaPeriod = 20,
+                        multiplier = 2.0,
+                        timeframe = ChartTimeframe.D1,
+                        operator = RuleComparisonOperator.GREATER_THAN
+                    )
+                    onUpdate { c ->
+                        val live = c.volumeRules.ifEmpty { com.example.domain.model.defaultVolumeConditionRules() }
+                        c.copy(volumeEnabled = true, volumeRules = live.appendRuleCapped(newRule))
+                    }
+                },
+                testTagPrefix = "vol_group"
+            )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Quick Presets:",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    fontWeight = FontWeight.SemiBold,
+                    color = marketColors.subtleText,
+                    maxLines = 1,
+                    softWrap = false
+                )
+                VolumeGainerPresetMetric.entries.forEach { preset ->
+                    Surface(
+                        shape = RoundedCornerShape(7.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                        onClick = {
+                            val newRule = VolumeConditionRule(
+                                id = nextRuleId("vg"),
+                                candlesAgo = 1,
+                                smaPeriod = preset.smaPeriod,
+                                multiplier = 1.0,
+                                timeframe = ChartTimeframe.D1,
+                                operator = RuleComparisonOperator.GREATER_THAN,
+                                vgMetric = preset,
+                                vgOperator = VolumeGainerOperator.GT,
+                                vgThreshold = preset.defaultThreshold
+                            )
+                            onUpdate { c ->
+                                val live = c.volumeRules.ifEmpty { com.example.domain.model.defaultVolumeConditionRules() }
+                                c.copy(volumeEnabled = true, volumeRules = live.appendRuleCapped(newRule))
+                            }
+                        },
+                        modifier = Modifier
+                            .height(26.dp)
+                            .testTag("vol_vg_preset_${preset.name.lowercase(Locale.US)}")
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.padding(horizontal = 8.dp)
+                        ) {
+                            Text(
+                                text = preset.label,
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                }
+            }
+
+            rules.forEachIndexed { ruleIndex, rule ->
+            key("${ruleIndex}_${rule.id}") {
                 val vgMetric = rule.vgMetric
                 if (vgMetric != null) {
                     val vgOp = rule.vgOperator ?: VolumeGainerOperator.GT
@@ -1096,17 +1188,25 @@ internal fun VolumeSectionEditor(
                                     onUpdate { c ->
                                         val live = c.volumeRules.ifEmpty { com.example.domain.model.defaultVolumeConditionRules() }
                                         val remaining = live.filterNot { it.id == rule.id }
-                                        val nextRules = remaining.ifEmpty {
-                                            com.example.domain.model.defaultVolumeConditionRules()
+                                        if (remaining.isEmpty() && c.volumeSmaRules.isNotEmpty()) {
+                                            c.copy(
+                                                volumeEnabled = true,
+                                                volumeRules = emptyList(),
+                                                volumeRulesMinMatchCount = 1
+                                            )
+                                        } else {
+                                            val nextRules = remaining.ifEmpty {
+                                                com.example.domain.model.defaultVolumeConditionRules()
+                                            }
+                                            c.copy(
+                                                volumeEnabled = remaining.isNotEmpty() || c.volumeSmaRules.isNotEmpty(),
+                                                volumeRules = nextRules,
+                                                volumeRulesMinMatchCount = c.volumeRulesMinMatchCount.coerceIn(1, nextRules.size.coerceAtLeast(1))
+                                            )
                                         }
-                                        c.copy(
-                                            volumeEnabled = remaining.isNotEmpty(),
-                                            volumeRules = nextRules,
-                                            volumeRulesMinMatchCount = c.volumeRulesMinMatchCount.coerceIn(1, nextRules.size.coerceAtLeast(1))
-                                        )
                                     }
                                 },
-                                canDelete = rules.size > 1,
+                                canDelete = rules.size > 1 || hasVolSma,
                                 testTagPrefix = "vol_rule_${rule.id}"
                             )
                         },
@@ -1232,17 +1332,25 @@ internal fun VolumeSectionEditor(
                                 onUpdate { c ->
                                     val live = c.volumeRules.ifEmpty { com.example.domain.model.defaultVolumeConditionRules() }
                                     val remaining = live.filterNot { it.id == rule.id }
-                                    val nextRules = remaining.ifEmpty {
-                                        com.example.domain.model.defaultVolumeConditionRules()
+                                    if (remaining.isEmpty() && c.volumeSmaRules.isNotEmpty()) {
+                                        c.copy(
+                                            volumeEnabled = true,
+                                            volumeRules = emptyList(),
+                                            volumeRulesMinMatchCount = 1
+                                        )
+                                    } else {
+                                        val nextRules = remaining.ifEmpty {
+                                            com.example.domain.model.defaultVolumeConditionRules()
+                                        }
+                                        c.copy(
+                                            volumeEnabled = remaining.isNotEmpty() || c.volumeSmaRules.isNotEmpty(),
+                                            volumeRules = nextRules,
+                                            volumeRulesMinMatchCount = c.volumeRulesMinMatchCount.coerceIn(1, nextRules.size.coerceAtLeast(1))
+                                        )
                                     }
-                                    c.copy(
-                                        volumeEnabled = remaining.isNotEmpty(),
-                                        volumeRules = nextRules,
-                                        volumeRulesMinMatchCount = c.volumeRulesMinMatchCount.coerceIn(1, nextRules.size.coerceAtLeast(1))
-                                    )
                                 }
                             },
-                            canDelete = rules.size > 1,
+                            canDelete = rules.size > 1 || hasVolSma,
                             testTagPrefix = "vol_rule_${rule.id}"
                         )
                     },
@@ -1341,6 +1449,27 @@ internal fun VolumeSectionEditor(
                 }
             }
         }
+        } // end if (showRelVol)
+
+        if (hasVolSma) {
+            if (showRelVol) {
+                HorizontalDivider(
+                    color = marketColors.cardBorder.copy(alpha = 0.55f),
+                    modifier = Modifier.padding(vertical = 2.dp)
+                )
+            }
+            Text(
+                text = "Volume SMA(n) Threshold",
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                fontWeight = FontWeight.Bold,
+                color = marketColors.subtleText
+            )
+            VolumeSmaSectionEditor(
+                cfg = cfg,
+                onUpdate = onUpdate,
+                allowClearAll = hasRelVol
+            )
+        }
     }
 }
 
@@ -1410,8 +1539,8 @@ internal fun TechnicalScoreSectionEditor(
             testTagPrefix = "ts_group"
         )
 
-        rules.forEach { rule ->
-            key(rule.id) {
+        rules.forEachIndexed { ruleIndex, rule ->
+            key("${ruleIndex}_${rule.id}") {
                 val targetOption = rule.resolveTargetOption()
                 val opSym = if (rule.operator == RuleComparisonOperator.LESS_THAN) "<" else ">"
                 val summary = if (rule.minScore != null) {
@@ -1729,8 +1858,8 @@ internal fun FundamentalScoreSectionEditor(
             testTagPrefix = "fs_group"
         )
 
-        growthRules.forEach { rule ->
-            key(rule.id) {
+        growthRules.forEachIndexed { ruleIndex, rule ->
+            key("${ruleIndex}_${rule.id}") {
                 val unitSuffix = when (rule.metric) {
                     FundamentalGrowthMetric.FS_SCORE -> ""
                     FundamentalGrowthMetric.PEG_RATIO -> "x"
@@ -2055,8 +2184,8 @@ internal fun Week52SectionEditor(
             testTagPrefix = "${prefix}_group"
         )
 
-        rules.forEach { rule ->
-            key(rule.id) {
+        rules.forEachIndexed { ruleIndex, rule ->
+            key("${ruleIndex}_${rule.id}") {
                 val summary = when (rule.operator) {
                     RuleComparisonOperator.BETWEEN ->
                         "${rule.timeframe.compactLabel()} $metricLabel ${formatCompactNumber(rule.thresholdPercent)}%–${formatCompactNumber(rule.maxThresholdPercent)}%"
@@ -2265,8 +2394,8 @@ internal fun PriceVsMaSectionEditor(
             }
         }
 
-        rules.forEach { rule ->
-            key(rule.id) {
+        rules.forEachIndexed { ruleIndex, rule ->
+            key("${ruleIndex}_${rule.id}") {
                 val effOp = rule.effectiveComparisonOp()
                 val opSym = effOp.symbol
                 val multSuffix = if (kotlin.math.abs(rule.multiplier - 1.0) > 1e-6) {
@@ -2487,6 +2616,61 @@ internal fun MaCrossSectionEditor(
         )
     }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        // Candle completion compact toggle (applies to all rules in #10)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            CompactTogglePill(
+                label = "Completed Candle (Close)",
+                selected = !cfg.maCrossIncludeIncomplete,
+                onClick = { onUpdate { it.copy(maCrossIncludeIncomplete = false) } },
+                testTag = "ma_cross_completed_only"
+            )
+            CompactTogglePill(
+                label = "Live Candle (LTP)",
+                selected = cfg.maCrossIncludeIncomplete,
+                onClick = { onUpdate { it.copy(maCrossIncludeIncomplete = true) } },
+                testTag = "ma_cross_include_incomplete"
+            )
+        }
+
+        // Quick Multi-TF selector row (5m, 15m, 30m, 1h, Daily)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            listOf(
+                ChartTimeframe.M5 to "5m",
+                ChartTimeframe.M15 to "15m",
+                ChartTimeframe.M30 to "30m",
+                ChartTimeframe.H1 to "1h",
+                ChartTimeframe.D1 to "Daily"
+            ).forEach { (tf, label) ->
+                val active = rules.isNotEmpty() && rules.all { it.timeframe == tf }
+                CompactTogglePill(
+                    label = label,
+                    selected = active,
+                    onClick = {
+                        onUpdate { c ->
+                            val live = c.maCrossRules.ifEmpty { rules }
+                            c.copy(
+                                maCrossEnabled = true,
+                                maCrossRules = live.map { it.copy(timeframe = tf) }
+                            )
+                        }
+                    },
+                    testTag = "mac_quick_tf_${label.lowercase(Locale.US)}"
+                )
+            }
+        }
+
         GroupLogicBar(
             matchMode = cfg.maCrossMatchMode,
             minMatchCount = cfg.maCrossMinMatchCount,
@@ -2521,8 +2705,8 @@ internal fun MaCrossSectionEditor(
             testTagPrefix = "mac_group"
         )
 
-        rules.forEach { rule ->
-            key(rule.id) {
+        rules.forEachIndexed { ruleIndex, rule ->
+            key("${ruleIndex}_${rule.id}") {
                 // Convert any legacy rule smoothly into editable dynamic fields
                 val leftType = if (rule.isDynamicFormula()) rule.leftMaType else rule.maType
                 val leftP = rule.leftPeriod ?: rule.pairs.firstOrNull()?.fast?.period ?: 5
@@ -2687,142 +2871,172 @@ private data class PriceIndicatorQuickPreset(
 )
 
 private val priceIndicatorQuickPresets: List<PriceIndicatorQuickPreset> = listOf(
-    PriceIndicatorQuickPreset("close_gt_prev_high", "Close > Prev High") { _ ->
+    PriceIndicatorQuickPreset("close_gt_prev_high", "Prev High") { _ ->
         PriceIndicatorConditionRule(
             id = nextRuleId("pi"),
-            left = PriceIndicatorOperand(
-                source = PriceIndicatorSource.CLOSE,
-                timeframe = PriceIndicatorTimeframe.D1,
-                candleOffset = 0
-            ),
+            left = PriceIndicatorOperand(source = PriceIndicatorSource.CLOSE, timeframe = PriceIndicatorTimeframe.D1, candleOffset = 0),
             operator = PriceComparisonOperator.GREATER_THAN,
-            right = PriceIndicatorOperand(
-                source = PriceIndicatorSource.HIGH,
-                timeframe = PriceIndicatorTimeframe.D1,
-                candleOffset = 1,
-                rangeMode = PriceIndicatorRangeMode.SINGLE
-            )
+            right = PriceIndicatorOperand(source = PriceIndicatorSource.HIGH, timeframe = PriceIndicatorTimeframe.D1, candleOffset = 1)
         )
     },
-    PriceIndicatorQuickPreset("close_gt_max_n_high", "Close > Max N High") { _ ->
+    PriceIndicatorQuickPreset("close_gt_prev_low", "Prev Low") { _ ->
         PriceIndicatorConditionRule(
             id = nextRuleId("pi"),
-            left = PriceIndicatorOperand(
-                source = PriceIndicatorSource.CLOSE,
-                timeframe = PriceIndicatorTimeframe.D1,
-                candleOffset = 0
-            ),
+            left = PriceIndicatorOperand(source = PriceIndicatorSource.CLOSE, timeframe = PriceIndicatorTimeframe.D1, candleOffset = 0),
             operator = PriceComparisonOperator.GREATER_THAN,
-            right = PriceIndicatorOperand(
-                source = PriceIndicatorSource.HIGH,
-                timeframe = PriceIndicatorTimeframe.D1,
-                candleOffset = 1,
-                rangeMode = PriceIndicatorRangeMode.MAX_N,
-                rangeLength = 20
-            )
+            right = PriceIndicatorOperand(source = PriceIndicatorSource.LOW, timeframe = PriceIndicatorTimeframe.D1, candleOffset = 1)
         )
     },
-    PriceIndicatorQuickPreset("close_gt_max_n_ohlc4", "Close > Max N OHLC4/HLC3") { _ ->
+    PriceIndicatorQuickPreset("close_gt_ema20", "EMA(20)") { _ ->
         PriceIndicatorConditionRule(
             id = nextRuleId("pi"),
-            left = PriceIndicatorOperand(
-                source = PriceIndicatorSource.CLOSE,
-                timeframe = PriceIndicatorTimeframe.D1,
-                candleOffset = 0
-            ),
+            left = PriceIndicatorOperand(source = PriceIndicatorSource.CLOSE, timeframe = PriceIndicatorTimeframe.D1, candleOffset = 0),
             operator = PriceComparisonOperator.GREATER_THAN,
-            right = PriceIndicatorOperand(
-                source = PriceIndicatorSource.OHLC4,
-                timeframe = PriceIndicatorTimeframe.D1,
-                candleOffset = 1,
-                rangeMode = PriceIndicatorRangeMode.MAX_N,
-                rangeLength = 20
-            )
+            right = PriceIndicatorOperand(source = PriceIndicatorSource.EMA, timeframe = PriceIndicatorTimeframe.D1, period = 20, candleOffset = 0)
         )
     },
-    PriceIndicatorQuickPreset("close_gt_upper_bb", "Close > Upper BB") { _ ->
+    PriceIndicatorQuickPreset("close_gt_sma20", "SMA(20)") { _ ->
         PriceIndicatorConditionRule(
             id = nextRuleId("pi"),
-            left = PriceIndicatorOperand(
-                source = PriceIndicatorSource.CLOSE,
-                timeframe = PriceIndicatorTimeframe.D1,
-                candleOffset = 0
-            ),
+            left = PriceIndicatorOperand(source = PriceIndicatorSource.CLOSE, timeframe = PriceIndicatorTimeframe.D1, candleOffset = 0),
             operator = PriceComparisonOperator.GREATER_THAN,
-            right = PriceIndicatorOperand(
-                source = PriceIndicatorSource.UPPER_BB,
-                timeframe = PriceIndicatorTimeframe.D1,
-                candleOffset = 0,
-                rangeMode = PriceIndicatorRangeMode.SINGLE
-            )
+            right = PriceIndicatorOperand(source = PriceIndicatorSource.SMA, timeframe = PriceIndicatorTimeframe.D1, period = 20, candleOffset = 0)
         )
     },
-    PriceIndicatorQuickPreset("close_gt_supertrend", "Close > Supertrend") { _ ->
+    PriceIndicatorQuickPreset("close_gt_vwap", "VWAP") { intradayTf ->
         PriceIndicatorConditionRule(
             id = nextRuleId("pi"),
-            left = PriceIndicatorOperand(
-                source = PriceIndicatorSource.CLOSE,
-                timeframe = PriceIndicatorTimeframe.D1,
-                candleOffset = 0
-            ),
+            left = PriceIndicatorOperand(source = PriceIndicatorSource.CLOSE, timeframe = intradayTf, candleOffset = 0),
             operator = PriceComparisonOperator.GREATER_THAN,
-            right = PriceIndicatorOperand(
-                source = PriceIndicatorSource.SUPERTREND,
-                timeframe = PriceIndicatorTimeframe.D1,
-                candleOffset = 0,
-                rangeMode = PriceIndicatorRangeMode.SINGLE
-            )
+            right = PriceIndicatorOperand(source = PriceIndicatorSource.VWAP, timeframe = intradayTf, candleOffset = 0)
         )
     },
-    PriceIndicatorQuickPreset("close_gt_ichimoku", "Close > Ichimoku Cloud") { _ ->
+    PriceIndicatorQuickPreset("close_gt_supertrend", "Supertrend") { _ ->
         PriceIndicatorConditionRule(
             id = nextRuleId("pi"),
-            left = PriceIndicatorOperand(
-                source = PriceIndicatorSource.CLOSE,
-                timeframe = PriceIndicatorTimeframe.D1,
-                candleOffset = 0
-            ),
+            left = PriceIndicatorOperand(source = PriceIndicatorSource.CLOSE, timeframe = PriceIndicatorTimeframe.D1, candleOffset = 0),
             operator = PriceComparisonOperator.GREATER_THAN,
-            right = PriceIndicatorOperand(
-                source = PriceIndicatorSource.ICHIMOKU_CLOUD_TOP,
-                timeframe = PriceIndicatorTimeframe.D1,
-                candleOffset = 0,
-                rangeMode = PriceIndicatorRangeMode.SINGLE
-            )
+            right = PriceIndicatorOperand(source = PriceIndicatorSource.SUPERTREND, timeframe = PriceIndicatorTimeframe.D1, candleOffset = 0)
         )
     },
-    PriceIndicatorQuickPreset("close_gt_n_ago_hl2", "Close > N Ago HL2/HLC3/OHLC4") { _ ->
+    PriceIndicatorQuickPreset("close_gt_ohlc4", "OHLC/4") { _ ->
         PriceIndicatorConditionRule(
             id = nextRuleId("pi"),
-            left = PriceIndicatorOperand(
-                source = PriceIndicatorSource.CLOSE,
-                timeframe = PriceIndicatorTimeframe.D1,
-                candleOffset = 0
-            ),
+            left = PriceIndicatorOperand(source = PriceIndicatorSource.CLOSE, timeframe = PriceIndicatorTimeframe.D1, candleOffset = 0),
             operator = PriceComparisonOperator.GREATER_THAN,
-            right = PriceIndicatorOperand(
-                source = PriceIndicatorSource.HL2,
-                timeframe = PriceIndicatorTimeframe.D1,
-                candleOffset = 5,
-                rangeMode = PriceIndicatorRangeMode.SINGLE
-            )
+            right = PriceIndicatorOperand(source = PriceIndicatorSource.OHLC4, timeframe = PriceIndicatorTimeframe.D1, candleOffset = 1)
         )
     },
-    PriceIndicatorQuickPreset("close_gt_vwap", "Close > VWAP") { intradayTf ->
+    PriceIndicatorQuickPreset("close_gt_hlc3", "HLC/3") { _ ->
         PriceIndicatorConditionRule(
             id = nextRuleId("pi"),
-            left = PriceIndicatorOperand(
-                source = PriceIndicatorSource.CLOSE,
-                timeframe = intradayTf,
-                candleOffset = 0
-            ),
+            left = PriceIndicatorOperand(source = PriceIndicatorSource.CLOSE, timeframe = PriceIndicatorTimeframe.D1, candleOffset = 0),
             operator = PriceComparisonOperator.GREATER_THAN,
-            right = PriceIndicatorOperand(
-                source = PriceIndicatorSource.VWAP,
-                timeframe = intradayTf,
-                candleOffset = 0,
-                rangeMode = PriceIndicatorRangeMode.SINGLE
-            )
+            right = PriceIndicatorOperand(source = PriceIndicatorSource.HLC3, timeframe = PriceIndicatorTimeframe.D1, candleOffset = 1)
+        )
+    },
+    PriceIndicatorQuickPreset("close_gt_hl2", "HL/2") { _ ->
+        PriceIndicatorConditionRule(
+            id = nextRuleId("pi"),
+            left = PriceIndicatorOperand(source = PriceIndicatorSource.CLOSE, timeframe = PriceIndicatorTimeframe.D1, candleOffset = 0),
+            operator = PriceComparisonOperator.GREATER_THAN,
+            right = PriceIndicatorOperand(source = PriceIndicatorSource.HL2, timeframe = PriceIndicatorTimeframe.D1, candleOffset = 1)
+        )
+    },
+    PriceIndicatorQuickPreset("close_gt_upper_bb", "Upper BB") { _ ->
+        PriceIndicatorConditionRule(
+            id = nextRuleId("pi"),
+            left = PriceIndicatorOperand(source = PriceIndicatorSource.CLOSE, timeframe = PriceIndicatorTimeframe.D1, candleOffset = 0),
+            operator = PriceComparisonOperator.GREATER_THAN,
+            right = PriceIndicatorOperand(source = PriceIndicatorSource.UPPER_BB, timeframe = PriceIndicatorTimeframe.D1, candleOffset = 0)
+        )
+    },
+    PriceIndicatorQuickPreset("close_gt_middle_bb", "Middle BB") { _ ->
+        PriceIndicatorConditionRule(
+            id = nextRuleId("pi"),
+            left = PriceIndicatorOperand(source = PriceIndicatorSource.CLOSE, timeframe = PriceIndicatorTimeframe.D1, candleOffset = 0),
+            operator = PriceComparisonOperator.GREATER_THAN,
+            right = PriceIndicatorOperand(source = PriceIndicatorSource.MIDDLE_BB, timeframe = PriceIndicatorTimeframe.D1, candleOffset = 0)
+        )
+    },
+    PriceIndicatorQuickPreset("close_gt_lower_bb", "Lower BB") { _ ->
+        PriceIndicatorConditionRule(
+            id = nextRuleId("pi"),
+            left = PriceIndicatorOperand(source = PriceIndicatorSource.CLOSE, timeframe = PriceIndicatorTimeframe.D1, candleOffset = 0),
+            operator = PriceComparisonOperator.GREATER_THAN,
+            right = PriceIndicatorOperand(source = PriceIndicatorSource.LOWER_BB, timeframe = PriceIndicatorTimeframe.D1, candleOffset = 0)
+        )
+    },
+    PriceIndicatorQuickPreset("close_gt_tenkan", "Tenkan(9)") { _ ->
+        PriceIndicatorConditionRule(
+            id = nextRuleId("pi"),
+            left = PriceIndicatorOperand(source = PriceIndicatorSource.CLOSE, timeframe = PriceIndicatorTimeframe.D1, candleOffset = 0),
+            operator = PriceComparisonOperator.GREATER_THAN,
+            right = PriceIndicatorOperand(source = PriceIndicatorSource.ICHIMOKU_TENKAN, timeframe = PriceIndicatorTimeframe.D1, candleOffset = 0)
+        )
+    },
+    PriceIndicatorQuickPreset("close_gt_kijun", "Kijun(26)") { _ ->
+        PriceIndicatorConditionRule(
+            id = nextRuleId("pi"),
+            left = PriceIndicatorOperand(source = PriceIndicatorSource.CLOSE, timeframe = PriceIndicatorTimeframe.D1, candleOffset = 0),
+            operator = PriceComparisonOperator.GREATER_THAN,
+            right = PriceIndicatorOperand(source = PriceIndicatorSource.ICHIMOKU_BASE_LINE, timeframe = PriceIndicatorTimeframe.D1, candleOffset = 0)
+        )
+    },
+    PriceIndicatorQuickPreset("close_gt_ichimoku", "Ichimoku Cloud") { _ ->
+        PriceIndicatorConditionRule(
+            id = nextRuleId("pi"),
+            left = PriceIndicatorOperand(source = PriceIndicatorSource.CLOSE, timeframe = PriceIndicatorTimeframe.D1, candleOffset = 0),
+            operator = PriceComparisonOperator.GREATER_THAN,
+            right = PriceIndicatorOperand(source = PriceIndicatorSource.ICHIMOKU_CLOUD_TOP, timeframe = PriceIndicatorTimeframe.D1, candleOffset = 0)
+        )
+    },
+    PriceIndicatorQuickPreset("close_gt_max_5", "Max(5) High") { _ ->
+        PriceIndicatorConditionRule(
+            id = nextRuleId("pi"),
+            left = PriceIndicatorOperand(source = PriceIndicatorSource.CLOSE, timeframe = PriceIndicatorTimeframe.D1, candleOffset = 0),
+            operator = PriceComparisonOperator.GREATER_THAN,
+            right = PriceIndicatorOperand(source = PriceIndicatorSource.HIGH, timeframe = PriceIndicatorTimeframe.D1, candleOffset = 1, rangeMode = PriceIndicatorRangeMode.MAX_N, rangeLength = 5)
+        )
+    },
+    PriceIndicatorQuickPreset("close_gt_max_10", "Max(10) High") { _ ->
+        PriceIndicatorConditionRule(
+            id = nextRuleId("pi"),
+            left = PriceIndicatorOperand(source = PriceIndicatorSource.CLOSE, timeframe = PriceIndicatorTimeframe.D1, candleOffset = 0),
+            operator = PriceComparisonOperator.GREATER_THAN,
+            right = PriceIndicatorOperand(source = PriceIndicatorSource.HIGH, timeframe = PriceIndicatorTimeframe.D1, candleOffset = 1, rangeMode = PriceIndicatorRangeMode.MAX_N, rangeLength = 10)
+        )
+    },
+    PriceIndicatorQuickPreset("close_gt_max_n_high", "Max(20) High") { _ ->
+        PriceIndicatorConditionRule(
+            id = nextRuleId("pi"),
+            left = PriceIndicatorOperand(source = PriceIndicatorSource.CLOSE, timeframe = PriceIndicatorTimeframe.D1, candleOffset = 0),
+            operator = PriceComparisonOperator.GREATER_THAN,
+            right = PriceIndicatorOperand(source = PriceIndicatorSource.HIGH, timeframe = PriceIndicatorTimeframe.D1, candleOffset = 1, rangeMode = PriceIndicatorRangeMode.MAX_N, rangeLength = 20)
+        )
+    },
+    PriceIndicatorQuickPreset("close_gt_max_50", "Max(50) High") { _ ->
+        PriceIndicatorConditionRule(
+            id = nextRuleId("pi"),
+            left = PriceIndicatorOperand(source = PriceIndicatorSource.CLOSE, timeframe = PriceIndicatorTimeframe.D1, candleOffset = 0),
+            operator = PriceComparisonOperator.GREATER_THAN,
+            right = PriceIndicatorOperand(source = PriceIndicatorSource.HIGH, timeframe = PriceIndicatorTimeframe.D1, candleOffset = 1, rangeMode = PriceIndicatorRangeMode.MAX_N, rangeLength = 50)
+        )
+    },
+    PriceIndicatorQuickPreset("close_gt_max_250", "Max(250) High") { _ ->
+        PriceIndicatorConditionRule(
+            id = nextRuleId("pi"),
+            left = PriceIndicatorOperand(source = PriceIndicatorSource.CLOSE, timeframe = PriceIndicatorTimeframe.D1, candleOffset = 0),
+            operator = PriceComparisonOperator.GREATER_THAN,
+            right = PriceIndicatorOperand(source = PriceIndicatorSource.HIGH, timeframe = PriceIndicatorTimeframe.D1, candleOffset = 1, rangeMode = PriceIndicatorRangeMode.MAX_N, rangeLength = 250)
+        )
+    },
+    PriceIndicatorQuickPreset("close_lt_min_20", "Min(20) Low") { _ ->
+        PriceIndicatorConditionRule(
+            id = nextRuleId("pi"),
+            left = PriceIndicatorOperand(source = PriceIndicatorSource.CLOSE, timeframe = PriceIndicatorTimeframe.D1, candleOffset = 0),
+            operator = PriceComparisonOperator.LESS_THAN,
+            right = PriceIndicatorOperand(source = PriceIndicatorSource.LOW, timeframe = PriceIndicatorTimeframe.D1, candleOffset = 1, rangeMode = PriceIndicatorRangeMode.MIN_N, rangeLength = 20)
         )
     }
 )
@@ -2851,28 +3065,36 @@ internal fun PriceIndicatorsSectionEditor(
     onUpdate: ((ScreenerConditionConfig) -> ScreenerConditionConfig) -> Unit
 ) {
     val marketColors = LocalMarketColors.current
+    val hasPi = cfg.priceIndicatorRules.isNotEmpty()
+    val hasPma = cfg.priceVsMaRules.isNotEmpty()
+    val hasH52 = cfg.downFrom52WHighRules.isNotEmpty()
+    val hasL52 = cfg.upFrom52WLowRules.isNotEmpty()
+    val hasDyn = cfg.dynamicIndicatorRules.isNotEmpty()
+    val hasOtherSubRules = hasPma || hasH52 || hasL52 || hasDyn
+    val showPiBuilder = hasPi || !hasOtherSubRules
     val rules = cfg.priceIndicatorRules.ifEmpty { listOf(PriceIndicatorConditionRule(id = "pi_1")) }
+
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        // Candle completion compact toggle
+        // Candle completion compact toggle (applies to ALL rules in #9)
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.Start,
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                CompactTogglePill(
-                    label = "Completed",
-                    selected = !cfg.priceIndicatorsIncludeIncomplete,
-                    onClick = { onUpdate { it.copy(priceIndicatorsIncludeIncomplete = false) } },
-                    testTag = "price_indicators_completed_only"
-                )
-                CompactTogglePill(
-                    label = "Live Candle",
-                    selected = cfg.priceIndicatorsIncludeIncomplete,
-                    onClick = { onUpdate { it.copy(priceIndicatorsIncludeIncomplete = true) } },
-                    testTag = "price_indicators_include_incomplete"
-                )
-            }
+            CompactTogglePill(
+                label = "Completed Candle (Close)",
+                selected = !cfg.priceIndicatorsIncludeIncomplete,
+                onClick = { onUpdate { it.copy(priceIndicatorsIncludeIncomplete = false) } },
+                testTag = "price_indicators_completed_only"
+            )
+            CompactTogglePill(
+                label = "Live Candle (LTP)",
+                selected = cfg.priceIndicatorsIncludeIncomplete,
+                onClick = { onUpdate { it.copy(priceIndicatorsIncludeIncomplete = true) } },
+                testTag = "price_indicators_include_incomplete"
+            )
         }
 
         // One-tap Quick Presets row
@@ -2899,7 +3121,7 @@ internal fun PriceIndicatorsSectionEditor(
                                 }
                                 ?: PriceIndicatorTimeframe.M5
                             val nextRule = preset.buildRule(selectedIntradayTf)
-                            val updatedRules = if (!c.priceIndicatorsEnabled || c.isDefaultUntouchedPriceIndicator()) {
+                            val updatedRules = if (c.priceIndicatorRules.isEmpty() || c.isDefaultUntouchedPriceIndicator()) {
                                 listOf(nextRule)
                             } else {
                                 c.priceIndicatorRules.appendRuleCapped(nextRule)
@@ -2931,153 +3153,401 @@ internal fun PriceIndicatorsSectionEditor(
             }
         }
 
-        GroupLogicBar(
-            matchMode = cfg.priceIndicatorsMatchMode,
-            minMatchCount = cfg.priceIndicatorsMinMatchCount,
-            conditionCount = rules.size,
-            onSelectMatchAll = {
-                onUpdate { it.copy(priceIndicatorsEnabled = true, priceIndicatorsMatchMode = ConditionMatchMode.ALL) }
-            },
-            onSelectMatchAnyN = { n ->
-                onUpdate {
-                    it.copy(
-                        priceIndicatorsEnabled = true,
-                        priceIndicatorsMatchMode = ConditionMatchMode.AT_LEAST_N,
-                        priceIndicatorsMinMatchCount = n.coerceIn(1, rules.size.coerceAtLeast(1))
-                    )
-                }
-            },
-            onAddRule = {
-                val fresh = PriceIndicatorConditionRule(id = nextRuleId("pi"))
-                onUpdate { c ->
-                    c.copy(
-                        priceIndicatorsEnabled = true,
-                        priceIndicatorRules = c.priceIndicatorRules.appendRuleCapped(fresh)
-                    )
-                }
-            },
-            testTagPrefix = "pi_group"
-        )
-
-        rules.forEach { rule ->
-            key(rule.id) {
-                val summary = "${rule.left.displayLabel()} ${rule.operator.symbol} ${rule.right.displayLabel()}"
-                CompactRuleCard(
-                    enabled = rule.enabled,
-                    onToggleEnabled = {
+        // Quick-add sub-rules integrated inside #9 (52W High/Low, RSI 14, Max Dist EMA20)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .testTag("pi_subrules_row"),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (!hasH52) {
+                CompactTogglePill(
+                    label = "+ Down 52W High (%)",
+                    selected = false,
+                    onClick = {
                         onUpdate { c ->
                             c.copy(
                                 priceIndicatorsEnabled = true,
-                                priceIndicatorRules = c.priceIndicatorRules.updateRuleById(rule.id, { it.id }) {
-                                    it.copy(enabled = !it.enabled)
-                                }
+                                downFrom52WHighEnabled = true,
+                                downFrom52WHighRules = defaultDown52WHighRules()
                             )
                         }
                     },
-                    summaryLabel = summary,
-                    actions = {
-                        RuleRowActions(
-                            onDuplicate = {
-                                val clone = rule.copy(id = nextRuleId("pi"))
-                                onUpdate { c ->
-                                    c.copy(
-                                        priceIndicatorsEnabled = true,
-                                        priceIndicatorRules = c.priceIndicatorRules.insertRuleAfterId(rule.id, clone) { it.id }
-                                    )
-                                }
-                            },
-                            onAddBelow = {
-                                val fresh = PriceIndicatorConditionRule(id = nextRuleId("pi"))
-                                onUpdate { c ->
-                                    c.copy(
-                                        priceIndicatorsEnabled = true,
-                                        priceIndicatorRules = c.priceIndicatorRules.insertRuleAfterId(rule.id, fresh) { it.id }
-                                    )
-                                }
-                            },
-                            onDelete = {
-                                onUpdate { c ->
-                                    val remaining = c.priceIndicatorRules.filterNot { it.id == rule.id }
-                                    val nextRules = remaining.ifEmpty {
-                                        listOf(PriceIndicatorConditionRule(id = "pi_1"))
-                                    }
-                                    c.copy(
-                                        priceIndicatorsEnabled = remaining.isNotEmpty(),
-                                        priceIndicatorRules = nextRules,
-                                        priceIndicatorsMinMatchCount = c.priceIndicatorsMinMatchCount.coerceIn(1, nextRules.size.coerceAtLeast(1))
-                                    )
-                                }
-                            },
-                            canDelete = rules.size > 1,
-                            testTagPrefix = "pi_rule_${rule.id}"
-                        )
+                    testTag = "pi_add_h52"
+                )
+            }
+            if (!hasL52) {
+                CompactTogglePill(
+                    label = "+ Up 52W Low (%)",
+                    selected = false,
+                    onClick = {
+                        onUpdate { c ->
+                            c.copy(
+                                priceIndicatorsEnabled = true,
+                                upFrom52WLowEnabled = true,
+                                upFrom52WLowRules = defaultUp52WLowRules()
+                            )
+                        }
                     },
-                    testTag = "pi_rule_card_${rule.id}"
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                        CompactOperandRow(
-                            operand = rule.left,
-                            isRightOperand = false,
-                            onUpdateOperand = { nextOp ->
-                                onUpdate { c ->
-                                    c.copy(
-                                        priceIndicatorsEnabled = true,
-                                        priceIndicatorRules = c.priceIndicatorRules.updateRuleById(rule.id, { it.id }) {
-                                            it.copy(left = nextOp)
-                                        }
-                                    )
-                                }
-                            },
-                            testTagPrefix = "pi_l_${rule.id}"
+                    testTag = "pi_add_l52"
+                )
+            }
+            CompactTogglePill(
+                label = "+ RSI (14) Range",
+                selected = false,
+                onClick = {
+                    val fresh = DynamicIndicatorRule(
+                        id = nextRuleId("dyn_rsi"),
+                        metric = DynamicIndicatorMetric.RSI_14_RANGE,
+                        timeframe = ChartTimeframe.M15,
+                        minValue = 45.0,
+                        maxValue = 65.0,
+                        enabled = true,
+                        label = "RSI (14) 45–65"
+                    )
+                    onUpdate { c ->
+                        c.copy(
+                            priceIndicatorsEnabled = true,
+                            dynamicIndicatorsEnabled = true,
+                            dynamicIndicatorRules = c.dynamicIndicatorRules.appendRuleCapped(fresh)
                         )
+                    }
+                },
+                testTag = "pi_add_rsi"
+            )
+            CompactTogglePill(
+                label = "+ Max Dist EMA20 (%)",
+                selected = false,
+                onClick = {
+                    val fresh = DynamicIndicatorRule(
+                        id = nextRuleId("dyn_dema"),
+                        metric = DynamicIndicatorMetric.MAX_DIST_EMA20,
+                        timeframe = ChartTimeframe.M15,
+                        maxValue = 3.0,
+                        enabled = true,
+                        label = "Dist EMA20 ≤ +3.0%"
+                    )
+                    onUpdate { c ->
+                        c.copy(
+                            priceIndicatorsEnabled = true,
+                            dynamicIndicatorsEnabled = true,
+                            dynamicIndicatorRules = c.dynamicIndicatorRules.appendRuleCapped(fresh)
+                        )
+                    }
+                },
+                testTag = "pi_add_dist_ema20"
+            )
+            CompactTogglePill(
+                label = "+ Green Candle",
+                selected = false,
+                onClick = {
+                    val fresh = DynamicIndicatorRule(
+                        id = nextRuleId("dyn_green"),
+                        metric = DynamicIndicatorMetric.GREEN_CANDLE,
+                        timeframe = ChartTimeframe.M15,
+                        enabled = true,
+                        label = "Green Candle (Close > Open)"
+                    )
+                    onUpdate { c ->
+                        c.copy(
+                            priceIndicatorsEnabled = true,
+                            dynamicIndicatorsEnabled = true,
+                            dynamicIndicatorRules = c.dynamicIndicatorRules.appendRuleCapped(fresh)
+                        )
+                    }
+                },
+                testTag = "pi_add_green_candle"
+            )
+            CompactTogglePill(
+                label = "+ Close Near High (75%)",
+                selected = false,
+                onClick = {
+                    val fresh = DynamicIndicatorRule(
+                        id = nextRuleId("dyn_cnh"),
+                        metric = DynamicIndicatorMetric.CLOSE_NEAR_HIGH,
+                        timeframe = ChartTimeframe.M15,
+                        minValue = 75.0,
+                        enabled = true,
+                        label = "Close near High (Top 25%)"
+                    )
+                    onUpdate { c ->
+                        c.copy(
+                            priceIndicatorsEnabled = true,
+                            dynamicIndicatorsEnabled = true,
+                            dynamicIndicatorRules = c.dynamicIndicatorRules.appendRuleCapped(fresh)
+                        )
+                    }
+                },
+                testTag = "pi_add_close_near_high"
+            )
+        }
 
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            CompactDropdownPill(
-                                selectedLabel = rule.operator.symbol,
-                                options = PriceComparisonOperator.selectableOperators.map { op ->
-                                    op to if (op.symbol == op.label) op.label else "${op.symbol} (${op.label})"
+        if (showPiBuilder) {
+            GroupLogicBar(
+                matchMode = cfg.priceIndicatorsMatchMode,
+                minMatchCount = cfg.priceIndicatorsMinMatchCount,
+                conditionCount = rules.size,
+                onSelectMatchAll = {
+                    onUpdate { it.copy(priceIndicatorsEnabled = true, priceIndicatorsMatchMode = ConditionMatchMode.ALL) }
+                },
+                onSelectMatchAnyN = { n ->
+                    onUpdate {
+                        it.copy(
+                            priceIndicatorsEnabled = true,
+                            priceIndicatorsMatchMode = ConditionMatchMode.AT_LEAST_N,
+                            priceIndicatorsMinMatchCount = n.coerceIn(1, rules.size.coerceAtLeast(1))
+                        )
+                    }
+                },
+                onAddRule = {
+                    val fresh = PriceIndicatorConditionRule(id = nextRuleId("pi"))
+                    onUpdate { c ->
+                        c.copy(
+                            priceIndicatorsEnabled = true,
+                            priceIndicatorRules = c.priceIndicatorRules.appendRuleCapped(fresh)
+                        )
+                    }
+                },
+                testTagPrefix = "pi_group"
+            )
+
+            rules.forEachIndexed { ruleIndex, rule ->
+                key("${ruleIndex}_${rule.id}") {
+                    val summary = "${rule.left.displayLabel()} ${rule.operator.symbol} ${rule.right.displayLabel()}"
+                    CompactRuleCard(
+                        enabled = rule.enabled,
+                        onToggleEnabled = {
+                            onUpdate { c ->
+                                c.copy(
+                                    priceIndicatorsEnabled = true,
+                                    priceIndicatorRules = c.priceIndicatorRules.updateRuleById(rule.id, { it.id }) {
+                                        it.copy(enabled = !it.enabled)
+                                    }
+                                )
+                            }
+                        },
+                        summaryLabel = summary,
+                        actions = {
+                            RuleRowActions(
+                                onDuplicate = {
+                                    val clone = rule.copy(id = nextRuleId("pi"))
+                                    onUpdate { c ->
+                                        c.copy(
+                                            priceIndicatorsEnabled = true,
+                                            priceIndicatorRules = c.priceIndicatorRules.insertRuleAfterId(rule.id, clone) { it.id }
+                                        )
+                                    }
                                 },
-                                onSelect = { op ->
+                                onAddBelow = {
+                                    val fresh = PriceIndicatorConditionRule(id = nextRuleId("pi"))
+                                    onUpdate { c ->
+                                        c.copy(
+                                            priceIndicatorsEnabled = true,
+                                            priceIndicatorRules = c.priceIndicatorRules.insertRuleAfterId(rule.id, fresh) { it.id }
+                                        )
+                                    }
+                                },
+                                onDelete = {
+                                    onUpdate { c ->
+                                        val remaining = c.priceIndicatorRules.filterNot { it.id == rule.id }
+                                        val stillHasOthers = c.priceVsMaRules.isNotEmpty() ||
+                                            c.downFrom52WHighRules.isNotEmpty() ||
+                                            c.upFrom52WLowRules.isNotEmpty() ||
+                                            c.dynamicIndicatorRules.isNotEmpty()
+                                        if (remaining.isEmpty() && stillHasOthers) {
+                                            c.copy(
+                                                priceIndicatorsEnabled = true,
+                                                priceIndicatorRules = emptyList(),
+                                                priceIndicatorsMinMatchCount = 1
+                                            )
+                                        } else {
+                                            val nextRules = remaining.ifEmpty {
+                                                listOf(PriceIndicatorConditionRule(id = "pi_1"))
+                                            }
+                                            c.copy(
+                                                priceIndicatorsEnabled = remaining.isNotEmpty() || stillHasOthers,
+                                                priceIndicatorRules = nextRules,
+                                                priceIndicatorsMinMatchCount = c.priceIndicatorsMinMatchCount.coerceIn(1, nextRules.size.coerceAtLeast(1))
+                                            )
+                                        }
+                                    }
+                                },
+                                canDelete = rules.size > 1 || hasOtherSubRules,
+                                testTagPrefix = "pi_rule_${rule.id}"
+                            )
+                        },
+                        testTag = "pi_rule_card_${rule.id}"
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            CompactOperandRow(
+                                operand = rule.left,
+                                isRightOperand = false,
+                                onUpdateOperand = { nextOp ->
                                     onUpdate { c ->
                                         c.copy(
                                             priceIndicatorsEnabled = true,
                                             priceIndicatorRules = c.priceIndicatorRules.updateRuleById(rule.id, { it.id }) {
-                                                it.copy(operator = op)
+                                                it.copy(left = nextOp)
                                             }
                                         )
                                     }
                                 },
-                                accent = true,
-                                testTag = "pi_op_${rule.id}"
+                                testTagPrefix = "pi_l_${rule.id}"
                             )
-                            Text(
-                                text = "Compare against",
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                color = marketColors.subtleText
+
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                CompactDropdownPill(
+                                    selectedLabel = rule.operator.symbol,
+                                    options = PriceComparisonOperator.selectableOperators.map { op ->
+                                        op to if (op.symbol == op.label) op.label else "${op.symbol} (${op.label})"
+                                    },
+                                    onSelect = { op ->
+                                        onUpdate { c ->
+                                            c.copy(
+                                                priceIndicatorsEnabled = true,
+                                                priceIndicatorRules = c.priceIndicatorRules.updateRuleById(rule.id, { it.id }) {
+                                                    it.copy(operator = op)
+                                                }
+                                            )
+                                        }
+                                    },
+                                    accent = true,
+                                    testTag = "pi_op_${rule.id}"
+                                )
+                                Text(
+                                    text = "Compare against",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                    color = marketColors.subtleText
+                                )
+                            }
+
+                            CompactOperandRow(
+                                operand = rule.right,
+                                isRightOperand = true,
+                                onUpdateOperand = { nextOp ->
+                                    onUpdate { c ->
+                                        c.copy(
+                                            priceIndicatorsEnabled = true,
+                                            priceIndicatorRules = c.priceIndicatorRules.updateRuleById(rule.id, { it.id }) {
+                                                it.copy(right = nextOp)
+                                            }
+                                        )
+                                    }
+                                },
+                                testTagPrefix = "pi_r_${rule.id}"
                             )
                         }
-
-                        CompactOperandRow(
-                            operand = rule.right,
-                            isRightOperand = true,
-                            onUpdateOperand = { nextOp ->
-                                onUpdate { c ->
-                                    c.copy(
-                                        priceIndicatorsEnabled = true,
-                                        priceIndicatorRules = c.priceIndicatorRules.updateRuleById(rule.id, { it.id }) {
-                                            it.copy(right = nextOp)
-                                        }
-                                    )
-                                }
-                            },
-                            testTagPrefix = "pi_r_${rule.id}"
-                        )
                     }
                 }
             }
+        }
+
+        if (hasPma) {
+            if (showPiBuilder) {
+                HorizontalDivider(color = marketColors.cardBorder.copy(alpha = 0.55f), modifier = Modifier.padding(vertical = 2.dp))
+            }
+            Text(
+                text = "Moving Average Rules",
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                fontWeight = FontWeight.Bold,
+                color = marketColors.subtleText
+            )
+            PriceVsMaSectionEditor(cfg = cfg, onUpdate = onUpdate)
+        }
+
+        if (hasH52) {
+            HorizontalDivider(color = marketColors.cardBorder.copy(alpha = 0.55f), modifier = Modifier.padding(vertical = 2.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Down from 52-Week High (%)",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    fontWeight = FontWeight.Bold,
+                    color = marketColors.subtleText
+                )
+                Text(
+                    text = "Remove",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier
+                        .clickable {
+                            onUpdate { c ->
+                                c.copy(downFrom52WHighEnabled = false, downFrom52WHighRules = emptyList())
+                            }
+                        }
+                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                )
+            }
+            Week52SectionEditor(isDownFromHigh = true, cfg = cfg, onUpdate = onUpdate)
+        }
+
+        if (hasL52) {
+            HorizontalDivider(color = marketColors.cardBorder.copy(alpha = 0.55f), modifier = Modifier.padding(vertical = 2.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Up from 52-Week Low (%)",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    fontWeight = FontWeight.Bold,
+                    color = marketColors.subtleText
+                )
+                Text(
+                    text = "Remove",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier
+                        .clickable {
+                            onUpdate { c ->
+                                c.copy(upFrom52WLowEnabled = false, upFrom52WLowRules = emptyList())
+                            }
+                        }
+                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                )
+            }
+            Week52SectionEditor(isDownFromHigh = false, cfg = cfg, onUpdate = onUpdate)
+        }
+
+        if (hasDyn) {
+            HorizontalDivider(color = marketColors.cardBorder.copy(alpha = 0.55f), modifier = Modifier.padding(vertical = 2.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Dynamic Sub-Rules (RSI, VWAP, Breakout, Dist EMA20)",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    fontWeight = FontWeight.Bold,
+                    color = marketColors.subtleText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = "Remove",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier
+                        .clickable {
+                            onUpdate { c ->
+                                c.copy(dynamicIndicatorsEnabled = false, dynamicIndicatorRules = emptyList())
+                            }
+                        }
+                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                )
+            }
+            DynamicIndicatorSectionEditor(cfg = cfg, onUpdate = onUpdate)
         }
     }
 }
@@ -3221,25 +3691,37 @@ private fun CompactOperandRow(
             }
         }
 
-        // Legacy SMA period box preserved only when a legacy rule uses period > 1 in SINGLE mode
-        if (operand.rangeMode == PriceIndicatorRangeMode.SINGLE && operand.period > 1) {
+        // 4. Price / Indicator Source
+        CompactDropdownPill(
+            selectedLabel = if (operand.source.usesPeriod) {
+                val baseName = if (operand.source == PriceIndicatorSource.SMA) "SMA" else "EMA"
+                "$baseName(${operand.period.coerceIn(1, 500)})"
+            } else {
+                operand.source.label
+            },
+            options = sourceOptions,
+            onSelect = { src ->
+                val nextPeriod = when {
+                    src.usesPeriod && operand.period <= 1 -> 20
+                    !src.usesPeriod -> 1
+                    else -> operand.period
+                }
+                onUpdateOperand(operand.copy(source = src, period = nextPeriod))
+            },
+            testTag = "${testTagPrefix}_src"
+        )
+
+        // Editable Period N for SMA(N) / EMA(N) or legacy SMA rules
+        if (operand.source.usesPeriod || (operand.rangeMode == PriceIndicatorRangeMode.SINGLE && operand.period > 1)) {
             CompactIntBox(
                 value = operand.period.coerceIn(1, 500),
                 minValue = 1,
                 maxValue = 500,
-                minWidth = 34.dp,
+                minWidth = 36.dp,
                 onValueChanged = { p -> onUpdateOperand(operand.copy(period = p)) },
                 testTag = "${testTagPrefix}_p"
             )
         }
-
-        // 4. Price / Indicator Source
-        CompactDropdownPill(
-            selectedLabel = operand.source.label,
-            options = sourceOptions,
-            onSelect = { src -> onUpdateOperand(operand.copy(source = src)) },
-            testTag = "${testTagPrefix}_src"
-        )
     }
 }
 
@@ -3260,7 +3742,8 @@ internal fun formatCompactVolumeThreshold(value: Double): String {
 @Composable
 internal fun VolumeSmaSectionEditor(
     cfg: ScreenerConditionConfig,
-    onUpdate: ((ScreenerConditionConfig) -> ScreenerConditionConfig) -> Unit
+    onUpdate: ((ScreenerConditionConfig) -> ScreenerConditionConfig) -> Unit,
+    allowClearAll: Boolean = false
 ) {
     val rules = cfg.volumeSmaRules.ifEmpty { defaultVolumeSmaConditionRules() }
 
@@ -3302,8 +3785,8 @@ internal fun VolumeSmaSectionEditor(
             testTagPrefix = "vol_sma_group"
         )
 
-        rules.forEach { rule ->
-            key(rule.id) {
+        rules.forEachIndexed { ruleIndex, rule ->
+            key("${ruleIndex}_${rule.id}") {
                 val opSym = if (rule.operator == RuleComparisonOperator.LESS_THAN) "<" else ">"
                 val summary = "${rule.timeframe.compactLabel()} Vol SMA(${rule.smaPeriod}) $opSym ${formatCompactVolumeThreshold(rule.thresholdVolume)}"
                 CompactRuleCard(
@@ -3350,15 +3833,23 @@ internal fun VolumeSmaSectionEditor(
                                 onUpdate { c ->
                                     val live = c.volumeSmaRules.ifEmpty { defaultVolumeSmaConditionRules() }
                                     val remaining = live.filterNot { it.id == rule.id }
-                                    val nextRules = remaining.ifEmpty { defaultVolumeSmaConditionRules() }
-                                    c.copy(
-                                        volumeSmaEnabled = remaining.isNotEmpty(),
-                                        volumeSmaRules = nextRules,
-                                        volumeSmaMinMatchCount = c.volumeSmaMinMatchCount.coerceIn(1, nextRules.size.coerceAtLeast(1))
-                                    )
+                                    if (remaining.isEmpty() && allowClearAll) {
+                                        c.copy(
+                                            volumeSmaEnabled = false,
+                                            volumeSmaRules = emptyList(),
+                                            volumeSmaMinMatchCount = 1
+                                        )
+                                    } else {
+                                        val nextRules = remaining.ifEmpty { defaultVolumeSmaConditionRules() }
+                                        c.copy(
+                                            volumeSmaEnabled = remaining.isNotEmpty(),
+                                            volumeSmaRules = nextRules,
+                                            volumeSmaMinMatchCount = c.volumeSmaMinMatchCount.coerceIn(1, nextRules.size.coerceAtLeast(1))
+                                        )
+                                    }
                                 }
                             },
-                            canDelete = rules.size > 1,
+                            canDelete = rules.size > 1 || allowClearAll,
                             testTagPrefix = "vol_sma_rule_${rule.id}"
                         )
                     },

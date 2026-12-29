@@ -7,6 +7,7 @@ import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -104,6 +105,10 @@ class MainActivity : ComponentActivity() {
             val isDarkTheme = themeMode.isDark
             val scope = rememberCoroutineScope()
             var pendingAlertSymbol by remember { pendingAlertSymbolState }
+            var lastCrashReport by remember {
+                mutableStateOf(com.example.util.CrashLogStore.getLastCrash(applicationContext))
+            }
+            val clipboardManager = androidx.compose.ui.platform.LocalClipboardManager.current
 
             IntradayPulseTheme(themeMode = themeMode) {
                 GrowAppRoot(
@@ -133,6 +138,49 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 )
+
+                val crashText = lastCrashReport
+                if (crashText != null) {
+                    androidx.compose.material3.AlertDialog(
+                        onDismissRequest = {
+                            com.example.util.CrashLogStore.clearLastCrash(applicationContext)
+                            lastCrashReport = null
+                        },
+                        title = { androidx.compose.material3.Text("Previous Crash Report") },
+                        text = {
+                            androidx.compose.foundation.layout.Column(
+                                modifier = androidx.compose.ui.Modifier
+                                    .verticalScroll(androidx.compose.foundation.rememberScrollState())
+                            ) {
+                                androidx.compose.foundation.text.selection.SelectionContainer {
+                                    androidx.compose.material3.Text(
+                                        text = crashText,
+                                        style = androidx.compose.material3.MaterialTheme.typography.bodySmall
+                                    )
+                                }
+                            }
+                        },
+                        confirmButton = {
+                            androidx.compose.material3.TextButton(
+                                onClick = {
+                                    clipboardManager.setText(androidx.compose.ui.text.AnnotatedString(crashText))
+                                }
+                            ) {
+                                androidx.compose.material3.Text("Copy")
+                            }
+                        },
+                        dismissButton = {
+                            androidx.compose.material3.TextButton(
+                                onClick = {
+                                    com.example.util.CrashLogStore.clearLastCrash(applicationContext)
+                                    lastCrashReport = null
+                                }
+                            ) {
+                                androidx.compose.material3.Text("Dismiss")
+                            }
+                        }
+                    )
+                }
             }
         }
     }

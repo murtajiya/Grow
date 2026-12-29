@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Intent
 import android.os.Build
 import android.provider.Settings
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.RepeatMode
@@ -47,6 +48,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.Bolt
@@ -61,6 +63,7 @@ import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.MoreVert
@@ -147,6 +150,7 @@ import com.example.domain.model.Week52HighFilter
 import com.example.domain.model.Week52LowFilter
 import com.example.notifications.ScreenerAlertNotifier
 import com.example.notifications.ScreenerNewStockAlertTracker
+import com.example.ui.components.AllScreenersDashboardView
 import com.example.ui.components.DashboardMarketSentimentBar
 import com.example.ui.components.FilterBottomSheet
 import com.example.ui.components.Formatters
@@ -162,6 +166,7 @@ import com.example.ui.components.TradingViewWideChartsList
 import com.example.ui.components.rememberPersistedTradingViewMode
 import com.example.ui.components.toMultiModeStockItem
 import com.example.ui.theme.LocalMarketColors
+import com.example.ui.viewmodel.AllScreenerCardSummary
 import com.example.ui.viewmodel.ScreenerUiState
 import kotlinx.coroutines.delay
 
@@ -237,11 +242,15 @@ fun ScreenerScreen(
     onRefreshQualityList: () -> Unit = {},
     dataSaverEnabled: Boolean = true,
     onToggleDataSaver: ((Boolean) -> Unit)? = null,
-    onSelectTableTsTimeframe: ((ChartTimeframe) -> Unit)? = null
+    onSelectTableTsTimeframe: ((ChartTimeframe) -> Unit)? = null,
+    onSelectAllScreeners: () -> Unit = {},
+    onOpenScreenerFromAllScreeners: (AllScreenerCardSummary) -> Unit = {},
+    onBackToAllScreeners: () -> Unit = {}
 ) {
     val marketColors = LocalMarketColors.current
     val context = LocalContext.current
     var showFilterSheet by remember { mutableStateOf(false) }
+    var autoAddSubScreenerOnOpen by remember { mutableStateOf(false) }
     var showSaveNewDialog by remember { mutableStateOf(false) }
     var saveDialogIsFreshDefault by remember { mutableStateOf(false) }
     var saveDialogName by remember { mutableStateOf("") }
@@ -338,12 +347,16 @@ fun ScreenerScreen(
             activeScreenerName = uiState.activeScreenerName,
             isCustomScreener = activeCustom != null,
             availableSectors = uiState.availableSectors,
-            onDismiss = { showFilterSheet = false },
+            onDismiss = {
+                showFilterSheet = false
+                autoAddSubScreenerOnOpen = false
+            },
             onUpdateConditionConfig = onUpdateConditionConfig,
             onResetDefault = onResetConditionConfig,
             onSaveCurrent = onSaveActiveScreener,
             onSaveAsNew = {
                 showFilterSheet = false
+                autoAddSubScreenerOnOpen = false
                 saveDialogIsFreshDefault = false
                 saveDialogName = uiState.filters.defaultSaveName()
                 saveDialogEnableAlert = true
@@ -370,7 +383,9 @@ fun ScreenerScreen(
                 }
             },
             isQualityFundamental = com.example.domain.indicator.isMasterQualityScreener(activeCustom),
-            isSystemMaster = com.example.domain.indicator.isMasterQualityScreener(activeCustom)
+            isSystemMaster = com.example.domain.indicator.isMasterQualityScreener(activeCustom),
+            autoAddSubScreenerOnOpen = autoAddSubScreenerOnOpen,
+            onConsumedAutoAddSubScreener = { autoAddSubScreenerOnOpen = false }
         )
     }
 
@@ -1416,8 +1431,48 @@ fun ScreenerScreen(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.testTag("unified_screener_tabs_row")
         ) {
+            item(key = "all_screeners_tab") {
+                val allSelected = uiState.isAllScreenersSelected
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (allSelected) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.surface
+                    },
+                    border = BorderStroke(
+                        1.dp,
+                        if (allSelected) MaterialTheme.colorScheme.primary else marketColors.cardBorder
+                    ),
+                    onClick = onSelectAllScreeners,
+                    modifier = Modifier
+                        .height(26.dp)
+                        .testTag("screener_tab_all_screeners")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.padding(horizontal = 8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Layers,
+                            contentDescription = null,
+                            tint = if (allSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(12.dp)
+                        )
+                        Text(
+                            text = "All Screeners",
+                            style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp),
+                            fontWeight = if (allSelected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (allSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+
             items(visibleBuiltInTabs, key = { it.name }) { tab ->
-                val selected = !uiState.isAtlasLiveSelected && uiState.activeSavedScreenerId == null && uiState.filters.screenerTab == tab
+                val selected = !uiState.isAllScreenersSelected && !uiState.isAtlasLiveSelected && uiState.activeSavedScreenerId == null && uiState.filters.screenerTab == tab
                 val tabDisplayName = uiState.displayNameForTab(tab)
                 val builtInAlertId = ScreenerNewStockAlertTracker.builtInAlertId(tab)
                 val alertActive = builtInAlertId in uiState.screenerAlertIds
@@ -1567,7 +1622,7 @@ fun ScreenerScreen(
             }
 
             item(key = "atlas_live_tab") {
-                val atlasSelected = uiState.isAtlasLiveSelected
+                val atlasSelected = !uiState.isAllScreenersSelected && uiState.isAtlasLiveSelected
                 val atlasCount = uiState.atlasLiveSymbols.size
                 Surface(
                     shape = RoundedCornerShape(8.dp),
@@ -1610,7 +1665,7 @@ fun ScreenerScreen(
             }
 
             items(orderedSavedScreeners, key = { it.id }) { saved ->
-                val selected = !uiState.isAtlasLiveSelected && saved.id == uiState.activeSavedScreenerId
+                val selected = !uiState.isAllScreenersSelected && !uiState.isAtlasLiveSelected && saved.id == uiState.activeSavedScreenerId
                 val isMasterChip = com.example.domain.indicator.isMasterQualityScreener(saved)
                 val alertActive = !isMasterChip && saved.id in uiState.screenerAlertIds
                 Surface(
@@ -1740,6 +1795,76 @@ fun ScreenerScreen(
         }
 
         Spacer(modifier = Modifier.height(2.dp))
+
+        if (uiState.isAllScreenersSelected) {
+            AllScreenersDashboardView(
+                summaries = uiState.allScreenersSummaries,
+                confluenceCounts = uiState.screenerConfluenceCounts,
+                onStockClick = onStockClick,
+                onToggleAlert = { summary, enabled ->
+                    if (enabled && !hasNotificationPermission) {
+                        requestNotificationPermissionOrOpenSettings()
+                    }
+                    onSetSavedScreenerAlert(summary.id, enabled)
+                },
+                onEditScreener = { summary ->
+                    summary.savedScreener?.let(onApplySavedScreener)
+                        ?: summary.builtInTab?.let(onSelectScreenerTab)
+                    autoAddSubScreenerOnOpen = false
+                    showFilterSheet = true
+                },
+                onAddSubScreener = { summary ->
+                    summary.savedScreener?.let(onApplySavedScreener)
+                        ?: summary.builtInTab?.let(onSelectScreenerTab)
+                    autoAddSubScreenerOnOpen = true
+                    showFilterSheet = true
+                },
+                onExpandScreener = onOpenScreenerFromAllScreeners,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            )
+            return@Column
+        }
+
+        if (uiState.openedFromAllScreeners && !uiState.isAtlasLiveSelected) {
+            BackHandler { onBackToAllScreeners() }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                    onClick = onBackToAllScreeners,
+                    modifier = Modifier
+                        .height(28.dp)
+                        .testTag("back_to_all_screeners_chip")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.padding(horizontal = 10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = "Back to All Screeners",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = "All Screeners",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+            }
+        }
 
         // Compact Search + Edit + Save + Filter Action Bar
         Row(

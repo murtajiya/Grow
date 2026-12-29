@@ -29,8 +29,15 @@ data class NewDetectedStockEntry(
     val screenerName: String,
     val detectedPrice: Double = 0.0,
     val detectedChangePercent: Double = 0.0,
-    val matchedGroups: List<String> = emptyList()
-)
+    val matchedGroups: List<String> = emptyList(),
+    val matchedScreenerNames: List<String> = emptyList()
+) {
+    fun mergedScreenerNames(): List<String> =
+        (matchedScreenerNames + listOf(screenerName))
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+}
 
 @Serializable
 data class NewStockAlertNotificationItem(
@@ -46,8 +53,15 @@ data class NewStockAlertNotificationItem(
     val detectedChangePercent: Double = 0.0,
     val isRead: Boolean = false,
     val hitCount: Int = 1,
-    val matchedGroups: List<String> = emptyList()
-)
+    val matchedGroups: List<String> = emptyList(),
+    val matchedScreenerNames: List<String> = emptyList()
+) {
+    fun mergedScreenerNames(): List<String> =
+        (matchedScreenerNames + listOf(screenerName))
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+}
 
 data class NewStockDiffResult(
     val newMatches: List<IntradayStock>,
@@ -98,6 +112,12 @@ object ScreenerNewStockAlertTracker {
      */
     fun alertHistoryKey(@Suppress("UNUSED_PARAMETER") screenerId: String, symbol: String): String =
         alertHistorySymbolKey(symbol)
+
+    /**
+     * Explicit live-alert deduplication key for `(symbol, screenerId, tradingDate)`.
+     */
+    fun alertDedupKey(symbol: String, screenerId: String, tradingDateKey: String): String =
+        "${alertHistorySymbolKey(symbol)}|${screenerId.trim()}|${tradingDateKey.trim()}"
 
     /**
      * Computes a deterministic, cross-process hash for [ScreenerCriteria].
@@ -278,16 +298,32 @@ object ScreenerNewStockAlertTracker {
     ): List<NewDetectedStockEntry> {
         if (additions.isEmpty()) return existing
         val bySymbol = LinkedHashMap<String, NewDetectedStockEntry>(existing.size + additions.size)
-        for (item in existing) {
-            bySymbol[item.symbol.uppercase(Locale.US)] = item
-        }
-        for (item in additions) {
-            val key = item.symbol.uppercase(Locale.US)
+        fun upsertMerged(item: NewDetectedStockEntry) {
+            val key = alertHistorySymbolKey(item.symbol.ifBlank { item.ticker })
             val prev = bySymbol[key]
-            if (prev == null || item.detectedAtMillis >= prev.detectedAtMillis) {
-                bySymbol[key] = item
+            if (prev == null) {
+                bySymbol[key] = item.copy(
+                    matchedScreenerNames = item.mergedScreenerNames(),
+                    matchedGroups = item.matchedGroups.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+                )
+            } else {
+                val newer = if (item.detectedAtMillis >= prev.detectedAtMillis) item else prev
+                val older = if (item.detectedAtMillis >= prev.detectedAtMillis) prev else item
+                val mergedScreeners = (older.mergedScreenerNames() + newer.mergedScreenerNames()).distinct()
+                val mergedGroups = (older.matchedGroups + newer.matchedGroups)
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .distinct()
+                bySymbol[key] = newer.copy(
+                    detectedPrice = if (newer.detectedPrice > 0.0) newer.detectedPrice else older.detectedPrice,
+                    detectedChangePercent = if (newer.detectedPrice > 0.0) newer.detectedChangePercent else older.detectedChangePercent,
+                    matchedScreenerNames = mergedScreeners,
+                    matchedGroups = mergedGroups
+                )
             }
         }
+        for (item in existing) upsertMerged(item)
+        for (item in additions) upsertMerged(item)
         return bySymbol.values
             .sortedByDescending { it.detectedAtMillis }
             .take(maxItems)
@@ -322,12 +358,19 @@ object ScreenerNewStockAlertTracker {
                 } else {
                     (prev.hitCount + safeHit).coerceAtLeast(1)
                 }
+                val mergedScreeners = (older.mergedScreenerNames() + newer.mergedScreenerNames()).distinct()
+                val mergedGroups = (older.matchedGroups + newer.matchedGroups)
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .distinct()
                 byKey[key] = newer.copy(
                     id = key,
                     detectedPrice = if (newer.detectedPrice > 0.0) newer.detectedPrice else older.detectedPrice,
                     detectedChangePercent = if (newer.detectedPrice > 0.0) newer.detectedChangePercent else older.detectedChangePercent,
                     isRead = if (normalized.detectedAtMillis > prev.detectedAtMillis) normalized.isRead else if (prev.detectedAtMillis > normalized.detectedAtMillis) prev.isRead else (prev.isRead && normalized.isRead),
-                    hitCount = mergedHits
+                    hitCount = mergedHits,
+                    matchedGroups = mergedGroups,
+                    matchedScreenerNames = mergedScreeners
                 )
             }
         }
@@ -355,28 +398,39 @@ object ScreenerNewStockAlertTracker {
                 byKey[key] = raw.copy(
                     id = key,
                     hitCount = incomingHits,
-                    isRead = false
-                )
-            } else if (raw.detectedAtMillis >= prev.detectedAtMillis) {
-                byKey[key] = prev.copy(
-                    id = key,
-                    symbol = raw.symbol.ifBlank { prev.symbol },
-                    ticker = raw.ticker.ifBlank { prev.ticker },
-                    companyName = raw.companyName.ifBlank { prev.companyName },
-                    exchange = raw.exchange.ifBlank { prev.exchange },
-                    screenerId = raw.screenerId.ifBlank { prev.screenerId },
-                    screenerName = raw.screenerName.ifBlank { prev.screenerName },
-                    detectedAtMillis = raw.detectedAtMillis,
-                    detectedPrice = if (raw.detectedPrice > 0.0) raw.detectedPrice else prev.detectedPrice,
-                    detectedChangePercent = raw.detectedChangePercent,
                     isRead = false,
-                    hitCount = (prev.hitCount + incomingHits).coerceAtLeast(1),
-                    matchedGroups = raw.matchedGroups.ifEmpty { prev.matchedGroups }
+                    matchedScreenerNames = raw.mergedScreenerNames()
                 )
             } else {
-                byKey[key] = prev.copy(
-                    hitCount = (prev.hitCount + incomingHits).coerceAtLeast(1)
-                )
+                val mergedScreeners = (prev.mergedScreenerNames() + raw.mergedScreenerNames()).distinct()
+                val mergedGroups = (prev.matchedGroups + raw.matchedGroups)
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .distinct()
+                if (raw.detectedAtMillis >= prev.detectedAtMillis) {
+                    byKey[key] = prev.copy(
+                        id = key,
+                        symbol = raw.symbol.ifBlank { prev.symbol },
+                        ticker = raw.ticker.ifBlank { prev.ticker },
+                        companyName = raw.companyName.ifBlank { prev.companyName },
+                        exchange = raw.exchange.ifBlank { prev.exchange },
+                        screenerId = raw.screenerId.ifBlank { prev.screenerId },
+                        screenerName = raw.screenerName.ifBlank { prev.screenerName },
+                        detectedAtMillis = raw.detectedAtMillis,
+                        detectedPrice = if (raw.detectedPrice > 0.0) raw.detectedPrice else prev.detectedPrice,
+                        detectedChangePercent = raw.detectedChangePercent,
+                        isRead = false,
+                        hitCount = (prev.hitCount + incomingHits).coerceAtLeast(1),
+                        matchedGroups = mergedGroups,
+                        matchedScreenerNames = mergedScreeners
+                    )
+                } else {
+                    byKey[key] = prev.copy(
+                        hitCount = (prev.hitCount + incomingHits).coerceAtLeast(1),
+                        matchedGroups = mergedGroups,
+                        matchedScreenerNames = mergedScreeners
+                    )
+                }
             }
         }
         return byKey.values
@@ -399,7 +453,8 @@ object ScreenerNewStockAlertTracker {
             screenerName = item.screenerName,
             detectedPrice = item.detectedPrice,
             detectedChangePercent = item.detectedChangePercent,
-            matchedGroups = item.matchedGroups
+            matchedGroups = item.matchedGroups,
+            matchedScreenerNames = item.mergedScreenerNames()
         )
 
     /**
@@ -420,7 +475,8 @@ object ScreenerNewStockAlertTracker {
             detectedChangePercent = entry.detectedChangePercent,
             isRead = false,
             hitCount = 1,
-            matchedGroups = entry.matchedGroups
+            matchedGroups = entry.matchedGroups,
+            matchedScreenerNames = entry.mergedScreenerNames()
         )
 
     /**

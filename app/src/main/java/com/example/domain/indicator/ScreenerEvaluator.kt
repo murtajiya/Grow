@@ -43,6 +43,7 @@ import com.example.domain.model.ScreenerFilterGroup
 import com.example.domain.model.UnifiedScoreGateRule
 import com.example.domain.model.UnifiedScoreMetric
 import com.example.domain.model.inlineUnifiedScoreMetric
+import com.example.domain.model.toPriceIndicatorTimeframe
 import com.example.domain.model.ScreenerPreset
 import com.example.domain.model.ShareholdingQoqConditionRule
 import com.example.domain.model.ShareholdingQoqMetric
@@ -122,6 +123,33 @@ data class ScreenerCriteria(
 
     val matchSummaryBadge: String
         get() {
+            val root = conditionConfig.rootNode
+            if (conditionConfig.isCustomized && root != null) {
+                val activeSubs = root.children.filterIsInstance<com.example.domain.model.ScreenerNode.Group>()
+                    .filter { it.isActive && it.children.isNotEmpty() }
+                return when {
+                    !root.isActive || root.children.isEmpty() -> "ALL"
+                    activeSubs.size >= 2 -> {
+                        val modeLabel = when (root.matchMode) {
+                            com.example.domain.model.AstMatchMode.ALL -> "AND"
+                            com.example.domain.model.AstMatchMode.ANY -> "OR"
+                            com.example.domain.model.AstMatchMode.NONE -> "NONE"
+                            com.example.domain.model.AstMatchMode.AT_LEAST_N -> "ANY ${root.minMatches}"
+                        }
+                        "${activeSubs.size} Groups • $modeLabel"
+                    }
+                    else -> {
+                        val target = if (activeSubs.size == 1) activeSubs.first() else root
+                        val cnt = target.children.count { it.isActive }.coerceAtLeast(1)
+                        when (target.matchMode) {
+                            com.example.domain.model.AstMatchMode.ALL -> "ALL"
+                            com.example.domain.model.AstMatchMode.ANY -> "ANY"
+                            com.example.domain.model.AstMatchMode.NONE -> "NONE"
+                            com.example.domain.model.AstMatchMode.AT_LEAST_N -> "ANY ${target.minMatches.coerceIn(1, cnt)}/$cnt"
+                        }
+                    }
+                }
+            }
             if (conditionConfig.isCustomized && conditionConfig.hasFilterGroups()) {
                 val activeGroups = conditionConfig.filterGroups.filter { g -> g.enabled && g.conditions.any { it.enabled } }
                 return when {
@@ -571,8 +599,26 @@ object ScreenerEvaluator {
         return rulesPass && categoryPass
     }
 
-    fun evaluateWeek52HighRule(stock: IntradayStock, rule: Week52ConditionRule): Boolean {
-        val price = stock.candlesByTimeframe[rule.timeframe]?.lastOrNull()?.close ?: stock.lastPrice
+    fun evaluateWeek52HighRule(
+        stock: IntradayStock,
+        rule: Week52ConditionRule,
+        useIncompleteCandle: Boolean = true
+    ): Boolean {
+        val price = if (useIncompleteCandle) {
+            QuoteHub.resolveLiveSnapshot(QuoteHub.sharedLiveQuotes.value, stock.metadata.symbol)
+                ?.ltp?.takeIf { it.isFinite() && it > 0.0 }
+                ?: stock.lastPrice.takeIf { it.isFinite() && it > 0.0 }
+                ?: stock.candlesByTimeframe[rule.timeframe]?.lastOrNull()?.close
+                ?: return false
+        } else {
+            PriceIndicatorCalculator.candlesForTimeframe(
+                stock = stock,
+                timeframe = rule.timeframe.toPriceIndicatorTimeframe(),
+                useIncompleteCandle = false
+            ).lastOrNull()?.close
+                ?: stock.candlesByTimeframe[rule.timeframe]?.lastOrNull()?.close
+                ?: stock.lastPrice
+        }
         val downPct = if (stock.week52High > 0.0) {
             ((stock.week52High - price) / stock.week52High) * 100.0
         } else {
@@ -581,8 +627,26 @@ object ScreenerEvaluator {
         return compareNumeric(downPct, rule.operator, rule.thresholdPercent, rule.maxThresholdPercent)
     }
 
-    fun evaluateWeek52LowRule(stock: IntradayStock, rule: Week52ConditionRule): Boolean {
-        val price = stock.candlesByTimeframe[rule.timeframe]?.lastOrNull()?.close ?: stock.lastPrice
+    fun evaluateWeek52LowRule(
+        stock: IntradayStock,
+        rule: Week52ConditionRule,
+        useIncompleteCandle: Boolean = true
+    ): Boolean {
+        val price = if (useIncompleteCandle) {
+            QuoteHub.resolveLiveSnapshot(QuoteHub.sharedLiveQuotes.value, stock.metadata.symbol)
+                ?.ltp?.takeIf { it.isFinite() && it > 0.0 }
+                ?: stock.lastPrice.takeIf { it.isFinite() && it > 0.0 }
+                ?: stock.candlesByTimeframe[rule.timeframe]?.lastOrNull()?.close
+                ?: return false
+        } else {
+            PriceIndicatorCalculator.candlesForTimeframe(
+                stock = stock,
+                timeframe = rule.timeframe.toPriceIndicatorTimeframe(),
+                useIncompleteCandle = false
+            ).lastOrNull()?.close
+                ?: stock.candlesByTimeframe[rule.timeframe]?.lastOrNull()?.close
+                ?: stock.lastPrice
+        }
         val upPct = if (stock.week52Low > 0.0) {
             ((price - stock.week52Low) / stock.week52Low) * 100.0
         } else {
@@ -790,12 +854,20 @@ object ScreenerEvaluator {
         return when (instance.type) {
             ScreenerConditionType.MARKET_CAP -> evaluateMarketCapGroup(stock, sec)
             ScreenerConditionType.VOLUME -> {
-                val activeRules = sec.volumeRules.filter { it.enabled }
-                evaluateRuleGroup(
-                    clauses = activeRules.map { rule -> evaluateVolumeRule(stock, rule) to rule.joinOperator },
+                val activeRelVol = sec.volumeRules.filter { it.enabled }
+                val activeVolSma = sec.volumeSmaRules.filter { it.enabled }
+                if (activeRelVol.isEmpty() && activeVolSma.isEmpty()) return true
+                val relPass = if (activeRelVol.isEmpty()) true else evaluateRuleGroup(
+                    clauses = activeRelVol.map { rule -> evaluateVolumeRule(stock, rule) to rule.joinOperator },
                     matchMode = sec.volumeRulesMatchMode,
                     minMatchCount = sec.volumeRulesMinMatchCount
                 )
+                val smaPass = if (activeVolSma.isEmpty()) true else evaluateRuleGroup(
+                    clauses = activeVolSma.map { rule -> evaluateVolumeSmaRule(stock, rule) to rule.joinOperator },
+                    matchMode = sec.volumeSmaMatchMode,
+                    minMatchCount = sec.volumeSmaMinMatchCount
+                )
+                relPass && smaPass
             }
             ScreenerConditionType.VOLUME_SMA -> {
                 val activeRules = sec.volumeSmaRules.filter { it.enabled }
@@ -894,37 +966,72 @@ object ScreenerEvaluator {
             ScreenerConditionType.MA_CROSS -> {
                 val activeMaCrossRules = sec.maCrossRules.filter { it.enabled }
                 if (activeMaCrossRules.isEmpty()) return true
+                val useIncomplete = sec.maCrossIncludeIncomplete
                 evaluateRuleGroup(
-                    clauses = activeMaCrossRules.map { rule -> evaluateMaCrossRule(stock, rule) to rule.joinOperator },
+                    clauses = activeMaCrossRules.map { rule ->
+                        evaluateMaCrossRule(stock, rule, useIncompleteCandle = useIncomplete) to rule.joinOperator
+                    },
                     matchMode = sec.maCrossMatchMode,
                     minMatchCount = sec.maCrossMinMatchCount
                 )
             }
             ScreenerConditionType.PRICE_INDICATORS -> {
-                val activeRules = sec.priceIndicatorRules.filter { it.enabled }
-                when {
-                    activeRules.isEmpty() -> true
+                val useIncomplete = sec.priceIndicatorsIncludeIncomplete
+                val activePiRules = sec.priceIndicatorRules.filter { it.enabled }
+                val activeMaRules = sec.priceVsMaRules.filter { it.enabled }
+                val activeH52Rules = sec.downFrom52WHighRules.filter { it.enabled }
+                val activeL52Rules = sec.upFrom52WLowRules.filter { it.enabled }
+                val activeDynRules = sec.dynamicIndicatorRules.filter { it.enabled }
+
+                val piPass = if (activePiRules.isEmpty()) true else when {
                     sec.priceIndicatorsMatchMode != null -> evaluateMatchCount(
-                        results = activeRules.map { rule ->
+                        results = activePiRules.map { rule ->
                             PriceIndicatorCalculator.evaluateRule(
                                 stock = stock,
                                 rule = rule,
-                                defaultUseIncomplete = sec.priceIndicatorsIncludeIncomplete
+                                defaultUseIncomplete = useIncomplete
                             )
                         },
                         mode = sec.priceIndicatorsMatchMode,
                         minMatchCount = sec.priceIndicatorsMinMatchCount
                     )
                     else -> evaluateJoinedConditions(
-                        activeRules.map { rule ->
+                        activePiRules.map { rule ->
                             PriceIndicatorCalculator.evaluateRule(
                                 stock = stock,
                                 rule = rule,
-                                defaultUseIncomplete = sec.priceIndicatorsIncludeIncomplete
+                                defaultUseIncomplete = useIncomplete
                             ) to rule.joinOperator
                         }
                     )
                 }
+                val maPass = if (activeMaRules.isEmpty()) true else evaluateRuleGroup(
+                    clauses = activeMaRules.map { rule ->
+                        evaluatePriceVsMaRule(stock, rule, useIncompleteCandle = useIncomplete) to rule.joinOperator
+                    },
+                    matchMode = sec.priceVsMaMatchMode,
+                    minMatchCount = sec.priceVsMaMinMatchCount
+                )
+                val h52Pass = if (activeH52Rules.isEmpty()) true else evaluateRuleGroup(
+                    clauses = activeH52Rules.map { rule ->
+                        evaluateWeek52HighRule(stock, rule, useIncompleteCandle = useIncomplete) to rule.joinOperator
+                    },
+                    matchMode = sec.downFrom52WHighMatchMode,
+                    minMatchCount = sec.downFrom52WHighMinMatchCount
+                )
+                val l52Pass = if (activeL52Rules.isEmpty()) true else evaluateRuleGroup(
+                    clauses = activeL52Rules.map { rule ->
+                        evaluateWeek52LowRule(stock, rule, useIncompleteCandle = useIncomplete) to rule.joinOperator
+                    },
+                    matchMode = sec.upFrom52WLowMatchMode,
+                    minMatchCount = sec.upFrom52WLowMinMatchCount
+                )
+                val dynPass = if (activeDynRules.isEmpty()) true else evaluateDynamicIndicatorSection(
+                    stock = stock,
+                    cfg = sec,
+                    useIncompleteCandle = useIncomplete
+                )
+                piPass && maPass && h52Pass && l52Pass && dynPass
             }
             ScreenerConditionType.SHAREHOLDING_QOQ -> evaluateShareholdingPdfCondition(stock, sec)
             ScreenerConditionType.RETURN_PERIODS -> {
@@ -956,11 +1063,14 @@ object ScreenerEvaluator {
      */
     fun evaluateDynamicIndicatorSection(
         stock: IntradayStock,
-        cfg: ScreenerConditionConfig
+        cfg: ScreenerConditionConfig,
+        useIncompleteCandle: Boolean = true
     ): Boolean {
         val activeRules = cfg.dynamicIndicatorRules.filter { it.enabled }
         if (activeRules.isEmpty()) return true
-        val results = activeRules.map { rule -> evaluateDynamicIndicatorRule(stock, rule) }
+        val results = activeRules.map { rule ->
+            evaluateDynamicIndicatorRule(stock, rule, useIncompleteCandle = useIncompleteCandle)
+        }
         return evaluateMatchCount(
             results = results,
             mode = cfg.dynamicIndicatorsMatchMode,
@@ -970,29 +1080,51 @@ object ScreenerEvaluator {
 
     fun evaluateDynamicIndicatorRule(
         stock: IntradayStock,
-        rule: DynamicIndicatorRule
+        rule: DynamicIndicatorRule,
+        useIncompleteCandle: Boolean = true
     ): Boolean {
         if (!rule.enabled) return true
         val symbol = stock.metadata.symbol
         val live = QuoteHub.resolveLiveSnapshot(QuoteHub.sharedLiveQuotes.value, symbol)
-        val liveLtp = live?.ltp?.takeIf { it.isFinite() && it > 0.0 }
-            ?: stock.lastPrice.takeIf { it.isFinite() && it > 0.0 }
-            ?: return false
+        val closedCandles = if (!useIncompleteCandle && rule.metric.supportsTimeframe) {
+            PriceIndicatorCalculator.candlesForTimeframe(
+                stock = stock,
+                timeframe = rule.timeframe.toPriceIndicatorTimeframe(),
+                useIncompleteCandle = false
+            )
+        } else {
+            emptyList()
+        }
+        val evalPrice = if (useIncompleteCandle) {
+            live?.ltp?.takeIf { it.isFinite() && it > 0.0 }
+                ?: stock.lastPrice.takeIf { it.isFinite() && it > 0.0 }
+                ?: return false
+        } else {
+            closedCandles.lastOrNull()?.close?.takeIf { it.isFinite() && it > 0.0 }
+                ?: stock.lastPrice.takeIf { it.isFinite() && it > 0.0 }
+                ?: return false
+        }
         val liveChangePct = live?.changePct?.takeIf { it.isFinite() }
             ?: stock.changePercent.takeIf { it.isFinite() }
 
         return when (rule.metric) {
             DynamicIndicatorMetric.PREV_DAY_OHLC4 -> {
                 val prevOhlc4 = resolvePrevDayOhlc4(stock) ?: return false
-                prevOhlc4 > 0.0 && liveLtp > prevOhlc4
+                prevOhlc4 > 0.0 && evalPrice > prevOhlc4
             }
             DynamicIndicatorMetric.MAX_DIST_EMA20 -> {
                 val tf = rule.timeframe
-                val ema20 = resolveEmaValue(stock, tf, 20, liveLtp) ?: return false
+                val ema20 = if (useIncompleteCandle) {
+                    resolveEmaValue(stock, tf, 20, evalPrice)
+                } else {
+                    closedCandles.takeIf { it.size >= 20 }?.let {
+                        computeCloseMovingAverageAt(it, MovingAverageType.EMA, 20, it.lastIndex)
+                    } ?: resolveEmaValue(stock, tf, 20, evalPrice)
+                } ?: return false
                 if (!ema20.isFinite() || ema20 <= 0.0) return false
                 val maxPct = rule.maxValue?.takeIf { it.isFinite() }
                     ?: if (tf.isIntraday) 3.0 else 6.0
-                val distPct = ((liveLtp - ema20) / ema20) * 100.0
+                val distPct = ((evalPrice - ema20) / ema20) * 100.0
                 distPct <= maxPct
             }
             DynamicIndicatorMetric.CHANGE_1D_RANGE -> {
@@ -1002,28 +1134,45 @@ object ScreenerEvaluator {
                 minOk && maxOk
             }
             DynamicIndicatorMetric.RSI_14_RANGE -> {
-                val rsi = resolveRsi14(stock, rule.timeframe) ?: return false
+                val rsi = if (!useIncompleteCandle && closedCandles.size >= 15) {
+                    TechnicalIndicators.computeRsi(closedCandles.map { it.close }, 14).takeIf { it.isFinite() }
+                } else {
+                    resolveRsi14(stock, rule.timeframe)
+                } ?: return false
                 if (!rsi.isFinite()) return false
                 val minOk = rule.minValue?.takeIf { it.isFinite() }?.let { rsi >= it } ?: true
                 val maxOk = rule.maxValue?.takeIf { it.isFinite() }?.let { rsi <= it } ?: true
                 minOk && maxOk
             }
             DynamicIndicatorMetric.LTP_ABOVE_VWAP -> {
-                val vwap = resolveSessionVwap(stock, rule.timeframe) ?: return false
-                vwap.isFinite() && vwap > 0.0 && liveLtp > vwap
+                // Auto-skip intraday VWAP on Daily+ BTST timeframes
+                if (!rule.timeframe.isIntraday) return true
+                val vwap = if (!useIncompleteCandle && closedCandles.isNotEmpty()) {
+                    val lastDay = istEpochDayKey(closedCandles.last().timestampSec * 1000L)
+                    val session = if (rule.timeframe.isIntraday && lastDay > 0L) {
+                        closedCandles.filter { istEpochDayKey(it.timestampSec * 1000L) == lastDay }.ifEmpty { closedCandles }
+                    } else closedCandles
+                    TechnicalIndicators.computeVwapSeries(session).lastOrNull()?.takeIf { it.isFinite() && it > 0.0 }
+                } else {
+                    resolveSessionVwap(stock, rule.timeframe)
+                } ?: return false
+                vwap.isFinite() && vwap > 0.0 && evalPrice > vwap
             }
             DynamicIndicatorMetric.BREAKOUT_N_HIGH -> {
-                val lookbackN = rule.period.coerceIn(2, 200)
-                val candles = resolveOhlcCandles(stock, rule.timeframe)
+                val lookbackN = rule.period.coerceIn(2, 250)
+                val candles = if (useIncompleteCandle) {
+                    resolveOhlcCandles(stock, rule.timeframe)
+                } else {
+                    closedCandles.ifEmpty { resolveOhlcCandles(stock, rule.timeframe) }
+                }
                 if (candles.size < 2) return false
-                // Exclude the current forming bar so live LTP can break above prior N completed highs
                 val priorBars = candles.dropLast(1).takeLast(lookbackN)
                 if (priorBars.isEmpty()) return false
                 var highestHigh = Double.NEGATIVE_INFINITY
                 for (bar in priorBars) {
                     if (bar.high.isFinite() && bar.high > highestHigh) highestHigh = bar.high
                 }
-                highestHigh.isFinite() && highestHigh > 0.0 && liveLtp > highestHigh
+                highestHigh.isFinite() && highestHigh > 0.0 && evalPrice > highestHigh
             }
             DynamicIndicatorMetric.VG_PCT_MIN -> {
                 val vgPct = live?.vgPct?.takeIf { it.isFinite() }
@@ -1043,8 +1192,12 @@ object ScreenerEvaluator {
             }
             DynamicIndicatorMetric.CLOSE_GT_EMA -> {
                 val period = rule.emaPeriod.coerceIn(2, 200)
-                val ema = resolveEmaValue(stock, rule.timeframe, period, liveLtp) ?: return false
-                ema.isFinite() && ema > 0.0 && liveLtp > ema
+                val ema = if (!useIncompleteCandle && closedCandles.size >= period) {
+                    computeCloseMovingAverageAt(closedCandles, MovingAverageType.EMA, period, closedCandles.lastIndex)
+                } else {
+                    resolveEmaValue(stock, rule.timeframe, period, evalPrice)
+                } ?: return false
+                ema.isFinite() && ema > 0.0 && evalPrice > ema
             }
             DynamicIndicatorMetric.EMA_CROSS -> {
                 val fast = rule.emaPeriod.coerceIn(2, 200)
@@ -1060,9 +1213,78 @@ object ScreenerEvaluator {
                     operator = RuleComparisonOperator.GREATER_THAN,
                     enabled = true
                 )
-                evaluateMaCrossRule(stock, emaRule)
+                evaluateMaCrossRule(stock, emaRule, useIncompleteCandle = useIncompleteCandle)
+            }
+            DynamicIndicatorMetric.GREEN_CANDLE -> {
+                val candle = resolveRuleCandle(
+                    stock = stock,
+                    timeframe = rule.timeframe,
+                    useIncompleteCandle = useIncompleteCandle,
+                    liveLtp = live?.ltp,
+                    preloadedClosed = closedCandles
+                ) ?: return false
+                candle.open.isFinite() && candle.open > 0.0 &&
+                    candle.close.isFinite() && candle.close > candle.open
+            }
+            DynamicIndicatorMetric.CLOSE_NEAR_HIGH -> {
+                val candle = resolveRuleCandle(
+                    stock = stock,
+                    timeframe = rule.timeframe,
+                    useIncompleteCandle = useIncompleteCandle,
+                    liveLtp = live?.ltp,
+                    preloadedClosed = closedCandles
+                ) ?: return false
+                val range = candle.high - candle.low
+                if (!range.isFinite() || range <= 1e-9) return false
+                val thresholdPct = (rule.minValue?.takeIf { it.isFinite() } ?: 75.0).coerceIn(1.0, 100.0)
+                val maxTopWickRatio = 1.0 - (thresholdPct / 100.0)
+                val minClose = candle.low + (1.0 - maxTopWickRatio) * range
+                candle.close.isFinite() && candle.close >= minClose - 1e-9
             }
         }
+    }
+
+    private fun resolveRuleCandle(
+        stock: IntradayStock,
+        timeframe: ChartTimeframe,
+        useIncompleteCandle: Boolean,
+        liveLtp: Double?,
+        preloadedClosed: List<OhlcCandle>
+    ): OhlcCandle? {
+        val last = if (!useIncompleteCandle && preloadedClosed.isNotEmpty()) {
+            preloadedClosed.lastOrNull()
+        } else {
+            PriceIndicatorCalculator.candlesForTimeframe(
+                stock = stock,
+                timeframe = timeframe.toPriceIndicatorTimeframe(),
+                useIncompleteCandle = useIncompleteCandle
+            ).lastOrNull()
+        }
+        if (last != null &&
+            last.open.isFinite() && last.open > 0.0 &&
+            last.high.isFinite() && last.high > 0.0 &&
+            last.low.isFinite() && last.low > 0.0 &&
+            last.close.isFinite() && last.close > 0.0
+        ) {
+            return last
+        }
+        if (useIncompleteCandle && timeframe == ChartTimeframe.D1) {
+            val price = liveLtp?.takeIf { it.isFinite() && it > 0.0 }
+                ?: stock.lastPrice.takeIf { it.isFinite() && it > 0.0 }
+                ?: return null
+            val open = stock.openPrice.takeIf { it.isFinite() && it > 0.0 } ?: return null
+            val high = maxOf(stock.dayHigh.takeIf { it.isFinite() && it > 0.0 } ?: price, price, open)
+            val low = minOf(stock.dayLow.takeIf { it.isFinite() && it > 0.0 } ?: price, price, open)
+            return OhlcCandle(
+                timestampSec = stock.exchangeTimestampMillis / 1000L,
+                open = open,
+                high = high,
+                low = low,
+                close = price,
+                volume = stock.volume
+            )
+        }
+        return null
     }
 
     private fun resolveEmaValue(
@@ -1248,6 +1470,37 @@ object ScreenerEvaluator {
         stock: IntradayStock,
         cfg: ScreenerConditionConfig
     ): List<String> {
+        val root = cfg.rootNode
+        if (root != null) {
+            val subGroups = root.children.filterIsInstance<com.example.domain.model.ScreenerNode.Group>()
+                .withIndex()
+                .filter { (_, g) -> g.isActive && g.children.isNotEmpty() }
+            if (subGroups.isEmpty()) return emptyList()
+            val matched = ArrayList<String>(subGroups.size)
+            for ((idx, sub) in subGroups) {
+                val passed = runCatching {
+                    ScreenerAstEngine.evaluate(
+                        node = sub,
+                        snapshot = stock,
+                        liveCandleMode = cfg.priceIndicatorsIncludeIncomplete
+                    )
+                }.getOrNull()
+                if (passed == true) {
+                    val label = sub.label.trim()
+                    val badge = if (sub.id == DYNAMIC_SETUPS_BTST_GROUP_ID ||
+                        label.equals("Intraday / BTST Buying", ignoreCase = true)
+                    ) {
+                        "BTST"
+                    } else {
+                        label.ifBlank { "Group ${idx + 1}" }
+                    }
+                    matched.add(badge)
+                } else if (passed == false && root.matchMode == com.example.domain.model.AstMatchMode.ALL) {
+                    return emptyList()
+                }
+            }
+            return matched
+        }
         if (cfg.filterGroups.isEmpty()) return emptyList()
         val activeGroups = cfg.filterGroups.withIndex()
             .filter { (_, g) -> g.enabled && g.conditions.any { it.enabled } }
@@ -1256,12 +1509,27 @@ object ScreenerEvaluator {
         for ((idx, group) in activeGroups) {
             val passed = runCatching { evaluateSingleFilterGroup(stock, group) }.getOrDefault(false)
             if (passed) {
-                matched.add(group.title.trim().ifBlank { "Group ${idx + 1}" })
+                matched.add(resolveGroupDisplayBadge(group, idx))
             } else if (cfg.groupJoinMode == ConditionLogic.AND) {
                 return emptyList()
             }
         }
         return matched
+    }
+
+    private fun resolveGroupDisplayBadge(group: ScreenerFilterGroup, index: Int): String {
+        val rawTitle = group.title.trim()
+        val isBtstGroup = group.groupId == DYNAMIC_SETUPS_BTST_GROUP_ID ||
+            rawTitle.equals("Intraday / BTST Buying", ignoreCase = true)
+        if (isBtstGroup) {
+            val activeTfRules = group.conditions
+                .filter { it.enabled }
+                .flatMap { it.dynamicIndicatorRules.orEmpty() }
+                .filter { it.enabled && it.metric.supportsTimeframe }
+            val usesDailyOrHigher = activeTfRules.any { !it.timeframe.isIntraday }
+            return if (usesDailyOrHigher) "BTST" else "Agg Buy"
+        }
+        return rawTitle.ifBlank { "Group ${index + 1}" }
     }
 
     /**
@@ -1286,6 +1554,16 @@ object ScreenerEvaluator {
     }
 
     fun evaluateConditionConfig(stock: IntradayStock, cfg: ScreenerConditionConfig): Boolean {
+        val root = cfg.rootNode
+        if (root != null) {
+            return runCatching {
+                ScreenerAstEngine.evaluate(
+                    node = root,
+                    snapshot = stock,
+                    liveCandleMode = cfg.priceIndicatorsIncludeIncomplete
+                )
+            }.getOrDefault(false) ?: true
+        }
         if (cfg.filterGroups.isNotEmpty()) {
             return evaluateFilterGroups(stock, cfg.filterGroups, cfg.groupJoinMode)
         }
@@ -1565,6 +1843,31 @@ object ScreenerEvaluator {
                 stock.metadata.marketCapCr > c.marketCapMin.minCrores
         }
 
+        val rootAst = cfg.rootNode
+        if (rootAst != null) {
+            if (!rootAst.isActive || rootAst.matchMode != com.example.domain.model.AstMatchMode.ALL) return true
+            for (child in rootAst.children) {
+                if (!child.isActive) continue
+                if (child is com.example.domain.model.ScreenerNode.Rule) {
+                    val inst = child.legacyInstance
+                    if (inst != null) {
+                        when (inst.type) {
+                            ScreenerConditionType.MARKET_CAP,
+                            ScreenerConditionType.FUNDAMENTAL_SCORE,
+                            ScreenerConditionType.TECHNICAL_SCORE,
+                            ScreenerConditionType.MARGIN_SCORE -> {
+                                val pass = runCatching {
+                                    evaluateConditionInstance(stock, inst.copy(enabled = true))
+                                }.getOrDefault(true)
+                                if (!pass) return false
+                            }
+                            else -> Unit
+                        }
+                    }
+                }
+            }
+            return true
+        }
         if (cfg.filterGroups.isNotEmpty()) {
             // Do not short-circuit OR-joined sub-screeners on a single group's condition.
             if (cfg.groupJoinMode == ConditionLogic.OR) return true
@@ -1581,7 +1884,10 @@ object ScreenerEvaluator {
                             ScreenerConditionType.FUNDAMENTAL_SCORE,
                             ScreenerConditionType.TECHNICAL_SCORE,
                             ScreenerConditionType.MARGIN_SCORE -> {
-                                if (!evaluateConditionInstance(stock, inst)) return false
+                                val pass = runCatching {
+                                    evaluateConditionInstance(stock, inst)
+                                }.getOrDefault(true)
+                                if (!pass) return false
                             }
                             else -> Unit
                         }
@@ -2027,18 +2333,37 @@ object ScreenerEvaluator {
         PriceMaComparisonOperator.LTE -> leftVal <= rightVal
     }
 
-    fun evaluatePriceVsMaRule(stock: IntradayStock, rule: PriceVsMaConditionRule): Boolean {
+    fun evaluatePriceVsMaRule(
+        stock: IntradayStock,
+        rule: PriceVsMaConditionRule,
+        useIncompleteCandle: Boolean = true
+    ): Boolean {
         val multiplier = rule.multiplier.takeIf { it.isFinite() && it > 0.0 } ?: 1.0
         val period = rule.period.coerceAtLeast(1)
-        val candles = resolveOhlcCandles(stock, rule.timeframe)
+        val candles = if (useIncompleteCandle) {
+            PriceIndicatorCalculator.candlesForTimeframe(
+                stock = stock,
+                timeframe = rule.timeframe.toPriceIndicatorTimeframe(),
+                useIncompleteCandle = true
+            ).ifEmpty { resolveOhlcCandles(stock, rule.timeframe) }
+        } else {
+            PriceIndicatorCalculator.candlesForTimeframe(
+                stock = stock,
+                timeframe = rule.timeframe.toPriceIndicatorTimeframe(),
+                useIncompleteCandle = false
+            )
+        }
 
-        // Single Source of Truth for Close vs EMA N: read the exact value from TechnicalScoreHub
-        // (computed via MultiTimeframeTechnicalCalculator) so Screener, Charts, and TS cards agree.
-        if (rule.maType == MovingAverageType.EMA &&
+        // In Live Candle (LTP) mode, use TechnicalScoreHub as single source of truth for Close vs EMA N.
+        // In Completed Candle (Close) mode, evaluate strictly against the last closed bar (zero repainting).
+        if (useIncompleteCandle &&
+            rule.maType == MovingAverageType.EMA &&
             rule.leftOperand == PriceMaOperand.CURRENT_CLOSE &&
             rule.rightOperand == PriceMaOperand.CURRENT_MA
         ) {
-            val liveClose = stock.lastPrice.takeIf { it.isFinite() && it > 0.0 }
+            val liveClose = QuoteHub.resolveLiveSnapshot(QuoteHub.sharedLiveQuotes.value, stock.metadata.symbol)
+                ?.ltp?.takeIf { it.isFinite() && it > 0.0 }
+                ?: stock.lastPrice.takeIf { it.isFinite() && it > 0.0 }
                 ?: candles.lastOrNull()?.close?.takeIf { it.isFinite() && it > 0.0 }
             val hubEma = TechnicalScoreHub.getEmaValue(stock.metadata.symbol, rule.timeframe, period)
             if (hubEma != null && liveClose != null && hubEma.isFinite() && hubEma > 0.0) {
@@ -2053,7 +2378,6 @@ object ScreenerEvaluator {
                 ) ?: return false
                 return comparePriceMa(calcClose, calcEma * multiplier, rule)
             }
-            // Explicit Quick Preset rules require real candle-backed EMA history; return false cleanly when missing
             if (rule.comparisonOp != null) return false
         }
 
@@ -2106,11 +2430,27 @@ object ScreenerEvaluator {
      *   first and real TradingView multi-timeframe MA bitmasks / live EMAs when unhydrated.
      * - Legacy preset pairs: preserves full compatibility with previously saved screeners.
      */
-    fun evaluateMaCrossRule(stock: IntradayStock, rule: MaCrossConditionRule): Boolean {
+    fun evaluateMaCrossRule(
+        stock: IntradayStock,
+        rule: MaCrossConditionRule,
+        useIncompleteCandle: Boolean = false
+    ): Boolean {
         if (rule.isDynamicFormula()) {
             val leftPeriod = (rule.leftPeriod ?: 5).coerceAtLeast(1)
             val rightPeriod = (rule.rightPeriod ?: 10).coerceAtLeast(1)
-            val candles = resolveOhlcCandles(stock, rule.timeframe)
+            val candles = if (useIncompleteCandle) {
+                PriceIndicatorCalculator.candlesForTimeframe(
+                    stock = stock,
+                    timeframe = rule.timeframe.toPriceIndicatorTimeframe(),
+                    useIncompleteCandle = true
+                ).ifEmpty { resolveOhlcCandles(stock, rule.timeframe) }
+            } else {
+                PriceIndicatorCalculator.candlesForTimeframe(
+                    stock = stock,
+                    timeframe = rule.timeframe.toPriceIndicatorTimeframe(),
+                    useIncompleteCandle = false
+                )
+            }
             if (candles.size >= max(leftPeriod, rightPeriod)) {
                 val currIdx = candles.lastIndex
                 val leftVal = computeCloseMovingAverageAt(candles, rule.leftMaType, leftPeriod, currIdx)

@@ -32,12 +32,14 @@ import com.example.domain.model.DynamicIndicatorMetric
 import com.example.domain.model.DynamicIndicatorRule
 import com.example.domain.model.VolumeSmaConditionRule
 import com.example.domain.model.defaultUnifiedScoreGateRules
+import com.example.domain.model.migrateLegacyFilterGroups
 
 const val MASTER_QUALITY_SCREENER_ID = "system_master_quality_screener"
 const val MASTER_QUALITY_SCREENER_NAME = "Master Quality Screener"
 const val LEGACY_QUALITY_FUNDAMENTAL_SCREENER_ID = "default_quality_fundamental"
 const val DYNAMIC_SETUPS_SCREENER_ID = "default_dynamic_setups"
 const val DYNAMIC_SETUPS_SCREENER_NAME = "Dynamic Setups"
+const val DYNAMIC_SETUPS_BTST_GROUP_ID = "ds_grp_intraday_btst"
 
 fun isMasterQualityScreenerId(id: String?): Boolean =
     id == MASTER_QUALITY_SCREENER_ID
@@ -51,7 +53,7 @@ fun isDynamicSetupsScreenerId(id: String?): Boolean =
 fun isLegacyQualityScreenerId(id: String?): Boolean =
     id == LEGACY_QUALITY_FUNDAMENTAL_SCREENER_ID
 
-fun defaultDynamicSetupsFilterGroups(): List<ScreenerFilterGroup> = listOf(
+fun defaultDynamicSetupsFilterGroups(): List<ScreenerFilterGroup> = migrateLegacyFilterGroups(listOf(
     ScreenerFilterGroup(
         groupId = "ds_grp_pullback",
         title = "Pullback",
@@ -308,8 +310,107 @@ fun defaultDynamicSetupsFilterGroups(): List<ScreenerFilterGroup> = listOf(
                 )
             )
         )
+    ),
+    defaultIntradayBtstBuyingGroup()
+))
+
+fun defaultIntradayBtstBuyingGroup(): ScreenerFilterGroup = ScreenerFilterGroup(
+    groupId = DYNAMIC_SETUPS_BTST_GROUP_ID,
+    title = "Intraday / BTST Buying",
+    matchMode = ConditionMatchMode.ALL,
+    minPassN = 1,
+    enabled = true,
+    conditions = listOf(
+        ScreenerConditionInstance(
+            instanceId = "ds_btst_dyn",
+            type = ScreenerConditionType.PRICE_INDICATORS,
+            enabled = true,
+            labelHint = "Green Candle, Top 25% Range, VWAP, EMA 20, VG% ≥ +25%",
+            priceIndicatorRules = emptyList(),
+            priceIndicatorsIncludeIncomplete = true,
+            dynamicIndicatorsMatchMode = ConditionMatchMode.ALL,
+            dynamicIndicatorsMinMatchCount = 1,
+            dynamicIndicatorRules = listOf(
+                DynamicIndicatorRule(
+                    id = "ds_btst_green",
+                    metric = DynamicIndicatorMetric.GREEN_CANDLE,
+                    timeframe = ChartTimeframe.M15,
+                    enabled = true,
+                    label = "Green Candle (Close > Open)"
+                ),
+                DynamicIndicatorRule(
+                    id = "ds_btst_near_high",
+                    metric = DynamicIndicatorMetric.CLOSE_NEAR_HIGH,
+                    timeframe = ChartTimeframe.M15,
+                    minValue = 75.0,
+                    enabled = true,
+                    label = "Close near High (Top 25%)"
+                ),
+                DynamicIndicatorRule(
+                    id = "ds_btst_vwap",
+                    metric = DynamicIndicatorMetric.LTP_ABOVE_VWAP,
+                    timeframe = ChartTimeframe.M15,
+                    enabled = true,
+                    label = "LTP > VWAP (auto-skip Daily)"
+                ),
+                DynamicIndicatorRule(
+                    id = "ds_btst_ema20",
+                    metric = DynamicIndicatorMetric.CLOSE_GT_EMA,
+                    timeframe = ChartTimeframe.M15,
+                    emaPeriod = 20,
+                    enabled = true,
+                    label = "LTP > EMA 20"
+                ),
+                DynamicIndicatorRule(
+                    id = "ds_btst_vg",
+                    metric = DynamicIndicatorMetric.VG_PCT_MIN,
+                    timeframe = ChartTimeframe.D1,
+                    minValue = 25.0,
+                    enabled = true,
+                    label = "VG% ≥ +25%"
+                )
+            )
+        ),
+        ScreenerConditionInstance(
+            instanceId = "ds_btst_guardrails",
+            type = ScreenerConditionType.PRICE_INDICATORS,
+            enabled = true,
+            labelHint = "Anti-Overextension Guardrail (1D% ≤ +6.0%)",
+            priceIndicatorRules = emptyList(),
+            priceIndicatorsIncludeIncomplete = true,
+            dynamicIndicatorsMatchMode = ConditionMatchMode.ALL,
+            dynamicIndicatorsMinMatchCount = 1,
+            dynamicIndicatorRules = listOf(
+                DynamicIndicatorRule(
+                    id = "ds_btst_gr_chg1d",
+                    metric = DynamicIndicatorMetric.CHANGE_1D_RANGE,
+                    timeframe = ChartTimeframe.D1,
+                    minValue = null,
+                    maxValue = 6.0,
+                    enabled = true,
+                    label = "Guardrail: 1D% ≤ +6.0%"
+                )
+            )
+        )
     )
 )
+
+fun ensureDynamicSetupsBtstGroup(screener: SavedScreener): SavedScreener {
+    if (!isDynamicSetupsScreenerId(screener.id)) return screener
+    if (screener.updatedAtMillis != 0L) return screener
+    val groups = screener.conditionConfig.filterGroups
+    if (groups.any { it.groupId == DYNAMIC_SETUPS_BTST_GROUP_ID }) return screener
+    val nextGroups = migrateLegacyFilterGroups(groups + defaultIntradayBtstBuyingGroup())
+    return screener.copy(
+        conditionConfig = screener.conditionConfig.copy(
+            isCustomized = true,
+            groupJoinMode = ConditionLogic.OR,
+            filterGroups = nextGroups
+        ),
+        basePoolMode = ScreenerBasePool.MASTER_QUALITY,
+        alertEnabled = true
+    )
+}
 
 fun defaultDynamicSetupsScreener(createdAtMillis: Long = 0L): SavedScreener = SavedScreener(
     id = DYNAMIC_SETUPS_SCREENER_ID,
@@ -362,11 +463,13 @@ fun normalizeMasterScreenerFlags(screener: SavedScreener): SavedScreener {
             alertEnabled = false
         )
     } else {
-        screener.copy(
-            isSystemMaster = false,
-            canDelete = true,
-            sortOrder = screener.sortOrder.coerceIn(0, 9998),
-            basePoolMode = ScreenerBasePool.normalize(screener.basePoolMode)
+        ensureDynamicSetupsBtstGroup(
+            screener.copy(
+                isSystemMaster = false,
+                canDelete = true,
+                sortOrder = screener.sortOrder.coerceIn(0, 9998),
+                basePoolMode = ScreenerBasePool.normalize(screener.basePoolMode)
+            )
         )
     }
 }
@@ -413,7 +516,7 @@ fun pinAndNormalizeMasterScreener(
  *   - 7. Price / Moving Average (Daily Trend): `Match Any 6 (6/8)` of:
  *       Daily Close > EMA 5 / 10 / 20 / 30 / 50 / 100 / 150 / 200
  */
-fun defaultMasterQualityFilterGroups(): List<ScreenerFilterGroup> = listOf(
+fun defaultMasterQualityFilterGroups(): List<ScreenerFilterGroup> = migrateLegacyFilterGroups(listOf(
     ScreenerFilterGroup(
         groupId = "mq_grp_1_base",
         title = "Base Universe",
@@ -692,7 +795,7 @@ fun defaultMasterQualityFilterGroups(): List<ScreenerFilterGroup> = listOf(
         )
     ),
     defaultUnifiedScoresGateGroup()
-)
+))
 
 fun defaultUnifiedScoresGateGroup(): ScreenerFilterGroup = ScreenerFilterGroup(
     groupId = "mq_grp_3_unified_scores",

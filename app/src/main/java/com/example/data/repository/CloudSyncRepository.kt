@@ -2320,6 +2320,15 @@ private fun SavedScreener.toFirestoreMap(
         put("sortOption", sortOption.name)
         put("conditionConfig", normalizedConfig.toFirestoreMap(overrideFilterGroups = effectiveGroups))
         put("conditionGroupsJson", serializedConditionGroupsJson)
+        val effectiveRootNode = normalizedConfig.toEffectiveRootNode()
+        val serializedRootNodeJson = runCatching {
+            com.example.domain.model.ScreenerAstJson.encodeGroup(effectiveRootNode)
+        }.onFailure { err ->
+            SyncDiagnosticsStore.logWarn("Failed to encode rootNodeJson for id=$id name=$name: ${err.message}", err)
+        }.getOrDefault("").take(195_000)
+        if (serializedRootNodeJson.isNotBlank()) {
+            put("rootNodeJson", serializedRootNodeJson)
+        }
         put("groupJoinMode", normalizedConfig.groupJoinMode.name)
         put("groupCount", activeGroupCount.coerceIn(0, 50))
         put("activeRuleCount", activeRuleCount)
@@ -2706,6 +2715,19 @@ private fun DocumentSnapshot.toSavedScreenerOrNull(): SavedScreener? {
             )
         }
     }
+    val rawRootNodeJson = data["rootNodeJson"] as? String
+    if (!rawRootNodeJson.isNullOrBlank()) {
+        val decodedRoot = com.example.domain.model.ScreenerAstJson.decodeGroupOrNull(rawRootNodeJson)
+        if (decodedRoot != null) {
+            parsedConditionConfig = parsedConditionConfig.copy(
+                isCustomized = true,
+                rootNode = decodedRoot
+            )
+        } else {
+            SyncDiagnosticsStore.logWarn("Failed to decode rootNodeJson for id=$resolvedId name=$name")
+        }
+    }
+    parsedConditionConfig = parsedConditionConfig.migrateToUnifiedConditionConfig()
 
     val effectiveIsMaster = ((data["isSystemMaster"] as? Boolean) ?: false) ||
         resolvedId == com.example.domain.indicator.MASTER_QUALITY_SCREENER_ID ||

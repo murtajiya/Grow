@@ -417,12 +417,12 @@ class MasterQualityRepository(
             if (existingRows.isEmpty()) return@withLock 0
             val liveBySymbol = HashMap<String, IntradayStock>(stocks.size * 2)
             for (stock in stocks) {
-                liveBySymbol[normalizeSymbol(stock.metadata.symbol)] = stock
+                liveBySymbol[com.example.domain.indicator.UnifiedScoreEngine.normalizeSymbol(stock.metadata.symbol)] = stock
             }
             val updated = ArrayList<QualityFundamentalStock>(existingRows.size)
             val ssUpdates = HashMap<String, com.example.domain.model.ShareholdingScoreSummary>(existingRows.size)
             for (row in existingRows) {
-                val live = liveBySymbol[normalizeSymbol(row.symbol)]
+                val live = liveBySymbol[com.example.domain.indicator.UnifiedScoreEngine.normalizeSymbol(row.symbol)]
                 val baseFunds = live?.metadata?.fundamentals
                 val mergedFunds = if (baseFunds != null) {
                     baseFunds.copy(
@@ -484,9 +484,14 @@ class MasterQualityRepository(
                 val pQoq = row.promoterQoqPct ?: livePdf?.promoterQoqPct
                 val fQoq = row.fiiQoqPct ?: livePdf?.fiiQoqPct
                 val dQoq = row.diiQoqPct ?: livePdf?.diiQoqPct
-                val pdfQoq = row.pdfQoqPct ?: livePdf?.takeIf {
-                    it.latestPdfPct > 0.0 || it.previousPdfPct > 0.0 || kotlin.math.abs(it.qoqChangePct) > 1e-9
-                }?.qoqChangePct
+                val qoqSplits = listOfNotNull(pQoq, fQoq, dQoq).filter { it.isFinite() }
+                val pdfQoq = when {
+                    qoqSplits.isNotEmpty() -> qoqSplits.sum()
+                    row.pdfQoqPct != null && row.pdfQoqPct.isFinite() -> row.pdfQoqPct
+                    else -> livePdf?.takeIf {
+                        it.latestPdfPct > 0.0 || it.previousPdfPct > 0.0 || kotlin.math.abs(it.qoqChangePct) > 1e-9
+                    }?.qoqChangePct
+                }
                 val ssSummary = com.example.domain.indicator.UnifiedScoreEngine.evaluateShareholdingSummary(
                     promoterLatestPct = row.promoterHolding ?: livePdf?.promoterLatestPct,
                     promoterQoqPct = pQoq,
@@ -869,18 +874,23 @@ class MasterQualityRepository(
                 cached.promoterHolding != null ||
                 cached.fiiHolding != null ||
                 cached.diiHolding != null
-            val nextPdf = live.shareholdingPdf ?: if (hasCachedPdf) {
-                val hasAllSplitQoq = cached.promoterQoqPct != null &&
-                    cached.fiiQoqPct != null &&
-                    cached.diiQoqPct != null
-                val resolvedPdfQoq = when {
-                    cached.pdfQoqPct != null -> cached.pdfQoqPct
-                    hasAllSplitQoq -> (cached.promoterQoqPct ?: 0.0) + (cached.fiiQoqPct ?: 0.0) + (cached.diiQoqPct ?: 0.0)
-                    else -> 0.0
-                }
+            val qoqSplits = listOfNotNull(
+                cached.promoterQoqPct?.takeIf { it.isFinite() },
+                cached.fiiQoqPct?.takeIf { it.isFinite() },
+                cached.diiQoqPct?.takeIf { it.isFinite() }
+            )
+            val resolvedPdfQoq: Double? = when {
+                qoqSplits.isNotEmpty() -> qoqSplits.sum()
+                cached.pdfQoqPct != null && cached.pdfQoqPct.isFinite() -> cached.pdfQoqPct
+                else -> null
+            }
+            val nextPdf = live.shareholdingPdf ?: if (resolvedPdfQoq != null) {
+                val resolvedLatest = cached.pdfLatestPct?.takeIf { it.isFinite() }
+                    ?: listOfNotNull(cached.promoterHolding, cached.fiiHolding, cached.diiHolding).takeIf { it.isNotEmpty() }?.sum()
+                    ?: 0.0
                 ShareholdingPdfMetric(
-                    latestPdfPct = cached.pdfLatestPct ?: 0.0,
-                    previousPdfPct = (cached.pdfLatestPct ?: 0.0) - resolvedPdfQoq,
+                    latestPdfPct = resolvedLatest,
+                    previousPdfPct = resolvedLatest - resolvedPdfQoq,
                     qoqChangePct = resolvedPdfQoq,
                     promoterLatestPct = cached.promoterHolding,
                     fiiLatestPct = cached.fiiHolding,
@@ -1064,28 +1074,23 @@ class MasterQualityRepository(
                     cached.return6M, cached.return1Y, cached.return3Y, cached.return5Y
                 ).any { it != null } || live.returnSummary.hasAnyMultiPeriodData
             )
-            val hasRealQoq = cached.pdfQoqPct != null ||
-                cached.promoterQoqPct != null ||
-                cached.fiiQoqPct != null ||
-                cached.diiQoqPct != null
-            val hasAllSplitQoq = cached.promoterQoqPct != null &&
-                cached.fiiQoqPct != null &&
-                cached.diiQoqPct != null
-            val resolvedPdfQoq = when {
-                cached.pdfQoqPct != null -> cached.pdfQoqPct
-                hasAllSplitQoq -> (cached.promoterQoqPct ?: 0.0) + (cached.fiiQoqPct ?: 0.0) + (cached.diiQoqPct ?: 0.0)
-                else -> 0.0
+            val qoqSplits = listOfNotNull(
+                cached.promoterQoqPct?.takeIf { it.isFinite() },
+                cached.fiiQoqPct?.takeIf { it.isFinite() },
+                cached.diiQoqPct?.takeIf { it.isFinite() }
+            )
+            val resolvedPdfQoq: Double? = when {
+                qoqSplits.isNotEmpty() -> qoqSplits.sum()
+                cached.pdfQoqPct != null && cached.pdfQoqPct.isFinite() -> cached.pdfQoqPct
+                else -> null
             }
-            val nextPdf = live.shareholdingPdf ?: if (
-                hasRealQoq ||
-                cached.pdfLatestPct != null ||
-                cached.promoterHolding != null ||
-                cached.fiiHolding != null ||
-                cached.diiHolding != null
-            ) {
+            val nextPdf = live.shareholdingPdf ?: if (resolvedPdfQoq != null) {
+                val resolvedLatest = cached.pdfLatestPct?.takeIf { it.isFinite() }
+                    ?: listOfNotNull(cached.promoterHolding, cached.fiiHolding, cached.diiHolding).takeIf { it.isNotEmpty() }?.sum()
+                    ?: 0.0
                 ShareholdingPdfMetric(
-                    latestPdfPct = cached.pdfLatestPct ?: 0.0,
-                    previousPdfPct = (cached.pdfLatestPct ?: 0.0) - resolvedPdfQoq,
+                    latestPdfPct = resolvedLatest,
+                    previousPdfPct = resolvedLatest - resolvedPdfQoq,
                     qoqChangePct = resolvedPdfQoq,
                     promoterLatestPct = cached.promoterHolding,
                     fiiLatestPct = cached.fiiHolding,

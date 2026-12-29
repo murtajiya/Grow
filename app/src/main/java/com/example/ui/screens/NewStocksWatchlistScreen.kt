@@ -110,8 +110,11 @@ fun NewStocksWatchlistScreen(
         }
     }
     val orderedEntries = remember(entries) {
-        entries.distinctBy { it.symbol.uppercase(Locale.US) }
-            .sortedByDescending { it.detectedAtMillis }
+        ScreenerNewStockAlertTracker.mergeNewDetectedWatchlist(
+            existing = emptyList(),
+            additions = entries,
+            maxItems = 500
+        )
     }
 
     // Strict zero-network cache map used lazily by visible Cards when liveStock.candles is empty.
@@ -124,12 +127,13 @@ fun NewStocksWatchlistScreen(
             val symUpper = entry.symbol.uppercase(Locale.US)
             val normTicker = ExchangeDeduplicator.normalizeTicker(entry.ticker, entry.symbol)
             val liveStock = liveBySymbol[symUpper] ?: liveByTicker[normTicker]
+            val mergedScreenerLabel = entry.mergedScreenerNames().joinToString(" • ").ifBlank { null }
             val baseItem = if (liveStock != null) {
                 liveStock.toMultiModeStockItem().copy(
                     symbol = entry.symbol,
                     ltp = liveStock.lastPrice.takeIf { it.isFinite() && it > 0.0 } ?: entry.detectedPrice,
                     changePct = liveStock.changePercent.takeIf { it.isFinite() } ?: entry.detectedChangePercent,
-                    sourceScreenerName = entry.screenerName.ifBlank { null },
+                    sourceScreenerName = mergedScreenerLabel,
                     detectedAtMillis = entry.detectedAtMillis,
                     matchedGroups = entry.matchedGroups
                 )
@@ -141,7 +145,7 @@ fun NewStocksWatchlistScreen(
                     exchange = entry.exchange.ifBlank { "NSE" },
                     ltp = entry.detectedPrice.takeIf { it.isFinite() } ?: 0.0,
                     changePct = entry.detectedChangePercent.takeIf { it.isFinite() } ?: 0.0,
-                    sourceScreenerName = entry.screenerName.ifBlank { null },
+                    sourceScreenerName = mergedScreenerLabel,
                     detectedAtMillis = entry.detectedAtMillis,
                     matchedGroups = entry.matchedGroups
                 )
@@ -376,7 +380,8 @@ fun NewStocksWatchlistScreen(
                             val detectedText = ScreenerNewStockAlertTracker.formatDetectionDateTimeIst(entry.detectedAtMillis)
 
                             val combinedBadge = buildList {
-                                entry.screenerName.takeIf { it.isNotBlank() }?.let(::add)
+                                val names = entry.mergedScreenerNames()
+                                if (names.isNotEmpty()) add(names.joinToString(" • "))
                                 if (entry.matchedGroups.isNotEmpty()) {
                                     add(entry.matchedGroups.joinToString(" • "))
                                 }

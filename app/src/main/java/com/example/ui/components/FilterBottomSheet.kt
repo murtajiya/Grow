@@ -72,6 +72,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.domain.model.AstMatchMode
 import com.example.domain.model.ConditionLogic
 import com.example.domain.model.ConditionMatchMode
 import com.example.domain.model.MarginFilterMetric
@@ -80,10 +82,14 @@ import com.example.domain.model.PdfComparisonOperator
 import com.example.domain.model.ReturnPeriod
 import com.example.domain.model.ReturnPeriodConditionRule
 import com.example.domain.model.RuleComparisonOperator
+import com.example.domain.model.ScreenerAstClipboard
+import com.example.domain.model.ScreenerAstMigration
+import com.example.domain.model.ScreenerAstTree
 import com.example.domain.model.ScreenerConditionConfig
 import com.example.domain.model.ScreenerConditionInstance
 import com.example.domain.model.ScreenerConditionType
 import com.example.domain.model.ScreenerFilterGroup
+import com.example.domain.model.ScreenerNode
 import com.example.domain.model.ShareholdingQoqConditionRule
 import com.example.domain.model.ShareholdingQoqMetric
 import com.example.domain.model.createDefaultConditionInstance
@@ -117,34 +123,64 @@ fun FilterBottomSheet(
     isAlertEnabled: Boolean = false,
     onToggleAlert: ((Boolean) -> Unit)? = null,
     isQualityFundamental: Boolean = false,
-    isSystemMaster: Boolean = false
+    isSystemMaster: Boolean = false,
+    autoAddSubScreenerOnOpen: Boolean = false,
+    onConsumedAutoAddSubScreener: () -> Unit = {}
 ) {
     var editedName by remember(activeScreenerName, isCustomScreener) {
         mutableStateOf(activeScreenerName)
     }
     var addConditionTargetGroupId by remember { mutableStateOf<String?>(null) }
+    var addFormulaTargetGroupId by remember { mutableStateOf<String?>(null) }
+    var editingAstRuleTarget by remember { mutableStateOf<Pair<String, ScreenerNode.Rule>?>(null) }
     var renameTargetGroup by remember { mutableStateOf<ScreenerFilterGroup?>(null) }
+    var renameTargetAstGroup by remember { mutableStateOf<ScreenerNode.Group?>(null) }
     var expandedByInstanceId by remember { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
+    val clipboardRaw by ScreenerAstClipboard.serializedNode.collectAsStateWithLifecycle()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val focusManager = LocalFocusManager.current
     val marketColors = LocalMarketColors.current
 
-    val effectiveGroups = remember(conditionConfig) {
-        conditionConfig.toEffectiveFilterGroups()
-            .distinctBy { it.groupId }
+    val effectiveRoot = remember(conditionConfig) {
+        conditionConfig.toEffectiveRootNode()
     }
 
-    fun updateGroups(transform: (List<ScreenerFilterGroup>) -> List<ScreenerFilterGroup>) {
+    fun updateRootNode(transform: (ScreenerNode.Group) -> ScreenerNode.Group) {
         onUpdateConditionConfig { cfg ->
-            val currentGroups = cfg.toEffectiveFilterGroups()
-            val nextGroups = transform(currentGroups).map { g ->
-                val maxN = g.conditions.count { it.enabled }.coerceAtLeast(1)
-                g.copy(minPassN = g.minPassN.coerceIn(1, maxN))
-            }
+            val currentRoot = cfg.toEffectiveRootNode()
+            val nextRoot = transform(currentRoot)
+            val legacySnapshot = ScreenerAstTree.toLegacyFilterGroupsSnapshot(nextRoot)
+            val nextJoin = if (nextRoot.matchMode == AstMatchMode.ANY) ConditionLogic.OR else ConditionLogic.AND
             cfg.copy(
                 isCustomized = true,
-                filterGroups = nextGroups
+                groupJoinMode = nextJoin,
+                filterGroups = legacySnapshot,
+                rootNode = nextRoot
             )
+        }
+    }
+
+    LaunchedEffect(autoAddSubScreenerOnOpen) {
+        if (autoAddSubScreenerOnOpen) {
+            val newGroupId = ScreenerAstTree.nextId("grp")
+            updateRootNode { root ->
+                val nextIndex = root.children.count { it is ScreenerNode.Group } + 1
+                ScreenerAstTree.insertChildInGroup(
+                    root = root,
+                    targetGroupId = root.id,
+                    newChild = ScreenerNode.Group(
+                        id = newGroupId,
+                        label = "Sub-Screener $nextIndex",
+                        matchMode = AstMatchMode.ALL,
+                        minMatches = 1,
+                        isActive = true,
+                        isExpanded = true,
+                        children = emptyList()
+                    )
+                )
+            }
+            addConditionTargetGroupId = newGroupId
+            onConsumedAutoAddSubScreener()
         }
     }
 
@@ -205,10 +241,11 @@ fun FilterBottomSheet(
                 }
             }
 
-            val allInstanceIds = remember(effectiveGroups) {
-                effectiveGroups.flatMap { g -> g.conditions.map { it.instanceId } }.distinct()
+            val totalGroups = remember(effectiveRoot) { ScreenerAstTree.countAllGroups(effectiveRoot) }
+            val totalRules = remember(effectiveRoot) { ScreenerAstTree.countAllRules(effectiveRoot) }
+            val allSubGroupsExpanded = remember(effectiveRoot) {
+                ScreenerAstTree.areAllSubGroupsExpanded(effectiveRoot)
             }
-            val allExpanded = allInstanceIds.isNotEmpty() && allInstanceIds.all { expandedByInstanceId[it] == true }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -221,7 +258,7 @@ fun FilterBottomSheet(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = "${effectiveGroups.size} groups • ${allInstanceIds.size} conditions",
+                        text = "$totalGroups groups • $totalRules conditions",
                         style = MaterialTheme.typography.labelSmall,
                         color = marketColors.subtleText
                     )
@@ -229,20 +266,23 @@ fun FilterBottomSheet(
                 }
                 TextButton(
                     onClick = {
-                        val nextState = !allExpanded
-                        expandedByInstanceId = allInstanceIds.associateWith { nextState }
+                        val nextState = !allSubGroupsExpanded
+                        updateRootNode { ScreenerAstTree.setAllExpanded(it, nextState) }
+                        if (!nextState) {
+                            expandedByInstanceId = emptyMap()
+                        }
                     },
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                     modifier = Modifier.testTag("toggle_expand_all_conditions_button")
                 ) {
                     Icon(
-                        imageVector = if (allExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        imageVector = if (allSubGroupsExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
                         contentDescription = null,
                         modifier = Modifier.size(16.dp)
                     )
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(
-                        text = if (allExpanded) "Collapse All" else "Expand All",
+                        text = if (allSubGroupsExpanded) "Collapse All" else "Expand All",
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -339,292 +379,103 @@ fun FilterBottomSheet(
                     }
                 }
 
-                item(key = "nested_engine_summary") {
-                    val activeGroupCount = effectiveGroups.count { g -> g.enabled && g.conditions.any { it.enabled } }
-                    val activeFilterCount = effectiveGroups.filter { it.enabled }.sumOf { g -> g.conditions.count { it.enabled } }
-                    val isOrJoin = conditionConfig.groupJoinMode == ConditionLogic.OR
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.35f),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 7.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Layers,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Text(
-                                        text = if (isOrJoin) {
-                                            "Sub-Screeners joined with OR (matches ANY enabled group)"
-                                        } else {
-                                            "Sub-Screeners joined with AND (matches ALL enabled groups)"
-                                        },
-                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                Text(
-                                    text = "$activeGroupCount grp • $activeFilterCount on",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
+                item(key = "ast_root_tree") {
+                    FilterGroupNode(
+                        node = effectiveRoot,
+                        depth = 0,
+                        hasClipboard = !clipboardRaw.isNullOrBlank(),
+                        onUpdate = { nextRoot -> updateRootNode { nextRoot } },
+                        onUpdateGroupById = { targetGroupId, transformGroup ->
+                            updateRootNode { root ->
+                                ScreenerAstTree.updateGroupById(root, targetGroupId, transformGroup)
                             }
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Text(
-                                    text = "Between groups:",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                    color = marketColors.subtleText
-                                )
-                                CompactTogglePill(
-                                    label = "AND (All groups)",
-                                    selected = !isOrJoin,
-                                    onClick = {
-                                        onUpdateConditionConfig { cfg ->
-                                            cfg.copy(isCustomized = true, groupJoinMode = ConditionLogic.AND)
-                                        }
-                                    },
-                                    testTag = "group_join_and_pill"
-                                )
-                                CompactTogglePill(
-                                    label = "OR (Any group)",
-                                    selected = isOrJoin,
-                                    onClick = {
-                                        onUpdateConditionConfig { cfg ->
-                                            cfg.copy(isCustomized = true, groupJoinMode = ConditionLogic.OR)
-                                        }
-                                    },
-                                    testTag = "group_join_or_pill"
-                                )
-                            }
-                        }
-                    }
-                }
-
-                itemsIndexed(
-                    items = effectiveGroups,
-                    key = { index, group -> "filter_group_${index}_${group.groupId}" }
-                ) { index, group ->
-                    val joinLabel = if (conditionConfig.groupJoinMode == ConditionLogic.OR) "OR" else "AND"
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clipToBounds(),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        if (index > 0) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                HorizontalDivider(
-                                    modifier = Modifier.weight(1f),
-                                    color = marketColors.cardBorder.copy(alpha = 0.65f)
-                                )
-                                Surface(
-                                    shape = RoundedCornerShape(999.dp),
-                                    color = if (joinLabel == "OR") {
-                                        MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.85f)
-                                    } else {
-                                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
-                                    },
-                                    border = BorderStroke(
-                                        1.dp,
-                                        if (joinLabel == "OR") {
-                                            MaterialTheme.colorScheme.tertiary.copy(alpha = 0.5f)
-                                        } else {
-                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
-                                        }
-                                    ),
-                                    onClick = {
-                                        val nextJoin = if (joinLabel == "OR") ConditionLogic.AND else ConditionLogic.OR
-                                        onUpdateConditionConfig { cfg ->
-                                            cfg.copy(isCustomized = true, groupJoinMode = nextJoin)
-                                        }
-                                    },
-                                    modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .testTag("group_divider_join_${group.groupId}")
-                                ) {
-                                    Text(
-                                        text = joinLabel,
-                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (joinLabel == "OR") {
-                                            MaterialTheme.colorScheme.onTertiaryContainer
-                                        } else {
-                                            MaterialTheme.colorScheme.primary
-                                        },
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp)
-                                    )
-                                }
-                                HorizontalDivider(
-                                    modifier = Modifier.weight(1f),
-                                    color = marketColors.cardBorder.copy(alpha = 0.65f)
-                                )
-                            }
-                        }
-
-                        FilterGroupBlockCard(
-                            groupIndex = index,
-                            group = group,
-                            canMoveUp = index > 0,
-                            canMoveDown = index < effectiveGroups.lastIndex,
-                            canDeleteGroup = effectiveGroups.size > 1,
-                            onToggleGroupEnabled = { checked ->
-                                updateGroups { groups ->
-                                    groups.map { g ->
-                                        if (g.groupId == group.groupId) g.copy(enabled = checked) else g
-                                    }
-                                }
-                            },
-                            onRenameGroup = { renameTargetGroup = group },
-                            onMoveUp = {
-                                updateGroups { groups ->
-                                    val i = groups.indexOfFirst { it.groupId == group.groupId }
-                                    if (i <= 0) groups else groups.toMutableList().apply {
-                                        val item = removeAt(i)
-                                        add(i - 1, item)
-                                    }
-                                }
-                            },
-                            onMoveDown = {
-                                updateGroups { groups ->
-                                    val i = groups.indexOfFirst { it.groupId == group.groupId }
-                                    if (i < 0 || i >= groups.lastIndex) groups else groups.toMutableList().apply {
-                                        val item = removeAt(i)
-                                        add(i + 1, item)
-                                    }
-                                }
-                            },
-                            onSelectMatchMode = { mode ->
-                                updateGroups { groups ->
-                                    groups.map { g ->
-                                        if (g.groupId != group.groupId) g else {
-                                            val maxN = g.conditions.count { it.enabled }.coerceAtLeast(1)
-                                            val nextN = if (mode == ConditionMatchMode.AT_LEAST_N) {
-                                                g.minPassN.coerceIn(if (maxN >= 2) 2 else 1, maxN)
-                                            } else {
-                                                g.minPassN.coerceIn(1, maxN)
-                                            }
-                                            g.copy(matchMode = mode, minPassN = nextN)
-                                        }
-                                    }
-                                }
-                            },
-                            onChangeMinPassN = { nextN ->
-                                updateGroups { groups ->
-                                    groups.map { g ->
-                                        if (g.groupId != group.groupId) g else {
-                                            val maxN = g.conditions.count { it.enabled }.coerceAtLeast(1)
-                                            g.copy(
-                                                matchMode = ConditionMatchMode.AT_LEAST_N,
-                                                minPassN = nextN.coerceIn(1, maxN)
-                                            )
-                                        }
-                                    }
-                                }
-                            },
-                            onDeleteGroup = {
-                                updateGroups { groups ->
-                                    if (groups.size <= 1) groups
-                                    else groups.filterNot { it.groupId == group.groupId }
-                                }
-                            },
-                            onOpenAddCondition = {
-                                focusManager.clearFocus(force = true)
-                                addConditionTargetGroupId = group.groupId
-                            },
-                            onUpdateCondition = { instanceId, transformInstance ->
-                                updateGroups { groups ->
-                                    groups.map { g ->
-                                        if (g.groupId != group.groupId) g else {
-                                            g.copy(
-                                                conditions = g.conditions.map { inst ->
-                                                    if (inst.instanceId == instanceId) transformInstance(inst) else inst
-                                                }
-                                            )
-                                        }
-                                    }
-                                }
-                            },
-                            onRemoveCondition = { instanceId ->
-                                updateGroups { groups ->
-                                    groups.map { g ->
-                                        if (g.groupId != group.groupId) g else {
-                                            g.copy(
-                                                conditions = g.conditions.filterNot { it.instanceId == instanceId }
-                                            )
-                                        }
-                                    }
-                                }
-                            },
-                            expandedByInstanceId = expandedByInstanceId,
-                            onSetConditionExpanded = { instanceId, isExp ->
-                                expandedByInstanceId = expandedByInstanceId + (instanceId to isExp)
-                            }
-                        )
-                    }
-                }
-
-                item(key = "add_pass_any_n_group_button") {
-                    OutlinedButton(
-                        onClick = {
-                            focusManager.clearFocus(force = true)
-                            val newGroupId = nextRuleId("grp")
-                            val nextIdx = effectiveGroups.size + 1
-                            updateGroups { groups ->
-                                groups + ScreenerFilterGroup(
-                                    groupId = newGroupId,
-                                    title = "Sub-Screener $nextIdx",
-                                    matchMode = ConditionMatchMode.ALL,
-                                    minPassN = 1,
-                                    conditions = emptyList(),
-                                    enabled = true
-                                )
-                            }
-                            addConditionTargetGroupId = newGroupId
                         },
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("add_filter_group_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Add,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "+ Add Sub-Screener Group",
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
+                        onDuplicateGroupById = { targetGroupId ->
+                            updateRootNode { root ->
+                                ScreenerAstTree.duplicateChildById(root, targetGroupId)
+                            }
+                        },
+                        onDeleteGroupById = { targetGroupId ->
+                            updateRootNode { root ->
+                                ScreenerAstTree.deleteChildById(root, targetGroupId)
+                            }
+                        },
+                        onCopy = { node -> ScreenerAstClipboard.copy(node) },
+                        onPaste = { targetGroupId ->
+                            ScreenerAstClipboard.pasteClone()?.let { clone ->
+                                updateRootNode { root ->
+                                    ScreenerAstTree.insertChildInGroup(root, targetGroupId, clone)
+                                }
+                            }
+                        },
+                        onAddFilter = { targetGroupId ->
+                            focusManager.clearFocus(force = true)
+                            addConditionTargetGroupId = targetGroupId
+                        },
+                        onAddFormula = { targetGroupId ->
+                            focusManager.clearFocus(force = true)
+                            addFormulaTargetGroupId = targetGroupId
+                        },
+                        onAddSubGroup = { targetGroupId ->
+                            focusManager.clearFocus(force = true)
+                            val newSub = ScreenerNode.Group(
+                                id = ScreenerAstTree.nextId("grp"),
+                                label = "Sub-group",
+                                matchMode = AstMatchMode.ALL,
+                                minMatches = 1,
+                                isActive = true,
+                                isExpanded = true,
+                                children = emptyList()
+                            )
+                            updateRootNode { root ->
+                                ScreenerAstTree.insertChildInGroup(root, targetGroupId, newSub)
+                            }
+                        },
+                        onEditRule = { groupId, rule ->
+                            focusManager.clearFocus(force = true)
+                            editingAstRuleTarget = groupId to rule
+                        },
+                        onDuplicateRule = { ruleId ->
+                            updateRootNode { root ->
+                                ScreenerAstTree.duplicateChildById(root, ruleId)
+                            }
+                        },
+                        onDeleteRule = { ruleId ->
+                            updateRootNode { root ->
+                                ScreenerAstTree.deleteChildById(root, ruleId)
+                            }
+                        },
+                        onToggleRuleEnabled = { ruleId, enabled ->
+                            updateRootNode { root ->
+                                ScreenerAstTree.updateNodeById(root, ruleId) { node ->
+                                    if (node is ScreenerNode.Rule) {
+                                        val updatedLegacy = node.legacyInstance?.let { inst ->
+                                            toggleConditionInstanceEnabled(inst, enabled)
+                                        }
+                                        node.copy(isActive = enabled, legacyInstance = updatedLegacy)
+                                    } else node
+                                }
+                            }
+                        },
+                        onUpdateLegacyInstance = { ruleId, transformSection ->
+                            updateRootNode { root ->
+                                ScreenerAstTree.updateNodeById(root, ruleId) { node ->
+                                    if (node is ScreenerNode.Rule && node.legacyInstance != null) {
+                                        val updatedSec = transformSection(node.legacyInstance.toSectionConfig())
+                                        node.copy(legacyInstance = node.legacyInstance.applySectionConfig(updatedSec))
+                                    } else node
+                                }
+                            }
+                        },
+                        expandedLegacyIds = expandedByInstanceId,
+                        onSetLegacyExpanded = { ruleId, isExp ->
+                            expandedByInstanceId = expandedByInstanceId + (ruleId to isExp)
+                        },
+                        onRenameGroup = { group ->
+                            renameTargetAstGroup = group
+                        },
+                        isRoot = true
+                    )
                 }
             }
 
@@ -688,23 +539,46 @@ fun FilterBottomSheet(
                     enabled = true,
                     multiTimeframe = multiTimeframe
                 )
-                updateGroups { groups ->
-                    groups.map { g ->
-                        if (g.groupId != targetGroupId) g else {
-                            g.copy(conditions = g.conditions + newInstance)
-                        }
-                    }
+                val newRule = ScreenerAstMigration.instanceToRule(newInstance)
+                updateRootNode { root ->
+                    ScreenerAstTree.insertChildInGroup(root, targetGroupId, newRule)
                 }
                 addConditionTargetGroupId = null
             }
         )
     }
-    val targetGroupToRename = renameTargetGroup
-    if (targetGroupToRename != null) {
-        var nameInput by remember(targetGroupToRename.groupId) { mutableStateOf(targetGroupToRename.title) }
+
+    val createFormulaTargetGroupId = addFormulaTargetGroupId
+    val editAstTarget = editingAstRuleTarget
+    if (createFormulaTargetGroupId != null || editAstTarget != null) {
+        AstRuleEditorDialog(
+            initialRule = editAstTarget?.second,
+            onDismiss = {
+                addFormulaTargetGroupId = null
+                editingAstRuleTarget = null
+            },
+            onSave = { savedRule ->
+                if (editAstTarget != null) {
+                    updateRootNode { root ->
+                        ScreenerAstTree.updateNodeById(root, editAstTarget.second.id) { savedRule }
+                    }
+                } else if (createFormulaTargetGroupId != null) {
+                    updateRootNode { root ->
+                        ScreenerAstTree.insertChildInGroup(root, createFormulaTargetGroupId, savedRule)
+                    }
+                }
+                addFormulaTargetGroupId = null
+                editingAstRuleTarget = null
+            }
+        )
+    }
+
+    val astGroupToRename = renameTargetAstGroup
+    if (astGroupToRename != null) {
+        var nameInput by remember(astGroupToRename.id) { mutableStateOf(astGroupToRename.label) }
         AlertDialog(
-            onDismissRequest = { renameTargetGroup = null },
-            title = { Text("Rename Sub-Screener") },
+            onDismissRequest = { renameTargetAstGroup = null },
+            title = { Text("Rename Group") },
             text = {
                 OutlinedTextField(
                     value = nameInput,
@@ -720,23 +594,23 @@ fun FilterBottomSheet(
                 TextButton(
                     onClick = {
                         val cleaned = nameInput.trim().take(48)
-                        if (cleaned.isNotEmpty()) {
-                            updateGroups { groups ->
-                                groups.map { g ->
-                                    if (g.groupId == targetGroupToRename.groupId) g.copy(title = cleaned) else g
-                                }
+                        updateRootNode { root ->
+                            ScreenerAstTree.updateGroupById(root, astGroupToRename.id) { g ->
+                                g.copy(label = cleaned)
                             }
                         }
-                        renameTargetGroup = null
+                        renameTargetAstGroup = null
                     },
                     modifier = Modifier.testTag("rename_group_confirm")
                 ) { Text("Save") }
             },
             dismissButton = {
-                TextButton(onClick = { renameTargetGroup = null }) { Text("Cancel") }
+                TextButton(onClick = { renameTargetAstGroup = null }) { Text("Cancel") }
             }
         )
     }
+    @Suppress("UNUSED_VARIABLE")
+    val unusedLegacyRename = renameTargetGroup
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -1071,7 +945,7 @@ private fun FilterGroupBlockCard(
     }
 }
 
-private fun toggleConditionInstanceEnabled(
+internal fun toggleConditionInstanceEnabled(
     instance: ScreenerConditionInstance,
     enabled: Boolean
 ): ScreenerConditionInstance {
@@ -1106,6 +980,32 @@ private fun toggleConditionInstanceEnabled(
             } else base
             sec.copy(unifiedScoreGateEnabled = true, unifiedScoreGateRules = ensured)
         }
+        ScreenerConditionType.PRICE_INDICATORS -> {
+            val hasSubRules = sec.priceIndicatorRules.isNotEmpty() ||
+                sec.priceVsMaRules.isNotEmpty() ||
+                sec.downFrom52WHighRules.isNotEmpty() ||
+                sec.upFrom52WLowRules.isNotEmpty() ||
+                sec.dynamicIndicatorRules.isNotEmpty()
+            if (hasSubRules) {
+                sec.copy(priceIndicatorsEnabled = true)
+            } else {
+                sec.copy(
+                    priceIndicatorsEnabled = true,
+                    priceIndicatorRules = listOf(com.example.domain.model.PriceIndicatorConditionRule(id = "pi_1"))
+                )
+            }
+        }
+        ScreenerConditionType.VOLUME -> {
+            val hasSubRules = sec.volumeRules.isNotEmpty() || sec.volumeSmaRules.isNotEmpty()
+            if (hasSubRules) {
+                sec.copy(volumeEnabled = true)
+            } else {
+                sec.copy(
+                    volumeEnabled = true,
+                    volumeRules = com.example.domain.model.defaultVolumeConditionRules()
+                )
+            }
+        }
         ScreenerConditionType.DYNAMIC_INDICATORS -> {
             val base = sec.dynamicIndicatorRules.ifEmpty { defaultDynamicIndicatorRules() }
             val ensured = if (base.none { it.enabled }) {
@@ -1118,7 +1018,7 @@ private fun toggleConditionInstanceEnabled(
     return instance.applySectionConfig(updatedSec).copy(enabled = true)
 }
 
-private fun buildConditionInstanceSubtitle(instance: ScreenerConditionInstance): String {
+internal fun buildConditionInstanceSubtitle(instance: ScreenerConditionInstance): String {
     val sec = instance.toSectionConfig()
     return when (instance.type) {
         ScreenerConditionType.MARKET_CAP -> {
@@ -1133,22 +1033,37 @@ private fun buildConditionInstanceSubtitle(instance: ScreenerConditionInstance):
             }
         }
         ScreenerConditionType.VOLUME -> {
-            val active = sec.volumeRules.filter { it.enabled }
-            val first = active.firstOrNull()
-            if (first != null && active.size == 1) {
-                val vgMetric = first.vgMetric
-                if (vgMetric != null) {
-                    val op = (first.vgOperator ?: com.example.domain.model.VolumeGainerOperator.GT).symbol
-                    val threshold = first.vgThreshold ?: vgMetric.defaultThreshold
-                    val unit = if (vgMetric.isPercent) "%" else ""
-                    "${vgMetric.shortLabel} $op ${formatCompactNumber(threshold)}$unit"
-                } else {
-                    val op = if (first.operator == RuleComparisonOperator.LESS_THAN) "<" else ">"
-                    "${first.timeframe.compactLabel()} Vol $op SMA(${first.smaPeriod}) × ${formatCompactNumber(first.multiplier)}"
+            val activeRel = sec.volumeRules.filter { it.enabled }
+            val activeSma = sec.volumeSmaRules.filter { it.enabled }
+            val parts = buildList {
+                if (activeRel.isNotEmpty()) {
+                    val first = activeRel.first()
+                    if (activeRel.size == 1) {
+                        val vgMetric = first.vgMetric
+                        if (vgMetric != null) {
+                            val op = (first.vgOperator ?: com.example.domain.model.VolumeGainerOperator.GT).symbol
+                            val threshold = first.vgThreshold ?: vgMetric.defaultThreshold
+                            val unit = if (vgMetric.isPercent) "%" else ""
+                            add("${vgMetric.shortLabel} $op ${formatCompactNumber(threshold)}$unit")
+                        } else {
+                            val op = if (first.operator == RuleComparisonOperator.LESS_THAN) "<" else ">"
+                            add("${first.timeframe.compactLabel()} Vol $op SMA(${first.smaPeriod}) × ${formatCompactNumber(first.multiplier)}")
+                        }
+                    } else {
+                        add("${activeRel.size} rel vol rule(s)")
+                    }
                 }
-            } else {
-                "${active.size} rule(s) • Relative Volume surge"
+                if (activeSma.isNotEmpty()) {
+                    val first = activeSma.first()
+                    val op = if (first.operator == RuleComparisonOperator.LESS_THAN) "<" else ">"
+                    if (activeSma.size == 1) {
+                        add("${first.timeframe.compactLabel()} Vol SMA(${first.smaPeriod}) $op ${formatCompactVolumeThreshold(first.thresholdVolume)}")
+                    } else {
+                        add("${activeSma.size} Vol SMA rule(s)")
+                    }
+                }
             }
+            if (parts.isEmpty()) "Relative Volume / Vol SMA(n)" else parts.joinToString(" • ")
         }
         ScreenerConditionType.VOLUME_SMA -> {
             val active = sec.volumeSmaRules.filter { it.enabled }
@@ -1193,12 +1108,30 @@ private fun buildConditionInstanceSubtitle(instance: ScreenerConditionInstance):
         ScreenerConditionType.MA_CROSS -> {
             val active = sec.maCrossRules.filter { it.enabled }
             val tfs = active.map { it.timeframe.compactLabel() }.distinct().joinToString(", ")
-            val tfPrefix = if (tfs.isNotEmpty()) tfs else (instance.labelHint ?: "Daily")
-            "$tfPrefix • ${active.size} rule(s)"
+            val tfPrefix = if (tfs.isNotEmpty()) tfs else "Multi-TF"
+            val candleMode = if (sec.maCrossIncludeIncomplete) "Live (LTP)" else "Completed (Close)"
+            "$tfPrefix • ${active.size} rule(s) • $candleMode"
         }
         ScreenerConditionType.PRICE_INDICATORS -> {
-            val active = sec.priceIndicatorRules.count { it.enabled }
-            "$active rule(s) • ${if (sec.priceIndicatorsIncludeIncomplete) "Live" else "Completed"} candles"
+            val piCount = sec.priceIndicatorRules.count { it.enabled }
+            val pmaCount = sec.priceVsMaRules.count { it.enabled }
+            val h52Count = sec.downFrom52WHighRules.count { it.enabled }
+            val l52Count = sec.upFrom52WLowRules.count { it.enabled }
+            val dynCount = sec.dynamicIndicatorRules.count { it.enabled }
+            val total = piCount + pmaCount + h52Count + l52Count + dynCount
+            val tags = buildList {
+                if (piCount > 0) add("$piCount indicator")
+                if (pmaCount > 0) add("$pmaCount MA")
+                if (h52Count > 0) add("$h52Count 52W High")
+                if (l52Count > 0) add("$l52Count 52W Low")
+                if (dynCount > 0) add("$dynCount dynamic")
+            }
+            val candleMode = if (sec.priceIndicatorsIncludeIncomplete) "Live (LTP)" else "Completed (Close)"
+            if (total == 0) {
+                "0 active rule(s) • $candleMode"
+            } else {
+                "$total rule(s) (${tags.joinToString(", ")}) • $candleMode"
+            }
         }
         ScreenerConditionType.SHAREHOLDING_QOQ -> {
             val active = sec.shareholdingQoqRules.count { it.enabled }
@@ -1228,7 +1161,7 @@ private fun buildConditionInstanceSubtitle(instance: ScreenerConditionInstance):
 }
 
 @Composable
-private fun ConditionInstanceCard(
+internal fun ConditionInstanceCard(
     instance: ScreenerConditionInstance,
     expanded: Boolean,
     onToggleExpanded: () -> Unit,
@@ -1241,8 +1174,16 @@ private fun ConditionInstanceCard(
     val sectionCfg = remember(instance) { instance.toSectionConfig() }
     val subtitle = remember(instance) { buildConditionInstanceSubtitle(instance) }
     val displayTitle = remember(instance.type, instance.labelHint) {
-        if (!instance.labelHint.isNullOrBlank()) {
-            "${instance.type.title} (${instance.labelHint})"
+        val cleanedHint = instance.labelHint
+            ?.trim()
+            ?.takeIf {
+                it.isNotEmpty() &&
+                    !it.equals("Daily", ignoreCase = true) &&
+                    !it.startsWith("Multi-TF", ignoreCase = true) &&
+                    !instance.type.title.contains(it, ignoreCase = true)
+            }
+        if (cleanedHint != null) {
+            "${instance.type.title} ($cleanedHint)"
         } else {
             instance.type.title
         }
@@ -1462,22 +1403,15 @@ private fun AddConditionPickerDialog(
     val options = remember {
         listOf(
             ConditionPickerOption("mcap", ScreenerConditionType.MARKET_CAP, "1. Market Cap", "Market Cap > / < / between ₹ Cr"),
-            ConditionPickerOption("vol", ScreenerConditionType.VOLUME, "2. Volume & Relative Volume", "Volume vs SMA(x) * multiplier"),
-            ConditionPickerOption("vol_sma", ScreenerConditionType.VOLUME_SMA, "13. Volume SMA(n) > n", "Average volume threshold (e.g., 50k)"),
+            ConditionPickerOption("vol", ScreenerConditionType.VOLUME, "2. Volume & Relative Volume", "Volume vs SMA(n) × multiplier, or Volume SMA(n) > threshold"),
             ConditionPickerOption("ts", ScreenerConditionType.TECHNICAL_SCORE, "3. Technical Score (TS)", "Rating or numeric TS threshold"),
             ConditionPickerOption("fs", ScreenerConditionType.FUNDAMENTAL_SCORE, "4. Fundamental Score (FS)", "Quality tier & QoQ / YoY / TTM growth"),
-            ConditionPickerOption("pma_daily", ScreenerConditionType.PRICE_VS_MA, "7. Price / Moving Average (Daily)", "Daily Close vs EMA / SMA", multiTimeframe = false),
-            ConditionPickerOption("pma_mtf", ScreenerConditionType.PRICE_VS_MA, "7. Price / Moving Average (Multi-TF)", "5m, 15m, 30m, 1h, 1D preset", multiTimeframe = true),
-            ConditionPickerOption("mac_daily", ScreenerConditionType.MA_CROSS, "8. EMA / SMA Crossover (Daily)", "Daily EMA / SMA cross", multiTimeframe = false),
-            ConditionPickerOption("mac_mtf", ScreenerConditionType.MA_CROSS, "8. EMA / SMA Crossover (Multi-TF)", "5m, 15m, 30m, 1h, 1D preset", multiTimeframe = true),
-            ConditionPickerOption("sh", ScreenerConditionType.SHAREHOLDING_QOQ, "10. Shareholding QoQ (FII/DII/PR/F%)", "Quarterly institutional & promoter change"),
-            ConditionPickerOption("ret", ScreenerConditionType.RETURN_PERIODS, "11. Multi-Period Returns (RS)", "1D% to 5Y% return thresholds"),
-            ConditionPickerOption("ms", ScreenerConditionType.MARGIN_SCORE, "12. Margin Score (MS)", "MS, OPM%, NPM%, EBITDA%, Margin Δ%"),
-            ConditionPickerOption("usg", ScreenerConditionType.UNIFIED_SCORE_GATE, "14. Unified Scores Gate (Any N of 5)", "Match Any N of FS, RS, SS, MS, MAS (0–100)"),
-            ConditionPickerOption("dyn", ScreenerConditionType.DYNAMIC_INDICATORS, "15. Dynamic Indicators (RSI, VWAP, Breakout, 1D%)", "Prev OHLC/4, Dist EMA20, Close>EMA, 1D%, RSI, VWAP, High(N), VG%, TS"),
-            ConditionPickerOption("h52", ScreenerConditionType.DOWN_52W_HIGH, "5. Down from 52-Week High", "Pullback % below 52W High"),
-            ConditionPickerOption("l52", ScreenerConditionType.UP_52W_LOW, "6. Up from 52-Week Low", "Recovery % above 52W Low"),
-            ConditionPickerOption("pi", ScreenerConditionType.PRICE_INDICATORS, "9. Price Indicators", "Multi-TF OHLC, BB, Supertrend, Ichimoku, Max/Min")
+            ConditionPickerOption("sh", ScreenerConditionType.SHAREHOLDING_QOQ, "5. Shareholding QoQ (SS / F%)", "Promoter / FII / DII / F% quarterly change"),
+            ConditionPickerOption("ms", ScreenerConditionType.MARGIN_SCORE, "6. Margin Score (MS)", "MS, OPM%, NPM%, EBITDA%, Margin Δ%"),
+            ConditionPickerOption("ret", ScreenerConditionType.RETURN_PERIODS, "7. Multi-Period Returns (RS)", "1D% to 5Y% return thresholds"),
+            ConditionPickerOption("usg", ScreenerConditionType.UNIFIED_SCORE_GATE, "8. Unified Scores Gate (Any N of 5)", "Match Any N of FS, RS, SS, MS, MAS (0–100)"),
+            ConditionPickerOption("pi", ScreenerConditionType.PRICE_INDICATORS, "9. Price Indicators (Multi-TF)", "5m–1D • Live/Completed • SMA/EMA, VWAP, Supertrend, BB, Ichimoku, 52W, RSI"),
+            ConditionPickerOption("mac", ScreenerConditionType.MA_CROSS, "10. EMA / SMA Crossover (Multi-TF)", "5m–1D • Live/Completed • Fast EMA/SMA(N) vs Slow EMA/SMA(N)")
         )
     }
 
@@ -2101,7 +2035,13 @@ private fun MarginScoreSectionEditor(
         val byMetric = cfg.marginScoreRules.associateBy { it.metric }
         val defaults = defaultMarginScoreRules().associateBy { it.metric }
         MarginFilterMetric.entries.map { metric ->
-            byMetric[metric] ?: defaults.getValue(metric)
+            byMetric[metric] ?: defaults[metric] ?: MarginScoreConditionRule(
+                id = "ms_${metric.name.lowercase()}",
+                metric = metric,
+                operator = RuleComparisonOperator.GREATER_THAN,
+                threshold = 0.0,
+                enabled = false
+            )
         }
     }
     val enabledCount = baseRules.count { it.enabled }.coerceAtLeast(1)
@@ -2162,7 +2102,13 @@ private fun MarginScoreSectionEditor(
                             val defaults = defaultMarginScoreRules().associateBy { it.metric }
                             val merged = MarginFilterMetric.entries.map { m ->
                                 if (m == updated.metric) updated
-                                else byMetric[m] ?: defaults.getValue(m)
+                                else byMetric[m] ?: defaults[m] ?: MarginScoreConditionRule(
+                                    id = "ms_${m.name.lowercase()}",
+                                    metric = m,
+                                    operator = RuleComparisonOperator.GREATER_THAN,
+                                    threshold = 0.0,
+                                    enabled = false
+                                )
                             }
                             val newMax = merged.count { it.enabled }.coerceAtLeast(1)
                             current.copy(

@@ -858,15 +858,36 @@ enum class PriceIndicatorSource(
     SUPERTREND("Supertrend", "Supertrend (10,3)", isPriceOhlc = false),
     ICHIMOKU_CLOUD_TOP("Ichimoku Cloud Top", "Max(Senkou A, Senkou B)", isPriceOhlc = false),
     ICHIMOKU_CLOUD_BOTTOM("Ichimoku Cloud Bottom", "Min(Senkou A, Senkou B)", isPriceOhlc = false),
-    ICHIMOKU_BASE_LINE("Ichimoku Base", "Kijun-sen (26)", isPriceOhlc = false),
+    ICHIMOKU_BASE_LINE("Ichimoku Kijun", "Kijun-sen (26)", isPriceOhlc = false),
     VWAP("VWAP", "Session VWAP", isPriceOhlc = false),
     PIVOT_R1("Pivot R1", "Classic Pivot R1", isPriceOhlc = false),
-    PIVOT_S1("Pivot S1", "Classic Pivot S1", isPriceOhlc = false);
+    PIVOT_S1("Pivot S1", "Classic Pivot S1", isPriceOhlc = false),
+    MIDDLE_BB("Middle BB", "Middle Bollinger Band (SMA 20)", isPriceOhlc = false),
+    ICHIMOKU_TENKAN("Ichimoku Tenkan", "Tenkan-sen (9)", isPriceOhlc = false),
+    SMA("SMA(N)", "Simple Moving Average (N)", isPriceOhlc = false),
+    EMA("EMA(N)", "Exponential Moving Average (N)", isPriceOhlc = false);
+
+    val usesPeriod: Boolean
+        get() = this == SMA || this == EMA
 
     companion object {
         val leftOperandSources: List<PriceIndicatorSource> = entries.filter { it.isPriceOhlc }
         val rightOperandPriceSources: List<PriceIndicatorSource> = entries.filter { it.isPriceOhlc }
-        val rightOperandIndicatorSources: List<PriceIndicatorSource> = entries.filter { !it.isPriceOhlc }
+        val rightOperandIndicatorSources: List<PriceIndicatorSource> = listOf(
+            SMA,
+            EMA,
+            VWAP,
+            SUPERTREND,
+            UPPER_BB,
+            MIDDLE_BB,
+            LOWER_BB,
+            ICHIMOKU_TENKAN,
+            ICHIMOKU_BASE_LINE,
+            ICHIMOKU_CLOUD_TOP,
+            ICHIMOKU_CLOUD_BOTTOM,
+            PIVOT_R1,
+            PIVOT_S1
+        )
     }
 }
 
@@ -953,12 +974,22 @@ data class PriceIndicatorOperand(
             offset == null && lookback != PriceIndicatorLookback.CURRENT -> "${lookback.shortLabel} "
             else -> ""
         }
-        val rangeOrPeriodPrefix = when (rangeMode) {
-            PriceIndicatorRangeMode.MAX_N -> "Max(${rangeLength.coerceIn(1, 500)}) "
-            PriceIndicatorRangeMode.MIN_N -> "Min(${rangeLength.coerceIn(1, 500)}) "
-            PriceIndicatorRangeMode.SINGLE -> if (period > 1) "${period}p " else ""
+        val rangeOrPeriodPrefix = when {
+            source.usesPeriod -> {
+                val p = period.coerceIn(1, 500)
+                val base = "${source.name}($p)"
+                when (rangeMode) {
+                    PriceIndicatorRangeMode.MAX_N -> "Max(${rangeLength.coerceIn(1, 500)}) $base"
+                    PriceIndicatorRangeMode.MIN_N -> "Min(${rangeLength.coerceIn(1, 500)}) $base"
+                    PriceIndicatorRangeMode.SINGLE -> base
+                }
+            }
+            rangeMode == PriceIndicatorRangeMode.MAX_N -> "Max(${rangeLength.coerceIn(1, 500)}) ${source.label}"
+            rangeMode == PriceIndicatorRangeMode.MIN_N -> "Min(${rangeLength.coerceIn(1, 500)}) ${source.label}"
+            period > 1 -> "${period}p ${source.label}"
+            else -> source.label
         }
-        return "${timeframe.shortLabel} $offsetPrefix$rangeOrPeriodPrefix${source.label}"
+        return "${timeframe.shortLabel} $offsetPrefix$rangeOrPeriodPrefix"
     }
 }
 
@@ -1015,17 +1046,19 @@ enum class ScreenerConditionType(
     VOLUME(2, "2. Volume & Relative Volume", "Volume"),
     TECHNICAL_SCORE(3, "3. Technical Score (TS)", "Technical Score"),
     FUNDAMENTAL_SCORE(4, "4. Fundamental Score (FS)", "Fundamental Score"),
-    DOWN_52W_HIGH(5, "5. Down from 52-Week High", "Down from 52W High"),
-    UP_52W_LOW(6, "6. Up from 52-Week Low", "Up from 52W Low"),
-    PRICE_VS_MA(7, "7. Price / Moving Average", "Price / MA"),
-    MA_CROSS(8, "8. EMA / SMA Crossover", "EMA / SMA Cross"),
-    PRICE_INDICATORS(9, "9. Price Indicators", "Price Indicators"),
-    SHAREHOLDING_QOQ(10, "10. Shareholding QoQ (FII, DII, PR, F%)", "Shareholding QoQ"),
-    RETURN_PERIODS(11, "11. Multi-Period Returns (RS)", "Multi-Period Returns"),
-    MARGIN_SCORE(12, "12. Margin Score (MS)", "Margin Score (MS)"),
-    VOLUME_SMA(13, "13. Volume SMA(n) > n", "Volume SMA(n)"),
-    UNIFIED_SCORE_GATE(14, "14. Unified Scores Gate (Any N of 5)", "Unified Scores Gate"),
-    DYNAMIC_INDICATORS(15, "15. Dynamic Indicators (RSI, VWAP, Breakout, 1D%)", "Dynamic Indicators")
+    // Legacy enum entries kept strictly for backward-compatible JSON/Firestore deserialization.
+    // All runtime reads auto-migrate them into #2 (VOLUME), #9 (PRICE_INDICATORS), or #10 (MA_CROSS).
+    DOWN_52W_HIGH(9, "9. Price Indicators (Multi-TF)", "Down from 52W High"),
+    UP_52W_LOW(9, "9. Price Indicators (Multi-TF)", "Up from 52W Low"),
+    PRICE_VS_MA(9, "9. Price Indicators (Multi-TF)", "Price / MA"),
+    MA_CROSS(10, "10. EMA / SMA Crossover (Multi-TF)", "EMA / SMA Cross"),
+    PRICE_INDICATORS(9, "9. Price Indicators (Multi-TF)", "Price Indicators"),
+    SHAREHOLDING_QOQ(5, "5. Shareholding QoQ (SS / F%)", "Shareholding QoQ"),
+    RETURN_PERIODS(7, "7. Multi-Period Returns (RS)", "Multi-Period Returns"),
+    MARGIN_SCORE(6, "6. Margin Score (MS)", "Margin Score (MS)"),
+    VOLUME_SMA(2, "2. Volume & Relative Volume", "Volume SMA(n)"),
+    UNIFIED_SCORE_GATE(8, "8. Unified Scores Gate (Any N of 5)", "Unified Scores Gate"),
+    DYNAMIC_INDICATORS(9, "9. Price Indicators (Multi-TF)", "Dynamic Indicators")
 }
 
 @Serializable
@@ -1044,7 +1077,9 @@ enum class DynamicIndicatorMetric(
     VG_PCT_MIN("VG %", "VG% >= min%", supportsTimeframe = false),
     TS_MIN("TS", "Technical Score (TS) >= min", supportsTimeframe = true),
     CLOSE_GT_EMA("Close > EMA", "Close > EMA N", supportsTimeframe = true),
-    EMA_CROSS("EMA Cross", "EMA Fast > EMA Slow", supportsTimeframe = true)
+    EMA_CROSS("EMA Cross", "EMA Fast > EMA Slow", supportsTimeframe = true),
+    GREEN_CANDLE("Green Candle", "Green Candle (Close > Open / LTP > Open)", supportsTimeframe = true),
+    CLOSE_NEAR_HIGH("Close Near High", "Close in Top % of Candle Range (H−L)", supportsTimeframe = true)
 }
 
 @Serializable
@@ -1075,7 +1110,8 @@ fun defaultDynamicIndicatorRules(idPrefix: String = "dyn"): List<DynamicIndicato
 
 fun ScreenerConditionType.inlineUnifiedScoreMetric(): UnifiedScoreMetric? = when (this) {
     ScreenerConditionType.FUNDAMENTAL_SCORE -> UnifiedScoreMetric.FS
-    ScreenerConditionType.PRICE_VS_MA -> UnifiedScoreMetric.MAS
+    ScreenerConditionType.PRICE_VS_MA,
+    ScreenerConditionType.PRICE_INDICATORS -> UnifiedScoreMetric.MAS
     ScreenerConditionType.SHAREHOLDING_QOQ -> UnifiedScoreMetric.SS
     ScreenerConditionType.RETURN_PERIODS -> UnifiedScoreMetric.RS
     ScreenerConditionType.MARGIN_SCORE -> UnifiedScoreMetric.MS
@@ -1162,7 +1198,15 @@ data class ScreenerConditionInstance(
     val dynamicIndicatorsMinMatchCount: Int = 1,
     val inlineScoreEnabled: Boolean = false,
     val inlineScoreOperator: PriceMaComparisonOperator = PriceMaComparisonOperator.GTE,
-    val inlineScoreThreshold: Double = 60.0
+    val inlineScoreThreshold: Double = 60.0,
+    // Unified #9 (Price Indicators) & #10 (EMA/SMA Cross) fields — nullable/defaulted for zero-loss migration
+    val maCrossIncludeIncomplete: Boolean = false,
+    val downFrom52WHighRules: List<Week52ConditionRule>? = null,
+    val downFrom52WHighMatchMode: ConditionMatchMode? = null,
+    val downFrom52WHighMinMatchCount: Int = 1,
+    val upFrom52WLowRules: List<Week52ConditionRule>? = null,
+    val upFrom52WLowMatchMode: ConditionMatchMode? = null,
+    val upFrom52WLowMinMatchCount: Int = 1
 ) {
     fun toSectionConfig(): ScreenerConditionConfig = when (type) {
         ScreenerConditionType.MARKET_CAP -> ScreenerConditionConfig(
@@ -1175,10 +1219,14 @@ data class ScreenerConditionInstance(
         ScreenerConditionType.VOLUME -> ScreenerConditionConfig(
             isCustomized = true,
             marketCapEnabled = false,
-            volumeEnabled = enabled,
-            volumeRules = volumeRules?.ifEmpty { defaultVolumeConditionRules() } ?: defaultVolumeConditionRules(),
+            volumeEnabled = enabled && (volumeRules == null || volumeRules.isNotEmpty()),
+            volumeRules = volumeRules ?: defaultVolumeConditionRules(),
             volumeRulesMatchMode = volumeRulesMatchMode,
-            volumeRulesMinMatchCount = volumeRulesMinMatchCount
+            volumeRulesMinMatchCount = volumeRulesMinMatchCount,
+            volumeSmaEnabled = enabled && !volumeSmaRules.isNullOrEmpty(),
+            volumeSmaRules = volumeSmaRules ?: emptyList(),
+            volumeSmaMatchMode = volumeSmaMatchMode,
+            volumeSmaMinMatchCount = volumeSmaMinMatchCount
         )
         ScreenerConditionType.VOLUME_SMA -> ScreenerConditionConfig(
             isCustomized = true,
@@ -1251,17 +1299,36 @@ data class ScreenerConditionInstance(
             maCrossEnabled = enabled,
             maCrossRules = maCrossRules?.ifEmpty { defaultMaCrossRules() } ?: defaultMaCrossRules(),
             maCrossMatchMode = maCrossMatchMode,
-            maCrossMinMatchCount = maCrossMinMatchCount
+            maCrossMinMatchCount = maCrossMinMatchCount,
+            maCrossIncludeIncomplete = maCrossIncludeIncomplete
         )
         ScreenerConditionType.PRICE_INDICATORS -> ScreenerConditionConfig(
             isCustomized = true,
             marketCapEnabled = false,
             priceIndicatorsEnabled = enabled,
-            priceIndicatorRules = priceIndicatorRules?.ifEmpty { defaultPriceIndicatorRules() }
-                ?: defaultPriceIndicatorRules(),
+            priceIndicatorRules = priceIndicatorRules ?: defaultPriceIndicatorRules(),
             priceIndicatorsMatchMode = priceIndicatorsMatchMode,
             priceIndicatorsMinMatchCount = priceIndicatorsMinMatchCount,
-            priceIndicatorsIncludeIncomplete = priceIndicatorsIncludeIncomplete
+            priceIndicatorsIncludeIncomplete = priceIndicatorsIncludeIncomplete,
+            priceVsMaEnabled = !priceVsMaRules.isNullOrEmpty(),
+            priceVsMaRules = priceVsMaRules ?: emptyList(),
+            priceVsMaMatchMode = priceVsMaMatchMode,
+            priceVsMaMinMatchCount = priceVsMaMinMatchCount,
+            downFrom52WHighEnabled = !downFrom52WHighRules.isNullOrEmpty(),
+            downFrom52WHighRules = downFrom52WHighRules ?: emptyList(),
+            downFrom52WHighMatchMode = downFrom52WHighMatchMode,
+            downFrom52WHighMinMatchCount = downFrom52WHighMinMatchCount,
+            upFrom52WLowEnabled = !upFrom52WLowRules.isNullOrEmpty(),
+            upFrom52WLowRules = upFrom52WLowRules ?: emptyList(),
+            upFrom52WLowMatchMode = upFrom52WLowMatchMode,
+            upFrom52WLowMinMatchCount = upFrom52WLowMinMatchCount,
+            dynamicIndicatorsEnabled = !dynamicIndicatorRules.isNullOrEmpty(),
+            dynamicIndicatorRules = dynamicIndicatorRules ?: emptyList(),
+            dynamicIndicatorsMatchMode = dynamicIndicatorsMatchMode,
+            dynamicIndicatorsMinMatchCount = dynamicIndicatorsMinMatchCount,
+            inlineScoreEnabled = inlineScoreEnabled,
+            inlineScoreOperator = inlineScoreOperator,
+            inlineScoreThreshold = inlineScoreThreshold
         )
         ScreenerConditionType.SHAREHOLDING_QOQ -> ScreenerConditionConfig(
             isCustomized = true,
@@ -1327,10 +1394,13 @@ data class ScreenerConditionInstance(
             marketCapMinMatchCount = updated.marketCapMinMatchCount
         )
         ScreenerConditionType.VOLUME -> copy(
-            enabled = updated.volumeEnabled,
-            volumeRules = updated.volumeRules,
+            enabled = updated.volumeEnabled || updated.volumeSmaEnabled,
+            volumeRules = updated.volumeRules.takeIf { it.isNotEmpty() || updated.volumeSmaRules.isNotEmpty() } ?: updated.volumeRules,
             volumeRulesMatchMode = updated.volumeRulesMatchMode,
-            volumeRulesMinMatchCount = updated.volumeRulesMinMatchCount
+            volumeRulesMinMatchCount = updated.volumeRulesMinMatchCount,
+            volumeSmaRules = updated.volumeSmaRules.takeIf { it.isNotEmpty() },
+            volumeSmaMatchMode = updated.volumeSmaMatchMode,
+            volumeSmaMinMatchCount = updated.volumeSmaMinMatchCount
         )
         ScreenerConditionType.VOLUME_SMA -> copy(
             enabled = updated.volumeSmaEnabled,
@@ -1382,14 +1452,30 @@ data class ScreenerConditionInstance(
             enabled = updated.maCrossEnabled,
             maCrossRules = updated.maCrossRules,
             maCrossMatchMode = updated.maCrossMatchMode,
-            maCrossMinMatchCount = updated.maCrossMinMatchCount
+            maCrossMinMatchCount = updated.maCrossMinMatchCount,
+            maCrossIncludeIncomplete = updated.maCrossIncludeIncomplete
         )
         ScreenerConditionType.PRICE_INDICATORS -> copy(
             enabled = updated.priceIndicatorsEnabled,
             priceIndicatorRules = updated.priceIndicatorRules,
             priceIndicatorsMatchMode = updated.priceIndicatorsMatchMode,
             priceIndicatorsMinMatchCount = updated.priceIndicatorsMinMatchCount,
-            priceIndicatorsIncludeIncomplete = updated.priceIndicatorsIncludeIncomplete
+            priceIndicatorsIncludeIncomplete = updated.priceIndicatorsIncludeIncomplete,
+            priceVsMaRules = updated.priceVsMaRules.takeIf { it.isNotEmpty() },
+            priceVsMaMatchMode = updated.priceVsMaMatchMode,
+            priceVsMaMinMatchCount = updated.priceVsMaMinMatchCount,
+            downFrom52WHighRules = updated.downFrom52WHighRules.takeIf { it.isNotEmpty() },
+            downFrom52WHighMatchMode = updated.downFrom52WHighMatchMode,
+            downFrom52WHighMinMatchCount = updated.downFrom52WHighMinMatchCount,
+            upFrom52WLowRules = updated.upFrom52WLowRules.takeIf { it.isNotEmpty() },
+            upFrom52WLowMatchMode = updated.upFrom52WLowMatchMode,
+            upFrom52WLowMinMatchCount = updated.upFrom52WLowMinMatchCount,
+            dynamicIndicatorRules = updated.dynamicIndicatorRules.takeIf { it.isNotEmpty() },
+            dynamicIndicatorsMatchMode = updated.dynamicIndicatorsMatchMode,
+            dynamicIndicatorsMinMatchCount = updated.dynamicIndicatorsMinMatchCount,
+            inlineScoreEnabled = updated.inlineScoreEnabled,
+            inlineScoreOperator = updated.inlineScoreOperator,
+            inlineScoreThreshold = updated.inlineScoreThreshold
         )
         ScreenerConditionType.SHAREHOLDING_QOQ -> copy(
             enabled = updated.shareholdingPdfEnabled,
@@ -1610,17 +1696,16 @@ fun createDefaultConditionInstance(
             instanceId = instanceId,
             type = type,
             enabled = enabled,
-            labelHint = "Multi-TF: 5m, 15m, 30m, 1h, 1D",
             maCrossRules = defaultMultiTimeframeMaCrossRules(idPrefix = "${instanceId}_mac"),
             maCrossMatchMode = ConditionMatchMode.AT_LEAST_N,
-            maCrossMinMatchCount = 2
+            maCrossMinMatchCount = 2,
+            maCrossIncludeIncomplete = false
         )
     } else {
         ScreenerConditionInstance(
             instanceId = instanceId,
             type = type,
             enabled = enabled,
-            labelHint = "Daily",
             maCrossRules = listOf(
                 MaCrossConditionRule(
                     id = "${instanceId}_mac_d1",
@@ -1630,20 +1715,22 @@ fun createDefaultConditionInstance(
                     innerJoin = ConditionLogic.AND,
                     joinOperator = ConditionLogic.AND,
                     leftMaType = MovingAverageType.EMA,
-                    leftPeriod = 5,
+                    leftPeriod = 10,
                     operator = RuleComparisonOperator.GREATER_THAN,
                     rightMaType = MovingAverageType.EMA,
-                    rightPeriod = 10,
+                    rightPeriod = 20,
                     enabled = true
                 )
-            )
+            ),
+            maCrossIncludeIncomplete = false
         )
     }
     ScreenerConditionType.PRICE_INDICATORS -> ScreenerConditionInstance(
         instanceId = instanceId,
         type = type,
         enabled = enabled,
-        priceIndicatorRules = defaultPriceIndicatorRules().map { it.copy(id = "${instanceId}_${it.id}") }
+        priceIndicatorRules = defaultPriceIndicatorRules().map { it.copy(id = "${instanceId}_${it.id}") },
+        priceIndicatorsIncludeIncomplete = false
     )
     ScreenerConditionType.SHAREHOLDING_QOQ -> ScreenerConditionInstance(
         instanceId = instanceId,
@@ -1722,7 +1809,7 @@ fun defaultChartinkFilterGroups(): List<ScreenerFilterGroup> = listOf(
     ),
     ScreenerFilterGroup(
         groupId = "grp_2_fund_daily",
-        title = "Fundamental, Margin, Shareholding & Daily Trend",
+        title = "Fundamental, Margin, Shareholding & Trend",
         matchMode = ConditionMatchMode.AT_LEAST_N,
         minPassN = 2,
         conditions = listOf(
@@ -1747,10 +1834,13 @@ fun defaultChartinkFilterGroups(): List<ScreenerFilterGroup> = listOf(
                 enabled = true
             ),
             createDefaultConditionInstance(
-                type = ScreenerConditionType.PRICE_VS_MA,
+                type = ScreenerConditionType.PRICE_INDICATORS,
                 instanceId = "inst_g2_pma_daily",
-                enabled = true,
-                multiTimeframe = false
+                enabled = true
+            ).copy(
+                priceIndicatorRules = emptyList(),
+                priceVsMaRules = defaultPriceVsMaRules(),
+                priceIndicatorsIncludeIncomplete = false
             ),
             createDefaultConditionInstance(
                 type = ScreenerConditionType.MA_CROSS,
@@ -1766,10 +1856,12 @@ fun defaultChartinkFilterGroups(): List<ScreenerFilterGroup> = listOf(
         matchMode = ConditionMatchMode.AT_LEAST_N,
         minPassN = 1,
         conditions = listOf(
-            createDefaultConditionInstance(
-                type = ScreenerConditionType.VOLUME_SMA,
+            ScreenerConditionInstance(
                 instanceId = "inst_g3_vol_sma",
-                enabled = true
+                type = ScreenerConditionType.VOLUME,
+                enabled = true,
+                volumeRules = emptyList(),
+                volumeSmaRules = defaultVolumeSmaConditionRules(idPrefix = "inst_g3_vol_sma_vsma")
             ),
             createDefaultConditionInstance(
                 type = ScreenerConditionType.VOLUME,
@@ -1790,10 +1882,15 @@ fun defaultChartinkFilterGroups(): List<ScreenerFilterGroup> = listOf(
                 enabled = true
             ),
             createDefaultConditionInstance(
-                type = ScreenerConditionType.PRICE_VS_MA,
+                type = ScreenerConditionType.PRICE_INDICATORS,
                 instanceId = "inst_g4_pma_mtf",
-                enabled = true,
-                multiTimeframe = true
+                enabled = true
+            ).copy(
+                priceIndicatorRules = emptyList(),
+                priceVsMaRules = defaultMultiTimeframePriceVsMaRules(idPrefix = "inst_g4_pma_mtf_pma"),
+                priceVsMaMatchMode = ConditionMatchMode.AT_LEAST_N,
+                priceVsMaMinMatchCount = 2,
+                priceIndicatorsIncludeIncomplete = false
             ),
             createDefaultConditionInstance(
                 type = ScreenerConditionType.MA_CROSS,
@@ -1809,16 +1906,6 @@ fun defaultChartinkFilterGroups(): List<ScreenerFilterGroup> = listOf(
         matchMode = ConditionMatchMode.AT_LEAST_N,
         minPassN = 1,
         conditions = listOf(
-            createDefaultConditionInstance(
-                type = ScreenerConditionType.DOWN_52W_HIGH,
-                instanceId = "inst_g5_h52",
-                enabled = false
-            ),
-            createDefaultConditionInstance(
-                type = ScreenerConditionType.UP_52W_LOW,
-                instanceId = "inst_g5_l52",
-                enabled = false
-            ),
             createDefaultConditionInstance(
                 type = ScreenerConditionType.PRICE_INDICATORS,
                 instanceId = "inst_g5_pi",
@@ -1874,6 +1961,7 @@ data class ScreenerConditionConfig(
     val maCrossMatchMode: ConditionMatchMode? = null,
     val maCrossMinMatchCount: Int = 1,
     val maCrossRules: List<MaCrossConditionRule> = defaultMaCrossRules(),
+    val maCrossIncludeIncomplete: Boolean = false,
     val overallMatchMode: ConditionMatchMode = ConditionMatchMode.ALL,
     val overallMinMatchCount: Int = 1,
     val marketCapMin: MarketCapMinFilter = MarketCapMinFilter.ABOVE_1000_CR,
@@ -1955,9 +2043,13 @@ data class ScreenerConditionConfig(
     val inlineScoreOperator: PriceMaComparisonOperator = PriceMaComparisonOperator.GTE,
     val inlineScoreThreshold: Double = 60.0,
     val filterGroups: List<ScreenerFilterGroup> = emptyList(),
-    val groupJoinMode: ConditionLogic = ConditionLogic.AND
+    val groupJoinMode: ConditionLogic = ConditionLogic.AND,
+    val rootNode: ScreenerNode.Group? = null
 ) {
-    fun hasFilterGroups(): Boolean = filterGroups.isNotEmpty()
+    fun hasFilterGroups(): Boolean = rootNode != null || filterGroups.isNotEmpty()
+
+    fun toEffectiveRootNode(): ScreenerNode.Group =
+        rootNode ?: ScreenerAstMigration.fromConditionConfig(this)
 
     fun allEnabledInstances(): List<ScreenerConditionInstance> =
         if (filterGroups.isNotEmpty()) {
@@ -1966,7 +2058,13 @@ data class ScreenerConditionConfig(
             emptyList()
         }
 
-    fun hasEnabledConditionType(type: ScreenerConditionType): Boolean = if (filterGroups.isNotEmpty()) {
+    fun hasEnabledConditionType(type: ScreenerConditionType): Boolean = if (rootNode != null) {
+        ScreenerAstTree.anyActiveRuleMatching(rootNode) { rule ->
+            rule.legacyInstance?.type == type ||
+                (type == ScreenerConditionType.SHAREHOLDING_QOQ &&
+                    (rule.left as? Operand.Indicator)?.key?.equals("f_pct", true) == true)
+        }
+    } else if (filterGroups.isNotEmpty()) {
         filterGroups.any { g -> g.enabled && g.conditions.any { it.enabled && it.type == type } }
     } else {
         when (type) {
@@ -1996,7 +2094,7 @@ data class ScreenerConditionConfig(
      *   exact active rules into a group preserving its match mode & thresholds so zero rules are lost.
      */
     fun toEffectiveFilterGroups(): List<ScreenerFilterGroup> {
-        if (filterGroups.isNotEmpty()) return filterGroups
+        if (filterGroups.isNotEmpty()) return migrateLegacyFilterGroups(filterGroups)
         if (!isCustomized) return defaultChartinkFilterGroups()
 
         val legacyActive = mutableListOf<ScreenerConditionInstance>()
@@ -2046,22 +2144,52 @@ data class ScreenerConditionConfig(
                 )
             }
         return if (optionalPool.isNotEmpty()) {
-            listOf(
-                primaryGroup,
-                ScreenerFilterGroup(
-                    groupId = "grp_optional_pa",
-                    title = "Optional Price Action Pool",
-                    matchMode = ConditionMatchMode.AT_LEAST_N,
-                    minPassN = 1,
-                    conditions = optionalPool
+            migrateLegacyFilterGroups(
+                listOf(
+                    primaryGroup,
+                    ScreenerFilterGroup(
+                        groupId = "grp_optional_pa",
+                        title = "Optional Price Action Pool",
+                        matchMode = ConditionMatchMode.AT_LEAST_N,
+                        minPassN = 1,
+                        conditions = optionalPool
+                    )
                 )
             )
         } else {
-            listOf(primaryGroup)
+            migrateLegacyFilterGroups(listOf(primaryGroup))
+        }
+    }
+
+    /**
+     * Auto-migrates any legacy saved screener rules from old #5 (DOWN_52W_HIGH),
+     * #6 (UP_52W_LOW), #7 (PRICE_VS_MA), #8 (MA_CROSS Daily/Multi-TF), #13 (VOLUME_SMA),
+     * and #15 (DYNAMIC_INDICATORS) into the clean unified #2 (VOLUME), #9 (PRICE_INDICATORS),
+     * and #10 (MA_CROSS) structures with zero data loss. Idempotent.
+     */
+    fun migrateToUnifiedConditionConfig(): ScreenerConditionConfig {
+        val base = if (filterGroups.isEmpty()) {
+            val hasLegacyFlatFlag = volumeSmaEnabled || downFrom52WHighEnabled ||
+                upFrom52WLowEnabled || priceVsMaEnabled || dynamicIndicatorsEnabled
+            if (!isCustomized || !hasLegacyFlatFlag) this
+            else copy(filterGroups = toEffectiveFilterGroups())
+        } else {
+            val migrated = migrateLegacyFilterGroups(filterGroups)
+            if (migrated === filterGroups || migrated == filterGroups) this else copy(filterGroups = migrated)
+        }
+        return if (base.rootNode != null) {
+            base
+        } else if (base.isCustomized || base.filterGroups.isNotEmpty()) {
+            base.copy(rootNode = ScreenerAstMigration.fromConditionConfig(base))
+        } else {
+            base
         }
     }
 
     fun enabledSectionCount(): Int {
+        if (rootNode != null) {
+            return ScreenerAstTree.countActiveRules(rootNode)
+        }
         if (filterGroups.isNotEmpty()) {
             return filterGroups.filter { it.enabled }.sumOf { g -> g.conditions.count { it.enabled } }
         }
@@ -2098,7 +2226,182 @@ data class ScreenerConditionConfig(
         macdFilters = emptyList(),
         changePercentEnabled = false,
         changeFilters = emptyList()
-    )
+    ).migrateToUnifiedConditionConfig()
+}
+
+/**
+ * Losslessly migrates any legacy condition instances inside [groups] into the unified
+ * 1–10 condition types (#2 VOLUME, #9 PRICE_INDICATORS, #10 MA_CROSS).
+ * Returns the original list reference when no legacy entries exist.
+ */
+fun migrateLegacyFilterGroups(groups: List<ScreenerFilterGroup>): List<ScreenerFilterGroup> {
+    var anyChanged = false
+    val result = groups.map { group ->
+        val nextConditions = ArrayList<ScreenerConditionInstance>(group.conditions.size)
+        var groupChanged = false
+        for (inst in group.conditions) {
+            when (inst.type) {
+                ScreenerConditionType.VOLUME_SMA -> {
+                    groupChanged = true
+                    nextConditions.add(
+                        ScreenerConditionInstance(
+                            instanceId = inst.instanceId,
+                            type = ScreenerConditionType.VOLUME,
+                            enabled = inst.enabled,
+                            labelHint = inst.labelHint,
+                            volumeRules = emptyList(),
+                            volumeSmaRules = inst.volumeSmaRules?.ifEmpty { defaultVolumeSmaConditionRules() }
+                                ?: defaultVolumeSmaConditionRules(),
+                            volumeSmaMatchMode = inst.volumeSmaMatchMode,
+                            volumeSmaMinMatchCount = inst.volumeSmaMinMatchCount
+                        )
+                    )
+                }
+                ScreenerConditionType.DOWN_52W_HIGH -> {
+                    groupChanged = true
+                    nextConditions.add(
+                        ScreenerConditionInstance(
+                            instanceId = inst.instanceId,
+                            type = ScreenerConditionType.PRICE_INDICATORS,
+                            enabled = inst.enabled,
+                            labelHint = inst.labelHint ?: "Down from 52W High",
+                            priceIndicatorRules = emptyList(),
+                            priceIndicatorsIncludeIncomplete = true,
+                            downFrom52WHighRules = inst.week52Rules?.ifEmpty { defaultDown52WHighRules() }
+                                ?: defaultDown52WHighRules(),
+                            downFrom52WHighMatchMode = inst.week52MatchMode,
+                            downFrom52WHighMinMatchCount = inst.week52MinMatchCount
+                        )
+                    )
+                }
+                ScreenerConditionType.UP_52W_LOW -> {
+                    groupChanged = true
+                    nextConditions.add(
+                        ScreenerConditionInstance(
+                            instanceId = inst.instanceId,
+                            type = ScreenerConditionType.PRICE_INDICATORS,
+                            enabled = inst.enabled,
+                            labelHint = inst.labelHint ?: "Up from 52W Low",
+                            priceIndicatorRules = emptyList(),
+                            priceIndicatorsIncludeIncomplete = true,
+                            upFrom52WLowRules = inst.week52Rules?.ifEmpty { defaultUp52WLowRules() }
+                                ?: defaultUp52WLowRules(),
+                            upFrom52WLowMatchMode = inst.week52MatchMode,
+                            upFrom52WLowMinMatchCount = inst.week52MinMatchCount
+                        )
+                    )
+                }
+                ScreenerConditionType.PRICE_VS_MA -> {
+                    groupChanged = true
+                    nextConditions.add(
+                        ScreenerConditionInstance(
+                            instanceId = inst.instanceId,
+                            type = ScreenerConditionType.PRICE_INDICATORS,
+                            enabled = inst.enabled,
+                            labelHint = inst.labelHint?.takeUnless { it == "Daily" },
+                            priceIndicatorRules = emptyList(),
+                            priceIndicatorsIncludeIncomplete = false,
+                            priceVsMaRules = inst.priceVsMaRules?.ifEmpty { defaultPriceVsMaRules() }
+                                ?: defaultPriceVsMaRules(),
+                            priceVsMaMatchMode = inst.priceVsMaMatchMode,
+                            priceVsMaMinMatchCount = inst.priceVsMaMinMatchCount,
+                            inlineScoreEnabled = inst.inlineScoreEnabled,
+                            inlineScoreOperator = inst.inlineScoreOperator,
+                            inlineScoreThreshold = inst.inlineScoreThreshold
+                        )
+                    )
+                }
+                ScreenerConditionType.DYNAMIC_INDICATORS -> {
+                    groupChanged = true
+                    val rawRules = inst.dynamicIndicatorRules?.ifEmpty { defaultDynamicIndicatorRules() }
+                        ?: defaultDynamicIndicatorRules()
+                    val canSplitCrosses = group.matchMode == ConditionMatchMode.ALL &&
+                        inst.dynamicIndicatorsMatchMode == ConditionMatchMode.ALL
+                    if (canSplitCrosses) {
+                        val crossRules = rawRules.filter { it.metric == DynamicIndicatorMetric.EMA_CROSS }
+                        val nonCrossRules = rawRules.filterNot { it.metric == DynamicIndicatorMetric.EMA_CROSS }
+                        if (nonCrossRules.isNotEmpty()) {
+                            nextConditions.add(
+                                ScreenerConditionInstance(
+                                    instanceId = inst.instanceId,
+                                    type = ScreenerConditionType.PRICE_INDICATORS,
+                                    enabled = inst.enabled,
+                                    labelHint = inst.labelHint,
+                                    priceIndicatorRules = emptyList(),
+                                    priceIndicatorsIncludeIncomplete = true,
+                                    dynamicIndicatorRules = nonCrossRules,
+                                    dynamicIndicatorsMatchMode = ConditionMatchMode.ALL,
+                                    dynamicIndicatorsMinMatchCount = 1
+                                )
+                            )
+                        }
+                        if (crossRules.isNotEmpty()) {
+                            nextConditions.add(
+                                ScreenerConditionInstance(
+                                    instanceId = "${inst.instanceId}_mac",
+                                    type = ScreenerConditionType.MA_CROSS,
+                                    enabled = inst.enabled,
+                                    maCrossIncludeIncomplete = true,
+                                    maCrossMatchMode = ConditionMatchMode.ALL,
+                                    maCrossMinMatchCount = crossRules.count { it.enabled }.coerceAtLeast(1),
+                                    maCrossRules = crossRules.map { r ->
+                                        MaCrossConditionRule(
+                                            id = r.id,
+                                            timeframe = r.timeframe,
+                                            maType = MovingAverageType.EMA,
+                                            leftMaType = MovingAverageType.EMA,
+                                            leftPeriod = r.emaPeriod.coerceIn(2, 200),
+                                            operator = RuleComparisonOperator.GREATER_THAN,
+                                            rightMaType = MovingAverageType.EMA,
+                                            rightPeriod = r.compareEmaPeriod.coerceIn(2, 200),
+                                            enabled = r.enabled
+                                        )
+                                    }
+                                )
+                            )
+                        }
+                    } else {
+                        nextConditions.add(
+                            ScreenerConditionInstance(
+                                instanceId = inst.instanceId,
+                                type = ScreenerConditionType.PRICE_INDICATORS,
+                                enabled = inst.enabled,
+                                labelHint = inst.labelHint,
+                                priceIndicatorRules = emptyList(),
+                                priceIndicatorsIncludeIncomplete = true,
+                                dynamicIndicatorRules = rawRules,
+                                dynamicIndicatorsMatchMode = inst.dynamicIndicatorsMatchMode,
+                                dynamicIndicatorsMinMatchCount = inst.dynamicIndicatorsMinMatchCount
+                            )
+                        )
+                    }
+                }
+                else -> nextConditions.add(inst)
+            }
+        }
+        if (groupChanged) {
+            anyChanged = true
+            val maxN = nextConditions.count { it.enabled }.coerceAtLeast(1)
+            group.copy(
+                conditions = nextConditions,
+                minPassN = group.minPassN.coerceIn(1, maxN)
+            )
+        } else {
+            group
+        }
+    }
+    return if (anyChanged) result else groups
+}
+
+fun ChartTimeframe.toPriceIndicatorTimeframe(): PriceIndicatorTimeframe = when (this) {
+    ChartTimeframe.M1 -> PriceIndicatorTimeframe.M1
+    ChartTimeframe.M5 -> PriceIndicatorTimeframe.M5
+    ChartTimeframe.M10 -> PriceIndicatorTimeframe.M10
+    ChartTimeframe.M15 -> PriceIndicatorTimeframe.M15
+    ChartTimeframe.M30 -> PriceIndicatorTimeframe.M30
+    ChartTimeframe.H1 -> PriceIndicatorTimeframe.H1
+    ChartTimeframe.D1 -> PriceIndicatorTimeframe.D1
+    ChartTimeframe.W1 -> PriceIndicatorTimeframe.W1
 }
 
 enum class RsiZone(val label: String) {
@@ -2431,6 +2734,13 @@ data class SavedScreener(
 
     val effectiveGroupCount: Int
         get() {
+            val root = conditionConfig.rootNode
+            if (root != null) {
+                val subGroups = root.children.filterIsInstance<ScreenerNode.Group>()
+                if (subGroups.isEmpty()) return if (root.isActive && root.children.isNotEmpty()) 1 else 0
+                val activeSubs = subGroups.count { it.isActive && it.children.isNotEmpty() }
+                return if (activeSubs > 0) activeSubs else subGroups.size
+            }
             val groups = conditionConfig.filterGroups
             val active = groups.count { g -> g.conditions.any { it.enabled } }
             return if (active > 0) active else groups.size

@@ -128,6 +128,7 @@ class FastLocalStateStore(context: Context) {
         val raw = prefs.getString(KEY_SAVED_SCREENERS_JSON, null) ?: return emptyList()
         return runCatching { json.decodeFromString<List<SavedScreener>>(raw) }
             .getOrElse { emptyList() }
+            .map { s -> s.copy(conditionConfig = s.conditionConfig.migrateToUnifiedConditionConfig()) }
     }
 
     fun saveSavedScreeners(screeners: List<SavedScreener>) {
@@ -139,6 +140,7 @@ class FastLocalStateStore(context: Context) {
         val raw = prefs.getString(KEY_BUILT_IN_CONFIGS_JSON, null) ?: return emptyMap()
         val list = runCatching { json.decodeFromString<List<SavedScreener>>(raw) }
             .getOrElse { emptyList() }
+            .map { s -> s.copy(conditionConfig = s.conditionConfig.migrateToUnifiedConditionConfig()) }
         return list.associateBy { it.screenerTab }
     }
 

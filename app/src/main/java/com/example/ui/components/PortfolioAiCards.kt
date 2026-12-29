@@ -827,9 +827,9 @@ fun PortfolioHoldingCard(
                 val fm = fs.metrics
                 val (fsColor, fsBg) = scoreColors(fs.fundamentalRating, marketColors)
                 val masScore = uScores?.masScore
-                val pdfMetric = item.shareholdingPdf ?: stock.shareholdingPdf
-                val (pdfColor, pdfBg) = shareholdingPdfColors(
-                    metric = pdfMetric,
+                val effectiveFPctQoq = uScores?.ssSummary?.pdfQoqPct?.takeIf { it.isFinite() }
+                val (pdfColor, pdfBg) = shareholdingFPctColors(
+                    qoqPct = effectiveFPctQoq,
                     marketColors = marketColors,
                     neutralBg = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
                 )
@@ -920,7 +920,7 @@ fun PortfolioHoldingCard(
                                 modifier = Modifier.testTag("portfolio_f_pct_${ticker}")
                             ) {
                                 Text(
-                                    text = "F% ${formatShareholdingPdfValue(pdfMetric)}",
+                                    text = "F% ${formatShareholdingFPctValue(effectiveFPctQoq)}",
                                     style = TabularPriceStyle.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
                                     color = pdfColor,
                                     maxLines = 1,
