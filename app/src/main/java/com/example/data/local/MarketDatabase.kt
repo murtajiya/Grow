@@ -18,9 +18,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         RecentSearchEntity::class,
         TierFreshnessEntity::class,
         QualityFundamentalStock::class,
-        MarketPulseEventEntity::class
+        MarketPulseEventEntity::class,
+        UnifiedVolumeGainerEntity::class
     ],
-    version = 20,
+    version = 21,
     exportSchema = false
 )
 abstract class MarketDatabase : RoomDatabase() {
@@ -31,6 +32,7 @@ abstract class MarketDatabase : RoomDatabase() {
     abstract fun tierFreshnessDao(): TierFreshnessDao
     abstract fun qualityFundamentalStockDao(): QualityFundamentalStockDao
     abstract fun marketPulseEventDao(): MarketPulseEventDao
+    abstract fun unifiedVolumeGainerDao(): UnifiedVolumeGainerDao
 
     companion object {
         @Volatile
@@ -250,6 +252,21 @@ abstract class MarketDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_20_21 = object : Migration(20, 21) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `unified_volume_gainer_cache` (
+                        `symbol` TEXT NOT NULL,
+                        `payloadJson` TEXT NOT NULL,
+                        `updatedAtMillis` INTEGER NOT NULL,
+                        PRIMARY KEY(`symbol`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): MarketDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -269,7 +286,8 @@ abstract class MarketDatabase : RoomDatabase() {
                         MIGRATION_16_17,
                         MIGRATION_17_18,
                         MIGRATION_18_19,
-                        MIGRATION_19_20
+                        MIGRATION_19_20,
+                        MIGRATION_20_21
                     )
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()

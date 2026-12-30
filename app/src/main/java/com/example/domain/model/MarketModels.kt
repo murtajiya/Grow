@@ -88,6 +88,8 @@ data class ShareholdingScoreSummary(
     val fiiQoqPct: Double? = null,
     val diiLatestPct: Double? = null,
     val diiQoqPct: Double? = null,
+    val publicLatestPct: Double? = null,
+    val publicQoqPct: Double? = null,
     val pdfLatestPct: Double? = null,
     val pdfQoqPct: Double? = null,
     val latestQuarterLabel: String? = null,
@@ -227,8 +229,10 @@ fun defaultMarginScoreRules(): List<MarginScoreConditionRule> = listOf(
 
 @Serializable
 enum class UnifiedScoreMetric(val label: String, val shortLabel: String) {
+    TOT("Total Score (TOT)", "TOT"),
+    TS("Technical Score (TS)", "TS"),
     FS("Fundamental Score (FS)", "FS"),
-    RS("Return Score (RS)", "RS"),
+    RS("Relative Strength (RS)", "RS"),
     SS("Shareholding Score (SS)", "SS"),
     MS("Margin Score (MS)", "MS"),
     MAS("Moving Average Score (MAS)", "MAS")
@@ -244,6 +248,20 @@ data class UnifiedScoreGateRule(
 )
 
 fun defaultUnifiedScoreGateRules(idPrefix: String = "usg"): List<UnifiedScoreGateRule> = listOf(
+    UnifiedScoreGateRule(
+        id = "${idPrefix}_tot",
+        metric = UnifiedScoreMetric.TOT,
+        operator = PriceMaComparisonOperator.GT,
+        threshold = 65.0,
+        enabled = true
+    ),
+    UnifiedScoreGateRule(
+        id = "${idPrefix}_ts",
+        metric = UnifiedScoreMetric.TS,
+        operator = PriceMaComparisonOperator.GT,
+        threshold = 60.0,
+        enabled = true
+    ),
     UnifiedScoreGateRule(
         id = "${idPrefix}_fs",
         metric = UnifiedScoreMetric.FS,
@@ -296,6 +314,7 @@ enum class ReturnPeriod(val label: String, val shortLabel: String) {
     M3("3M%", "3M"),
     M6("6M%", "6M"),
     Y1("1Y%", "1Y"),
+    Y3("3Y%", "3Y"),
     Y5("5Y%", "5Y")
 }
 
@@ -342,6 +361,7 @@ data class ReturnScoreSummary(
         ReturnPeriod.M3 -> return3M
         ReturnPeriod.M6 -> return6M
         ReturnPeriod.Y1 -> return1Y
+        ReturnPeriod.Y3 -> return3Y
         ReturnPeriod.Y5 -> return5Y
     }
 }
@@ -362,6 +382,7 @@ fun defaultReturnPeriodRules(): List<ReturnPeriodConditionRule> = listOf(
     ReturnPeriodConditionRule(id = "ret_3m", period = ReturnPeriod.M3, operator = RuleComparisonOperator.GREATER_THAN, thresholdPercent = 0.0, enabled = false),
     ReturnPeriodConditionRule(id = "ret_6m", period = ReturnPeriod.M6, operator = RuleComparisonOperator.GREATER_THAN, thresholdPercent = 0.0, enabled = false),
     ReturnPeriodConditionRule(id = "ret_1y", period = ReturnPeriod.Y1, operator = RuleComparisonOperator.GREATER_THAN, thresholdPercent = 0.0, enabled = false),
+    ReturnPeriodConditionRule(id = "ret_3y", period = ReturnPeriod.Y3, operator = RuleComparisonOperator.GREATER_THAN, thresholdPercent = 0.0, enabled = false),
     ReturnPeriodConditionRule(id = "ret_5y", period = ReturnPeriod.Y5, operator = RuleComparisonOperator.GREATER_THAN, thresholdPercent = 0.0, enabled = false)
 )
 
@@ -461,6 +482,15 @@ enum class SortOption(val label: String) {
     CHANGE_DESC("% Change (High-Low)"),
     CHANGE_ASC("% Change (Low-High)"),
     VOL_WEEK_AVG_DESC("Vol 1W% (High-Low)"),
+    VG_SCORE_DESC("VG Score (High-Low)"),
+    VG_1M_DESC("VG 1m (High-Low)"),
+    VG_5M_DESC("VG 5m (High-Low)"),
+    VG_10M_DESC("VG 10m (High-Low)"),
+    VG_15M_DESC("VG 15m (High-Low)"),
+    VG_30M_DESC("VG 30m (High-Low)"),
+    VG_1H_DESC("VG 1H (High-Low)"),
+    VG_D_DESC("VG Daily (High-Low)"),
+    VG_W_DESC("VG Weekly (High-Low)"),
     TRADED_VALUE_DESC("Traded Value (High-Low)"),
     POPULARITY_DESC("Most Bought Rank"),
     DOWN_52W_HIGH_DESC("H% (Closest to 52W High)"),
@@ -478,6 +508,7 @@ enum class HoldingSortField(val label: String) {
     DEFAULT("Added"),
     PERCENT_GAIN("% Gain"),
     DAY_CHANGE("Day %"),
+    VG_SCORE("VG Score"),
     COMBINED_SCORE("TS+FS+RS"),
     PRICE("Price"),
     SYMBOL("Symbol")
@@ -641,7 +672,8 @@ enum class VolumeGainerPresetMetric(
     val shortLabel: String,
     val defaultThreshold: Double,
     val smaPeriod: Int,
-    val isPercent: Boolean = true
+    val isPercent: Boolean = true,
+    val vgTimeframeKey: String? = null
 ) {
     PREV_PCT("Pre V %", "Pre V %", 50.0, 1, true),
     SMA_5_PCT("SMA 5 %", "SMA 5 %", 80.0, 5, true),
@@ -651,7 +683,34 @@ enum class VolumeGainerPresetMetric(
     SMA_50_PCT("SMA 50 %", "SMA 50 %", 100.0, 50, true),
     SMA_100_PCT("SMA 100 %", "SMA 100 %", 100.0, 100, true),
     SMA_200_PCT("SMA 200 %", "SMA 200 %", 100.0, 200, true),
-    VG_SCORE("VG Score", "VG Score", 70.0, 20, false)
+    VG_SCORE("VG Score", "VG Score", 70.0, 20, false),
+    VG_SCORE_1M("VG 1m", "VG 1m", 65.0, 20, false, "1m"),
+    VG_SCORE_5M("VG 5m", "VG 5m", 65.0, 20, false, "5m"),
+    VG_SCORE_10M("VG 10m", "VG 10m", 65.0, 20, false, "10m"),
+    VG_SCORE_15M("VG 15m", "VG 15m", 65.0, 20, false, "15m"),
+    VG_SCORE_30M("VG 30m", "VG 30m", 65.0, 20, false, "30m"),
+    VG_SCORE_1H("VG 1H", "VG 1H", 65.0, 20, false, "1H"),
+    VG_SCORE_D("VG D", "VG D", 65.0, 20, false, "D"),
+    VG_SCORE_W("VG W", "VG W", 65.0, 20, false, "W");
+
+    val isMtfVgScore: Boolean get() = vgTimeframeKey != null
+
+    companion object {
+        val legacyPresets: List<VolumeGainerPresetMetric> = entries.filter { !it.isMtfVgScore }
+        val mtfVgPresets: List<VolumeGainerPresetMetric> = entries.filter { it.isMtfVgScore }
+
+        fun fromVgTimeframeKey(key: String): VolumeGainerPresetMetric = when (key.trim().uppercase(java.util.Locale.US)) {
+            "1M" -> VG_SCORE_1M
+            "5M" -> VG_SCORE_5M
+            "10M" -> VG_SCORE_10M
+            "15M" -> VG_SCORE_15M
+            "30M" -> VG_SCORE_30M
+            "1H", "60M" -> VG_SCORE_1H
+            "1D", "D", "DAILY" -> VG_SCORE_D
+            "1W", "W", "WEEKLY" -> VG_SCORE_W
+            else -> VG_SCORE_15M
+        }
+    }
 }
 
 @Serializable
@@ -1057,7 +1116,7 @@ enum class ScreenerConditionType(
     RETURN_PERIODS(7, "7. Multi-Period Returns (RS)", "Multi-Period Returns"),
     MARGIN_SCORE(6, "6. Margin Score (MS)", "Margin Score (MS)"),
     VOLUME_SMA(2, "2. Volume & Relative Volume", "Volume SMA(n)"),
-    UNIFIED_SCORE_GATE(8, "8. Unified Scores Gate (Any N of 5)", "Unified Scores Gate"),
+    UNIFIED_SCORE_GATE(8, "8. Unified Scores Gate (Any N of 7)", "Unified Scores Gate"),
     DYNAMIC_INDICATORS(9, "9. Price Indicators (Multi-TF)", "Dynamic Indicators")
 }
 
@@ -1193,6 +1252,7 @@ data class ScreenerConditionInstance(
     val unifiedScoreGateRules: List<UnifiedScoreGateRule>? = null,
     val unifiedScoreGateMatchMode: ConditionMatchMode = ConditionMatchMode.AT_LEAST_N,
     val unifiedScoreGateMinMatchCount: Int = 3,
+    val unifiedScoreGateAttributeTags: List<String>? = null,
     val dynamicIndicatorRules: List<DynamicIndicatorRule>? = null,
     val dynamicIndicatorsMatchMode: ConditionMatchMode = ConditionMatchMode.ALL,
     val dynamicIndicatorsMinMatchCount: Int = 1,
@@ -1373,7 +1433,8 @@ data class ScreenerConditionInstance(
             unifiedScoreGateRules = unifiedScoreGateRules?.ifEmpty { defaultUnifiedScoreGateRules() }
                 ?: defaultUnifiedScoreGateRules(),
             unifiedScoreGateMatchMode = unifiedScoreGateMatchMode,
-            unifiedScoreGateMinMatchCount = unifiedScoreGateMinMatchCount
+            unifiedScoreGateMinMatchCount = unifiedScoreGateMinMatchCount,
+            unifiedScoreGateAttributeTags = unifiedScoreGateAttributeTags.orEmpty()
         )
         ScreenerConditionType.DYNAMIC_INDICATORS -> ScreenerConditionConfig(
             isCustomized = true,
@@ -1510,7 +1571,8 @@ data class ScreenerConditionInstance(
             enabled = updated.unifiedScoreGateEnabled,
             unifiedScoreGateRules = updated.unifiedScoreGateRules,
             unifiedScoreGateMatchMode = updated.unifiedScoreGateMatchMode,
-            unifiedScoreGateMinMatchCount = updated.unifiedScoreGateMinMatchCount
+            unifiedScoreGateMinMatchCount = updated.unifiedScoreGateMinMatchCount,
+            unifiedScoreGateAttributeTags = updated.unifiedScoreGateAttributeTags.distinctBy { it.trim().lowercase(java.util.Locale.US) }
         )
         ScreenerConditionType.DYNAMIC_INDICATORS -> copy(
             enabled = updated.dynamicIndicatorsEnabled,
@@ -2034,6 +2096,7 @@ data class ScreenerConditionConfig(
     val unifiedScoreGateMatchMode: ConditionMatchMode = ConditionMatchMode.AT_LEAST_N,
     val unifiedScoreGateMinMatchCount: Int = 3,
     val unifiedScoreGateRules: List<UnifiedScoreGateRule> = defaultUnifiedScoreGateRules(),
+    val unifiedScoreGateAttributeTags: List<String> = emptyList(),
     val dynamicIndicatorsEnabled: Boolean = false,
     val dynamicIndicatorsJoin: ConditionLogic = ConditionLogic.AND,
     val dynamicIndicatorsMatchMode: ConditionMatchMode = ConditionMatchMode.ALL,
@@ -2892,5 +2955,12 @@ data class AiPortfolioReview(
     val fundamentalQualitySummary: String,
     val topStrengths: List<String>,
     val watchouts: List<String>,
+    val generatedAtMillis: Long
+)
+
+data class QuickAiTake(
+    val symbol: String,
+    val verdict: String,
+    val bullets: List<String>,
     val generatedAtMillis: Long
 )

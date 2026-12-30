@@ -118,6 +118,10 @@ import com.example.ui.components.PortfolioHoldingCard
 import com.example.ui.components.PortfolioMarketPulseCard
 import com.example.ui.components.PortfolioMultiPeriodPnlCard
 import com.example.ui.components.PortfolioSummaryAndAiReviewCard
+import com.example.ui.components.UnifiedStockAnalyzeSheet
+import com.example.domain.indicator.PortfolioAnalyticsSnapshot
+import com.example.domain.indicator.PortfolioBenchmarkOption
+import com.example.ui.viewmodel.QuickAiUiState
 import com.example.ui.components.StockSortBar
 import com.example.ui.components.TradingViewCompactHeatmap
 import com.example.ui.components.TradingViewCompactTable
@@ -170,6 +174,10 @@ fun PortfolioScreen(
     onAnalyzeStockSwot: (IntradayStock, Boolean) -> Unit = { _, _ -> },
     onOpenSettingsSync: (() -> Unit)? = null,
     marketRepository: com.example.data.repository.MarketRepository? = null,
+    portfolioAnalytics: PortfolioAnalyticsSnapshot? = null,
+    quickAiStates: Map<String, QuickAiUiState> = emptyMap(),
+    onSelectBenchmark: (PortfolioBenchmarkOption) -> Unit = {},
+    onRunQuickAi: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val marketColors = LocalMarketColors.current
@@ -182,6 +190,7 @@ fun PortfolioScreen(
     var showPdfManagerDialog by remember { mutableStateOf(false) }
     var showImportDialog by remember { mutableStateOf(false) }
     var showExportDialog by remember { mutableStateOf(false) }
+    var analyzeSymbol by remember { mutableStateOf<String?>(null) }
     var localTransferFeedback by remember { mutableStateOf<String?>(null) }
 
     // Synchronous local TextFieldValue prevents async ViewModel filtering of 5,000+ stocks
@@ -744,6 +753,9 @@ fun PortfolioScreen(
                         isPortfolio = true,
                         onStockClick = onOpenStockChart,
                         tabKey = "portfolio",
+                        onAnalyzeClick = { sym -> analyzeSymbol = sym },
+                        watchlistSymbols = watchlistSymbols,
+                        onToggleWatchlist = onToggleWatchlist,
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -798,7 +810,14 @@ fun PortfolioScreen(
                         }
 
                         item(key = "portfolio_allocation_risk_card", contentType = "portfolio_allocation_risk") {
-                            PortfolioAllocationRiskCard(holdings = uiState.holdings)
+                            PortfolioAllocationRiskCard(
+                                holdings = uiState.holdings,
+                                analytics = portfolioAnalytics,
+                                portfolioAiState = uiState.portfolioAiState,
+                                onSelectBenchmark = onSelectBenchmark,
+                                onReviewPortfolioAi = onReviewPortfolioAi,
+                                onAnalyzeSymbol = { sym -> analyzeSymbol = sym }
+                            )
                         }
 
                         item(key = "portfolio_sort_bar", contentType = "portfolio_sort_bar") {
@@ -823,7 +842,8 @@ fun PortfolioScreen(
                                 onEditPosition = { editingHolding = it },
                                 onRemove = onRemoveHolding,
                                 onAnalyzeAi = onAnalyzeStockAi,
-                                onAnalyzeSwot = onAnalyzeStockSwot
+                                onAnalyzeSwot = onAnalyzeStockSwot,
+                                onOpenUnifiedAnalyze = { sym -> analyzeSymbol = sym }
                             )
                         }
                     }
@@ -914,6 +934,32 @@ fun PortfolioScreen(
             onAssignManualSymbol = onAssignManualPdfSymbol,
             onDismiss = onDismissPdfExtractionPreview
         )
+    }
+
+    analyzeSymbol?.let { sym ->
+        val normKey = com.example.data.local.AiStockCacheStore.normalizeKey(sym)
+        val holdingUi = uiState.holdings.firstOrNull {
+            it.holding.symbol.equals(sym, ignoreCase = true) ||
+                com.example.data.local.AiStockCacheStore.normalizeKey(it.holding.symbol) == normKey
+        }
+        val row = portfolioAnalytics?.rowsBySymbol?.get(sym.uppercase())
+            ?: portfolioAnalytics?.valuationRows?.firstOrNull {
+                com.example.data.local.AiStockCacheStore.normalizeKey(it.symbol) == normKey
+            }
+        if (row != null) {
+            UnifiedStockAnalyzeSheet(
+                row = row,
+                ltp = holdingUi?.stock?.lastPrice,
+                changePct = holdingUi?.stock?.changePercent,
+                pnlPct = holdingUi?.pnlPercent,
+                quickAiState = quickAiStates[normKey] ?: QuickAiUiState.Idle(),
+                onRunQuickAi = { onRunQuickAi(sym) },
+                onOpenChart = onOpenStockChart,
+                onDismiss = { analyzeSymbol = null }
+            )
+        } else {
+            analyzeSymbol = null
+        }
     }
     }
 }

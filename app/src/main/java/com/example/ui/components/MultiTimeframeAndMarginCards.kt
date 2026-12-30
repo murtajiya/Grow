@@ -159,13 +159,13 @@ fun MultiTimeframeTechnicalScoreCard(
                     val srSnippet = buildString {
                         displayS1?.takeIf { it.isFinite() && it > 0.0 }?.let { append("S1 ${fmtLevel(it)}") }
                         displayR1?.takeIf { it.isFinite() && it > 0.0 }?.let {
-                            if (isNotEmpty()) append(" • ")
+                            if (isNotEmpty()) append("·")
                             append("R1 ${fmtLevel(it)}")
                         }
                     }
                     val subtitle = buildString {
                         if (activeSummary != null) {
-                            append("${activeSummary.timeframeLabel}: B ${activeSummary.totalBuy} • N ${activeSummary.totalNeutral} • S ${activeSummary.totalSell}")
+                            append("${activeSummary.timeframeLabel}: B${activeSummary.totalBuy}·N${activeSummary.totalNeutral}·S${activeSummary.totalSell}")
                         } else if (isLoadingMultiTimeframe) {
                             append("Computing 1m–1W consensus…")
                         } else {
@@ -178,7 +178,10 @@ fun MultiTimeframeTechnicalScoreCard(
                     }
                     Text(
                         text = subtitle,
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 11.sp,
+                            letterSpacing = (-0.2).sp
+                        ),
                         color = marketColors.subtleText,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -241,18 +244,47 @@ fun MultiTimeframeTechnicalScoreCard(
                             val tfDisplayScore = tfHub?.score ?: tfSummary?.score
                             val tfDisplayRating = tfHub?.scoreRating ?: tfSummary?.rating
                             val isSelected = selectedTf == tf
-                            val (cellFg, cellBg) = if (tfDisplayRating != null) {
-                                mtfScoreColors(tfDisplayRating, marketColors)
-                            } else {
-                                marketColors.subtleText to MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                            val (cellFg, cellBg, cellBorder) = when {
+                                tfDisplayScore == null || tfDisplayRating == null -> Triple(
+                                    marketColors.subtleText,
+                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                    marketColors.cardBorder
+                                )
+                                tfDisplayScore >= 70 -> Triple(
+                                    marketColors.strongGain,
+                                    marketColors.gain.copy(alpha = 0.24f),
+                                    marketColors.gain.copy(alpha = 0.58f)
+                                )
+                                tfDisplayScore >= 55 -> Triple(
+                                    marketColors.gain,
+                                    marketColors.gain.copy(alpha = 0.14f),
+                                    marketColors.gain.copy(alpha = 0.36f)
+                                )
+                                tfDisplayScore >= 45 -> Triple(
+                                    marketColors.signalAmber,
+                                    marketColors.signalAmber.copy(alpha = 0.16f),
+                                    marketColors.signalAmber.copy(alpha = 0.40f)
+                                )
+                                tfDisplayScore >= 30 -> Triple(
+                                    marketColors.loss,
+                                    marketColors.loss.copy(alpha = 0.17f),
+                                    marketColors.loss.copy(alpha = 0.42f)
+                                )
+                                else -> Triple(
+                                    marketColors.loss,
+                                    marketColors.loss.copy(alpha = 0.28f),
+                                    marketColors.loss.copy(alpha = 0.65f)
+                                )
                             }
 
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
-                                color = if (isSelected) cellBg else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                                color = cellBg,
+                                tonalElevation = if (isSelected) 2.dp else 0.dp,
+                                shadowElevation = if (isSelected) 2.dp else 0.dp,
                                 border = BorderStroke(
-                                    width = if (isSelected) 1.25.dp else 0.75.dp,
-                                    color = if (isSelected) cellFg else marketColors.cardBorder
+                                    width = if (isSelected) 2.dp else 0.85.dp,
+                                    color = if (isSelected) cellFg else cellBorder
                                 ),
                                 modifier = Modifier
                                     .width(54.dp)
@@ -643,6 +675,10 @@ private fun mtfScoreColors(
 fun MarginScoreBreakdownCard(
     summary: MarginScoreSummary,
     symbol: String,
+    opmYoyDeltaPct: Double? = null,
+    rocePct: Double? = null,
+    cfoToPat: Double? = null,
+    interestCoverage: Double? = null,
     initiallyExpanded: Boolean = true,
     modifier: Modifier = Modifier
 ) {
@@ -658,6 +694,70 @@ fun MarginScoreBreakdownCard(
         summary.rating == MarginScoreRating.MODERATE ->
             marketColors.signalAmber to marketColors.signalAmberContainer
         else -> marketColors.loss to marketColors.lossContainer
+    }
+
+    val opmTint = when {
+        summary.opmPct == null -> marketColors.subtleText
+        summary.opmPct >= 15.0 -> marketColors.gain
+        summary.opmPct >= 8.0 -> marketColors.signalAmber
+        else -> marketColors.loss
+    }
+    val npmTint = when {
+        summary.npmPct == null -> marketColors.subtleText
+        summary.npmPct >= 10.0 -> marketColors.gain
+        summary.npmPct >= 4.0 -> marketColors.signalAmber
+        else -> marketColors.loss
+    }
+    val ebitdaTint = when {
+        summary.ebitdaMarginPct == null -> marketColors.subtleText
+        summary.ebitdaMarginPct >= 18.0 -> marketColors.gain
+        summary.ebitdaMarginPct >= 10.0 -> marketColors.signalAmber
+        else -> marketColors.loss
+    }
+    val vsSectorTint = when {
+        summary.opmVsSectorPct == null -> marketColors.subtleText
+        summary.opmVsSectorPct >= 0.0 -> marketColors.gain
+        else -> marketColors.loss
+    }
+    val trendTint = when {
+        summary.marginDeltaPct == null -> marketColors.subtleText
+        summary.marginDeltaPct > 0.0 -> marketColors.gain
+        summary.marginDeltaPct < 0.0 -> marketColors.loss
+        else -> marketColors.signalAmber
+    }
+    val opmYoyVal = opmYoyDeltaPct?.takeIf { it.isFinite() }
+    val opmYoyTint = when {
+        opmYoyVal == null -> marketColors.subtleText
+        opmYoyVal > 0.0 -> marketColors.gain
+        opmYoyVal < 0.0 -> marketColors.loss
+        else -> marketColors.signalAmber
+    }
+    val roceVal = rocePct?.takeIf { it.isFinite() }
+    val roceTint = when {
+        roceVal == null -> marketColors.subtleText
+        roceVal >= 15.0 -> marketColors.gain
+        roceVal >= 8.0 -> marketColors.signalAmber
+        else -> marketColors.loss
+    }
+    val useCfoPat = cfoToPat != null && cfoToPat.isFinite()
+    val thirdLabel = if (useCfoPat) "CFO / PAT" else "Int. Cov"
+    val thirdValue = when {
+        useCfoPat -> String.format(Locale.US, "%.2fx", cfoToPat)
+        interestCoverage != null && interestCoverage.isFinite() -> String.format(Locale.US, "%.1fx", interestCoverage)
+        else -> "N/A"
+    }
+    val thirdTint = when {
+        useCfoPat -> when {
+            cfoToPat!! >= 0.9 -> marketColors.gain
+            cfoToPat >= 0.5 -> marketColors.signalAmber
+            else -> marketColors.loss
+        }
+        interestCoverage != null && interestCoverage.isFinite() -> when {
+            interestCoverage >= 4.0 -> marketColors.gain
+            interestCoverage >= 2.0 -> marketColors.signalAmber
+            else -> marketColors.loss
+        }
+        else -> marketColors.subtleText
     }
 
     Surface(
@@ -689,22 +789,24 @@ fun MarginScoreBreakdownCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    val subtitle = if (summary.hasData) {
-                        buildList {
-                            summary.opmPct?.let { add("OPM ${String.format(Locale.US, "%.1f%%", it)}") }
-                            summary.npmPct?.let { add("NPM ${String.format(Locale.US, "%.1f%%", it)}") }
-                            summary.ebitdaMarginPct?.let { add("EBITDA ${String.format(Locale.US, "%.1f%%", it)}") }
-                        }.joinToString(" • ").ifBlank { "Operating & net profitability quality" }
-                    } else {
-                        "Operating & net margin data pending financial sync"
+                    if (!expanded) {
+                        val subtitle = if (summary.hasData) {
+                            buildList {
+                                summary.opmPct?.let { add("OPM ${String.format(Locale.US, "%.1f%%", it)}") }
+                                summary.npmPct?.let { add("NPM ${String.format(Locale.US, "%.1f%%", it)}") }
+                                summary.ebitdaMarginPct?.let { add("EBITDA ${String.format(Locale.US, "%.1f%%", it)}") }
+                            }.joinToString(" • ").ifBlank { "Operating & net profitability quality" }
+                        } else {
+                            "Operating & net margin data pending financial sync"
+                        }
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                            color = marketColors.subtleText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
-                    Text(
-                        text = subtitle,
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
-                        color = marketColors.subtleText,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
                 }
 
                 Spacer(modifier = Modifier.width(6.dp))
@@ -756,35 +858,23 @@ fun MarginScoreBreakdownCard(
                     ) {
                         MarginMetricTile(
                             label = "OPM %",
-                            value = summary.opmPct?.let { String.format(Locale.US, "%.2f%%", it) } ?: "—",
-                            accent = when {
-                                summary.opmPct == null -> marketColors.subtleText
-                                summary.opmPct >= 15.0 -> marketColors.gain
-                                summary.opmPct >= 8.0 -> marketColors.signalAmber
-                                else -> marketColors.loss
-                            },
+                            value = summary.opmPct?.let { String.format(Locale.US, "%.2f%%", it) } ?: "N/A",
+                            accent = opmTint,
+                            tinted = summary.opmPct != null,
                             modifier = Modifier.weight(1f)
                         )
                         MarginMetricTile(
                             label = "NPM %",
-                            value = summary.npmPct?.let { String.format(Locale.US, "%.2f%%", it) } ?: "—",
-                            accent = when {
-                                summary.npmPct == null -> marketColors.subtleText
-                                summary.npmPct >= 10.0 -> marketColors.gain
-                                summary.npmPct >= 4.0 -> marketColors.signalAmber
-                                else -> marketColors.loss
-                            },
+                            value = summary.npmPct?.let { String.format(Locale.US, "%.2f%%", it) } ?: "N/A",
+                            accent = npmTint,
+                            tinted = summary.npmPct != null,
                             modifier = Modifier.weight(1f)
                         )
                         MarginMetricTile(
                             label = "EBITDA %",
-                            value = summary.ebitdaMarginPct?.let { String.format(Locale.US, "%.2f%%", it) } ?: "—",
-                            accent = when {
-                                summary.ebitdaMarginPct == null -> marketColors.subtleText
-                                summary.ebitdaMarginPct >= 18.0 -> marketColors.gain
-                                summary.ebitdaMarginPct >= 10.0 -> marketColors.signalAmber
-                                else -> marketColors.loss
-                            },
+                            value = summary.ebitdaMarginPct?.let { String.format(Locale.US, "%.2f%%", it) } ?: "N/A",
+                            accent = ebitdaTint,
+                            tinted = summary.ebitdaMarginPct != null,
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -795,28 +885,50 @@ fun MarginScoreBreakdownCard(
                     ) {
                         MarginMetricTile(
                             label = "Sector OPM",
-                            value = summary.sectorAvgOpmPct?.let { String.format(Locale.US, "%.1f%%", it) } ?: "—",
+                            value = summary.sectorAvgOpmPct?.let { String.format(Locale.US, "%.1f%%", it) } ?: "N/A",
                             accent = MaterialTheme.colorScheme.onSurface,
+                            tinted = false,
                             modifier = Modifier.weight(1f)
                         )
                         MarginMetricTile(
                             label = "vs Sector",
-                            value = summary.opmVsSectorPct?.let { Formatters.formatSignedPercent(it) } ?: "—",
-                            accent = when {
-                                summary.opmVsSectorPct == null -> marketColors.subtleText
-                                summary.opmVsSectorPct >= 0.0 -> marketColors.gain
-                                else -> marketColors.loss
-                            },
+                            value = summary.opmVsSectorPct?.let { Formatters.formatSignedPercent(it) } ?: "N/A",
+                            accent = vsSectorTint,
+                            tinted = summary.opmVsSectorPct != null,
                             modifier = Modifier.weight(1f)
                         )
                         MarginMetricTile(
                             label = "Margin Trend",
-                            value = summary.marginDeltaPct?.let { Formatters.formatSignedPercent(it) } ?: "—",
-                            accent = when {
-                                summary.marginDeltaPct == null -> marketColors.subtleText
-                                summary.marginDeltaPct >= 0.0 -> marketColors.gain
-                                else -> marketColors.loss
-                            },
+                            value = summary.marginDeltaPct?.let { Formatters.formatSignedPercent(it) } ?: "N/A",
+                            accent = trendTint,
+                            tinted = summary.marginDeltaPct != null,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        MarginMetricTile(
+                            label = "OPM YoY Δ",
+                            value = opmYoyVal?.let { Formatters.formatSignedPercent(it) } ?: "N/A",
+                            accent = opmYoyTint,
+                            tinted = opmYoyVal != null,
+                            modifier = Modifier.weight(1f)
+                        )
+                        MarginMetricTile(
+                            label = "ROCE %",
+                            value = roceVal?.let { String.format(Locale.US, "%.1f%%", it) } ?: "N/A",
+                            accent = roceTint,
+                            tinted = roceVal != null,
+                            modifier = Modifier.weight(1f)
+                        )
+                        MarginMetricTile(
+                            label = thirdLabel,
+                            value = thirdValue,
+                            accent = thirdTint,
+                            tinted = thirdValue != "N/A",
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -831,13 +943,24 @@ private fun MarginMetricTile(
     label: String,
     value: String,
     accent: Color,
+    tinted: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val marketColors = LocalMarketColors.current
+    val bgColor = if (tinted) {
+        accent.copy(alpha = 0.14f)
+    } else {
+        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+    }
+    val borderColor = if (tinted) {
+        accent.copy(alpha = 0.28f)
+    } else {
+        marketColors.cardBorder
+    }
     Surface(
         shape = RoundedCornerShape(8.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-        border = BorderStroke(0.5.dp, marketColors.cardBorder),
+        color = bgColor,
+        border = BorderStroke(0.6.dp, borderColor),
         modifier = modifier
     ) {
         Column(

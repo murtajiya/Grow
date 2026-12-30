@@ -128,14 +128,14 @@ fun ScreenerTableView(
                     SortableHeaderCell("F%", 82.dp, activeSort == SortOption.PDF_CHANGE_DESC) {
                         onSelectSort(SortOption.PDF_CHANGE_DESC)
                     }
-                    Spacer(modifier = Modifier.width(48.dp))
                 }
             }
         }
 
-        val hubScores by TechnicalScoreHub.scores.collectAsStateWithLifecycle()
-        val unifiedScores by com.example.domain.indicator.UnifiedScoreEngine.scores.collectAsStateWithLifecycle()
-        val liveQuotes by QuoteHub.sharedLiveQuotes.collectAsStateWithLifecycle()
+        val atomicSnapshot by com.example.data.repository.AtomicMarketSnapshotHub.snapshot.collectAsStateWithLifecycle()
+        val hubScores = atomicSnapshot.hubScores
+        val unifiedScores = atomicSnapshot.unifiedScores
+        val liveQuotes = atomicSnapshot.liveQuotes
 
         LazyColumn(
             state = listState,

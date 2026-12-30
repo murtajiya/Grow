@@ -835,6 +835,8 @@ fun IntradayPulseApp(
                     }
 
                     composable<PortfolioRoute> {
+                        val portfolioAnalytics by portfolioViewModel.portfolioAnalytics.collectAsStateWithLifecycle()
+                        val quickAiStates by portfolioViewModel.quickAiStates.collectAsStateWithLifecycle()
                         PortfolioScreen(
                             uiState = portfolioState,
                             watchlistSymbols = screenerState.watchlistSymbols,
@@ -864,7 +866,11 @@ fun IntradayPulseApp(
                             onDismissPdfExtractionPreview = portfolioViewModel::dismissPdfExtractionPreview,
                             onAnalyzeStockSwot = portfolioViewModel::analyzeStockSwot,
                             onOpenSettingsSync = { showSettingsDialog = true },
-                            marketRepository = marketRepository
+                            marketRepository = marketRepository,
+                            portfolioAnalytics = portfolioAnalytics,
+                            quickAiStates = quickAiStates,
+                            onSelectBenchmark = portfolioViewModel::setSelectedBenchmark,
+                            onRunQuickAi = portfolioViewModel::runQuickAiForStock
                         )
                     }
 
@@ -993,7 +999,9 @@ fun IntradayPulseApp(
                             onRemoveStock = screenerViewModel::removeNewDetectedStock,
                             onClearAll = screenerViewModel::clearNewDetectedStocks,
                             onBrowseScreener = { navigateTopLevel(ScreenerRoute) },
-                            marketRepository = marketRepository
+                            marketRepository = marketRepository,
+                            watchlistSymbols = screenerState.watchlistSymbols,
+                            onToggleWatchlist = screenerViewModel::toggleWatchlist
                         )
                     }
 
@@ -1063,6 +1071,7 @@ fun IntradayPulseApp(
                             onBack = { navController.popBackStack() },
                             onSelectPeriod = detailViewModel::selectPeriod,
                             onSelectInterval = detailViewModel::selectCandleInterval,
+                            onEnsureVgTimeframe = detailViewModel::ensureVgTimeframeLoaded,
                             onSetChartStyle = detailViewModel::setChartStyle,
                             onToggleVwap = detailViewModel::toggleVwap,
                             onToggleSma20 = detailViewModel::toggleSma20,

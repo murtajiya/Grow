@@ -206,7 +206,14 @@ data class PeerComparisonRow(
     val marginScore: Int? = null,
     val masScore: Int? = null,
     val totalScore: Int? = null,
-    val compositeScore: Double = 0.0
+    val compositeScore: Double = 0.0,
+    val industry: String = "",
+    val tags: List<String> = emptyList(),
+    val yoyGrowthPct: Double? = null,
+    val roePct: Double? = null,
+    val rocePct: Double? = null,
+    val peRatio: Double? = null,
+    val marginDeltaPct: Double? = null
 )
 
 @Serializable

@@ -1400,6 +1400,7 @@ private fun AddConditionPickerDialog(
     onSelectCondition: (ScreenerConditionType, Boolean) -> Unit
 ) {
     val marketColors = LocalMarketColors.current
+    var query by remember { mutableStateOf("") }
     val options = remember {
         listOf(
             ConditionPickerOption("mcap", ScreenerConditionType.MARKET_CAP, "1. Market Cap", "Market Cap > / < / between ₹ Cr"),
@@ -1409,10 +1410,17 @@ private fun AddConditionPickerDialog(
             ConditionPickerOption("sh", ScreenerConditionType.SHAREHOLDING_QOQ, "5. Shareholding QoQ (SS / F%)", "Promoter / FII / DII / F% quarterly change"),
             ConditionPickerOption("ms", ScreenerConditionType.MARGIN_SCORE, "6. Margin Score (MS)", "MS, OPM%, NPM%, EBITDA%, Margin Δ%"),
             ConditionPickerOption("ret", ScreenerConditionType.RETURN_PERIODS, "7. Multi-Period Returns (RS)", "1D% to 5Y% return thresholds"),
-            ConditionPickerOption("usg", ScreenerConditionType.UNIFIED_SCORE_GATE, "8. Unified Scores Gate (Any N of 5)", "Match Any N of FS, RS, SS, MS, MAS (0–100)"),
+            ConditionPickerOption("usg", ScreenerConditionType.UNIFIED_SCORE_GATE, "8. Unified Scores Gate (Any N of 7)", "Match Any N of TOT, TS, FS, RS, SS, MS, MAS & attribute tags"),
             ConditionPickerOption("pi", ScreenerConditionType.PRICE_INDICATORS, "9. Price Indicators (Multi-TF)", "5m–1D • Live/Completed • SMA/EMA, VWAP, Supertrend, BB, Ichimoku, 52W, RSI"),
             ConditionPickerOption("mac", ScreenerConditionType.MA_CROSS, "10. EMA / SMA Crossover (Multi-TF)", "5m–1D • Live/Completed • Fast EMA/SMA(N) vs Slow EMA/SMA(N)")
         )
+    }
+    val filteredOptions = remember(options, query) {
+        val q = query.trim().lowercase(Locale.US)
+        if (q.isEmpty()) options
+        else options.filter {
+            it.label.lowercase(Locale.US).contains(q) || it.hint.lowercase(Locale.US).contains(q)
+        }
     }
 
     AlertDialog(
@@ -1425,16 +1433,30 @@ private fun AddConditionPickerDialog(
             )
         },
         text = {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(420.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                itemsIndexed(
-                    items = options,
-                    key = { _, opt -> opt.id }
-                ) { _, opt ->
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    singleLine = true,
+                    placeholder = { Text("Search conditions, scores, tags…", style = MaterialTheme.typography.labelSmall) },
+                    shape = RoundedCornerShape(9.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("pick_condition_search")
+                )
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(360.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    itemsIndexed(
+                        items = filteredOptions,
+                        key = { _, opt -> opt.id }
+                    ) { _, opt ->
                     Surface(
                         shape = RoundedCornerShape(10.dp),
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
@@ -1461,6 +1483,7 @@ private fun AddConditionPickerDialog(
                             )
                         }
                     }
+                }
                 }
             }
         },

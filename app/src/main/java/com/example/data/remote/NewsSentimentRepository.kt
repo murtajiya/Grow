@@ -254,18 +254,19 @@ class NewsSentimentRepository(
         var lastError: Throwable? = null
         val collected = mutableListOf<RawNewsHeadline>()
 
-        // Always start with strict 7-day window so Google News returns live/recent news rather than old archives.
-        val windows = listOf("7d", "30d")
+        // Always fetch strict 7-day window first; only fall back to 14d if 0 fresh relevant items exist.
+        val windows = listOf("7d", "14d")
         for (window in windows) {
             try {
                 val items = fetchGoogleNewsRss(ticker, companyName, recencyWindow = window)
                 succeeded = true
                 collected.addAll(items)
-                val relevantRecentCount = collected.count {
-                    isWithinWindow(it.publishedAtMillis, nowMillis, RECENT_7D_MS) &&
+                val freshRelevantCount = collected.count {
+                    !com.example.domain.indicator.NewsSentimentAnalyzer.isNoiseHeadline(it.title) &&
+                        isWithinWindow(it.publishedAtMillis, nowMillis, RECENT_7D_MS) &&
                         isHeadlineRelevantToStock(it.title, ticker, companyName)
                 }
-                if (relevantRecentCount >= 3) {
+                if (freshRelevantCount > 0) {
                     break
                 }
             } catch (e: CancellationException) {
@@ -781,13 +782,16 @@ class NewsSentimentRepository(
     ): List<RawNewsHeadline> {
         if (items.isEmpty()) return emptyList()
 
-        // 1. Drop invalid future timestamps and ancient (> 60 days) headlines
+        // 1. Strict 14-day hard cutoff + drop SEO/filler noise + future timestamps
         val nonStale = items.filter { item ->
+            if (com.example.domain.indicator.NewsSentimentAnalyzer.isNoiseHeadline(item.title)) {
+                return@filter false
+            }
             val ts = item.publishedAtMillis
             if (ts <= 0L) {
                 true
             } else {
-                ts <= nowMillis + DAY_MS && (nowMillis - ts) <= MAX_NEWS_AGE_MS
+                ts <= nowMillis + DAY_MS && (nowMillis - ts) <= RECENT_14D_MS
             }
         }
         if (nonStale.isEmpty()) return emptyList()
@@ -801,20 +805,7 @@ class NewsSentimentRepository(
                 .thenBy { sourcePriorityRank(it.sourceFeed) }
         )
 
-        val deduped = deduplicateHeadlines(sorted)
-
-        // 3. Adaptive recency window: avoid mixing month-old items underneath breaking/recent headlines
-        val within7d = deduped.filter { isWithinWindow(it.publishedAtMillis, nowMillis, RECENT_7D_MS) }
-        val within14d = deduped.filter { isWithinWindow(it.publishedAtMillis, nowMillis, RECENT_14D_MS) }
-        val within30d = deduped.filter { isWithinWindow(it.publishedAtMillis, nowMillis, RECENT_30D_MS) }
-
-        val windowed = when {
-            within7d.size >= 5 -> within14d
-            within14d.size >= 3 -> within30d
-            else -> deduped
-        }
-
-        return windowed.take(15)
+        return deduplicateHeadlines(sorted).take(15)
     }
 
     private fun stripCorporateSuffixes(companyName: String): String {

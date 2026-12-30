@@ -1150,6 +1150,9 @@ class QuoteHub(
         val vgUpdates = runCatching {
             VolumeGainerEngine.recomputeBatchImmediate(freshBatch, forceRecompute = true)
         }.getOrDefault(emptyMap())
+        runCatching {
+            UnifiedVolumeGainerEngine.updateFromStocks(freshBatch)
+        }
 
         val prevSnapshots = _sharedLiveQuotes.value
         val nextSnapshots = LinkedHashMap<String, LiveQuoteSnapshot>(prevSnapshots.size + freshBatch.size * 2)
@@ -1224,12 +1227,21 @@ class QuoteHub(
                 volumeVsWeekAvgPercent = resolvedVgPct
             )
             nextQuotes[fullSym] = updatedStock
+            if (stock.week52High > 0.0 && stock.week52Low > 0.0) {
+                AtomicMarketSnapshotHub.record52WeekRange(
+                    symbol = fullSym,
+                    high52W = stock.week52High,
+                    low52W = stock.week52Low,
+                    updatedAtMillis = fetchedAtMillis
+                )
+            }
             UnifiedScoreEngine.invalidate(fullSym)
         }
 
         // Single atomic emission for Price + TS + VG% + latest candle tail
         _sharedLiveQuotes.value = Collections.unmodifiableMap(nextSnapshots)
         _quotes.value = Collections.unmodifiableMap(nextQuotes)
+        AtomicMarketSnapshotHub.notifyDataUpdated()
     }
 
     fun buildTrackedSymbolUnion(extraSymbols: Collection<String> = emptyList()): Set<String> {

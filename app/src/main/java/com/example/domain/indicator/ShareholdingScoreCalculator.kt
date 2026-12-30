@@ -43,6 +43,10 @@ object ShareholdingScoreCalculator {
         val promoterRow = data.rows.firstOrNull { it.holderGroup.equals("Promoter", ignoreCase = true) }
         val fiiRow = data.rows.firstOrNull { it.holderGroup.equals("FII", ignoreCase = true) }
         val diiRow = data.rows.firstOrNull { it.holderGroup.equals("DII", ignoreCase = true) }
+        val publicRow = data.rows.firstOrNull {
+            it.holderGroup.contains("Public", ignoreCase = true) ||
+                it.holderGroup.contains("Retail", ignoreCase = true)
+        }
 
         val promoterLatest = promoterRow?.latestPct?.takeIf { it.isFinite() }
         val promoterPrev = promoterRow?.previousPct?.takeIf { it.isFinite() }
@@ -59,6 +63,11 @@ object ShareholdingScoreCalculator {
         val diiQoq = diiRow?.qoqChangePp?.takeIf { it.isFinite() }
             ?: diffOrNull(diiLatest, diiPrev)
 
+        val publicLatest = publicRow?.latestPct?.takeIf { it.isFinite() }
+        val publicPrev = publicRow?.previousPct?.takeIf { it.isFinite() }
+        val publicQoq = publicRow?.qoqChangePp?.takeIf { it.isFinite() }
+            ?: diffOrNull(publicLatest, publicPrev)
+
         val latestParts = listOfNotNull(promoterLatest, fiiLatest, diiLatest)
         val prevParts = listOfNotNull(promoterPrev, fiiPrev, diiPrev)
         val qoqParts = listOfNotNull(promoterQoq, fiiQoq, diiQoq)
@@ -73,6 +82,8 @@ object ShareholdingScoreCalculator {
             fiiQoq = fiiQoq,
             diiLatest = diiLatest,
             diiQoq = diiQoq,
+            publicLatest = publicLatest,
+            publicQoq = publicQoq,
             pdfLatest = pdfLatest,
             pdfQoq = pdfQoq,
             latestQuarterLabel = data.latestQuarterLabel,
@@ -87,6 +98,8 @@ object ShareholdingScoreCalculator {
         fiiQoq: Double?,
         diiLatest: Double?,
         diiQoq: Double?,
+        publicLatest: Double? = null,
+        publicQoq: Double? = null,
         pdfLatest: Double?,
         pdfQoq: Double?,
         latestQuarterLabel: String?,
@@ -98,6 +111,8 @@ object ShareholdingScoreCalculator {
         fiiQoqPct = fiiQoq,
         diiLatestPct = diiLatest,
         diiQoqPct = diiQoq,
+        publicLatestPct = publicLatest,
+        publicQoqPct = publicQoq,
         pdfLatestPct = pdfLatest,
         pdfQoqPct = pdfQoq,
         latestQuarterLabel = latestQuarterLabel,

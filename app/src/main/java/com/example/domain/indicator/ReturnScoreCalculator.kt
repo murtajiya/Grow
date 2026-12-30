@@ -17,13 +17,12 @@ import kotlin.math.roundToInt
  */
 object ReturnScoreCalculator {
 
-    // Equal 20% weight strictly across 1W%, 1M%, 3M%, 6M%, 1Y% (skip nulls & re-normalize).
-    // 1D%, 5Y%, and All% are display-only and excluded from RS score calculation.
-    private const val WEIGHT_1W = 0.20
-    private const val WEIGHT_1M = 0.20
-    private const val WEIGHT_3M = 0.20
-    private const val WEIGHT_6M = 0.20
-    private const val WEIGHT_1Y = 0.20
+    // Clean 4-horizon weights across 1M, 3M, 6M, 1Y (equal 25% each; skip nulls & re-normalize).
+    // 1D, 3Y, 5Y, and All are display-only. 1W is used as fallback only when 1M..1Y are unavailable.
+    private const val WEIGHT_1M = 0.25
+    private const val WEIGHT_3M = 0.25
+    private const val WEIGHT_6M = 0.25
+    private const val WEIGHT_1Y = 0.25
 
     fun evaluate(
         return1D: Double?,
@@ -34,7 +33,11 @@ object ReturnScoreCalculator {
         return1Y: Double?,
         return5Y: Double?,
         returnAll: Double? = null,
-        return3Y: Double? = null
+        return3Y: Double? = null,
+        benchmark1M: Double? = null,
+        benchmark3M: Double? = null,
+        benchmark6M: Double? = null,
+        benchmark1Y: Double? = null
     ): ReturnScoreSummary {
         val d1 = return1D?.takeIf { it.isFinite() }
         val w1 = return1W?.takeIf { it.isFinite() }
@@ -46,26 +49,50 @@ object ReturnScoreCalculator {
         val y5 = return5Y?.takeIf { it.isFinite() }
         val all = returnAll?.takeIf { it.isFinite() }
 
-        var weightedSum = 0.0
-        var totalWeight = 0.0
-
-        fun accumulate(pct: Double?, weight: Double, negFloor: Double, posCap: Double) {
+        // Part 1 (50%): Absolute Return Score across 1M / 3M / 6M / 1Y (fallback to 1W if absent)
+        var absSum = 0.0
+        var absWeight = 0.0
+        fun accumAbs(pct: Double?, weight: Double, negFloor: Double, posCap: Double) {
             if (pct == null) return
-            weightedSum += scoreReturn(pct, negFloor, posCap) * weight
-            totalWeight += weight
+            absSum += scoreReturn(pct, negFloor, posCap) * weight
+            absWeight += weight
         }
+        accumAbs(m1, WEIGHT_1M, negFloor = -18.0, posCap = 20.0)
+        accumAbs(m3, WEIGHT_3M, negFloor = -28.0, posCap = 35.0)
+        accumAbs(m6, WEIGHT_6M, negFloor = -35.0, posCap = 50.0)
+        accumAbs(y1, WEIGHT_1Y, negFloor = -45.0, posCap = 80.0)
+        if (absWeight <= 0.0 && w1 != null) {
+            accumAbs(w1, 1.0, negFloor = -10.0, posCap = 10.0)
+        }
+        val absScore: Double? = if (absWeight > 0.0) absSum / absWeight else null
 
-        accumulate(w1, WEIGHT_1W, negFloor = -10.0, posCap = 10.0)
-        accumulate(m1, WEIGHT_1M, negFloor = -18.0, posCap = 20.0)
-        accumulate(m3, WEIGHT_3M, negFloor = -28.0, posCap = 35.0)
-        accumulate(m6, WEIGHT_6M, negFloor = -35.0, posCap = 50.0)
-        accumulate(y1, WEIGHT_1Y, negFloor = -45.0, posCap = 80.0)
+        // Part 2 (50%): Excess Return / Outperformance Score (Stock - Benchmark) across 1M / 3M / 6M / 1Y
+        val b1M = benchmark1M?.takeIf { it.isFinite() }
+        val b3M = benchmark3M?.takeIf { it.isFinite() }
+        val b6M = benchmark6M?.takeIf { it.isFinite() }
+        val b1Y = benchmark1Y?.takeIf { it.isFinite() }
+
+        var exSum = 0.0
+        var exWeight = 0.0
+        fun accumExcess(stockRet: Double?, benchRet: Double?, weight: Double, bandPct: Double) {
+            if (stockRet == null || benchRet == null) return
+            val excess = stockRet - benchRet
+            exSum += scoreReturn(excess, negFloor = -bandPct, posCap = bandPct) * weight
+            exWeight += weight
+        }
+        accumExcess(m1, b1M, WEIGHT_1M, bandPct = 15.0)
+        accumExcess(m3, b3M, WEIGHT_3M, bandPct = 22.0)
+        accumExcess(m6, b6M, WEIGHT_6M, bandPct = 30.0)
+        accumExcess(y1, b1Y, WEIGHT_1Y, bandPct = 40.0)
+        val excessScore: Double? = if (exWeight > 0.0) exSum / exWeight else null
 
         val hasMultiPeriod = w1 != null || m1 != null || m3 != null || m6 != null || y1 != null
-        val score = if (totalWeight > 0.0) {
-            (weightedSum / totalWeight).roundToInt().coerceIn(0, 100)
-        } else {
-            50
+        val score = when {
+            absScore != null && excessScore != null ->
+                (absScore * 0.50 + excessScore * 0.50).roundToInt().coerceIn(0, 100)
+            absScore != null -> absScore.roundToInt().coerceIn(0, 100)
+            excessScore != null -> excessScore.roundToInt().coerceIn(0, 100)
+            else -> 50
         }
 
         return ReturnScoreSummary(

@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.data.repository.AtomicMarketSnapshotHub
 import com.example.data.repository.MarketRepository
 import com.example.data.repository.QuoteHub
 import com.example.domain.indicator.ExchangeDeduplicator
@@ -66,6 +67,7 @@ import com.example.ui.components.TradingViewCompactTable
 import com.example.ui.components.TradingViewDisplayMode
 import com.example.ui.components.TradingViewModeSwitcherBar
 import com.example.ui.components.TradingViewWideChartsList
+import com.example.ui.components.applyCached52WeekRange
 import com.example.ui.components.applyLiveQuoteSnapshot
 import com.example.ui.components.rememberPersistedTradingViewMode
 import com.example.ui.components.toMultiModeStockItem
@@ -86,7 +88,9 @@ fun NewStocksWatchlistScreen(
     @Suppress("UNUSED_PARAMETER") onClearAll: () -> Unit,
     onBrowseScreener: () -> Unit,
     modifier: Modifier = Modifier,
-    marketRepository: MarketRepository? = null
+    marketRepository: MarketRepository? = null,
+    watchlistSymbols: Set<String> = emptySet(),
+    onToggleWatchlist: ((String) -> Unit)? = null
 ) {
     val marketColors = LocalMarketColors.current
     val (selectedMode, onSelectMode) = rememberPersistedTradingViewMode(
@@ -120,9 +124,53 @@ fun NewStocksWatchlistScreen(
     // Strict zero-network cache map used lazily by visible Cards when liveStock.candles is empty.
     val cachedCardCandles = remember { mutableStateMapOf<String, List<OhlcCandle>>() }
 
-    val liveQuotes by QuoteHub.sharedLiveQuotes.collectAsStateWithLifecycle()
+    val atomicSnapshot by AtomicMarketSnapshotHub.snapshot.collectAsStateWithLifecycle()
+    val liveQuotes = atomicSnapshot.liveQuotes
+    val ranges52W = atomicSnapshot.ranges52W
 
-    val multiModeItems = remember(orderedEntries, liveBySymbol, liveByTicker, liveQuotes) {
+    // Populate cached 52W High/Low ranges from locally cached daily candles (0 network calls).
+    LaunchedEffect(orderedEntries, marketRepository) {
+        if (marketRepository == null || orderedEntries.isEmpty()) return@LaunchedEffect
+        withContext(Dispatchers.IO) {
+            for (entry in orderedEntries) {
+                val existing = AtomicMarketSnapshotHub.resolve52WeekRange(
+                    AtomicMarketSnapshotHub.ranges52W.value,
+                    entry.symbol
+                )
+                if (existing != null) continue
+                val querySymbol = when {
+                    entry.symbol.contains('.') -> entry.symbol
+                    entry.exchange.equals("BSE", ignoreCase = true) -> "${entry.symbol}.BO"
+                    else -> "${entry.symbol}.NS"
+                }
+                val altSymbol = when {
+                    querySymbol.endsWith(".NS", ignoreCase = true) ->
+                        "${querySymbol.substringBeforeLast('.')}.BO"
+                    querySymbol.endsWith(".BO", ignoreCase = true) ->
+                        "${querySymbol.substringBeforeLast('.')}.NS"
+                    else -> null
+                }
+                val cached = runCatching {
+                    marketRepository.getCachedDailyCandlesForSr(querySymbol)
+                        .ifEmpty {
+                            if (querySymbol != entry.symbol) {
+                                marketRepository.getCachedDailyCandlesForSr(entry.symbol)
+                            } else emptyList()
+                        }
+                        .ifEmpty {
+                            if (altSymbol != null) {
+                                marketRepository.getCachedDailyCandlesForSr(altSymbol)
+                            } else emptyList()
+                        }
+                }.getOrNull().orEmpty()
+                if (cached.isNotEmpty()) {
+                    AtomicMarketSnapshotHub.record52WeekRangeFromCandles(entry.symbol, cached)
+                }
+            }
+        }
+    }
+
+    val multiModeItems = remember(orderedEntries, liveBySymbol, liveByTicker, liveQuotes, ranges52W) {
         orderedEntries.map { entry ->
             val symUpper = entry.symbol.uppercase(Locale.US)
             val normTicker = ExchangeDeduplicator.normalizeTicker(entry.ticker, entry.symbol)
@@ -150,7 +198,11 @@ fun NewStocksWatchlistScreen(
                     matchedGroups = entry.matchedGroups
                 )
             }
-            baseItem.applyLiveQuoteSnapshot(QuoteHub.resolveLiveSnapshot(liveQuotes, entry.symbol))
+            baseItem
+                .applyLiveQuoteSnapshot(QuoteHub.resolveLiveSnapshot(liveQuotes, entry.symbol))
+                .applyCached52WeekRange(
+                    AtomicMarketSnapshotHub.resolve52WeekRange(ranges52W, entry.symbol)
+                )
         }
     }
 
@@ -272,6 +324,8 @@ fun NewStocksWatchlistScreen(
                         tabKey = NEW_STOCKS_TAB_KEY,
                         showNewStocksColumns = true,
                         onDeleteStock = onRemoveStock,
+                        watchlistSymbols = watchlistSymbols,
+                        onToggleWatchlist = onToggleWatchlist,
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()

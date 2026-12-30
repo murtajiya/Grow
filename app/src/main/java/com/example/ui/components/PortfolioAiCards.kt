@@ -131,50 +131,20 @@ fun PortfolioSummaryAndAiReviewCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text(
-                        text = "AI Portfolio TS & FS Health",
-                        style = MaterialTheme.typography.titleSmall.copy(fontSize = 12.5.sp),
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Spacer(modifier = Modifier.width(6.dp))
-                FilledTonalButton(
-                    onClick = onReviewPortfolioAi,
-                    enabled = uiState.portfolioAiState !is AiPortfolioUiState.Loading,
-                    shape = RoundedCornerShape(8.dp),
-                    contentPadding = PaddingValues(horizontal = 9.dp, vertical = 0.dp),
-                    modifier = Modifier
-                        .height(28.dp)
-                        .testTag("portfolio_ai_review_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.AutoAwesome,
-                        contentDescription = "Run AI portfolio review",
-                        modifier = Modifier.size(13.dp)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = when (uiState.portfolioAiState) {
-                            is AiPortfolioUiState.Loading -> "Analyzing..."
-                            is AiPortfolioUiState.Success -> "Refresh"
-                            else -> "AI Review"
-                        },
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 10.5.sp,
-                            fontWeight = FontWeight.SemiBold
-                        ),
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                }
+                Text(
+                    text = "Portfolio Summary",
+                    style = MaterialTheme.typography.titleSmall.copy(fontSize = 12.5.sp),
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "${uiState.holdings.size} Holdings",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    color = marketColors.subtleText,
+                    maxLines = 1
+                )
             }
 
             Spacer(modifier = Modifier.height(7.dp))
@@ -205,32 +175,6 @@ fun PortfolioSummaryAndAiReviewCard(
                     valueColor = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.weight(0.75f)
                 )
-            }
-
-            when (val ai = uiState.portfolioAiState) {
-                AiPortfolioUiState.Idle -> Unit
-                AiPortfolioUiState.Loading -> {
-                    Spacer(modifier = Modifier.height(5.dp))
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                    Spacer(modifier = Modifier.height(3.dp))
-                    Text(
-                        text = "Analyzing sector mix, multi-timeframe TS & FS growth...",
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                        color = marketColors.subtleText
-                    )
-                }
-                is AiPortfolioUiState.Error -> {
-                    Spacer(modifier = Modifier.height(5.dp))
-                    AiErrorBanner(
-                        message = ai.message,
-                        onRetry = onReviewPortfolioAi,
-                        testTag = "portfolio_ai_review_error"
-                    )
-                }
-                is AiPortfolioUiState.Success -> {
-                    Spacer(modifier = Modifier.height(5.dp))
-                    PortfolioAiReviewPanel(review = ai.review)
-                }
             }
         }
     }
@@ -481,6 +425,7 @@ fun PortfolioHoldingCard(
     onRemove: (String) -> Unit,
     onAnalyzeAi: (IntradayStock) -> Unit,
     onAnalyzeSwot: (IntradayStock, Boolean) -> Unit = { _, _ -> },
+    onOpenUnifiedAnalyze: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val marketColors = LocalMarketColors.current
@@ -802,8 +747,13 @@ fun PortfolioHoldingCard(
 
                 Spacer(modifier = Modifier.height(8.dp))
 
-                // Box 2b — Volume Gainer (VG): Header + Prev & SMA 5/10/20/30/50/100/200 grid
-                val vgMap by VolumeGainerEngine.results.collectAsStateWithLifecycle()
+                // Box 2b — Slim 8-TF VG-MTF strip + existing Volume Gainer (VG) box (unchanged)
+                val vgAtomicSnapshot by com.example.data.repository.AtomicMarketSnapshotHub.snapshot.collectAsStateWithLifecycle()
+                val vgMap = vgAtomicSnapshot.vgResults
+                val uvgMap = vgAtomicSnapshot.unifiedVgResults
+                val uvgSnapshot = remember(uvgMap, holding.symbol) {
+                    com.example.data.repository.UnifiedVolumeGainerEngine.resolve(uvgMap, holding.symbol)
+                }
                 val vg = remember(vgMap, holding.symbol, stock) {
                     val resolved = VolumeGainerEngine.resolve(vgMap, holding.symbol)
                     if (resolved != null && (stock.volume <= 0L || resolved.currentVolume == stock.volume)) {
@@ -812,6 +762,11 @@ fun PortfolioHoldingCard(
                         VolumeGainerEngine.computeImmediate(stock)
                     }
                 }
+                VgMtfStrip(
+                    ticker = ticker,
+                    snapshot = uvgSnapshot,
+                    modifier = Modifier.padding(bottom = 5.dp)
+                )
                 VolumeGainerHoldingBox(
                     ticker = ticker,
                     vg = vg,
@@ -1164,144 +1119,78 @@ fun PortfolioHoldingCard(
                 )
                 Spacer(modifier = Modifier.height(5.dp))
 
-                // Sleek Single-Row Action Bar: Refresh AI + SWOT + Chart + Watchlist Bookmark (All Preserved)
+                // Single unified one-click Analyze action + Chart + Watchlist pin
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     FilledTonalButton(
-                        onClick = { onAnalyzeAi(stock) },
-                        enabled = item.aiState !is AiStockUiState.Loading,
-                        shape = RoundedCornerShape(7.dp),
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                        modifier = Modifier
-                            .weight(1.05f)
-                            .height(26.dp)
-                            .testTag("portfolio_ai_btn_$ticker")
-                    ) {
-                        if (item.aiState is AiStockUiState.Loading) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(11.dp),
-                                strokeWidth = 1.8.dp
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Rounded.AutoAwesome,
-                                contentDescription = null,
-                                modifier = Modifier.size(12.dp)
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(3.dp))
-                        Text(
-                            text = when (item.aiState) {
-                                is AiStockUiState.Loading -> "Running..."
-                                is AiStockUiState.Success -> "Refresh AI"
-                                else -> "AI Deep Dive"
-                            },
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-
-                    OutlinedButton(
                         onClick = {
-                            if (item.swotState is SwotUiState.Success) {
-                                isAnalysisExpanded = !isAnalysisExpanded
-                            } else if (item.swotState !is SwotUiState.Loading) {
-                                onAnalyzeSwot(stock, false)
+                            if (onOpenUnifiedAnalyze != null) {
+                                onOpenUnifiedAnalyze(holding.symbol)
+                            } else {
+                                onAnalyzeAi(stock)
                             }
                         },
-                        enabled = item.swotState !is SwotUiState.Loading,
                         shape = RoundedCornerShape(7.dp),
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                         modifier = Modifier
-                            .weight(0.95f)
-                            .height(26.dp)
-                            .testTag("portfolio_swot_btn_$ticker")
+                            .weight(1f)
+                            .height(36.dp)
+                            .testTag("portfolio_analyze_btn_$ticker")
                     ) {
-                        if (item.swotState is SwotUiState.Loading) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(11.dp),
-                                strokeWidth = 1.8.dp
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Rounded.GridView,
-                                contentDescription = "SWOT Analysis for $ticker",
-                                modifier = Modifier.size(12.dp)
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(3.dp))
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = "Analyze $ticker",
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
                         Text(
-                            text = when {
-                                item.swotState is SwotUiState.Loading -> "SWOT..."
-                                item.swotState is SwotUiState.Success && isAnalysisExpanded -> "Hide SWOT"
-                                item.swotState is SwotUiState.Success -> "SWOT"
-                                else -> "AI SWOT"
-                            },
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                            text = "Analyze",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            ),
                             maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
+                            softWrap = false
                         )
                     }
 
                     OutlinedButton(
                         onClick = { onOpenChart(holding.symbol) },
                         shape = RoundedCornerShape(7.dp),
-                        contentPadding = PaddingValues(horizontal = 7.dp, vertical = 0.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                         modifier = Modifier
-                            .height(26.dp)
+                            .height(36.dp)
                             .testTag("portfolio_chart_btn_$ticker")
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.ShowChart,
-                            contentDescription = null,
-                            modifier = Modifier.size(12.dp)
+                            contentDescription = "Open chart for $ticker",
+                            modifier = Modifier.size(13.dp)
                         )
-                        Spacer(modifier = Modifier.width(3.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
                         Text(
                             text = "Chart",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
                             maxLines = 1,
                             softWrap = false
                         )
                     }
 
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(26.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .clickable { onToggleWatchlist(holding.symbol) }
-                            .testTag("portfolio_pin_$ticker")
+                    IconButton(
+                        onClick = { onToggleWatchlist(holding.symbol) },
+                        modifier = Modifier.testTag("portfolio_pin_$ticker")
                     ) {
                         Icon(
                             imageVector = if (isWatchlisted) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
                             contentDescription = if (isWatchlisted) "Pinned to Watchlist" else "Add to Watchlist",
                             tint = if (isWatchlisted) MaterialTheme.colorScheme.primary else marketColors.subtleText,
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                 }
-
-                Spacer(modifier = Modifier.height(5.dp))
-
-                // Compact Default-Collapsed AI & SWOT Analysis Summary Dropdown
-                PortfolioAiSwotDropdownSection(
-                    ticker = ticker,
-                    stock = stock,
-                    shareholdingScore = item.shareholdingScore,
-                    aiState = item.aiState,
-                    swotState = item.swotState,
-                    expanded = isAnalysisExpanded,
-                    onToggleExpand = { isAnalysisExpanded = !isAnalysisExpanded },
-                    onRetryAi = { onAnalyzeAi(stock) },
-                    onRefreshSwot = { onAnalyzeSwot(stock, true) }
-                )
             }
         }
     }

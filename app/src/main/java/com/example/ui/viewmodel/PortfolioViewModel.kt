@@ -20,12 +20,16 @@ import com.example.data.repository.StockEnrichmentRepository
 import com.example.data.repository.SwotAnalysisRepository
 import com.example.domain.indicator.ExchangeDeduplicator
 import com.example.domain.indicator.ExtractedPdfStock
+import com.example.domain.indicator.PortfolioAnalyticsEngine
+import com.example.domain.indicator.PortfolioAnalyticsSnapshot
+import com.example.domain.indicator.PortfolioBenchmarkOption
 import com.example.domain.indicator.PortfolioCsvCodec
 import com.example.domain.indicator.PortfolioPdfStockExtractor
 import com.example.domain.indicator.ShareholdingScoreCalculator
 import com.example.domain.indicator.UnmatchedPdfRow
 import com.example.domain.model.AiPortfolioReview
 import com.example.domain.model.AiStockAnalysis
+import com.example.domain.model.QuickAiTake
 import com.example.domain.model.ChartTimeframe
 import com.example.domain.model.CorporateAnnouncement
 import com.example.domain.model.HoldingSortField
@@ -81,6 +85,13 @@ sealed interface AiPortfolioUiState {
     data object Loading : AiPortfolioUiState
     data class Success(val review: AiPortfolioReview) : AiPortfolioUiState
     data class Error(val message: String) : AiPortfolioUiState
+}
+
+sealed interface QuickAiUiState {
+    data class Idle(val cachedTake: QuickAiTake? = null) : QuickAiUiState
+    data class Loading(val cachedTake: QuickAiTake? = null) : QuickAiUiState
+    data class Success(val take: QuickAiTake) : QuickAiUiState
+    data class Error(val message: String, val cachedTake: QuickAiTake? = null) : QuickAiUiState
 }
 
 @Stable
@@ -197,9 +208,14 @@ class PortfolioViewModel(
     private val pnlHistoryStateFlow = MutableStateFlow(PortfolioPnlHistoryState())
     private val remoteSearchResultsFlow = MutableStateFlow<List<IntradayStock>>(emptyList())
     private val isSearchingRemoteFlow = MutableStateFlow(false)
+    private val selectedBenchmarkFlow = MutableStateFlow(PortfolioBenchmarkOption.NIFTY_50)
+    private val benchmarkCandlesFlow = MutableStateFlow<Map<String, List<OhlcCandle>>>(emptyMap())
+    private val quickAiStatesFlow = MutableStateFlow<Map<String, QuickAiUiState>>(emptyMap())
+    private val requestedBenchmarkSymbols = ConcurrentHashMap.newKeySet<String>()
     private var pdfExtractionJob: Job? = null
     private var liveQuotePollingJob: Job? = null
     private var pnlHistorySyncJob: Job? = null
+    private var benchmarkHistoryJob: Job? = null
     private var cloudSyncJob: Job? = null
 
     private val initialPortfolioUiState: PortfolioUiState = PortfolioUiState(isMarketLoading = true)
@@ -365,14 +381,53 @@ class PortfolioViewModel(
             initialValue = initialPortfolioUiState
         )
 
+    /**
+     * Computed ONCE on [Dispatchers.Default] strictly when Room universe, holdings, cached daily
+     * candles, or selected benchmark changes — completely isolated from live QuoteHub ticks so
+     * scrolling & live ticking stay lag-free.
+     */
+    val portfolioAnalytics: StateFlow<PortfolioAnalyticsSnapshot> = combine(
+        baseDataFlow.map { it.stocks to it.holdings }.distinctUntilChanged { old, new ->
+            old.second == new.second && old.first.size == new.first.size &&
+                (old.first.isEmpty() && new.first.isEmpty() || old.first === new.first)
+        },
+        pnlHistoryStateFlow.map { it.candlesBySymbol },
+        benchmarkCandlesFlow,
+        selectedBenchmarkFlow
+    ) { (stocks, holdings), stockCandles, benchCandles, benchmark ->
+        val matched = indexStocksForHoldings(holdings, stocks, emptyMap())
+        val holdingUiList = holdings.map { h ->
+            val ticker = ExchangeDeduplicator.normalizeTicker(h.symbol, h.symbol)
+            val stock = matched.bySymbol[h.symbol.uppercase()] ?: matched.byTicker[ticker]
+            PortfolioHoldingUi(holding = h, stock = stock)
+        }
+        PortfolioAnalyticsEngine.compute(
+            holdings = holdingUiList,
+            universeStocks = stocks,
+            candlesBySymbol = stockCandles,
+            benchmarkCandlesBySymbol = benchCandles,
+            deepDataBySymbol = enrichmentRepository.getAllCachedDeepFinancialData(),
+            selectedBenchmark = benchmark
+        )
+    }.flowOn(Dispatchers.Default)
+        .catch { e ->
+            Log.w(TAG, "Portfolio analytics error: ${e.message}")
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = PortfolioAnalyticsSnapshot()
+        )
+
+    val quickAiStates: StateFlow<Map<String, QuickAiUiState>> = quickAiStatesFlow
+
     init {
         viewModelScope.launch(Dispatchers.IO) {
             runCatching { swotRepository.preloadCache() }
                 .onFailure { if (it is CancellationException) throw it }
             runCatching {
-                val cachedAi = com.example.data.local.AiStockCacheStore.getSharedOrNull()
-                    ?.getAllFreshStockAnalyses()
-                    .orEmpty()
+                val store = com.example.data.local.AiStockCacheStore.getSharedOrNull()
+                val cachedAi = store?.getAllFreshStockAnalyses().orEmpty()
                 if (cachedAi.isNotEmpty()) {
                     stockAiStatesFlow.update { existing ->
                         val merged = LinkedHashMap(existing)
@@ -382,13 +437,126 @@ class PortfolioViewModel(
                         merged
                     }
                 }
+                val cachedQuick = store?.getAllQuickTakes().orEmpty()
+                if (cachedQuick.isNotEmpty()) {
+                    quickAiStatesFlow.update { existing ->
+                        val merged = LinkedHashMap(existing)
+                        cachedQuick.forEach { (normKey, take) ->
+                            merged.putIfAbsent(normKey, QuickAiUiState.Success(take))
+                        }
+                        merged
+                    }
+                }
+                val cachedReview = store?.getCachedPortfolioReview()
+                if (cachedReview != null && portfolioAiStateFlow.value is AiPortfolioUiState.Idle) {
+                    portfolioAiStateFlow.value = AiPortfolioUiState.Success(cachedReview)
+                }
             }.onFailure { if (it is CancellationException) throw it }
         }
         startPortfolioLiveQuoteSync()
         startPortfolioPnlHistorySync()
+        startBenchmarkHistoryOneShotSync()
         startPortfolioRemoteSearch()
         if (cloudSyncRepository != null && currentUserId != null) {
             startRealtimeCloudSync(cloudSyncRepository, currentUserId)
+        }
+    }
+
+    fun setSelectedBenchmark(option: PortfolioBenchmarkOption) {
+        selectedBenchmarkFlow.value = option
+    }
+
+    fun runQuickAiForStock(symbol: String) {
+        val normKey = com.example.data.local.AiStockCacheStore.normalizeKey(symbol)
+        val existing = quickAiStatesFlow.value[normKey]
+        if (existing is QuickAiUiState.Loading) return
+        val cachedTake = when (existing) {
+            is QuickAiUiState.Success -> existing.take
+            is QuickAiUiState.Error -> existing.cachedTake
+            is QuickAiUiState.Idle -> existing.cachedTake
+            else -> null
+        }
+        val row = portfolioAnalytics.value.rowsBySymbol[symbol.uppercase()]
+            ?: portfolioAnalytics.value.valuationRows.firstOrNull {
+                com.example.data.local.AiStockCacheStore.normalizeKey(it.symbol) == normKey
+            } ?: return
+
+        quickAiStatesFlow.update { it + (normKey to QuickAiUiState.Loading(cachedTake)) }
+        viewModelScope.launch {
+            val result = aiService.quickAnalyzeStock(
+                symbol = row.symbol,
+                ticker = row.ticker,
+                summaryJson = row.toCompactAiSummaryJson()
+            )
+            result.fold(
+                onSuccess = { take ->
+                    quickAiStatesFlow.update { it + (normKey to QuickAiUiState.Success(take)) }
+                },
+                onFailure = { err ->
+                    quickAiStatesFlow.update {
+                        it + (normKey to QuickAiUiState.Error(err.localizedMessage ?: "Quick AI failed", cachedTake))
+                    }
+                }
+            )
+        }
+    }
+
+    /**
+     * One-shot loader for Nifty 50, Sensex, and holdings' mapped sectoral index daily candles.
+     * Checks local RAM/Room cache first (0 network calls). Fetches each missing symbol at most ONCE
+     * per session — zero polling during live market hours.
+     */
+    private fun startBenchmarkHistoryOneShotSync() {
+        viewModelScope.launch {
+            combine(
+                prefsRepository.portfolioHoldings.map { it.map { h -> h.symbol.uppercase() }.distinct().sorted() }.distinctUntilChanged(),
+                baseDataFlow.map { it.stocks.isNotEmpty() }.distinctUntilChanged()
+            ) { holdingsSymbols, hasUniverse ->
+                holdingsSymbols to hasUniverse
+            }.collect { (holdingsSymbols, _) ->
+                if (holdingsSymbols.isEmpty()) return@collect
+                benchmarkHistoryJob?.cancel()
+                benchmarkHistoryJob = viewModelScope.launch(Dispatchers.IO) {
+                    val matched = indexStocksForHoldings(latestHoldings, latestStocks, emptyMap())
+                    val holdingUiList = latestHoldings.map { h ->
+                        val ticker = ExchangeDeduplicator.normalizeTicker(h.symbol, h.symbol)
+                        PortfolioHoldingUi(h, matched.bySymbol[h.symbol.uppercase()] ?: matched.byTicker[ticker])
+                    }
+                    val targetSymbols = PortfolioAnalyticsEngine.sectorIndexYahooSymbolsForHoldings(holdingUiList)
+                    val current = benchmarkCandlesFlow.value
+                    val loaded = LinkedHashMap<String, List<OhlcCandle>>(current)
+                    var changed = false
+                    for (sym in targetSymbols) {
+                        if (loaded[sym]?.size ?: 0 >= 20) continue
+                        val cached = runCatching { marketRepository.getCachedDailyCandlesForSr(sym) }.getOrNull().orEmpty()
+                        if (cached.size >= 20) {
+                            loaded[sym] = cached
+                            changed = true
+                            continue
+                        }
+                        if (!requestedBenchmarkSymbols.add(sym)) continue
+                        val fetched = runCatching {
+                            marketRepository.fetchCandlesForTimeframe(sym, ChartTimeframe.D1).getOrNull().orEmpty()
+                        }.getOrDefault(emptyList())
+                        if (fetched.isNotEmpty()) {
+                            loaded[sym] = fetched
+                            changed = true
+                        }
+                    }
+                    // Cache-only alias/fallback index lookup (0 extra network calls)
+                    for (aliasSym in PortfolioAnalyticsEngine.CACHE_ONLY_FALLBACK_INDEX_SYMBOLS) {
+                        if (loaded[aliasSym]?.size ?: 0 >= 2) continue
+                        val cached = runCatching { marketRepository.getCachedDailyCandlesForSr(aliasSym) }.getOrNull().orEmpty()
+                        if (cached.size >= 2) {
+                            loaded[aliasSym] = cached
+                            changed = true
+                        }
+                    }
+                    if (changed) {
+                        benchmarkCandlesFlow.value = loaded
+                    }
+                }
+            }
         }
     }
 
@@ -1701,6 +1869,11 @@ class PortfolioViewModel(
             val result = aiService.reviewPortfolio(pairs)
             result.fold(
                 onSuccess = { review ->
+                    viewModelScope.launch(Dispatchers.IO) {
+                        runCatching {
+                            com.example.data.local.AiStockCacheStore.getSharedOrNull()?.putPortfolioReview(review)
+                        }
+                    }
                     portfolioAiStateFlow.value = AiPortfolioUiState.Success(review)
                 },
                 onFailure = { error ->
@@ -1970,6 +2143,23 @@ class PortfolioViewModel(
                     compareBy<PortfolioHoldingUi> { it.stock == null }
                         .thenBy { it.stock?.changePercent ?: Double.POSITIVE_INFINITY }
                         .thenBy { it.holding.symbol.uppercase() }
+                }
+                items.sortedWith(comparator)
+            }
+            HoldingSortField.VG_SCORE -> {
+                val vgMap = com.example.data.repository.VolumeGainerEngine.results.value
+                val comparator = if (sortState.descending) {
+                    compareBy<PortfolioHoldingUi> {
+                        com.example.data.repository.VolumeGainerEngine.resolve(vgMap, it.stock?.metadata?.symbol ?: it.holding.symbol)?.hasData != true
+                    }.thenByDescending {
+                        com.example.data.repository.VolumeGainerEngine.resolve(vgMap, it.stock?.metadata?.symbol ?: it.holding.symbol)?.vgScore ?: -1
+                    }.thenBy { it.holding.symbol.uppercase() }
+                } else {
+                    compareBy<PortfolioHoldingUi> {
+                        com.example.data.repository.VolumeGainerEngine.resolve(vgMap, it.stock?.metadata?.symbol ?: it.holding.symbol)?.hasData != true
+                    }.thenBy {
+                        com.example.data.repository.VolumeGainerEngine.resolve(vgMap, it.stock?.metadata?.symbol ?: it.holding.symbol)?.vgScore ?: Int.MAX_VALUE
+                    }.thenBy { it.holding.symbol.uppercase() }
                 }
                 items.sortedWith(comparator)
             }

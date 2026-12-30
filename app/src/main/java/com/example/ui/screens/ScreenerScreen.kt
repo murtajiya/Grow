@@ -1204,30 +1204,39 @@ fun ScreenerScreen(
                 }
                 val exchangeCloseTs = feedStatus?.exchangeTimestampMillis?.takeIf { it > 0L }
                     ?: uiState.lastSyncedMillis
-                Box(
-                    modifier = Modifier
-                        .size(5.dp)
-                        .clip(CircleShape)
-                        .background(dotColor.copy(alpha = dotAlpha))
-                )
+                val pillAlreadyShowsClosed = uiState.isAutoLiveEnabled && !isAutoActive
+                if (isScreenerLive || isScreenerStale) {
+                    Box(
+                        modifier = Modifier
+                            .size(5.dp)
+                            .clip(CircleShape)
+                            .background(dotColor.copy(alpha = dotAlpha))
+                    )
+                }
+                val timeSuffix = if (exchangeCloseTs > 0L) {
+                    " • ${Formatters.formatUpdatedTime(exchangeCloseTs)}"
+                } else {
+                    ""
+                }
                 Text(
                     text = when {
-                        uiState.isOffline -> "DELAYED / STALE • ${uiState.filters.timeframe.label}"
+                        uiState.isOffline -> "DELAYED • ${uiState.filters.timeframe.label}"
                         resolvedStatus == com.example.data.repository.FeedFreshnessStatus.CLOSED ->
-                            if (exchangeCloseTs > 0L) {
-                                "CLOSED • ${uiState.filters.timeframe.label} • ${Formatters.formatUpdatedTime(exchangeCloseTs)}"
+                            if (pillAlreadyShowsClosed) {
+                                "• ${uiState.filters.timeframe.label}$timeSuffix"
                             } else {
-                                "CLOSED • ${uiState.filters.timeframe.label}"
+                                "CLOSED • ${uiState.filters.timeframe.label}$timeSuffix"
                             }
                         resolvedStatus == com.example.data.repository.FeedFreshnessStatus.LIVE ->
                             "LIVE • ${uiState.filters.timeframe.label} • ${Formatters.formatUpdatedTime(feedStatus?.fetchedAtMillis?.takeIf { it > 0L } ?: uiState.lastSyncedMillis)}"
                         else ->
-                            "DELAYED / STALE • ${uiState.filters.timeframe.label}"
+                            "DELAYED • ${uiState.filters.timeframe.label}"
                     },
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
                     color = if (isScreenerStale) marketColors.signalAmber else marketColors.subtleText,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    softWrap = false,
+                    overflow = TextOverflow.Visible
                 )
             }
 
@@ -2660,6 +2669,8 @@ fun ScreenerScreen(
                     tabKey = "screener",
                     syncedTsTimeframe = syncedTsTimeframe,
                     onTsTimeframeChanged = onSelectTableTsTimeframe,
+                    watchlistSymbols = uiState.watchlistSymbols,
+                    onToggleWatchlist = onToggleWatchlist,
                     modifier = Modifier.weight(1f)
                 )
             }

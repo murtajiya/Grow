@@ -43,6 +43,31 @@ import kotlin.math.roundToInt
  * reads its scores from this single model.
  */
 @Immutable
+data class MasEmaAlignment(
+    val aboveEma20: Boolean? = null,
+    val aboveEma50: Boolean? = null,
+    val aboveEma200: Boolean? = null,
+    val ema20Above50: Boolean? = null,
+    val ema50Above200: Boolean? = null
+) {
+    val isBullishStack: Boolean
+        get() = aboveEma20 == true && aboveEma50 == true && aboveEma200 == true &&
+            ema20Above50 == true && ema50Above200 == true
+
+    val label: String
+        get() = when {
+            aboveEma20 == null && aboveEma50 == null && aboveEma200 == null -> "N/A"
+            isBullishStack -> "Bullish Stack"
+            aboveEma20 == false && aboveEma50 == false && aboveEma200 == false -> "Bearish Stack"
+            aboveEma20 == true && aboveEma50 == true -> "Above 20/50"
+            aboveEma50 == true && aboveEma200 == true -> "Above 50/200"
+            aboveEma200 == true -> "Above 200"
+            aboveEma20 == true -> "Above 20"
+            else -> "Mixed"
+        }
+}
+
+@Immutable
 data class StockScores(
     val symbol: String,
     val fsScore: Int,
@@ -63,6 +88,7 @@ data class StockScores(
     val masScore: Int?,
     val masAboveCount: Int,
     val masAvailableCount: Int,
+    val masAlignment: MasEmaAlignment = MasEmaAlignment(),
     val tsScore: Int,
     val tsRating: ScoreRating,
     val tsTimeframe: ChartTimeframe,
@@ -177,6 +203,8 @@ object UnifiedScoreEngine {
         fiiQoqPct: Double? = null,
         diiLatestPct: Double? = null,
         diiQoqPct: Double? = null,
+        publicLatestPct: Double? = null,
+        publicQoqPct: Double? = null,
         pdfLatestPct: Double? = null,
         pdfQoqPct: Double? = null,
         latestQuarterLabel: String? = null,
@@ -185,12 +213,21 @@ object UnifiedScoreEngine {
         val p = promoterQoqPct?.takeIf { it.isFinite() }
         val f = fiiQoqPct?.takeIf { it.isFinite() }
         val d = diiQoqPct?.takeIf { it.isFinite() }
+        val pLat = promoterLatestPct?.takeIf { it.isFinite() }
+        val fLat = fiiLatestPct?.takeIf { it.isFinite() }
+        val dLat = diiLatestPct?.takeIf { it.isFinite() }
+        val derivedPublicLatest = publicLatestPct?.takeIf { it.isFinite() }
+            ?: if (pLat != null && fLat != null && dLat != null) {
+                (100.0 - (pLat + fLat + dLat)).takeIf { it in -0.5..100.5 }?.coerceIn(0.0, 100.0)
+            } else null
         val splits = listOfNotNull(p, f, d)
         val combinedFPctQoq = when {
             splits.isNotEmpty() -> splits.sum()
             pdfQoqPct != null && pdfQoqPct.isFinite() -> pdfQoqPct
             else -> null
         }
+        val derivedPublicQoq = publicQoqPct?.takeIf { it.isFinite() }
+            ?: combinedFPctQoq?.let { -it }
 
         val finalScore = computeShareholdingScore(
             promoterQoq = p,
@@ -198,9 +235,11 @@ object UnifiedScoreEngine {
             diiQoq = d,
             pdfQoq = pdfQoqPct
         ) ?: return ShareholdingScoreSummary(
-            promoterLatestPct = promoterLatestPct?.takeIf { it.isFinite() },
-            fiiLatestPct = fiiLatestPct?.takeIf { it.isFinite() },
-            diiLatestPct = diiLatestPct?.takeIf { it.isFinite() },
+            promoterLatestPct = pLat,
+            fiiLatestPct = fLat,
+            diiLatestPct = dLat,
+            publicLatestPct = derivedPublicLatest,
+            publicQoqPct = derivedPublicQoq,
             pdfLatestPct = pdfLatestPct?.takeIf { it.isFinite() },
             latestQuarterLabel = latestQuarterLabel,
             previousQuarterLabel = previousQuarterLabel,
@@ -211,12 +250,14 @@ object UnifiedScoreEngine {
         return ShareholdingScoreSummary(
             score = finalScore,
             rating = ratingForShareholdingScore(finalScore),
-            promoterLatestPct = promoterLatestPct?.takeIf { it.isFinite() },
+            promoterLatestPct = pLat,
             promoterQoqPct = p,
-            fiiLatestPct = fiiLatestPct?.takeIf { it.isFinite() },
+            fiiLatestPct = fLat,
             fiiQoqPct = f,
-            diiLatestPct = diiLatestPct?.takeIf { it.isFinite() },
+            diiLatestPct = dLat,
             diiQoqPct = d,
+            publicLatestPct = derivedPublicLatest,
+            publicQoqPct = derivedPublicQoq,
             pdfLatestPct = pdfLatestPct?.takeIf { it.isFinite() },
             pdfQoqPct = combinedFPctQoq,
             latestQuarterLabel = latestQuarterLabel,
@@ -227,26 +268,86 @@ object UnifiedScoreEngine {
     }
 
     /**
-     * Combined Total Score (0..100): simple average of all available (non-null) scores
-     * among `FS`, `RS`, `SS`, `MS`, and `MAS`. Missing scores are skipped cleanly so they
-     * never drag a stock down.
+     * Clean Zero-Duplication 5-Pillar Total Score (`TOT`, 0..100):
+     * - `FS` (Fundamentals): 25%
+     * - `TS` (Technicals — Oscillators + MAs): 25%
+     * - `RS` (Relative Strength — 50% Absolute + 50% Sector/Nifty Outperformance): 20%
+     * - `MS` (Margins): 15%
+     * - `SS` (Shareholding, incl. `F%`): 15%
+     *
+     * Dynamically re-normalizes weights if any pillar is `null` (never treats missing as `0`).
+     * `MAS` and `F%` are strictly display columns and are NOT double-counted inside `TOT`.
      */
     fun computeTotalScore(
         fsScore: Int?,
         rsScore: Int?,
         ssScore: Int?,
         msScore: Int?,
-        masScore: Int?
+        masScore: Int? = null, // Display-only — intentionally excluded from TOT to avoid double-counting MAs in TS
+        tsScore: Int? = null,
+        growthPct: Double? = null,
+        roePct: Double? = null,
+        rocePct: Double? = null,
+        fPercent: Double? = null, // Display-only — intentionally excluded from TOT since F% is inside SS
+        peRatio: Double? = null,
+        peerMedianPe: Double? = null,
+        pbRatio: Double? = null,
+        peerMedianPb: Double? = null
     ): Int? {
-        var sum = 0.0
-        var count = 0
-        if (fsScore != null) { sum += fsScore.coerceIn(0, 100); count++ }
-        if (rsScore != null) { sum += rsScore.coerceIn(0, 100); count++ }
-        if (ssScore != null) { sum += ssScore.coerceIn(0, 100); count++ }
-        if (msScore != null) { sum += msScore.coerceIn(0, 100); count++ }
-        if (masScore != null) { sum += masScore.coerceIn(0, 100); count++ }
-        if (count == 0) return null
-        return (sum / count.toDouble()).roundToInt().coerceIn(0, 100)
+        var weightedSum = 0.0
+        var totalWeight = 0.0
+
+        if (fsScore != null) {
+            weightedSum += fsScore.coerceIn(0, 100) * 0.25
+            totalWeight += 0.25
+        }
+        if (tsScore != null) {
+            weightedSum += tsScore.coerceIn(0, 100) * 0.25
+            totalWeight += 0.25
+        }
+        if (rsScore != null) {
+            weightedSum += rsScore.coerceIn(0, 100) * 0.20
+            totalWeight += 0.20
+        }
+        if (msScore != null) {
+            weightedSum += msScore.coerceIn(0, 100) * 0.15
+            totalWeight += 0.15
+        }
+        if (ssScore != null) {
+            weightedSum += ssScore.coerceIn(0, 100) * 0.15
+            totalWeight += 0.15
+        }
+
+        if (totalWeight <= 0.0) return null
+        return (weightedSum / totalWeight).roundToInt().coerceIn(0, 100)
+    }
+
+    data class BenchmarkReturns(
+        val return1M: Double? = null,
+        val return3M: Double? = null,
+        val return6M: Double? = null,
+        val return1Y: Double? = null
+    )
+
+    private val benchmarkReturnsByKey = ConcurrentHashMap<String, BenchmarkReturns>()
+
+    fun publishBenchmarkReturns(key: String, returns: BenchmarkReturns) {
+        val norm = key.trim().uppercase(Locale.US)
+        if (norm.isNotEmpty()) {
+            benchmarkReturnsByKey[norm] = returns
+        }
+    }
+
+    fun resolveBenchmarkReturns(sector: String?): BenchmarkReturns? {
+        if (!sector.isNullOrBlank()) {
+            val s = sector.trim().uppercase(Locale.US)
+            benchmarkReturnsByKey[s]?.let { return it }
+            val matched = benchmarkReturnsByKey.entries.firstOrNull { (k, _) ->
+                k != "NIFTY 50" && k != "NIFTY 500" && (s.contains(k) || k.contains(s))
+            }
+            if (matched != null) return matched.value
+        }
+        return benchmarkReturnsByKey["NIFTY 500"] ?: benchmarkReturnsByKey["NIFTY 50"]
     }
 
     private data class FsMemoEntry(
@@ -321,7 +422,8 @@ object UnifiedScoreEngine {
         val metrics = stock.fundamentalSummary.metrics
         val fsRes = computeMemoizedFs(sym, metrics, fundamentalTimestampMillis)
 
-        // RS — Return Score (0..100) from equal-weighted 1W..1Y returns (1D, 3Y, 5Y, All are display-only)
+        // RS — Relative Strength Score (0..100): 50% absolute + 50% Sector/Nifty excess return
+        val bench = resolveBenchmarkReturns(stock.metadata.sector)
         val baseRs = ReturnScoreCalculator.evaluate(
             return1D = stock.returnSummary.return1D ?: stock.changePercent.takeIf { it.isFinite() },
             return1W = stock.returnSummary.return1W,
@@ -331,7 +433,11 @@ object UnifiedScoreEngine {
             return1Y = stock.returnSummary.return1Y,
             return5Y = stock.returnSummary.return5Y,
             returnAll = stock.returnSummary.returnAll,
-            return3Y = stock.returnSummary.return3Y
+            return3Y = stock.returnSummary.return3Y,
+            benchmark1M = bench?.return1M,
+            benchmark3M = bench?.return3M,
+            benchmark6M = bench?.return6M,
+            benchmark1Y = bench?.return1Y
         )
         val rsSummary = if ((!baseRs.hasAnyMultiPeriodData || baseRs.return3Y == null) &&
             dailyCandles.size >= 2 && stock.lastPrice > 0.0
@@ -368,11 +474,15 @@ object UnifiedScoreEngine {
                 stock.candlesByTimeframe[ChartTimeframe.D1].orEmpty()
             else -> emptyList()
         }
-        val (masScore, masAbove, masAvailable) = computeMas(
+        val masComputed = computeMasWithAlignment(
             stock = stock,
             dailyCandles = effectiveDaily,
             intradayCandles = intradayCandles
         )
+        val masScore = masComputed.score
+        val masAbove = masComputed.aboveCount
+        val masAvailable = masComputed.availableCount
+        val masAlignment = masComputed.alignment
 
         // TS — Technical Score (0..100) delegated to TechnicalScoreHub
         val effectiveHub = hubScoresSnapshot ?: TechnicalScoreHub.scores.value
@@ -409,11 +519,23 @@ object UnifiedScoreEngine {
             masScore = masScore,
             masAboveCount = masAbove,
             masAvailableCount = masAvailable,
+            masAlignment = masAlignment,
             tsScore = tsScore,
             tsRating = tsRating,
             tsTimeframe = activeTimeframe,
             payloadTimestampMillis = maxOf(fundamentalTimestampMillis, stock.lastUpdatedMillis),
-            totalScore = computeTotalScore(fsRes.score, rsVal, ssVal, msVal, masScore)
+            totalScore = computeTotalScore(
+                fsScore = fsRes.score,
+                rsScore = rsVal,
+                ssScore = ssVal,
+                msScore = msVal,
+                masScore = masScore,
+                tsScore = tsScore,
+                growthPct = metrics.profitTtmGrowthPct ?: metrics.salesTtmGrowthPct ?: metrics.yoyGrowthPct.takeIf { it != 0.0 },
+                roePct = metrics.roePct.takeIf { it.isFinite() && it != 0.0 && it != 14.0 },
+                rocePct = metrics.roicPct?.takeIf { it.isFinite() },
+                fPercent = ssSummary.pdfQoqPct
+            )
         )
 
         if (publishToCache && sym.isNotEmpty()) {
@@ -466,7 +588,23 @@ object UnifiedScoreEngine {
                             !nullableDoubleClose(existing.ssSummary.pdfQoqPct, pdf.qoqChangePct)
                         )
                 )
-            if (sameTs && !needsSsRefresh) return existing
+            val fm = stock.fundamentalSummary.metrics
+            val growthVal = fm.profitTtmGrowthPct ?: fm.salesTtmGrowthPct ?: fm.yoyGrowthPct.takeIf { it != 0.0 }
+            val roeVal = fm.roePct.takeIf { it.isFinite() && it != 0.0 && it != 14.0 }
+            val roceVal = fm.roicPct?.takeIf { it.isFinite() }
+            val expectedTotal = computeTotalScore(
+                fsScore = existing.fsScore,
+                rsScore = existing.rsScore,
+                ssScore = existing.ssScore,
+                msScore = existing.msScore,
+                masScore = existing.masScore,
+                tsScore = existing.tsScore,
+                growthPct = growthVal,
+                roePct = roeVal,
+                rocePct = roceVal,
+                fPercent = existing.ssSummary.pdfQoqPct
+            )
+            if (sameTs && !needsSsRefresh && existing.totalScore == expectedTotal) return existing
 
             val nextSsSummary = if (needsSsRefresh) {
                 ShareholdingScoreCalculator.evaluate(pdf)
@@ -501,7 +639,12 @@ object UnifiedScoreEngine {
                     rsScore = existing.rsScore,
                     ssScore = nextSsScore,
                     msScore = existing.msScore,
-                    masScore = existing.masScore
+                    masScore = existing.masScore,
+                    tsScore = nextTsScore,
+                    growthPct = growthVal,
+                    roePct = roeVal,
+                    rocePct = roceVal,
+                    fPercent = nextSsSummary.pdfQoqPct
                 )
             )
         }
@@ -551,7 +694,9 @@ object UnifiedScoreEngine {
                         rsScore = existing.rsScore,
                         ssScore = normalized.score,
                         msScore = existing.msScore,
-                        masScore = existing.masScore
+                        masScore = existing.masScore,
+                        tsScore = existing.tsScore,
+                        fPercent = normalized.pdfQoqPct
                     )
                 )
                 changed = true
@@ -661,20 +806,22 @@ object UnifiedScoreEngine {
         return computed
     }
 
-    /**
-     * Computes Moving Average Score (MAS, 0..100):
-     * `(count of Close > EMA / total available EMAs among 5, 10, 20, 30, 50, 100, 150, 200) * 100`
-     * Skips unavailable EMAs so newer listings are never penalized.
-     */
-    fun computeMas(
+    private data class MasComputation(
+        val score: Int?,
+        val aboveCount: Int,
+        val availableCount: Int,
+        val alignment: MasEmaAlignment
+    )
+
+    private fun computeMasWithAlignment(
         stock: IntradayStock,
         dailyCandles: List<OhlcCandle> = stock.candlesByTimeframe[ChartTimeframe.D1].orEmpty(),
         intradayCandles: List<OhlcCandle> = emptyList()
-    ): Triple<Int?, Int, Int> {
+    ): MasComputation {
         val liveClose = stock.lastPrice.takeIf { it.isFinite() && it > 0.0 }
             ?: dailyCandles.lastOrNull()?.close?.takeIf { it.isFinite() && it > 0.0 }
             ?: intradayCandles.lastOrNull()?.close?.takeIf { it.isFinite() && it > 0.0 }
-            ?: return Triple(null, 0, 0)
+            ?: return MasComputation(null, 0, 0, MasEmaAlignment())
 
         // 1) Highest accuracy: derive EMA(5, 10, 20, 30, 50, 100, 150, 200) directly from daily closes
         if (dailyCandles.size >= 5) {
@@ -688,18 +835,33 @@ object UnifiedScoreEngine {
                 val closeRef = liveClose
                 var available = 0
                 var above = 0
+                var ema20: Double? = null
+                var ema50: Double? = null
+                var ema200: Double? = null
                 for (period in MAS_EMA_PERIODS) {
                     if (closes.size < period) continue
                     val ema = computeLastEma(closes, period) ?: continue
                     if (!ema.isFinite() || ema <= 0.0) continue
                     available++
                     if (closeRef > ema) above++
+                    when (period) {
+                        20 -> ema20 = ema
+                        50 -> ema50 = ema
+                        200 -> ema200 = ema
+                    }
                 }
                 if (available > 0) {
                     val pct = ((above.toDouble() / available.toDouble()) * 100.0)
                         .roundToInt()
                         .coerceIn(0, 100)
-                    return Triple(pct, above, available)
+                    val alignment = MasEmaAlignment(
+                        aboveEma20 = ema20?.let { closeRef > it },
+                        aboveEma50 = ema50?.let { closeRef > it },
+                        aboveEma200 = ema200?.let { closeRef > it },
+                        ema20Above50 = if (ema20 != null && ema50 != null) ema20 > ema50 else null,
+                        ema50Above200 = if (ema50 != null && ema200 != null) ema50 > ema200 else null
+                    )
+                    return MasComputation(pct, above, available, alignment)
                 }
             }
         }
@@ -717,23 +879,46 @@ object UnifiedScoreEngine {
             val pct = ((above.toDouble() / available.toDouble()) * 100.0)
                 .roundToInt()
                 .coerceIn(0, 100)
-            return Triple(pct, above, available)
+            val alignment = MasEmaAlignment(
+                aboveEma20 = MovingAverageBitmask.isCloseAbove(d1Mask, MovingAverageType.EMA, MovingAveragePeriod.P20),
+                aboveEma50 = MovingAverageBitmask.isCloseAbove(d1Mask, MovingAverageType.EMA, MovingAveragePeriod.P50),
+                aboveEma200 = MovingAverageBitmask.isCloseAbove(d1Mask, MovingAverageType.EMA, MovingAveragePeriod.P200)
+            )
+            return MasComputation(pct, above, available, alignment)
         }
 
         // 3) Minimal fallback using cached EMA20 / EMA50 when neither candles nor bitmask exist
-        val emaChecks = listOfNotNull(
-            stock.technicals.ema20Series.lastOrNull()?.takeIf { it.isFinite() && it > 0.0 },
-            stock.technicals.ema50Series.lastOrNull()?.takeIf { it.isFinite() && it > 0.0 }
-        )
+        val ema20Last = stock.technicals.ema20Series.lastOrNull()?.takeIf { it.isFinite() && it > 0.0 }
+        val ema50Last = stock.technicals.ema50Series.lastOrNull()?.takeIf { it.isFinite() && it > 0.0 }
+        val emaChecks = listOfNotNull(ema20Last, ema50Last)
         if (emaChecks.isNotEmpty()) {
             val above = emaChecks.count { liveClose > it }
             val pct = ((above.toDouble() / emaChecks.size.toDouble()) * 100.0)
                 .roundToInt()
                 .coerceIn(0, 100)
-            return Triple(pct, above, emaChecks.size)
+            val alignment = MasEmaAlignment(
+                aboveEma20 = ema20Last?.let { liveClose > it },
+                aboveEma50 = ema50Last?.let { liveClose > it },
+                ema20Above50 = if (ema20Last != null && ema50Last != null) ema20Last > ema50Last else null
+            )
+            return MasComputation(pct, above, emaChecks.size, alignment)
         }
 
-        return Triple(null, 0, 0)
+        return MasComputation(null, 0, 0, MasEmaAlignment())
+    }
+
+    /**
+     * Computes Moving Average Score (MAS, 0..100):
+     * `(count of Close > EMA / total available EMAs among 5, 10, 20, 30, 50, 100, 150, 200) * 100`
+     * Skips unavailable EMAs so newer listings are never penalized.
+     */
+    fun computeMas(
+        stock: IntradayStock,
+        dailyCandles: List<OhlcCandle> = stock.candlesByTimeframe[ChartTimeframe.D1].orEmpty(),
+        intradayCandles: List<OhlcCandle> = emptyList()
+    ): Triple<Int?, Int, Int> {
+        val computed = computeMasWithAlignment(stock, dailyCandles, intradayCandles)
+        return Triple(computed.score, computed.aboveCount, computed.availableCount)
     }
 
     private fun computeLastEma(values: List<Double>, period: Int): Double? {

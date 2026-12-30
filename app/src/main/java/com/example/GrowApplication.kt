@@ -176,6 +176,7 @@ class GrowApplication : Application(), ViewModelStoreOwner {
             runCatching { AtlasLiveAlertStore.initIfNeeded(applicationContext) }
             runCatching { AiStockCacheStore.initIfNeeded(applicationContext) }
             runCatching { com.example.data.repository.VolumeGainerEngine.initIfNeeded(applicationContext) }
+            runCatching { com.example.data.repository.UnifiedVolumeGainerEngine.attachRoomDao(database.unifiedVolumeGainerDao()) }
             runCatching { FastLocalStateStore.clearLegacyGitHubGistPrefs(applicationContext) }
             runCatching { com.example.service.DailyMaintenanceScheduler.scheduleDaily(applicationContext) }
             runCatching { clearLegacyBrokerCredentials() }

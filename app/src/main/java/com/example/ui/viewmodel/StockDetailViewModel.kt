@@ -773,6 +773,18 @@ class StockDetailViewModel(
             // Derive 10m, 15m, 30m, 1h locally from 5m (range=5d) and 1W locally from 1D (0 extra HTTP calls)
             val dailyBars = fetchedByLabel["1D"]?.second.orEmpty()
             val bars5m = fetchedByLabel["5m"]?.second.orEmpty()
+            val liveVolumeNow = snapshot?.volume ?: 0L
+            // Populate 5m, 10m, 15m, 30m, 1H, Daily, and Weekly in UVGE from the exact same cached candles (0 extra HTTP calls)
+            com.example.data.repository.UnifiedVolumeGainerEngine.updateFromMultiTimeframeCandles(
+                symbol = symbol,
+                bars5m = bars5m,
+                dailyBars = dailyBars,
+                liveVolume = liveVolumeNow
+            )
+            // Ensure 1m candle volume benchmarks also populate for the currently viewed stock (OkHttp/memory cached)
+            if (com.example.data.repository.UnifiedVolumeGainerEngine.getScore(symbol, com.example.data.repository.VgTimeframe.M1) == null) {
+                ensureVgTimeframeLoaded(com.example.data.repository.VgTimeframe.M1)
+            }
             withContext(Dispatchers.Default) {
                 if (bars5m.isNotEmpty()) {
                     val derivedIntraday = listOf(
@@ -832,6 +844,55 @@ class StockDetailViewModel(
                 it.copy(
                     multiTimeframeTechnicals = results,
                     isLoadingMultiTimeframeTs = false
+                )
+            }
+        }
+    }
+
+    private val vgTfFetchTimestamps = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    fun ensureVgTimeframeLoaded(tf: com.example.data.repository.VgTimeframe) {
+        val currentSnap = com.example.data.repository.UnifiedVolumeGainerEngine
+            .resolve(com.example.data.repository.UnifiedVolumeGainerEngine.snapshots.value, symbol)
+            ?.forTimeframe(tf)
+        if (currentSnap != null && currentSnap.hasData && currentSnap.availableMetricsCount >= 2) return
+        val baseTf = when (tf) {
+            com.example.data.repository.VgTimeframe.M1 -> com.example.data.repository.VgTimeframe.M1
+            com.example.data.repository.VgTimeframe.D1,
+            com.example.data.repository.VgTimeframe.W1 -> com.example.data.repository.VgTimeframe.D1
+            else -> com.example.data.repository.VgTimeframe.M5
+        }
+        val key = "${symbol.trim().uppercase(java.util.Locale.US)}|${baseTf.key}"
+        val now = System.currentTimeMillis()
+        val lastAttempt = vgTfFetchTimestamps[key] ?: 0L
+        if (now - lastAttempt < 60_000L) return
+        vgTfFetchTimestamps[key] = now
+
+        viewModelScope.launch(Dispatchers.IO) {
+            val (period, interval) = when (baseTf) {
+                com.example.data.repository.VgTimeframe.M1 -> ChartPeriodTimeframe.D1 to ChartCandleInterval.M1
+                com.example.data.repository.VgTimeframe.D1 -> ChartPeriodTimeframe.Y1 to ChartCandleInterval.D1
+                else -> ChartPeriodTimeframe.D1 to ChartCandleInterval.M5
+            }
+            val fetched = runCatching {
+                marketRepository.fetchChartForInterval(
+                    symbol = symbol,
+                    period = period,
+                    interval = interval,
+                    forceRefresh = false
+                )
+            }.getOrElse { e ->
+                if (e is CancellationException) throw e
+                Result.failure(e)
+            }
+            val candles = fetched.getOrNull()?.candles.orEmpty()
+            if (candles.size >= 2) {
+                val liveVol = marketRepository.observeStock(symbol).first()?.volume ?: 0L
+                com.example.data.repository.UnifiedVolumeGainerEngine.updateForCandles(
+                    symbol = symbol,
+                    timeframe = baseTf,
+                    candles = candles,
+                    liveVolume = liveVol
                 )
             }
         }
@@ -968,9 +1029,34 @@ class StockDetailViewModel(
         if (candidates.isEmpty()) return emptyList()
         val currentSym = currentStock?.metadata?.symbol ?: symbol
 
-        return candidates.map { candidate ->
+        fun medianOf(values: List<Double>): Double? {
+            if (values.isEmpty()) return null
+            val s = values.sorted()
+            val mid = s.size / 2
+            return if (s.size % 2 == 1) s[mid] else (s[mid - 1] + s[mid]) / 2.0
+        }
+
+        val peerMedianPe = medianOf(candidates.mapNotNull {
+            it.fundamentalSummary.metrics.peRatio.takeIf { v -> v.isFinite() && v > 0.0 && v != 22.0 && v < 400.0 }
+        })
+        val peerMedianRoe = medianOf(candidates.mapNotNull {
+            it.fundamentalSummary.metrics.roePct.takeIf { v -> v.isFinite() && v != 0.0 && v != 14.0 && v > -100.0 && v < 200.0 }
+        })
+        val peerMedianRoce = medianOf(candidates.mapNotNull {
+            it.fundamentalSummary.metrics.roicPct?.takeIf { v -> v.isFinite() && v > -100.0 && v < 200.0 }
+        })
+        val growthList = candidates.mapNotNull {
+            val fm = it.fundamentalSummary.metrics
+            (fm.profitTtmGrowthPct ?: fm.epsTtmGrowthPct ?: fm.salesTtmGrowthPct ?: fm.yoyGrowthPct.takeIf { g -> g != 0.0 })
+                ?.takeIf { g -> g.isFinite() }
+        }.sortedDescending()
+        val topGrowthThreshold = growthList.getOrNull((growthList.size / 4).coerceAtMost(growthList.lastIndex))
+            ?.coerceAtLeast(10.0)
+
+        val preliminary = candidates.map { candidate ->
             val isCurrent = candidate.metadata.symbol.equals(currentSym, ignoreCase = true)
             val unified = UnifiedScoreEngine.resolve(unifiedScores, candidate.metadata.symbol)
+            val fm = candidate.fundamentalSummary.metrics
 
             val ts = unified?.tsScore ?: if (isCurrent && currentTechnicalScore != null) {
                 currentTechnicalScore
@@ -1006,8 +1092,33 @@ class StockDetailViewModel(
                 candidate.marginSummary.takeIf { it.hasData }?.score
             }
             val mas = unified?.masScore
+            val marginDelta = if (isCurrent) {
+                currentMarginSummary.marginDeltaPct ?: candidate.marginSummary.marginDeltaPct
+            } else {
+                candidate.marginSummary.marginDeltaPct
+            }
 
-            val composite = computePeerCompositeScore(
+            val growth = (fm.profitTtmGrowthPct ?: fm.epsTtmGrowthPct ?: fm.salesTtmGrowthPct ?: fm.yoyGrowthPct.takeIf { it != 0.0 })
+                ?.takeIf { it.isFinite() }
+            val roe = fm.roePct.takeIf { it.isFinite() && it != 0.0 && it != 14.0 && it > -100.0 && it < 200.0 }
+            val roce = fm.roicPct?.takeIf { it.isFinite() && it > -100.0 && it < 200.0 }
+            val pe = fm.peRatio.takeIf { it.isFinite() && it > 0.0 && it != 22.0 && it < 400.0 }
+
+            val weightedTot = UnifiedScoreEngine.computeTotalScore(
+                fsScore = fs,
+                rsScore = rs,
+                ssScore = ss,
+                msScore = ms,
+                masScore = mas,
+                tsScore = ts,
+                growthPct = growth,
+                roePct = roe,
+                rocePct = roce,
+                fPercent = fPct,
+                peRatio = pe,
+                peerMedianPe = peerMedianPe
+            )
+            val composite = weightedTot?.toDouble() ?: computePeerCompositeScore(
                 fs = fs,
                 rs = rs,
                 fPercent = fPct,
@@ -1016,7 +1127,7 @@ class StockDetailViewModel(
                 ms = ms,
                 mas = mas
             )
-            val tot = unified?.totalScore ?: composite.roundToInt().coerceIn(0, 100)
+            val tot = weightedTot ?: composite.roundToInt().coerceIn(0, 100)
 
             PeerComparisonRow(
                 symbol = candidate.metadata.symbol,
@@ -1032,7 +1143,13 @@ class StockDetailViewModel(
                 marginScore = ms,
                 masScore = mas,
                 totalScore = tot,
-                compositeScore = composite
+                compositeScore = composite,
+                industry = candidate.metadata.sector,
+                yoyGrowthPct = growth,
+                roePct = roe,
+                rocePct = roce,
+                peRatio = pe,
+                marginDeltaPct = marginDelta
             )
         }.sortedWith(
             compareByDescending<PeerComparisonRow> { it.totalScore ?: -1 }
@@ -1042,6 +1159,35 @@ class StockDetailViewModel(
                 .thenByDescending { it.shareholdingScore ?: -1 }
                 .thenByDescending { it.technicalScore }
         )
+
+        return preliminary.mapIndexed { idx, row ->
+            val tags = buildList {
+                if (idx == 0 && (row.totalScore ?: 0) >= 50) {
+                    add("Sector Leader")
+                }
+                if (topGrowthThreshold != null && row.yoyGrowthPct != null && row.yoyGrowthPct >= topGrowthThreshold) {
+                    add("Top Growth")
+                }
+                if (peerMedianPe != null && row.peRatio != null && row.peRatio <= peerMedianPe * 0.90 && row.fundamentalScore >= 60) {
+                    add("PE Quality")
+                }
+                if (row.marginDeltaPct != null && row.marginDeltaPct >= 0.5) {
+                    add("Margin↑")
+                }
+                if (row.rocePct != null && row.rocePct >= 20.0 && (peerMedianRoce == null || row.rocePct >= peerMedianRoce)) {
+                    add("ROCE High")
+                } else if (row.roePct != null && row.roePct >= 18.0 && (peerMedianRoe == null || row.roePct >= peerMedianRoe)) {
+                    add("ROE High")
+                }
+                if ((row.shareholdingScore ?: 0) >= 80 && (row.fPercent ?: 0.0) > 0.0) {
+                    add("SS Accumulation")
+                }
+                if (row.technicalScore >= 65 && (row.returnScore ?: 0) >= 65) {
+                    add("Momentum↑")
+                }
+            }.take(2)
+            row.copy(tags = tags)
+        }
     }
 
     private fun computePeerCompositeScore(
@@ -1053,28 +1199,19 @@ class StockDetailViewModel(
         ms: Int? = null,
         mas: Int? = null
     ): Double {
-        var weightedSum = fs * 0.20 + ts * 0.12
-        var totalWeight = 0.32
+        var weightedSum = fs * 0.25 + ts * 0.25
+        var totalWeight = 0.50
         if (rs != null) {
-            weightedSum += rs * 0.18
-            totalWeight += 0.18
+            weightedSum += rs * 0.20
+            totalWeight += 0.20
+        }
+        if (ms != null) {
+            weightedSum += ms * 0.15
+            totalWeight += 0.15
         }
         if (ss != null) {
             weightedSum += ss * 0.15
             totalWeight += 0.15
-        }
-        if (ms != null) {
-            weightedSum += ms * 0.12
-            totalWeight += 0.12
-        }
-        if (mas != null) {
-            weightedSum += mas * 0.13
-            totalWeight += 0.13
-        }
-        if (fPercent != null && fPercent.isFinite()) {
-            val normalizedF = (50.0 + fPercent * 10.0).coerceIn(0.0, 100.0)
-            weightedSum += normalizedF * 0.10
-            totalWeight += 0.10
         }
         return if (totalWeight > 0.0) weightedSum / totalWeight else 0.0
     }

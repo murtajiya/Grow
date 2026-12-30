@@ -592,7 +592,7 @@ fun SwotFourGridMatrix(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SwotAnalysisBody(
+internal fun SwotAnalysisBody(
     analysis: StockSwotAnalysis,
     isFromCache: Boolean,
     tagPrefix: String,
@@ -743,7 +743,7 @@ private fun SwotAnalysisBody(
  * for Strengths (S), Weaknesses (W), Opportunities (O), and Threats (T).
  */
 @Composable
-private fun SwotTrendlyneNumberBoxes(
+internal fun SwotTrendlyneNumberBoxes(
     strengthsCount: Int?,
     weaknessesCount: Int?,
     opportunitiesCount: Int?,
@@ -1108,7 +1108,7 @@ private fun SwotQuadrantCell(
 }
 
 @Composable
-private fun SwotStanceBadge(stance: String) {
+internal fun SwotStanceBadge(stance: String) {
     val marketColors = LocalMarketColors.current
     val (color, bg) = when {
         stance.contains("Favorable", ignoreCase = true) ->
@@ -1134,7 +1134,7 @@ private fun SwotStanceBadge(stance: String) {
 }
 
 @Composable
-private fun SwotErrorBanner(
+internal fun SwotErrorBanner(
     message: String,
     onRetry: () -> Unit,
     testTag: String

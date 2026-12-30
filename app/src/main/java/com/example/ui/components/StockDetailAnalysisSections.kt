@@ -1474,7 +1474,7 @@ fun AiFundamentalAnalysisCard(
 }
 
 @Composable
-private fun AiFundamentalResultContent(analysis: AiFundamentalAnalysis) {
+internal fun AiFundamentalResultContent(analysis: AiFundamentalAnalysis) {
     val marketColors = LocalMarketColors.current
     val (vColor, vBg) = when {
         analysis.overallVerdict.contains("Strong", ignoreCase = true) ||
@@ -1548,6 +1548,10 @@ fun OtherFinancialMetricsCard(
     stock: IntradayStock?,
     metrics: OtherFinancialMetrics?,
     isLoading: Boolean,
+    industryPe: Double? = null,
+    priceToSales: Double? = null,
+    interestCoverage: Double? = null,
+    cfoToPat: Double? = null,
     initiallyExpanded: Boolean = true,
     modifier: Modifier = Modifier
 ) {
@@ -1557,18 +1561,25 @@ fun OtherFinancialMetricsCard(
     }
     val fm = stock?.fundamentalSummary?.metrics
     val opm = metrics?.opmPct ?: fm?.operatingMarginPct
-    val ebitdaCr = metrics?.ebitdaCr
-    val ebitdaMarginPct = metrics?.ebitdaMarginPct ?: fm?.ebitdaMarginPct
     val pe = metrics?.peRatio ?: fm?.peRatio?.takeIf { it > 0.0 && fm.peRatio != 22.0 }
+    val indPe = industryPe?.takeIf { it.isFinite() && it > 0.0 }
+    val peg = fm?.pegRatio?.takeIf { it.isFinite() && it > 0.0 && it < 20.0 }
+        ?: run {
+            val growth = (fm?.epsTtmGrowthPct ?: fm?.profitTtmGrowthPct ?: fm?.yoyGrowthPct)
+                ?.takeIf { it.isFinite() && it > 1.0 }
+            if (pe != null && growth != null) (pe / growth).takeIf { it.isFinite() && it in 0.05..20.0 } else null
+        }
     val pb = metrics?.pbRatio
     val roe = metrics?.roePct ?: fm?.roePct?.takeIf { fm.roePct != 14.0 }
     val roce = metrics?.rocePct ?: fm?.roicPct
     val de = metrics?.debtToEquity ?: fm?.debtToEquity
     val eps = metrics?.epsTtm
     val mcapCr = metrics?.marketCapCr ?: stock?.metadata?.marketCapCr?.takeIf { it > 0L }
-    val npm = metrics?.npmPct ?: fm?.netMarginPct
     val evEbitda = metrics?.evToEbitda
-    val divYield = metrics?.dividendYieldPct
+    val divYield = metrics?.dividendYieldPct?.takeIf { it.isFinite() && it > 0.0 }
+    val ps = priceToSales?.takeIf { it.isFinite() && it > 0.0 }
+    val intCov = interestCoverage?.takeIf { it.isFinite() }
+    val cfoPat = cfoToPat?.takeIf { it.isFinite() }
 
     fun fmtPct(v: Double?): String = v?.let { String.format(Locale.US, "%.2f%%", it) } ?: "N/A"
     fun fmtX(v: Double?): String = v?.let { String.format(Locale.US, "%.2fx", it) } ?: "N/A"
@@ -1576,23 +1587,20 @@ fun OtherFinancialMetricsCard(
 
     val colorScheme = MaterialTheme.colorScheme
     fun healthColors(health: FinancialMetricHealth): Pair<Color, Color> = when (health) {
-        FinancialMetricHealth.GOOD -> marketColors.gain to marketColors.gainContainer.copy(alpha = 0.55f)
-        FinancialMetricHealth.NEUTRAL -> marketColors.signalAmber to marketColors.signalAmberContainer.copy(alpha = 0.6f)
-        FinancialMetricHealth.WEAK -> marketColors.loss to marketColors.lossContainer.copy(alpha = 0.55f)
+        FinancialMetricHealth.GOOD -> marketColors.gain to marketColors.gain.copy(alpha = 0.14f)
+        FinancialMetricHealth.NEUTRAL -> marketColors.signalAmber to marketColors.signalAmber.copy(alpha = 0.14f)
+        FinancialMetricHealth.WEAK -> marketColors.loss to marketColors.loss.copy(alpha = 0.14f)
         FinancialMetricHealth.INFO -> colorScheme.onSurface to colorScheme.surfaceVariant.copy(alpha = 0.35f)
-        FinancialMetricHealth.MISSING -> marketColors.subtleText to colorScheme.surfaceVariant.copy(alpha = 0.30f)
+        FinancialMetricHealth.MISSING -> marketColors.subtleText to colorScheme.surfaceVariant.copy(alpha = 0.25f)
     }
 
-    val opmHealth = classifyMarginOrReturnHealth(opm, goodMin = 15.0, neutralMin = 8.0)
-    val ebitdaHealth = when {
-        ebitdaCr != null -> if (ebitdaCr > 0.0) FinancialMetricHealth.GOOD else FinancialMetricHealth.WEAK
-        ebitdaMarginPct != null -> classifyMarginOrReturnHealth(ebitdaMarginPct, goodMin = 15.0, neutralMin = 8.0)
-        else -> FinancialMetricHealth.MISSING
-    }
     val peHealth = classifyLowerIsBetterHealth(pe, goodMax = 25.0, neutralMax = 45.0)
+    val indPeHealth = if (indPe != null) FinancialMetricHealth.INFO else FinancialMetricHealth.MISSING
+    val pegHealth = classifyLowerIsBetterHealth(peg, goodMax = 1.2, neutralMax = 2.0)
     val pbHealth = classifyLowerIsBetterHealth(pb, goodMax = 3.0, neutralMax = 6.0)
     val roeHealth = classifyMarginOrReturnHealth(roe, goodMin = 15.0, neutralMin = 8.0)
     val roceHealth = classifyMarginOrReturnHealth(roce, goodMin = 15.0, neutralMin = 8.0)
+    val opmHealth = classifyMarginOrReturnHealth(opm, goodMin = 15.0, neutralMin = 8.0)
     val deHealth = when {
         de == null -> FinancialMetricHealth.MISSING
         de <= 0.5 -> FinancialMetricHealth.GOOD
@@ -1610,8 +1618,10 @@ fun OtherFinancialMetricsCard(
         mcapCr >= 5_000L -> FinancialMetricHealth.NEUTRAL
         else -> FinancialMetricHealth.INFO
     }
-    val npmHealth = classifyMarginOrReturnHealth(npm, goodMin = 10.0, neutralMin = 4.0)
     val evEbitdaHealth = classifyLowerIsBetterHealth(evEbitda, goodMax = 12.0, neutralMax = 22.0)
+    val psHealth = classifyLowerIsBetterHealth(ps, goodMax = 3.0, neutralMax = 7.0)
+    val intCovHealth = classifyMarginOrReturnHealth(intCov, goodMin = 4.0, neutralMin = 2.0)
+    val cfoPatHealth = classifyMarginOrReturnHealth(cfoPat, goodMin = 0.9, neutralMin = 0.5)
     val divYieldHealth = when {
         divYield == null -> FinancialMetricHealth.MISSING
         divYield >= 1.5 -> FinancialMetricHealth.GOOD
@@ -1619,28 +1629,24 @@ fun OtherFinancialMetricsCard(
         else -> FinancialMetricHealth.INFO
     }
 
-    val ebitdaDisplay = when {
-        ebitdaCr != null && ebitdaMarginPct != null ->
-            "₹${Formatters.formatNumber(ebitdaCr, 0)} Cr (${String.format(Locale.US, "%.1f%%", ebitdaMarginPct)})"
-        ebitdaCr != null -> "₹${Formatters.formatNumber(ebitdaCr, 0)} Cr"
-        ebitdaMarginPct != null -> fmtPct(ebitdaMarginPct)
-        else -> "N/A"
+    // Core non-duplicate metrics (OPM, EBITDA, NPM live strictly in Margin Score (MS)).
+    // Optional metrics auto-hide whenever null / N/A so there are no empty filler tiles.
+    val items = buildList {
+        add(Triple("P/E", fmtX(pe), peHealth))
+        if (indPe != null) add(Triple("Ind. P/E", fmtX(indPe), indPeHealth))
+        if (peg != null) add(Triple("PEG Ratio", fmtNum(peg), pegHealth))
+        add(Triple("P/B", fmtX(pb), pbHealth))
+        add(Triple("ROE", fmtPct(roe), roeHealth))
+        add(Triple("ROCE", fmtPct(roce), roceHealth))
+        add(Triple("Debt/Equity", fmtNum(de), deHealth))
+        add(Triple("EPS (TTM)", eps?.let { Formatters.formatInr(it) } ?: "N/A", epsHealth))
+        add(Triple("Market Cap", mcapCr?.let { "₹${Formatters.formatNumber(it.toDouble(), 0)} Cr" } ?: "N/A", mcapHealth))
+        add(Triple("EV/EBITDA", fmtX(evEbitda), evEbitdaHealth))
+        if (ps != null) add(Triple("P/S", fmtX(ps), psHealth))
+        if (intCov != null) add(Triple("Int. Cov", fmtX(intCov), intCovHealth))
+        if (cfoPat != null) add(Triple("CFO / PAT", fmtX(cfoPat), cfoPatHealth))
+        if (divYield != null) add(Triple("Div Yield", fmtPct(divYield), divYieldHealth))
     }
-
-    val items = listOf(
-        Triple("OPM", fmtPct(opm), opmHealth),
-        Triple("EBITDA", ebitdaDisplay, ebitdaHealth),
-        Triple("P/E", fmtX(pe), peHealth),
-        Triple("P/B", fmtX(pb), pbHealth),
-        Triple("ROE", fmtPct(roe), roeHealth),
-        Triple("ROCE", fmtPct(roce), roceHealth),
-        Triple("Debt/Equity", fmtNum(de), deHealth),
-        Triple("EPS (TTM)", eps?.let { Formatters.formatInr(it) } ?: "N/A", epsHealth),
-        Triple("Market Cap", mcapCr?.let { "₹${Formatters.formatNumber(it.toDouble(), 0)} Cr" } ?: "N/A", mcapHealth),
-        Triple("NPM", fmtPct(npm), npmHealth),
-        Triple("EV/EBITDA", fmtX(evEbitda), evEbitdaHealth),
-        Triple("Div Yield", fmtPct(divYield), divYieldHealth)
-    )
     val availableCount = items.count { it.second != "N/A" }
     val summaryParts = buildList {
         pe?.let { add(Triple("P/E ", String.format(Locale.US, "%.1fx", it), peHealth)) }
@@ -1650,7 +1656,7 @@ fun OtherFinancialMetricsCard(
     val briefAnnotated = buildAnnotatedString {
         if (summaryParts.isEmpty()) {
             withStyle(SpanStyle(color = marketColors.subtleText)) {
-                append("Tap to view ratios & session range")
+                append("Tap to view valuation & solvency ratios")
             }
         } else {
             summaryParts.forEachIndexed { idx, (prefix, valStr, health) ->
@@ -1699,12 +1705,14 @@ fun OtherFinancialMetricsCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Text(
-                        text = briefAnnotated,
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    if (!expanded) {
+                        Text(
+                            text = briefAnnotated,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
 
                 Spacer(modifier = Modifier.width(6.dp))
@@ -1764,12 +1772,12 @@ fun OtherFinancialMetricsCard(
                                     FinancialMetricHealth.GOOD,
                                     FinancialMetricHealth.NEUTRAL,
                                     FinancialMetricHealth.WEAK -> fg.copy(alpha = 0.25f)
-                                    else -> Color.Transparent
+                                    else -> marketColors.cardBorder.copy(alpha = 0.55f)
                                 }
                                 Surface(
                                     shape = RoundedCornerShape(7.dp),
                                     color = bg,
-                                    border = if (borderColor != Color.Transparent) BorderStroke(0.6.dp, borderColor) else null,
+                                    border = BorderStroke(0.6.dp, borderColor),
                                     modifier = Modifier.weight(1f)
                                 ) {
                                     Column(modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp)) {
@@ -1789,36 +1797,9 @@ fun OtherFinancialMetricsCard(
                                     }
                                 }
                             }
-                        }
-                    }
-
-                    if (stock != null) {
-                        HorizontalDivider(color = marketColors.cardBorder.copy(alpha = 0.4f), modifier = Modifier.padding(vertical = 5.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            CompactCell(
-                                label = "Open / Prev",
-                                value = "${Formatters.formatNumber(stock.openPrice, 1)} / ${Formatters.formatNumber(stock.previousClose, 1)}",
-                                sub = "Session",
-                                subColor = marketColors.subtleText,
-                                modifier = Modifier.weight(1.2f)
-                            )
-                            CompactCell(
-                                label = "Day Range",
-                                value = "${Formatters.formatNumber(stock.dayLow, 0)}-${Formatters.formatNumber(stock.dayHigh, 0)}",
-                                sub = "Intraday",
-                                subColor = marketColors.subtleText,
-                                modifier = Modifier.weight(1f)
-                            )
-                            CompactCell(
-                                label = "52W High / Low",
-                                value = "${Formatters.formatNumber(stock.week52High, 0)} / ${Formatters.formatNumber(stock.week52Low, 0)}",
-                                sub = String.format(Locale.US, "%.1f%% from Hi", stock.downFrom52WHighPercent),
-                                subColor = marketColors.loss,
-                                modifier = Modifier.weight(1.1f)
-                            )
+                            repeat((3 - row.size).coerceAtLeast(0)) {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
                         }
                     }
                 }
@@ -1905,13 +1886,15 @@ fun ShareholdingPatternCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Text(
-                        text = summaryGlance,
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
-                        color = marketColors.subtleText,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    if (!expanded) {
+                        Text(
+                            text = summaryGlance,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                            color = marketColors.subtleText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,

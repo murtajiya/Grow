@@ -799,7 +799,7 @@ fun defaultMasterQualityFilterGroups(): List<ScreenerFilterGroup> = migrateLegac
 
 fun defaultUnifiedScoresGateGroup(): ScreenerFilterGroup = ScreenerFilterGroup(
     groupId = "mq_grp_3_unified_scores",
-    title = "Unified Scores Gate (Match Any N of 5)",
+    title = "Unified Scores Gate (Match Any N of 7)",
     matchMode = ConditionMatchMode.ALL,
     minPassN = 1,
     conditions = listOf(
@@ -807,7 +807,7 @@ fun defaultUnifiedScoresGateGroup(): ScreenerFilterGroup = ScreenerFilterGroup(
             instanceId = "mq_inst_unified_scores_gate",
             type = ScreenerConditionType.UNIFIED_SCORE_GATE,
             enabled = false,
-            labelHint = "FS, RS, SS, MS, MAS",
+            labelHint = "TOT, TS, FS, RS, SS, MS, MAS",
             unifiedScoreGateMatchMode = ConditionMatchMode.AT_LEAST_N,
             unifiedScoreGateMinMatchCount = 3,
             unifiedScoreGateRules = defaultUnifiedScoreGateRules(idPrefix = "mq_usg")

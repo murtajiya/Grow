@@ -8,6 +8,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -19,36 +21,48 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ArrowDropDown
+import androidx.compose.material.icons.rounded.ArrowDropUp
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CompareArrows
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.domain.model.PeerComparisonRow
 import com.example.ui.theme.LocalMarketColors
 import com.example.ui.theme.MarketColors
 import com.example.ui.theme.TabularPriceStyle
 import java.util.Locale
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PeerComparisonCard(
     sector: String?,
@@ -60,21 +74,99 @@ fun PeerComparisonCard(
     modifier: Modifier = Modifier
 ) {
     val marketColors = LocalMarketColors.current
+    val context = LocalContext.current
+    val tableKey = "peer_comparison"
+    remember(context) { TableColumnPreferences.ensureTableLoaded(context, tableKey) }
+    val globalHidden by TableColumnPreferences.hiddenColumns.collectAsStateWithLifecycle()
+    val globalOrder by TableColumnPreferences.columnOrder.collectAsStateWithLifecycle()
+    val hiddenByTable by TableColumnPreferences.hiddenByTable.collectAsStateWithLifecycle()
+    val orderByTable by TableColumnPreferences.orderByTable.collectAsStateWithLifecycle()
+    val hiddenColumns = remember(hiddenByTable, globalHidden) {
+        TableColumnPreferences.resolveHidden(tableKey, hiddenByTable, globalHidden)
+    }
+    val columnOrder = remember(orderByTable, globalOrder) {
+        TableColumnPreferences.resolveOrder(tableKey, orderByTable, globalOrder)
+    }
+    val orderedPeerColumns = remember(columnOrder) {
+        val fromOrder = columnOrder.filter { it.peerAllowed }
+        if (fromOrder.size == CompactTableColumn.canonicalPeerColumns.size) fromOrder
+        else CompactTableColumn.canonicalPeerColumns
+    }
+    val visiblePeerColumns = remember(orderedPeerColumns, hiddenColumns) {
+        orderedPeerColumns.filter { it !in hiddenColumns }
+    }
+    val isCustomOrder = orderedPeerColumns != CompactTableColumn.canonicalPeerColumns
+    var showColumnPicker by remember { mutableStateOf(false) }
+
     var expanded by rememberSaveable("peer_comparison_expanded_$symbol") {
         mutableStateOf(initiallyExpanded)
     }
     val competitorCount = peers.count { !it.isCurrentStock }
     val cleanSector = sector?.trim()?.takeIf { it.isNotBlank() && !it.equals("Unknown", ignoreCase = true) }
 
-    val maxTs = peers.maxOfOrNull { it.technicalScore }
-    val maxFs = peers.maxOfOrNull { it.fundamentalScore }
-    val maxRs = peers.mapNotNull { it.returnScore }.maxOrNull()
-    val maxF = peers.mapNotNull { it.fPercent }.maxOrNull()
-    val maxSs = peers.mapNotNull { it.shareholdingScore }.maxOrNull()
-    val maxMs = peers.mapNotNull { it.marginScore }.maxOrNull()
-    val maxMas = peers.mapNotNull { it.masScore }.maxOrNull()
-    val maxTot = peers.mapNotNull { it.totalScore }.maxOrNull()
+    val atomicSnapshot by com.example.data.repository.AtomicMarketSnapshotHub.snapshot.collectAsStateWithLifecycle()
+    val unifiedScores = atomicSnapshot.unifiedScores
+    val uvgMap = atomicSnapshot.unifiedVgResults
+    val store = remember(context) { com.example.data.local.FastLocalStateStore(context.applicationContext) }
+    var selectedVgTimeframe by remember(tableKey) {
+        val savedName = store.getTableVgTimeframe(tableKey)
+        val resolved = savedName?.let {
+            runCatching { com.example.data.repository.VgTimeframe.valueOf(it) }.getOrNull()
+        } ?: com.example.data.repository.VgTimeframe.M15
+        mutableStateOf(resolved)
+    }
+    var showVgTimeframeMenu by remember { mutableStateOf(false) }
+    var sortPeersByVg by rememberSaveable("peer_sort_by_vg_$symbol") { mutableStateOf(false) }
+    var sortPeersVgAsc by rememberSaveable("peer_sort_vg_asc_$symbol") { mutableStateOf(false) }
     val horizontalScrollState = rememberScrollState()
+    val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val gearAccent = if (isDarkTheme) Color(0xFF2DD4BF) else Color(0xFF0F766E)
+    val gearActive = hiddenColumns.any { it.peerAllowed } || isCustomOrder
+
+    val resolvedPeers = remember(peers, unifiedScores, uvgMap, sortPeersByVg, sortPeersVgAsc, selectedVgTimeframe) {
+        val mapped = if (unifiedScores.isEmpty()) peers
+        else peers.map { row ->
+            val u = com.example.domain.indicator.UnifiedScoreEngine.resolve(unifiedScores, row.symbol)
+            if (u == null) row
+            else row.copy(
+                technicalScore = u.tsScore,
+                fundamentalScore = u.fsScore,
+                returnScore = u.rsScore ?: row.returnScore,
+                shareholdingScore = u.ssScore ?: row.shareholdingScore,
+                marginScore = u.msScore ?: row.marginScore,
+                masScore = u.masScore ?: row.masScore,
+                fPercent = u.ssSummary.pdfQoqPct?.takeIf { it.isFinite() } ?: row.fPercent,
+                totalScore = u.totalScore ?: row.totalScore
+            )
+        }
+        val deduped = mapped.distinctBy { it.symbol }
+        if (sortPeersByVg) {
+            deduped.sortedWith(
+                compareBy<PeerComparisonRow> {
+                    com.example.data.repository.UnifiedVolumeGainerEngine
+                        .resolve(uvgMap, it.symbol)?.scoreFor(selectedVgTimeframe) == null
+                }.thenComparing(
+                    if (sortPeersVgAsc) compareBy {
+                        com.example.data.repository.UnifiedVolumeGainerEngine
+                            .resolve(uvgMap, it.symbol)?.scoreFor(selectedVgTimeframe) ?: 0
+                    } else compareByDescending {
+                        com.example.data.repository.UnifiedVolumeGainerEngine
+                            .resolve(uvgMap, it.symbol)?.scoreFor(selectedVgTimeframe) ?: 0
+                    }
+                )
+            )
+        } else {
+            deduped
+        }
+    }
+    val maxTs = resolvedPeers.maxOfOrNull { it.technicalScore }
+    val maxFs = resolvedPeers.maxOfOrNull { it.fundamentalScore }
+    val maxRs = resolvedPeers.mapNotNull { it.returnScore }.maxOrNull()
+    val maxF = resolvedPeers.mapNotNull { it.fPercent }.maxOrNull()
+    val maxSs = resolvedPeers.mapNotNull { it.shareholdingScore }.maxOrNull()
+    val maxMs = resolvedPeers.mapNotNull { it.marginScore }.maxOrNull()
+    val maxMas = resolvedPeers.mapNotNull { it.masScore }.maxOrNull()
+    val maxTot = resolvedPeers.mapNotNull { it.totalScore }.maxOrNull()
 
     Surface(
         shape = RoundedCornerShape(12.dp),
@@ -118,10 +210,7 @@ fun PeerComparisonCard(
                         )
                         val subtitle = when {
                             isLoading && peers.isEmpty() -> "Loading sector peers..."
-                            competitorCount > 0 && cleanSector != null ->
-                                "Ranked by TOT (TS, FS, RS, F%, SS, MS, MAS) • $competitorCount $cleanSector peers"
-                            competitorCount > 0 ->
-                                "Ranked by TOT (TS, FS, RS, F%, SS, MS, MAS) • $competitorCount peers"
+                            competitorCount > 0 -> "Ranked by TOT (TS, FS, MS, RS+Bench, SS)"
                             cleanSector != null -> "$cleanSector Sector"
                             else -> "Sector peers"
                         }
@@ -147,22 +236,56 @@ fun PeerComparisonCard(
                             strokeWidth = 2.dp
                         )
                     }
-                    if (cleanSector != null) {
+                    val peerIndustry = peers.firstOrNull { it.isCurrentStock }?.industry
+                        ?.trim()
+                        ?.takeIf { it.isNotBlank() && !it.equals("Unknown", ignoreCase = true) }
+                        ?: peers.firstOrNull()?.industry?.trim()?.takeIf { it.isNotBlank() && !it.equals("Unknown", ignoreCase = true) }
+                    val groupBadgeLabel = when {
+                        cleanSector != null && peerIndustry != null && !peerIndustry.equals(cleanSector, ignoreCase = true) ->
+                            "$cleanSector • $peerIndustry"
+                        cleanSector != null -> cleanSector
+                        peerIndustry != null -> peerIndustry
+                        else -> null
+                    }
+                    if (groupBadgeLabel != null) {
                         Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+                            shape = RoundedCornerShape(7.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+                            border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f))
                         ) {
                             Text(
-                                text = cleanSector,
+                                text = groupBadgeLabel,
                                 style = MaterialTheme.typography.labelSmall.copy(
                                     fontSize = 9.5.sp,
-                                    fontWeight = FontWeight.SemiBold
+                                    fontWeight = FontWeight.Bold
                                 ),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.5.dp)
                             )
+                        }
+                    }
+                    if (expanded && resolvedPeers.isNotEmpty()) {
+                        IconButton(
+                            onClick = { showColumnPicker = true },
+                            modifier = Modifier.testTag("peer_columns_settings_button")
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = gearAccent.copy(alpha = if (gearActive) 0.22f else 0.13f),
+                                border = BorderStroke(0.7.dp, gearAccent.copy(alpha = if (gearActive) 0.65f else 0.35f)),
+                                modifier = Modifier.size(24.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Settings,
+                                        contentDescription = "Customize peer columns",
+                                        tint = gearAccent,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                     Icon(
@@ -196,12 +319,12 @@ fun PeerComparisonCard(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Column(modifier = Modifier.fillMaxWidth()) {
-                                // Pinned Stock column + horizontally scrollable TS | FS | RS | F% | SS | MS | MAS | TOT
+                                // Pinned Stock column + horizontally scrollable canonical sequence: TOT | TS | MAS | FS | MS | RS | SS | F%
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
-                                        .padding(vertical = 6.dp),
+                                        .padding(vertical = 5.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
@@ -210,11 +333,11 @@ fun PeerComparisonCard(
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.Bold
                                         ),
-                                        color = marketColors.subtleText,
+                                        color = tableSymbolHeaderColor(isDarkTheme),
                                         maxLines = 1,
                                         softWrap = false,
                                         modifier = Modifier
-                                            .width(112.dp)
+                                            .width(140.dp)
                                             .padding(start = 8.dp, end = 6.dp)
                                     )
                                     Box(
@@ -230,18 +353,122 @@ fun PeerComparisonCard(
                                             .padding(horizontal = 4.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        PeerHeaderCol("TS", Modifier.width(52.dp))
-                                        PeerHeaderCol("FS", Modifier.width(52.dp))
-                                        PeerHeaderCol("RS", Modifier.width(52.dp))
-                                        PeerHeaderCol("F%", Modifier.width(68.dp))
-                                        PeerHeaderCol("SS", Modifier.width(52.dp))
-                                        PeerHeaderCol("MS", Modifier.width(52.dp))
-                                        PeerHeaderCol("MAS", Modifier.width(52.dp))
-                                        PeerHeaderCol("TOT", Modifier.width(54.dp))
+                                        visiblePeerColumns.forEach { col ->
+                                            val colTint = tableColumnHeaderColor(col, isDarkTheme)
+                                            when (col) {
+                                                CompactTableColumn.TOTAL -> PeerHeaderCol("TOT", Modifier.width(52.dp), colTint)
+                                                CompactTableColumn.TS -> PeerHeaderCol("TS", Modifier.width(48.dp), colTint)
+                                                CompactTableColumn.MAS -> PeerHeaderCol("MAS", Modifier.width(50.dp), colTint)
+                                                CompactTableColumn.FS -> PeerHeaderCol("FS", Modifier.width(48.dp), colTint)
+                                                CompactTableColumn.MS -> PeerHeaderCol("MS", Modifier.width(48.dp), colTint)
+                                                CompactTableColumn.RS -> PeerHeaderCol("RS", Modifier.width(48.dp), colTint)
+                                                CompactTableColumn.SS -> PeerHeaderCol("SS", Modifier.width(48.dp), colTint)
+                                                CompactTableColumn.F_PCT -> PeerHeaderCol("F%", Modifier.width(64.dp), colTint)
+                                                CompactTableColumn.VG -> {
+                                                    Box(
+                                                        modifier = Modifier.width(64.dp),
+                                                        contentAlignment = Alignment.CenterEnd
+                                                    ) {
+                                                        Row(
+                                                            horizontalArrangement = Arrangement.End,
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .clip(RoundedCornerShape(4.dp))
+                                                                .clickable { showVgTimeframeMenu = true }
+                                                                .padding(horizontal = 2.dp, vertical = 2.dp)
+                                                                .testTag("peer_vg_tf_header")
+                                                        ) {
+                                                            Text(
+                                                                text = "VG(${selectedVgTimeframe.dropdownLabel})",
+                                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                                    fontSize = 10.sp,
+                                                                    fontWeight = FontWeight.Bold
+                                                                ),
+                                                                color = colTint,
+                                                                maxLines = 1,
+                                                                softWrap = false
+                                                            )
+                                                            Icon(
+                                                                imageVector = Icons.Rounded.ArrowDropDown,
+                                                                contentDescription = "Select VG timeframe",
+                                                                tint = colTint,
+                                                                modifier = Modifier.size(13.dp)
+                                                            )
+                                                        }
+                                                        DropdownMenu(
+                                                            expanded = showVgTimeframeMenu,
+                                                            onDismissRequest = { showVgTimeframeMenu = false }
+                                                        ) {
+                                                            DropdownMenuItem(
+                                                                text = {
+                                                                    Text(
+                                                                        text = "Sort by VG (${selectedVgTimeframe.dropdownLabel}) ${if (sortPeersByVg && sortPeersVgAsc) "↑" else "↓"}",
+                                                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                                        color = if (sortPeersByVg) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                                                    )
+                                                                },
+                                                                trailingIcon = {
+                                                                    Icon(
+                                                                        imageVector = if (sortPeersByVg && sortPeersVgAsc) Icons.Rounded.ArrowDropUp else Icons.Rounded.ArrowDropDown,
+                                                                        contentDescription = null,
+                                                                        tint = if (sortPeersByVg) MaterialTheme.colorScheme.primary else marketColors.subtleText
+                                                                    )
+                                                                },
+                                                                onClick = {
+                                                                    if (sortPeersByVg) {
+                                                                        sortPeersVgAsc = !sortPeersVgAsc
+                                                                    } else {
+                                                                        sortPeersByVg = true
+                                                                        sortPeersVgAsc = false
+                                                                    }
+                                                                    showVgTimeframeMenu = false
+                                                                },
+                                                                modifier = Modifier.testTag("peer_vg_tf_sort_action")
+                                                            )
+                                                            HorizontalDivider()
+                                                            com.example.data.repository.VgTimeframe.entries.forEach { tf ->
+                                                                val isSelected = tf == selectedVgTimeframe
+                                                                DropdownMenuItem(
+                                                                    text = {
+                                                                        Text(
+                                                                            text = "VG (${tf.dropdownLabel})",
+                                                                            style = MaterialTheme.typography.bodySmall.copy(
+                                                                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                                                                            ),
+                                                                            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                                                        )
+                                                                    },
+                                                                    trailingIcon = if (isSelected) {
+                                                                        {
+                                                                            Icon(
+                                                                                imageVector = Icons.Rounded.Check,
+                                                                                contentDescription = "Selected",
+                                                                                tint = MaterialTheme.colorScheme.primary,
+                                                                                modifier = Modifier.size(15.dp)
+                                                                            )
+                                                                        }
+                                                                    } else null,
+                                                                    onClick = {
+                                                                        selectedVgTimeframe = tf
+                                                                        store.saveTableVgTimeframe(tableKey, tf.name)
+                                                                        sortPeersByVg = true
+                                                                        sortPeersVgAsc = false
+                                                                        showVgTimeframeMenu = false
+                                                                    },
+                                                                    modifier = Modifier.testTag("peer_vg_tf_${tf.dropdownLabel.lowercase(Locale.US)}")
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                else -> Unit
+                                            }
+                                        }
                                     }
                                 }
 
-                                peers.forEachIndexed { index, row ->
+                                resolvedPeers.distinctBy { it.symbol }.forEachIndexed { index, row ->
                                     if (index > 0) {
                                         HorizontalDivider(
                                             thickness = 0.5.dp,
@@ -275,7 +502,7 @@ fun PeerComparisonCard(
                                         // Pinned Stock column + compact inline horizontal "Current" pill
                                         Column(
                                             modifier = Modifier
-                                                .width(112.dp)
+                                                .width(140.dp)
                                                 .padding(start = 8.dp, end = 6.dp, top = 5.dp, bottom = 5.dp)
                                         ) {
                                             Row(
@@ -319,16 +546,47 @@ fun PeerComparisonCard(
                                                     }
                                                 }
                                             }
-                                            Text(
-                                                text = row.companyName,
-                                                style = MaterialTheme.typography.labelSmall.copy(
-                                                    fontSize = 9.sp,
-                                                    lineHeight = 11.sp
-                                                ),
-                                                color = marketColors.subtleText,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
+                                            if (row.tags.isNotEmpty()) {
+                                                FlowRow(
+                                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(top = 2.dp)
+                                                ) {
+                                                    row.tags.take(2).forEach { tag ->
+                                                        val (tagFg, tagBg) = peerTagColors(tag, marketColors)
+                                                        Surface(
+                                                            shape = RoundedCornerShape(4.dp),
+                                                            color = tagBg
+                                                        ) {
+                                                            Text(
+                                                                text = tag,
+                                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                                    fontSize = 9.sp,
+                                                                    fontWeight = FontWeight.Bold,
+                                                                    lineHeight = 10.5.sp
+                                                                ),
+                                                                color = tagFg,
+                                                                maxLines = 1,
+                                                                softWrap = false,
+                                                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            } else {
+                                                Text(
+                                                    text = row.companyName,
+                                                    style = MaterialTheme.typography.labelSmall.copy(
+                                                        fontSize = 8.5.sp,
+                                                        lineHeight = 10.5.sp
+                                                    ),
+                                                    color = marketColors.subtleText,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
                                         }
 
                                         Box(
@@ -345,62 +603,88 @@ fun PeerComparisonCard(
                                                 .padding(horizontal = 4.dp, vertical = 5.dp),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            PeerScoreBadgeCell(
-                                                score = row.technicalScore,
-                                                isLeader = maxTs != null && row.technicalScore == maxTs && row.technicalScore >= 55,
-                                                isLoading = false,
-                                                marketColors = marketColors,
-                                                modifier = Modifier.width(52.dp)
-                                            )
-                                            PeerScoreBadgeCell(
-                                                score = row.fundamentalScore,
-                                                isLeader = maxFs != null && row.fundamentalScore == maxFs && row.fundamentalScore >= 55,
-                                                isLoading = false,
-                                                marketColors = marketColors,
-                                                modifier = Modifier.width(52.dp)
-                                            )
-                                            PeerScoreBadgeCell(
-                                                score = row.returnScore,
-                                                isLeader = maxRs != null && row.returnScore == maxRs && row.returnScore >= 55,
-                                                isLoading = false,
-                                                marketColors = marketColors,
-                                                modifier = Modifier.width(52.dp)
-                                            )
-                                            PeerFPercentBadgeCell(
-                                                fPercent = row.fPercent,
-                                                isLeader = maxF != null && row.fPercent != null && row.fPercent == maxF && row.fPercent > 0.0,
-                                                isLoading = isLoading,
-                                                marketColors = marketColors,
-                                                modifier = Modifier.width(68.dp)
-                                            )
-                                            PeerScoreBadgeCell(
-                                                score = row.shareholdingScore,
-                                                isLeader = maxSs != null && row.shareholdingScore == maxSs && row.shareholdingScore >= 55,
-                                                isLoading = isLoading,
-                                                marketColors = marketColors,
-                                                modifier = Modifier.width(52.dp)
-                                            )
-                                            PeerScoreBadgeCell(
-                                                score = row.marginScore,
-                                                isLeader = maxMs != null && row.marginScore == maxMs && row.marginScore >= 55,
-                                                isLoading = isLoading,
-                                                marketColors = marketColors,
-                                                modifier = Modifier.width(52.dp)
-                                            )
-                                            PeerScoreBadgeCell(
-                                                score = row.masScore,
-                                                isLeader = maxMas != null && row.masScore == maxMas && row.masScore >= 55,
-                                                isLoading = false,
-                                                marketColors = marketColors,
-                                                modifier = Modifier.width(52.dp)
-                                            )
-                                            PeerScoreBadgeCell(
-                                                score = row.totalScore,
-                                                isLeader = maxTot != null && row.totalScore == maxTot && row.totalScore >= 55,
-                                                isLoading = false,
-                                                marketColors = marketColors,
-                                                modifier = Modifier.width(54.dp)
-                                            )
+                                            visiblePeerColumns.forEach { col ->
+                                                when (col) {
+                                                    CompactTableColumn.TOTAL -> PeerScoreBadgeCell(
+                                                        score = row.totalScore,
+                                                        isLeader = maxTot != null && row.totalScore == maxTot && row.totalScore >= 55,
+                                                        isLoading = false,
+                                                        marketColors = marketColors,
+                                                        modifier = Modifier.width(52.dp)
+                                                    )
+                                                    CompactTableColumn.TS -> PeerScoreBadgeCell(
+                                                        score = row.technicalScore,
+                                                        isLeader = maxTs != null && row.technicalScore == maxTs && row.technicalScore >= 55,
+                                                        isLoading = false,
+                                                        marketColors = marketColors,
+                                                        modifier = Modifier.width(48.dp)
+                                                    )
+                                                    CompactTableColumn.MAS -> PeerScoreBadgeCell(
+                                                        score = row.masScore,
+                                                        isLeader = maxMas != null && row.masScore == maxMas && row.masScore >= 55,
+                                                        isLoading = false,
+                                                        marketColors = marketColors,
+                                                        modifier = Modifier.width(50.dp)
+                                                    )
+                                                    CompactTableColumn.FS -> PeerScoreBadgeCell(
+                                                        score = row.fundamentalScore,
+                                                        isLeader = maxFs != null && row.fundamentalScore == maxFs && row.fundamentalScore >= 55,
+                                                        isLoading = false,
+                                                        marketColors = marketColors,
+                                                        modifier = Modifier.width(48.dp)
+                                                    )
+                                                    CompactTableColumn.MS -> PeerScoreBadgeCell(
+                                                        score = row.marginScore,
+                                                        isLeader = maxMs != null && row.marginScore == maxMs && row.marginScore >= 55,
+                                                        isLoading = isLoading,
+                                                        marketColors = marketColors,
+                                                        modifier = Modifier.width(48.dp)
+                                                    )
+                                                    CompactTableColumn.RS -> PeerScoreBadgeCell(
+                                                        score = row.returnScore,
+                                                        isLeader = maxRs != null && row.returnScore == maxRs && row.returnScore >= 55,
+                                                        isLoading = false,
+                                                        marketColors = marketColors,
+                                                        modifier = Modifier.width(48.dp)
+                                                    )
+                                                    CompactTableColumn.SS -> PeerScoreBadgeCell(
+                                                        score = row.shareholdingScore,
+                                                        isLeader = maxSs != null && row.shareholdingScore == maxSs && row.shareholdingScore >= 55,
+                                                        isLoading = isLoading,
+                                                        marketColors = marketColors,
+                                                        modifier = Modifier.width(48.dp)
+                                                    )
+                                                    CompactTableColumn.F_PCT -> PeerFPercentBadgeCell(
+                                                        fPercent = row.fPercent,
+                                                        isLeader = maxF != null && row.fPercent != null && row.fPercent == maxF && row.fPercent > 0.0,
+                                                        isLoading = isLoading,
+                                                        marketColors = marketColors,
+                                                        modifier = Modifier.width(64.dp)
+                                                    )
+                                                    CompactTableColumn.VG -> {
+                                                        val sc = com.example.data.repository.UnifiedVolumeGainerEngine
+                                                            .resolve(uvgMap, row.symbol)?.scoreFor(selectedVgTimeframe)
+                                                        val (fg, bg) = vgMtfHeatmapColors(sc, marketColors, isDarkTheme)
+                                                        Box(
+                                                            contentAlignment = Alignment.CenterEnd,
+                                                            modifier = Modifier
+                                                                .width(64.dp)
+                                                                .testTag("peer_vg_cell_${row.ticker.lowercase(Locale.US)}")
+                                                        ) {
+                                                            Surface(shape = RoundedCornerShape(4.dp), color = bg) {
+                                                                Text(
+                                                                    text = com.example.data.repository.UnifiedVolumeGainerEngine.formatScore(sc),
+                                                                    style = TabularPriceStyle.copy(fontSize = 10.5.sp, fontWeight = FontWeight.Bold),
+                                                                    color = fg,
+                                                                    maxLines = 1,
+                                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                    else -> Unit
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -408,8 +692,13 @@ fun PeerComparisonCard(
                         }
 
                         Spacer(modifier = Modifier.height(4.dp))
+                        val sortCaption = if (sortPeersByVg) {
+                            "Sorted ${if (sortPeersVgAsc) "low → high" else "high → low"} VG (${selectedVgTimeframe.dropdownLabel})"
+                        } else {
+                            "Sorted high → low Total Score (TOT)"
+                        }
                         Text(
-                            text = "Sorted high → low Total Score (TOT) • Swipe scores • Tap a peer to view its chart",
+                            text = "$sortCaption • Swipe scores • Tap a peer to view its chart",
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
                             color = marketColors.subtleText
                         )
@@ -418,12 +707,33 @@ fun PeerComparisonCard(
             }
         }
     }
+
+    if (showColumnPicker) {
+        CustomizeColumnsBottomSheet(
+            tableKey = tableKey,
+            applicableColumns = orderedPeerColumns,
+            hiddenColumns = hiddenColumns,
+            isCustomOrder = isCustomOrder,
+            onToggleColumn = { col, visible, applyToAll ->
+                TableColumnPreferences.setColumnVisible(context, col, visible, tableKey, applyToAll)
+            },
+            onSwapColumns = { col, target, applyToAll ->
+                TableColumnPreferences.swapColumns(context, col, target, tableKey, applyToAll)
+            },
+            onReset = { applyToAll ->
+                TableColumnPreferences.resetAll(context, tableKey, applyToAll)
+            },
+            onDismiss = { showColumnPicker = false },
+            pinnedLabel = "Stock"
+        )
+    }
 }
 
 @Composable
 private fun PeerHeaderCol(
     label: String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    color: Color? = null
 ) {
     val marketColors = LocalMarketColors.current
     Text(
@@ -432,7 +742,7 @@ private fun PeerHeaderCol(
             fontSize = 11.sp,
             fontWeight = FontWeight.Bold
         ),
-        color = marketColors.subtleText,
+        color = color ?: marketColors.subtleText,
         textAlign = TextAlign.Center,
         maxLines = 1,
         softWrap = false,
@@ -465,21 +775,22 @@ private fun PeerScoreBadgeCell(
                 softWrap = false
             )
         } else {
-            val (fg, bg) = when {
-                score >= 65 -> marketColors.gain to marketColors.gainContainer
-                score >= 45 -> marketColors.signalAmber to marketColors.signalAmberContainer
-                else -> marketColors.loss to marketColors.lossContainer
+            val (fg, bg, bd) = when {
+                score >= 75 -> Triple(marketColors.strongGain, marketColors.gain.copy(alpha = 0.24f), marketColors.gain.copy(alpha = 0.55f))
+                score >= 60 -> Triple(marketColors.gain, marketColors.gain.copy(alpha = 0.14f), marketColors.gain.copy(alpha = 0.35f))
+                score >= 45 -> Triple(marketColors.signalAmber, marketColors.signalAmber.copy(alpha = 0.17f), marketColors.signalAmber.copy(alpha = 0.40f))
+                else -> Triple(marketColors.loss, marketColors.loss.copy(alpha = 0.18f), marketColors.loss.copy(alpha = 0.45f))
             }
             Surface(
-                shape = RoundedCornerShape(5.dp),
+                shape = RoundedCornerShape(6.dp),
                 color = bg,
-                border = if (isLeader) BorderStroke(0.75.dp, fg.copy(alpha = 0.65f)) else null
+                border = BorderStroke(if (isLeader) 1.1.dp else 0.55.dp, if (isLeader) fg else bd)
             ) {
                 Text(
                     text = score.toString(),
                     style = TabularPriceStyle.copy(
                         fontSize = 12.sp,
-                        fontWeight = if (isLeader || score >= 65) FontWeight.ExtraBold else FontWeight.Bold,
+                        fontWeight = if (isLeader || score >= 75) FontWeight.ExtraBold else FontWeight.Bold,
                         fontFeatureSettings = "tnum"
                     ),
                     color = fg,
@@ -490,6 +801,14 @@ private fun PeerScoreBadgeCell(
             }
         }
     }
+}
+
+private fun peerTagColors(tag: String, marketColors: MarketColors): Pair<Color, Color> = when (tag) {
+    "Sector Leader", "Top Growth", "SS Accumulation" ->
+        marketColors.strongGain to marketColors.gain.copy(alpha = 0.18f)
+    "PE Quality", "PB Quality", "ROE High", "ROCE High", "Margin↑", "Momentum↑" ->
+        marketColors.gain to marketColors.gain.copy(alpha = 0.14f)
+    else -> marketColors.signalAmber to marketColors.signalAmber.copy(alpha = 0.16f)
 }
 
 @Composable

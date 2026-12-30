@@ -501,6 +501,22 @@ fun WatchlistScreen(
                         }
                         unique.sortedWith(comparator)
                     }
+                    HoldingSortField.VG_SCORE -> {
+                        val comparator = if (sortState.descending) {
+                            compareBy<IntradayStock> {
+                                VolumeGainerEngine.resolve(vgMap, it.metadata.symbol)?.hasData != true
+                            }.thenByDescending {
+                                VolumeGainerEngine.resolve(vgMap, it.metadata.symbol)?.vgScore ?: -1
+                            }.thenBy { it.metadata.ticker.uppercase() }
+                        } else {
+                            compareBy<IntradayStock> {
+                                VolumeGainerEngine.resolve(vgMap, it.metadata.symbol)?.hasData != true
+                            }.thenBy {
+                                VolumeGainerEngine.resolve(vgMap, it.metadata.symbol)?.vgScore ?: Int.MAX_VALUE
+                            }.thenBy { it.metadata.ticker.uppercase() }
+                        }
+                        unique.sortedWith(comparator)
+                    }
                     HoldingSortField.COMBINED_SCORE -> {
                         val comparator = if (sortState.descending) {
                             compareByDescending<IntradayStock> {
@@ -558,6 +574,8 @@ fun WatchlistScreen(
                 isPortfolio = false,
                 marketRepository = marketRepository,
                 onStockClick = onStockClick,
+                watchlistSymbols = effectiveWatchlistSymbols,
+                onToggleWatchlist = onToggleWatchlist,
                 switcherPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
                 modifier = Modifier.weight(1f)
             ) {
@@ -579,6 +597,7 @@ fun WatchlistScreen(
                             fields = listOf(
                                 HoldingSortField.DEFAULT,
                                 HoldingSortField.PERCENT_GAIN,
+                                HoldingSortField.VG_SCORE,
                                 HoldingSortField.PRICE,
                                 HoldingSortField.SYMBOL
                             ),

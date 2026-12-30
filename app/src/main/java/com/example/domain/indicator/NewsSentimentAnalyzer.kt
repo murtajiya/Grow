@@ -236,25 +236,72 @@ object NewsSentimentAnalyzer {
         return result.sentiment to result.normalizedScoreInt
     }
 
+    private val noiseHeadlinePatterns = listOf(
+        "share price target",
+        "market cap -",
+        "market cap –",
+        "share price today",
+        "live nse/bse",
+        "nse/bse live",
+        "stock price live",
+        "share price live",
+        "stock price today",
+        "live updates today"
+    )
+
+    fun isNoiseHeadline(title: String): Boolean {
+        val lower = title.lowercase(Locale.US).trim()
+        if (lower.length < 10) return true
+        return noiseHeadlinePatterns.any { lower.contains(it) }
+    }
+
+    fun catalystPriority(category: String, title: String): Int {
+        val text = "$category $title".lowercase(Locale.US)
+        return when {
+            text.contains("result") || text.contains("earnings") || text.contains("dividend") ||
+                text.contains("bonus") || text.contains("split") || text.contains("order win") ||
+                text.contains("letter of award") || text.contains("acquisition") ||
+                text.contains("credit rating") || text.contains("bulk deal") ||
+                text.contains("block deal") || text.contains("penalty") ||
+                text.contains("sebi order") || text.contains("gst demand") -> 0
+            text.contains("board meeting") || text.contains("allotment") || text.contains("capex") -> 1
+            text.contains("trading window") || text.contains("closure of trading") ||
+                text.contains("newspaper publication") || text.contains("certificate under reg") -> 3
+            else -> 2
+        }
+    }
+
+    private const val HARD_MAX_AGE_MS = 14L * 24L * 3_600L * 1000L
+
     fun summarize(
         articles: List<StockNewsArticle>,
         ticker: String = "",
-        companyName: String = ""
+        companyName: String = "",
+        nowMillis: Long = System.currentTimeMillis()
     ): NewsSentimentSummary {
-        if (articles.isEmpty()) return NewsSentimentSummary()
-        val bullish = articles.count { it.sentiment == NewsSentiment.BULLISH }
-        val neutral = articles.count { it.sentiment == NewsSentiment.NEUTRAL }
-        val bearish = articles.count { it.sentiment == NewsSentiment.BEARISH }
-        val filingCount = articles.count { it.sourceType == NewsFeedSourceType.NSE_FILING }
-        val newsCount = articles.size - filingCount
-        val avgScore = articles.map { it.sentimentScore }.average().roundToInt().coerceIn(-100, 100)
+        val filtered = articles.filter { art ->
+            if (isNoiseHeadline(art.title)) return@filter false
+            if (art.publishedAtSec <= 0L) return@filter true
+            val ageMs = nowMillis - (art.publishedAtSec * 1000L)
+            ageMs in (-24L * 3_600L * 1000L)..HARD_MAX_AGE_MS
+        }.sortedWith(
+            compareByDescending<StockNewsArticle> { it.publishedAtSec }
+                .thenBy { catalystPriority(it.category, it.title) }
+        )
+        if (filtered.isEmpty()) return NewsSentimentSummary()
+        val bullish = filtered.count { it.sentiment == NewsSentiment.BULLISH }
+        val neutral = filtered.count { it.sentiment == NewsSentiment.NEUTRAL }
+        val bearish = filtered.count { it.sentiment == NewsSentiment.BEARISH }
+        val filingCount = filtered.count { it.sourceType == NewsFeedSourceType.NSE_FILING }
+        val newsCount = filtered.size - filingCount
+        val avgScore = filtered.map { it.sentimentScore }.average().roundToInt().coerceIn(-100, 100)
         val overall = when {
             avgScore >= 15 || (bullish > bearish && avgScore >= 8) -> NewsSentiment.BULLISH
             avgScore <= -15 || (bearish > bullish && avgScore <= -8) -> NewsSentiment.BEARISH
             else -> NewsSentiment.NEUTRAL
         }
         val briefSummary = buildBriefSummary(
-            articles = articles,
+            articles = filtered,
             ticker = ticker,
             companyName = companyName,
             filingCount = filingCount,
@@ -266,7 +313,7 @@ object NewsSentimentAnalyzer {
             overallSentiment = overall
         )
         return NewsSentimentSummary(
-            articles = articles,
+            articles = filtered,
             bullishCount = bullish,
             neutralCount = neutral,
             bearishCount = bearish,
@@ -354,7 +401,14 @@ object NewsSentimentAnalyzer {
         rawHeadlines: List<RawNewsHeadline>,
         nowMillis: Long = System.currentTimeMillis()
     ): StockNewsSentimentSummary {
-        if (rawHeadlines.isEmpty()) {
+        val cleanHeadlines = rawHeadlines.filter { raw ->
+            if (isNoiseHeadline(raw.title)) return@filter false
+            if (raw.publishedAtMillis <= 0L) return@filter true
+            val ageMs = nowMillis - raw.publishedAtMillis
+            ageMs in (-24L * 3_600L * 1000L)..HARD_MAX_AGE_MS
+        }.sortedByDescending { it.publishedAtMillis }
+
+        if (cleanHeadlines.isEmpty()) {
             return StockNewsSentimentSummary(
                 symbol = symbol,
                 companyName = companyName,
@@ -372,7 +426,7 @@ object NewsSentimentAnalyzer {
         var weightedSum = 0.0
         var totalWeight = 0.0
 
-        for (raw in rawHeadlines) {
+        for (raw in cleanHeadlines) {
             val detail = analyzeTitle(raw.title)
             val ageDays = if (raw.publishedAtMillis > 0L) {
                 ((nowMillis - raw.publishedAtMillis).coerceAtLeast(0L)) / 86_400_000.0

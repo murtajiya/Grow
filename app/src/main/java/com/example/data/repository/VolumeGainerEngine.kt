@@ -128,13 +128,13 @@ object VolumeGainerEngine {
     private const val MIN_MEANINGFUL_YEAR_BARS = 80
 
     private const val WEIGHT_PREV = 0.15
-    private const val WEIGHT_SMA_5 = 0.18
-    private const val WEIGHT_SMA_10 = 0.16
-    private const val WEIGHT_SMA_20 = 0.16
-    private const val WEIGHT_SMA_30 = 0.12
-    private const val WEIGHT_SMA_50 = 0.10
-    private const val WEIGHT_SMA_100 = 0.07
-    private const val WEIGHT_SMA_200 = 0.06
+    private const val WEIGHT_SMA_5 = 0.075
+    private const val WEIGHT_SMA_10 = 0.075
+    private const val WEIGHT_SMA_20 = 0.35 / 3.0
+    private const val WEIGHT_SMA_30 = 0.35 / 3.0
+    private const val WEIGHT_SMA_50 = 0.35 / 3.0
+    private const val WEIGHT_SMA_100 = 0.175
+    private const val WEIGHT_SMA_200 = 0.175
 
     private val computeScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -228,6 +228,12 @@ object VolumeGainerEngine {
     fun get(symbol: String): VolumeGainerResult? = resolve(_results.value, symbol)
 
     fun getResult(symbol: String): VolumeGainerResult? = get(symbol)
+
+    internal fun getCachedDailyBars(symbol: String): List<DailyVolumeBar> {
+        val norm = normalizeSymbol(symbol)
+        if (norm.isEmpty()) return emptyList()
+        return dailyBarsCache[norm]?.bars.orEmpty()
+    }
 
     fun bandForScore(score: Int): VolumeGainerBand = when {
         score >= 80 -> VolumeGainerBand.SPIKE
@@ -422,6 +428,7 @@ object VolumeGainerEngine {
             latestLiveVolume[norm] = liveVolume
         }
         computeScope.launch {
+            AtomicMarketSnapshotHub.record52WeekRangeFromCandles(norm, dailyCandles, referenceTimeMillis)
             val incoming = normalizeDailyVolumeBars(dailyCandles.map { DailyVolumeBar(it.timestampSec, it.volume) })
             if (incoming.isEmpty()) return@launch
 
@@ -557,32 +564,41 @@ object VolumeGainerEngine {
             else -> null
         }
 
-        val prevPct = pctChange(effectiveCurrentVol, prevVol)
-        val sma5Pct = pctChange(effectiveCurrentVol, smaOfLastCompleted(completedVolumes, 5))
-        val sma10Pct = pctChange(effectiveCurrentVol, smaOfLastCompleted(completedVolumes, 10))
-        val sma20Pct = pctChange(effectiveCurrentVol, smaOfLastCompleted(completedVolumes, 20))
-        val sma30Pct = pctChange(effectiveCurrentVol, smaOfLastCompleted(completedVolumes, 30))
-        val sma50Pct = pctChange(effectiveCurrentVol, smaOfLastCompleted(completedVolumes, 50))
-        val sma100Pct = pctChange(effectiveCurrentVol, smaOfLastCompleted(completedVolumes, 100))
-        val sma200Pct = pctChange(effectiveCurrentVol, smaOfLastCompleted(completedVolumes, 200))
+        val sma5Vol = smaOfLastCompleted(completedVolumes, 5)
+        val sma10Vol = smaOfLastCompleted(completedVolumes, 10)
+        val sma20Vol = smaOfLastCompleted(completedVolumes, 20)
+        val sma30Vol = smaOfLastCompleted(completedVolumes, 30)
+        val sma50Vol = smaOfLastCompleted(completedVolumes, 50)
+        val sma100Vol = smaOfLastCompleted(completedVolumes, 100)
+        val sma200Vol = smaOfLastCompleted(completedVolumes, 200)
 
-        val weightedTerms = arrayOf(
-            prevPct to WEIGHT_PREV,
-            sma5Pct to WEIGHT_SMA_5,
-            sma10Pct to WEIGHT_SMA_10,
-            sma20Pct to WEIGHT_SMA_20,
-            sma30Pct to WEIGHT_SMA_30,
-            sma50Pct to WEIGHT_SMA_50,
-            sma100Pct to WEIGHT_SMA_100,
-            sma200Pct to WEIGHT_SMA_200
+        val prevPct = pctChange(effectiveCurrentVol, prevVol)
+        val sma5Pct = pctChange(effectiveCurrentVol, sma5Vol)
+        val sma10Pct = pctChange(effectiveCurrentVol, sma10Vol)
+        val sma20Pct = pctChange(effectiveCurrentVol, sma20Vol)
+        val sma30Pct = pctChange(effectiveCurrentVol, sma30Vol)
+        val sma50Pct = pctChange(effectiveCurrentVol, sma50Vol)
+        val sma100Pct = pctChange(effectiveCurrentVol, sma100Vol)
+        val sma200Pct = pctChange(effectiveCurrentVol, sma200Vol)
+
+        val weightedRatioTerms = arrayOf(
+            prevVol to WEIGHT_PREV,
+            sma5Vol to WEIGHT_SMA_5,
+            sma10Vol to WEIGHT_SMA_10,
+            sma20Vol to WEIGHT_SMA_20,
+            sma30Vol to WEIGHT_SMA_30,
+            sma50Vol to WEIGHT_SMA_50,
+            sma100Vol to WEIGHT_SMA_100,
+            sma200Vol to WEIGHT_SMA_200
         )
 
         var weightedSum = 0.0
         var totalWeight = 0.0
         var availableCount = 0
-        for ((pct, weight) in weightedTerms) {
-            if (pct != null && pct.isFinite()) {
-                weightedSum += subScoreForPctChange(pct) * weight
+        for ((benchmarkVol, weight) in weightedRatioTerms) {
+            if (benchmarkVol != null && benchmarkVol.isFinite() && benchmarkVol > 0.0 && effectiveCurrentVol > 0L) {
+                val ratio = effectiveCurrentVol.toDouble() / benchmarkVol
+                weightedSum += subScoreForVolumeRatio(ratio) * weight
                 totalWeight += weight
                 availableCount++
             }
@@ -614,25 +630,31 @@ object VolumeGainerEngine {
     }
 
     /**
-     * Maps a volume % change into a smooth, monotonic `0..100` sub-score aligned with:
-     * - `0–39`: Low (well below average)
-     * - `40–59`: Normal (around average to +25%)
-     * - `60–79`: High (+25% to +100%)
-     * - `80–100`: Spike (> +100%)
+     * Converts a volume ratio (`TodayVol / BenchmarkVol`) into a smooth, linearly interpolated
+     * `0..100` sub-score:
+     * - `<= 0.8x -> 0`
+     * - `1.0x -> 40`
+     * - `1.5x -> 65`
+     * - `2.0x -> 80`
+     * - `>= 3.0x -> 100`
+     */
+    internal fun subScoreForVolumeRatio(ratio: Double): Double {
+        if (!ratio.isFinite() || ratio <= 0.8) return 0.0
+        return when {
+            ratio <= 1.0 -> ((ratio - 0.8) / 0.2) * 40.0
+            ratio <= 1.5 -> 40.0 + ((ratio - 1.0) / 0.5) * 25.0
+            ratio <= 2.0 -> 65.0 + ((ratio - 1.5) / 0.5) * 15.0
+            ratio < 3.0 -> 80.0 + ((ratio - 2.0) / 1.0) * 20.0
+            else -> 100.0
+        }.coerceIn(0.0, 100.0)
+    }
+
+    /**
+     * Converts a volume % change into the equivalent ratio-based `0..100` sub-score.
      */
     internal fun subScoreForPctChange(pct: Double): Double {
-        if (!pct.isFinite()) return 45.0
-        return when {
-            pct <= -100.0 -> 0.0
-            pct < 0.0 -> ((pct + 100.0) / 100.0) * 45.0
-            pct <= 25.0 -> 45.0 + (pct / 25.0) * 14.0
-            pct <= 100.0 -> 59.0 + ((pct - 25.0) / 75.0) * 20.0
-            pct <= 300.0 -> 79.0 + ((pct - 100.0) / 200.0) * 16.0
-            else -> {
-                val excess = pct - 300.0
-                (95.0 + 5.0 * (1.0 - (1.0 / (1.0 + excess / 300.0)))).coerceAtMost(100.0)
-            }
-        }
+        if (!pct.isFinite()) return 0.0
+        return subScoreForVolumeRatio(1.0 + pct / 100.0)
     }
 
     private fun needsRemoteRefresh(
@@ -669,7 +691,7 @@ object VolumeGainerEngine {
                     range = "1y",
                     includePrePost = false
                 )
-                extractBarsFromChartResponse(resp.chart?.result?.firstOrNull())
+                extractBarsFromChartResponse(resp.chart?.result?.firstOrNull(), norm)
             }.getOrElse { err ->
                 if (err is CancellationException) throw err
                 emptyList()
@@ -683,7 +705,7 @@ object VolumeGainerEngine {
                     range = "1y",
                     includePrePost = false
                 )
-                extractBarsFromChartResponse(resp.chart?.result?.firstOrNull())
+                extractBarsFromChartResponse(resp.chart?.result?.firstOrNull(), norm)
             }.getOrElse { err ->
                 if (err is CancellationException) throw err
                 emptyList()
@@ -694,20 +716,33 @@ object VolumeGainerEngine {
     }
 
     private fun extractBarsFromChartResponse(
-        result: com.example.data.remote.ChartResult?
+        result: com.example.data.remote.ChartResult?,
+        symbol: String = ""
     ): List<DailyVolumeBar> {
         if (result == null) return emptyList()
         val timestamps = result.timestamp ?: return emptyList()
-        val volumes = result.indicators?.quote?.firstOrNull()?.volume ?: return emptyList()
+        val quote = result.indicators?.quote?.firstOrNull() ?: return emptyList()
+        val volumes = quote.volume ?: return emptyList()
+        val highs = quote.high
+        val lows = quote.low
         val size = minOf(timestamps.size, volumes.size)
         if (size == 0) return emptyList()
         val out = ArrayList<DailyVolumeBar>(size)
+        var maxH = 0.0
+        var minL = Double.POSITIVE_INFINITY
         for (i in 0 until size) {
             val ts = timestamps[i]
+            val h = highs?.getOrNull(i)
+            val l = lows?.getOrNull(i)
+            if (h != null && h.isFinite() && h > 0.0 && h > maxH) maxH = h
+            if (l != null && l.isFinite() && l > 0.0 && l < minL) minL = l
             val vol = volumes[i] ?: continue
             if (ts > 0L && vol > 0L) {
                 out.add(DailyVolumeBar(timestampSec = ts, volume = vol))
             }
+        }
+        if (symbol.isNotBlank() && maxH > 0.0 && minL.isFinite() && minL > 0.0 && minL <= maxH) {
+            AtomicMarketSnapshotHub.record52WeekRange(symbol, maxH, minL)
         }
         return out
     }
@@ -923,6 +958,11 @@ object VolumeGainerEngine {
         val full = stock.candlesByPriceTimeframe[PriceIndicatorTimeframe.D1]
         val chosen = if (!full.isNullOrEmpty()) full else stock.candlesByTimeframe[ChartTimeframe.D1].orEmpty()
         if (chosen.isEmpty()) return emptyList()
+        AtomicMarketSnapshotHub.record52WeekRangeFromCandles(
+            symbol = stock.metadata.symbol,
+            candles = chosen,
+            nowMillis = stock.lastUpdatedMillis.takeIf { it > 0L } ?: System.currentTimeMillis()
+        )
         val refMillis = stock.lastUpdatedMillis.takeIf { it > 0L } ?: System.currentTimeMillis()
         val todayIst = istDay(refMillis / 1000L)
         val out = ArrayList<DailyVolumeBar>(chosen.size)

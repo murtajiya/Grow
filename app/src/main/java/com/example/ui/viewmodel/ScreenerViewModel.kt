@@ -478,8 +478,12 @@ class ScreenerViewModel(
         atlasSelectionFlow,
         filterFlow,
         syncMetaFlow,
-        combine(viewModeFlow, activeSavedIdFlow) { vm, id -> vm to id }
-    ) { bundle, aq, filters, syncMeta, (viewMode, activeSavedId) ->
+        combine(
+            viewModeFlow,
+            activeSavedIdFlow,
+            com.example.data.repository.AtomicMarketSnapshotHub.snapshot
+        ) { vm, id, snap -> Triple(vm, id, snap.dataVersion) }
+    ) { bundle, aq, filters, syncMeta, (viewMode, activeSavedId, _) ->
         val atlasSnapshot = aq.atlasSnapshot
         val isAtlasLiveSelected = aq.isAtlasLiveSelected
         val isAllScreenersSelected = aq.isAllScreenersSelected
@@ -578,6 +582,43 @@ class ScreenerViewModel(
                     SortOption.PRICE_DESC -> atlasStocks.sortedByDescending { it.lastPrice }
                     SortOption.VOLUME_DESC -> atlasStocks.sortedByDescending { it.volume }
                     SortOption.VOL_WEEK_AVG_DESC -> atlasStocks.sortedByDescending { it.volumeVsWeekAvgPercent }
+                    SortOption.VG_SCORE_DESC -> {
+                        val vgMap = com.example.data.repository.VolumeGainerEngine.results.value
+                        atlasStocks.sortedWith(
+                            compareBy<IntradayStock> {
+                                com.example.data.repository.VolumeGainerEngine.resolve(vgMap, it.metadata.symbol)?.hasData != true
+                            }.thenByDescending {
+                                com.example.data.repository.VolumeGainerEngine.resolve(vgMap, it.metadata.symbol)?.vgScore ?: -1
+                            }.thenByDescending { it.volumeVsWeekAvgPercent }
+                        )
+                    }
+                    SortOption.VG_1M_DESC,
+                    SortOption.VG_5M_DESC,
+                    SortOption.VG_10M_DESC,
+                    SortOption.VG_15M_DESC,
+                    SortOption.VG_30M_DESC,
+                    SortOption.VG_1H_DESC,
+                    SortOption.VG_D_DESC,
+                    SortOption.VG_W_DESC -> {
+                        val vgTf = when (filters.sortOption) {
+                            SortOption.VG_1M_DESC -> com.example.data.repository.VgTimeframe.M1
+                            SortOption.VG_5M_DESC -> com.example.data.repository.VgTimeframe.M5
+                            SortOption.VG_10M_DESC -> com.example.data.repository.VgTimeframe.M10
+                            SortOption.VG_15M_DESC -> com.example.data.repository.VgTimeframe.M15
+                            SortOption.VG_30M_DESC -> com.example.data.repository.VgTimeframe.M30
+                            SortOption.VG_1H_DESC -> com.example.data.repository.VgTimeframe.H1
+                            SortOption.VG_D_DESC -> com.example.data.repository.VgTimeframe.D1
+                            else -> com.example.data.repository.VgTimeframe.W1
+                        }
+                        val uvgMap = com.example.data.repository.UnifiedVolumeGainerEngine.snapshots.value
+                        atlasStocks.sortedWith(
+                            compareBy<IntradayStock> {
+                                com.example.data.repository.UnifiedVolumeGainerEngine.resolve(uvgMap, it.metadata.symbol)?.scoreFor(vgTf) == null
+                            }.thenByDescending {
+                                com.example.data.repository.UnifiedVolumeGainerEngine.resolve(uvgMap, it.metadata.symbol)?.scoreFor(vgTf) ?: -1
+                            }.thenByDescending { it.volumeVsWeekAvgPercent }
+                        )
+                    }
                     SortOption.TECH_SCORE_DESC -> atlasStocks.sortedByDescending {
                         com.example.data.repository.TechnicalScoreHub.getScore(it.metadata.symbol, "15m")?.score
                             ?: com.example.data.repository.TechnicalScoreHub.getScore(it.metadata.symbol, "1D")?.score
@@ -591,7 +632,7 @@ class ScreenerViewModel(
             }
         } else {
             growFiltered
-        }
+        }.distinctBy { it.metadata.symbol.trim().uppercase(Locale.US) }
 
         latestVisibleScreenerSymbols = filtered.asSequence()
             .take(60)

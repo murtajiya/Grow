@@ -57,8 +57,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.domain.indicator.PortfolioAnalyticsSnapshot
+import com.example.domain.indicator.PortfolioBenchmarkOption
+import com.example.domain.indicator.PortfolioRiskLevel
 import com.example.ui.theme.LocalMarketColors
 import com.example.ui.theme.TabularPriceStyle
+import com.example.ui.viewmodel.AiPortfolioUiState
 import com.example.ui.viewmodel.PortfolioHoldingUi
 import com.example.widget.PortfolioWidgetDataStore
 import java.util.Locale
@@ -233,6 +237,11 @@ private fun computeUnifiedAllocationAndRisk(
 @Composable
 fun PortfolioAllocationRiskCard(
     holdings: List<PortfolioHoldingUi>,
+    analytics: PortfolioAnalyticsSnapshot? = null,
+    portfolioAiState: AiPortfolioUiState = AiPortfolioUiState.Idle,
+    onSelectBenchmark: (PortfolioBenchmarkOption) -> Unit = {},
+    onReviewPortfolioAi: () -> Unit = {},
+    onAnalyzeSymbol: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     if (holdings.isEmpty()) return
@@ -252,18 +261,30 @@ fun PortfolioAllocationRiskCard(
         selectedSliceId?.let { id -> snapshot.slices.firstOrNull { it.id == id } }
     }
 
-    val beta = snapshot.weightedBeta
+    val beta = analytics?.weightedBeta ?: snapshot.weightedBeta
+    val betaCoverage = if (analytics != null && analytics.betaCoverageCount > 0) {
+        analytics.betaCoverageCount
+    } else {
+        snapshot.betaCoverageCount
+    }
     val (betaLabel, betaColor, betaContainer) = when {
-        beta == null -> Triple("PENDING", marketColors.subtleText, MaterialTheme.colorScheme.surfaceVariant)
+        beta == null -> Triple("N/A", marketColors.subtleText, MaterialTheme.colorScheme.surfaceVariant)
         beta < 0.8 -> Triple("DEFENSIVE", marketColors.gain, marketColors.gainContainer)
         beta <= 1.25 -> Triple("BALANCED", MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f))
         else -> Triple("AGGRESSIVE", marketColors.loss, marketColors.lossContainer)
     }
     val (concLabel, concColor) = when {
         snapshot.topHoldingPct >= 35.0 || snapshot.top3Pct >= 75.0 -> "High" to marketColors.loss
-        snapshot.topHoldingPct >= 20.0 || snapshot.top3Pct >= 55.0 -> "Moderate" to Color(0xFFF59E0B)
+        snapshot.topHoldingPct >= 20.0 || snapshot.top3Pct >= 55.0 -> "Moderate" to marketColors.signalAmber
         else -> "Low" to marketColors.gain
     }
+    val riskLevel = analytics?.riskLevel
+    val (riskColor, riskBg) = when (riskLevel) {
+        PortfolioRiskLevel.HIGH -> marketColors.loss to marketColors.lossContainer
+        PortfolioRiskLevel.LOW -> marketColors.gain to marketColors.gainContainer
+        else -> marketColors.signalAmber to marketColors.signalAmberContainer
+    }
+    val driftAlert = analytics?.primaryDriftAlert
 
     val density = LocalDensity.current
     val baseStroke = remember(density) { Stroke(width = with(density) { 16.dp.toPx() }, cap = StrokeCap.Butt) }
@@ -320,8 +341,25 @@ fun PortfolioAllocationRiskCard(
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, letterSpacing = 0.35.sp),
                             fontWeight = FontWeight.Bold,
                             color = betaColor,
+                            maxLines = 1,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.5.dp)
                         )
+                    }
+                    if (riskLevel != null) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = riskBg,
+                            modifier = Modifier.testTag("allocation_risk_score_pill")
+                        ) {
+                            Text(
+                                text = "Risk: ${riskLevel.label}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                                fontWeight = FontWeight.Bold,
+                                color = riskColor,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.5.dp)
+                            )
+                        }
                     }
                 }
                 Icon(
@@ -536,11 +574,11 @@ fun PortfolioAllocationRiskCard(
                         ) {
                             CompactRiskRow(
                                 label = "Weighted β",
-                                value = beta?.let { String.format(Locale.US, "%.2f", it) } ?: "—",
-                                sublabel = if (snapshot.betaCoverageCount > 0) {
-                                    "${snapshot.betaCoverageCount}/${snapshot.totalHoldings} stocks"
+                                value = beta?.let { String.format(Locale.US, "%.2f", it) } ?: "N/A",
+                                sublabel = if (betaCoverage > 0) {
+                                    "$betaCoverage/${snapshot.totalHoldings} stocks"
                                 } else {
-                                    "No beta data"
+                                    "Insufficient daily history"
                                 },
                                 valueColor = betaColor
                             )
@@ -671,6 +709,54 @@ fun PortfolioAllocationRiskCard(
                                 )
                             }
                         }
+                    }
+
+                    // Rebalancing Drift Alert Pill (>5% sector deviation vs benchmark)
+                    if (driftAlert != null) {
+                        Surface(
+                            shape = RoundedCornerShape(7.dp),
+                            color = marketColors.signalAmberContainer,
+                            border = BorderStroke(0.6.dp, marketColors.signalAmber.copy(alpha = 0.45f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("allocation_drift_alert_pill")
+                        ) {
+                            Text(
+                                text = String.format(
+                                    Locale.US,
+                                    "Rebalancing Drift: %s %.1f%% vs Nifty %.1f%% (%+.1f%%)",
+                                    driftAlert.sector,
+                                    driftAlert.portfolioWeightPct,
+                                    driftAlert.benchmarkWeightPct,
+                                    driftAlert.driftPct
+                                ),
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold),
+                                color = marketColors.signalAmber,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+
+                    if (analytics != null) {
+                        ValuationDivergenceTableCard(
+                            rows = analytics.valuationRows,
+                            onRowClick = onAnalyzeSymbol
+                        )
+
+                        RelativePerformanceTableCard(
+                            rows = analytics.relativePerformanceRows,
+                            portfolioSummary = analytics.relativePortfolioSummary,
+                            selectedBenchmark = analytics.selectedBenchmark,
+                            onRowClick = onAnalyzeSymbol
+                        )
+
+                        PortfolioQuickAiSection(
+                            analytics = analytics,
+                            aiState = portfolioAiState,
+                            onReviewPortfolioAi = onReviewPortfolioAi
+                        )
                     }
                 }
             }

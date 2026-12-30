@@ -501,12 +501,12 @@ private fun HideRoutineChip(
                 imageVector = if (active) Icons.Rounded.Check else Icons.Rounded.Tune,
                 contentDescription = if (active) "Show routine filings" else "Hide routine filings",
                 tint = fg,
-                modifier = Modifier.size(12.dp)
+                modifier = Modifier.size(13.dp)
             )
             Text(
                 text = if (active && routineCount > 0) "Clean (-$routineCount)" else "Hide Routine",
                 style = MaterialTheme.typography.labelSmall.copy(
-                    fontSize = 9.5.sp,
+                    fontSize = 11.5.sp,
                     fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
                 ),
                 color = fg,
@@ -551,7 +551,7 @@ private fun PulseFilterStrip(
                     horizontalArrangement = Arrangement.Center,
                     modifier = Modifier
                         .weight(1f)
-                        .height(28.dp)
+                        .height(32.dp)
                         .clip(RoundedCornerShape(6.dp))
                         .background(
                             if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent
@@ -559,16 +559,19 @@ private fun PulseFilterStrip(
                         .clickable(role = Role.Tab) { onSelectFilter(filter) }
                         .semantics { selected = isSelected }
                         .testTag("market_pulse_filter_${filter.name.lowercase(Locale.US)}")
+                        .padding(horizontal = 2.dp)
                 ) {
                     Text(
                         text = label,
                         style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 10.sp,
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                            fontSize = 11.5.sp,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                            letterSpacing = (-0.15).sp
                         ),
                         color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
-                        softWrap = false
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -615,27 +618,30 @@ private fun MarketPulseHeaderRow(
             )
             Text(
                 text = "Market Pulse",
-                style = MaterialTheme.typography.titleSmall.copy(fontSize = 13.sp),
+                style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.sp),
                 fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1
             )
             Surface(
                 shape = RoundedCornerShape(999.dp),
-                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
             ) {
                 Text(
                     text = badgeText,
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                 )
             }
             if (updatedLabel.isNotBlank()) {
                 Text(
                     text = updatedLabel,
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
-                    color = marketColors.subtleText,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -741,11 +747,11 @@ private fun MarketPulseEventRow(
                 ) {
                     Text(
                         text = event.ticker,
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSecondaryContainer,
                         maxLines = 1,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.5.dp)
+                        modifier = Modifier.padding(horizontal = 6.5.dp, vertical = 2.5.dp)
                     )
                 }
                 Surface(
@@ -754,38 +760,39 @@ private fun MarketPulseEventRow(
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.5.dp),
-                        modifier = Modifier.padding(horizontal = 5.5.dp, vertical = 1.5.dp)
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        modifier = Modifier.padding(horizontal = 6.5.dp, vertical = 2.5.dp)
                     ) {
                         if (isCritical) {
                             Icon(
                                 imageVector = Icons.Rounded.Warning,
                                 contentDescription = "Critical filing",
                                 tint = typeFg,
-                                modifier = Modifier.size(10.dp)
+                                modifier = Modifier.size(11.5.dp)
                             )
                         }
                         Text(
                             text = event.type.label,
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
                             fontWeight = FontWeight.Bold,
                             color = typeFg,
-                            maxLines = 1
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
                 if (event.isUpcoming) {
                     Surface(
                         shape = RoundedCornerShape(6.dp),
-                        color = marketColors.gainContainer.copy(alpha = 0.7f)
+                        color = marketColors.gainContainer.copy(alpha = 0.78f)
                     ) {
                         Text(
                             text = "Upcoming",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp),
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
                             fontWeight = FontWeight.SemiBold,
                             color = marketColors.gain,
                             maxLines = 1,
-                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.5.dp)
                         )
                     }
                 }
@@ -797,17 +804,17 @@ private fun MarketPulseEventRow(
                 Icon(
                     imageVector = Icons.Rounded.Schedule,
                     contentDescription = "Filing date",
-                    tint = if (isCritical) typeFg else marketColors.subtleText,
-                    modifier = Modifier.size(11.dp)
+                    tint = if (isCritical) typeFg else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(12.dp)
                 )
                 Text(
                     text = event.dateLabel,
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                    fontWeight = if (event.isUpcoming || isCritical) FontWeight.SemiBold else FontWeight.Normal,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                    fontWeight = if (event.isUpcoming || isCritical) FontWeight.SemiBold else FontWeight.Medium,
                     color = when {
                         isCritical -> typeFg
                         event.isUpcoming -> MaterialTheme.colorScheme.onSurface
-                        else -> marketColors.subtleText
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
                     },
                     maxLines = 1
                 )
@@ -815,8 +822,8 @@ private fun MarketPulseEventRow(
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
                         contentDescription = "Has filing PDF",
-                        tint = marketColors.subtleText,
-                        modifier = Modifier.size(11.dp)
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(12.dp)
                     )
                 }
             }
@@ -824,11 +831,11 @@ private fun MarketPulseEventRow(
         Text(
             text = "${event.shortNote} • ${event.source}",
             style = MaterialTheme.typography.bodySmall.copy(
-                fontSize = 11.5.sp,
-                lineHeight = 15.5.sp
+                fontSize = 14.sp,
+                lineHeight = 19.sp
             ),
             fontWeight = if (isCritical) FontWeight.SemiBold else FontWeight.Medium,
-            color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (isCritical) 1f else 0.92f),
+            color = MaterialTheme.colorScheme.onSurface,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis
         )
@@ -836,10 +843,10 @@ private fun MarketPulseEventRow(
             Text(
                 text = event.summary,
                 style = MaterialTheme.typography.bodySmall.copy(
-                    fontSize = 10.5.sp,
-                    lineHeight = 14.sp
+                    fontSize = 12.5.sp,
+                    lineHeight = 17.sp
                 ),
-                color = marketColors.subtleText,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.88f),
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
@@ -977,17 +984,18 @@ private fun MarketPulseArticleRow(
                 ) {
                     Text(
                         text = article.matchedTicker,
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSecondaryContainer,
                         maxLines = 1,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.5.dp)
+                        modifier = Modifier.padding(horizontal = 6.5.dp, vertical = 2.5.dp)
                     )
                 }
                 Text(
                     text = article.publisher,
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                    color = marketColors.subtleText,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -998,15 +1006,15 @@ private fun MarketPulseArticleRow(
             ) {
                 Text(
                     text = article.relativeTimeLabel,
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                    color = marketColors.subtleText,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1
                 )
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
                     contentDescription = "Open article",
-                    tint = marketColors.subtleText,
-                    modifier = Modifier.size(11.dp)
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(12.dp)
                 )
             }
         }
@@ -1014,8 +1022,8 @@ private fun MarketPulseArticleRow(
         Text(
             text = article.title,
             style = MaterialTheme.typography.bodySmall.copy(
-                fontSize = 12.sp,
-                lineHeight = 16.sp
+                fontSize = 14.sp,
+                lineHeight = 19.sp
             ),
             fontWeight = FontWeight.Medium,
             color = MaterialTheme.colorScheme.onSurface,

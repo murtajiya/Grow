@@ -448,6 +448,12 @@ class StockEnrichmentRepository(
         }
     }
 
+    fun getCachedDeepFinancialData(symbol: String): StockDeepFinancialData? =
+        deepCache[symbol] ?: deepCache[symbol.uppercase(Locale.US)]
+
+    fun getAllCachedDeepFinancialData(): Map<String, StockDeepFinancialData> =
+        deepCache.toMap()
+
     suspend fun fetchDeepFinancialData(
         symbol: String,
         baseStock: IntradayStock? = null,
@@ -876,13 +882,22 @@ class StockEnrichmentRepository(
         filingArticles.forEach(::addIfUnique)
         newsArticles.forEach(::addIfUnique)
 
-        // Keep top fresh filings and top fresh verified news blended cleanly by recency
+        val hardCutoffSec = (now / 1000L) - (14L * 86_400L)
+        fun isFreshAndClean(item: StockNewsArticle): Boolean {
+            if (NewsSentimentAnalyzer.isNoiseHeadline(item.title)) return false
+            return item.publishedAtSec <= 0L || item.publishedAtSec >= hardCutoffSec
+        }
+
+        // Keep top fresh filings and top fresh verified news blended cleanly by recency & catalyst priority
         val topFilings = deduped.values
-            .filter { it.sourceType == NewsFeedSourceType.NSE_FILING }
-            .sortedByDescending { it.publishedAtSec }
+            .filter { it.sourceType == NewsFeedSourceType.NSE_FILING && isFreshAndClean(it) }
+            .sortedWith(
+                compareByDescending<StockNewsArticle> { it.publishedAtSec }
+                    .thenBy { NewsSentimentAnalyzer.catalystPriority(it.category, it.title) }
+            )
             .take(8)
         val topNews = deduped.values
-            .filter { it.sourceType == NewsFeedSourceType.NEWS }
+            .filter { it.sourceType == NewsFeedSourceType.NEWS && isFreshAndClean(it) }
             .sortedByDescending { it.publishedAtSec }
             .take(8)
 
@@ -890,6 +905,7 @@ class StockEnrichmentRepository(
             .sortedWith(
                 compareByDescending<StockNewsArticle> { it.publishedAtSec > 0L }
                     .thenByDescending { it.publishedAtSec }
+                    .thenBy { NewsSentimentAnalyzer.catalystPriority(it.category, it.title) }
                     .thenBy { if (it.sourceType == NewsFeedSourceType.NSE_FILING) 0 else 1 }
             )
             .take(14)
@@ -897,7 +913,8 @@ class StockEnrichmentRepository(
         val summary = NewsSentimentAnalyzer.summarize(
             articles = merged,
             ticker = ticker,
-            companyName = effectiveCompany
+            companyName = effectiveCompany,
+            nowMillis = now
         )
         newsCache[symbol] = now to summary
         if (merged.isNotEmpty()) {
@@ -973,10 +990,11 @@ class StockEnrichmentRepository(
 
         val queryList = buildList {
             if (shortCompany.length >= 3) {
-                add("(\"$ticker\" OR \"$shortCompany\") (site:nseindia.com OR \"NSE\" OR \"board meeting\" OR \"quarterly results\" OR dividend OR allotment OR \"order\" OR filing) when:120d")
-                add("\"$shortCompany\" (results OR dividend OR \"board meeting\" OR NSE OR BSE) when:180d")
+                add("(\"$ticker\" OR \"$shortCompany\") (site:nseindia.com OR \"NSE\" OR \"board meeting\" OR \"quarterly results\" OR dividend OR allotment OR \"order\" OR filing) when:7d")
+                add("\"$shortCompany\" (results OR dividend OR \"board meeting\" OR NSE OR BSE) when:14d")
             } else {
-                add("\"$ticker\" (site:nseindia.com OR \"NSE announcement\" OR \"board meeting\" OR \"quarterly results\" OR dividend OR filing) when:120d")
+                add("\"$ticker\" (site:nseindia.com OR \"NSE announcement\" OR \"board meeting\" OR \"quarterly results\" OR dividend OR filing) when:7d")
+                add("\"$ticker\" (NSE OR BSE OR results OR dividend OR \"board meeting\") when:14d")
             }
         }
 

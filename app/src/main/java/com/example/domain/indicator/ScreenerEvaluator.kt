@@ -1,5 +1,6 @@
 package com.example.domain.indicator
 
+import java.util.Locale
 import com.example.domain.model.ChangePercentFilter
 import com.example.domain.model.ChartTimeframe
 import com.example.domain.model.ConditionLogic
@@ -469,6 +470,43 @@ object ScreenerEvaluator {
             SortOption.CHANGE_DESC -> filtered.sortedByDescending { it.changePercent }
             SortOption.CHANGE_ASC -> filtered.sortedBy { it.changePercent }
             SortOption.VOL_WEEK_AVG_DESC -> filtered.sortedByDescending { it.volumeVsWeekAvgPercent }
+            SortOption.VG_SCORE_DESC -> {
+                val vgMap = com.example.data.repository.VolumeGainerEngine.results.value
+                filtered.sortedWith(
+                    compareBy<IntradayStock> {
+                        com.example.data.repository.VolumeGainerEngine.resolve(vgMap, it.metadata.symbol)?.hasData != true
+                    }.thenByDescending {
+                        com.example.data.repository.VolumeGainerEngine.resolve(vgMap, it.metadata.symbol)?.vgScore ?: -1
+                    }.thenByDescending { it.volumeVsWeekAvgPercent }
+                )
+            }
+            SortOption.VG_1M_DESC,
+            SortOption.VG_5M_DESC,
+            SortOption.VG_10M_DESC,
+            SortOption.VG_15M_DESC,
+            SortOption.VG_30M_DESC,
+            SortOption.VG_1H_DESC,
+            SortOption.VG_D_DESC,
+            SortOption.VG_W_DESC -> {
+                val vgTf = when (c.sortOption) {
+                    SortOption.VG_1M_DESC -> com.example.data.repository.VgTimeframe.M1
+                    SortOption.VG_5M_DESC -> com.example.data.repository.VgTimeframe.M5
+                    SortOption.VG_10M_DESC -> com.example.data.repository.VgTimeframe.M10
+                    SortOption.VG_15M_DESC -> com.example.data.repository.VgTimeframe.M15
+                    SortOption.VG_30M_DESC -> com.example.data.repository.VgTimeframe.M30
+                    SortOption.VG_1H_DESC -> com.example.data.repository.VgTimeframe.H1
+                    SortOption.VG_D_DESC -> com.example.data.repository.VgTimeframe.D1
+                    else -> com.example.data.repository.VgTimeframe.W1
+                }
+                val uvgMap = com.example.data.repository.UnifiedVolumeGainerEngine.snapshots.value
+                filtered.sortedWith(
+                    compareBy<IntradayStock> {
+                        com.example.data.repository.UnifiedVolumeGainerEngine.resolve(uvgMap, it.metadata.symbol)?.scoreFor(vgTf) == null
+                    }.thenByDescending {
+                        com.example.data.repository.UnifiedVolumeGainerEngine.resolve(uvgMap, it.metadata.symbol)?.scoreFor(vgTf) ?: -1
+                    }.thenByDescending { it.volumeVsWeekAvgPercent }
+                )
+            }
             SortOption.TRADED_VALUE_DESC -> filtered.sortedByDescending { it.lastPrice * it.volume.toDouble() }
             SortOption.POPULARITY_DESC -> filtered.sortedWith(
                 compareBy<IntradayStock> { it.metadata.mostBoughtRank }
@@ -833,6 +871,8 @@ object ScreenerEvaluator {
         val stockScores = UnifiedScoreEngine.resolve(scoresMap, stock.metadata.symbol)
             ?: UnifiedScoreEngine.resolveOrCompute(stock, scoresMap = scoresMap)
         val rawScore: Double? = when (metric) {
+            UnifiedScoreMetric.TOT -> stockScores.totalScore?.toDouble()
+            UnifiedScoreMetric.TS -> stockScores.tsScore.toDouble()
             UnifiedScoreMetric.FS -> stockScores.fsScore.toDouble()
             UnifiedScoreMetric.RS -> stockScores.rsScore?.toDouble()
             UnifiedScoreMetric.SS -> stockScores.ssScore?.toDouble()
@@ -1394,14 +1434,23 @@ object ScreenerEvaluator {
         cfg: ScreenerConditionConfig,
         scoresMap: Map<String, StockScores> = UnifiedScoreEngine.scores.value
     ): Boolean {
-        val activeRules = cfg.unifiedScoreGateRules.filter { it.enabled }
-        if (activeRules.isEmpty()) return true
+        val activeRules = cfg.unifiedScoreGateRules
+            .distinctBy { it.metric }
+            .filter { it.enabled }
+        val activeTags = cfg.unifiedScoreGateAttributeTags
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinctBy { it.lowercase(Locale.US) }
+        val totalEnabled = activeRules.size + activeTags.size
+        if (totalEnabled == 0) return true
 
         val stockScores = UnifiedScoreEngine.resolve(scoresMap, stock.metadata.symbol)
             ?: UnifiedScoreEngine.resolveOrCompute(stock, scoresMap = scoresMap)
         var passedCount = 0
         for (rule in activeRules) {
             val rawScore: Double? = when (rule.metric) {
+                UnifiedScoreMetric.TOT -> stockScores.totalScore?.toDouble()
+                UnifiedScoreMetric.TS -> stockScores.tsScore.toDouble()
                 UnifiedScoreMetric.FS -> stockScores.fsScore.toDouble()
                 UnifiedScoreMetric.RS -> stockScores.rsScore?.toDouble()
                 UnifiedScoreMetric.SS -> stockScores.ssScore?.toDouble()
@@ -1419,10 +1468,22 @@ object ScreenerEvaluator {
             if (matched) passedCount++
         }
 
+        if (activeTags.isNotEmpty()) {
+            val stockTags = StockAttributeEngine.resolveCachedTags(stock.metadata.symbol).orEmpty()
+                .mapTo(HashSet()) { it.trim().lowercase(Locale.US) }
+            if (stockTags.isNotEmpty()) {
+                for (tag in activeTags) {
+                    if (tag.lowercase(Locale.US) in stockTags) {
+                        passedCount++
+                    }
+                }
+            }
+        }
+
         val requiredN = when (cfg.unifiedScoreGateMatchMode) {
-            ConditionMatchMode.ALL -> activeRules.size
+            ConditionMatchMode.ALL -> totalEnabled
             ConditionMatchMode.ANY -> 1
-            ConditionMatchMode.AT_LEAST_N -> cfg.unifiedScoreGateMinMatchCount.coerceIn(1, activeRules.size)
+            ConditionMatchMode.AT_LEAST_N -> cfg.unifiedScoreGateMinMatchCount.coerceIn(1, totalEnabled)
         }
         return passedCount >= requiredN
     }
@@ -2190,19 +2251,25 @@ object ScreenerEvaluator {
         if (vgMetric != null) {
             val threshold = rule.vgThreshold ?: return false
             if (!threshold.isFinite()) return false
-            val vgResult = VolumeGainerEngine.getResult(stock.metadata.symbol) ?: return false
-            val actual: Double = when (vgMetric) {
-                VolumeGainerPresetMetric.PREV_PCT -> vgResult.prevChangePct
-                VolumeGainerPresetMetric.SMA_5_PCT -> vgResult.sma5ChangePct
-                VolumeGainerPresetMetric.SMA_10_PCT -> vgResult.sma10ChangePct
-                VolumeGainerPresetMetric.SMA_20_PCT -> vgResult.sma20ChangePct
-                VolumeGainerPresetMetric.SMA_30_PCT -> vgResult.sma30ChangePct
-                VolumeGainerPresetMetric.SMA_50_PCT -> vgResult.sma50ChangePct
-                VolumeGainerPresetMetric.SMA_100_PCT -> vgResult.sma100ChangePct
-                VolumeGainerPresetMetric.SMA_200_PCT -> vgResult.sma200ChangePct
-                VolumeGainerPresetMetric.VG_SCORE -> if (vgResult.hasData) vgResult.vgScore.toDouble() else null
-            } ?: return false
-            if (!actual.isFinite()) return false
+            val actual: Double? = if (vgMetric.vgTimeframeKey != null) {
+                val tf = com.example.data.repository.VgTimeframe.fromLabel(vgMetric.vgTimeframeKey) ?: return false
+                com.example.data.repository.UnifiedVolumeGainerEngine.getScore(stock.metadata.symbol, tf)?.toDouble()
+            } else {
+                val vgResult = VolumeGainerEngine.getResult(stock.metadata.symbol) ?: return false
+                when (vgMetric) {
+                    VolumeGainerPresetMetric.PREV_PCT -> vgResult.prevChangePct
+                    VolumeGainerPresetMetric.SMA_5_PCT -> vgResult.sma5ChangePct
+                    VolumeGainerPresetMetric.SMA_10_PCT -> vgResult.sma10ChangePct
+                    VolumeGainerPresetMetric.SMA_20_PCT -> vgResult.sma20ChangePct
+                    VolumeGainerPresetMetric.SMA_30_PCT -> vgResult.sma30ChangePct
+                    VolumeGainerPresetMetric.SMA_50_PCT -> vgResult.sma50ChangePct
+                    VolumeGainerPresetMetric.SMA_100_PCT -> vgResult.sma100ChangePct
+                    VolumeGainerPresetMetric.SMA_200_PCT -> vgResult.sma200ChangePct
+                    VolumeGainerPresetMetric.VG_SCORE -> if (vgResult.hasData) vgResult.vgScore.toDouble() else null
+                    else -> null
+                }
+            }
+            if (actual == null || !actual.isFinite()) return false
             val op = rule.vgOperator ?: VolumeGainerOperator.GT
             return when (op) {
                 VolumeGainerOperator.GT -> actual > threshold

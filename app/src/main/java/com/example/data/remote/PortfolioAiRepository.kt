@@ -9,6 +9,7 @@ import com.example.domain.model.CorporateAnnouncement
 import com.example.domain.model.IntradayStock
 import com.example.domain.model.NewsSentimentSummary
 import com.example.domain.model.PortfolioHolding
+import com.example.domain.model.QuickAiTake
 import com.example.domain.model.StockActionVerdict
 import com.example.domain.model.StockDeepFinancialData
 import com.example.domain.model.StockSwotAnalysis
@@ -43,6 +44,11 @@ interface PortfolioAiService {
         announcements: List<CorporateAnnouncement> = emptyList()
     ): Result<AiStockAnalysis> = analyzeStock(stock, holding)
     suspend fun reviewPortfolio(items: List<Pair<IntradayStock, PortfolioHolding>>): Result<AiPortfolioReview>
+    suspend fun quickAnalyzeStock(
+        symbol: String,
+        ticker: String,
+        summaryJson: String
+    ): Result<QuickAiTake> = Result.failure(UnsupportedOperationException("Quick AI not supported"))
 }
 
 interface StockFundamentalAiService {
@@ -148,6 +154,21 @@ class PortfolioAiRepository internal constructor(
                 "watchouts" to Schema.array(
                     items = Schema.string(),
                     description = "2 to 3 holdings or risk factors to watch closely"
+                )
+            )
+        )
+    }
+
+    private val quickTakeSchema by lazy {
+        Schema.obj(
+            properties = mapOf(
+                "verdict" to Schema.enumeration(
+                    values = listOf("Strong Buy", "Buy", "Hold", "Sell", "Strong Sell"),
+                    description = "Crisp actionable verdict strictly matching the supplied JSON metrics."
+                ),
+                "bullets" to Schema.array(
+                    items = Schema.string(),
+                    description = "4 to 5 concise, factual bullets summarizing scores, valuation gap, sector relativity, and key risk."
                 )
             )
         )
@@ -426,6 +447,43 @@ class PortfolioAiRepository internal constructor(
             throw e
         } catch (e: Exception) {
             Log.w(TAG, "Portfolio AI review failed: ${e.message}")
+            Result.failure(IllegalStateException(formatUserFacingError(e)))
+        }
+    }
+
+    override suspend fun quickAnalyzeStock(
+        symbol: String,
+        ticker: String,
+        summaryJson: String
+    ): Result<QuickAiTake> {
+        return try {
+            val prompt = """
+                Analyze $ticker strictly from this compact JSON summary and return a crisp verdict plus 4 to 5 concise bullets (max 18 words each). Never fabricate missing fields.
+                JSON: $summaryJson
+            """.trimIndent()
+            val json = generateJsonWithFallback(
+                systemPrompt = QUICK_STOCK_SYSTEM_INSTRUCTION,
+                userPrompt = prompt,
+                schema = quickTakeSchema,
+                contextLabel = "Quick AI ($ticker)"
+            )
+            val verdict = normalizeStockActionVerdict(json.optString("verdict", "Hold"))?.label ?: "Hold"
+            val bullets = json.optStringList("bullets").take(5)
+            if (bullets.isEmpty()) {
+                throw IllegalStateException("Gemini returned an empty Quick AI summary.")
+            }
+            val take = QuickAiTake(
+                symbol = symbol,
+                verdict = verdict,
+                bullets = bullets,
+                generatedAtMillis = clockMillis()
+            )
+            AiStockCacheStore.getSharedOrNull()?.putQuickTake(take)
+            Result.success(take)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Quick AI failed for $ticker: ${e.message}")
             Result.failure(IllegalStateException(formatUserFacingError(e)))
         }
     }
@@ -937,14 +995,59 @@ class PortfolioAiRepository internal constructor(
             "${r.holderGroup}: Latest=${num(r.latestPct, "%")}, Prev=${num(r.previousPct, "%")}, QoQ=${r.qoqChangePp?.let { String.format(Locale.US, "%+.2f pp", it) } ?: "N/A"}"
         } ?: "Shareholding unavailable"
 
-        val newsLine = if (newsSummary != null && newsSummary.articles.isNotEmpty()) {
-            "Recent News Sentiment: ${newsSummary.overallSentiment.label} (Score ${newsSummary.overallScore}/100; Bullish=${newsSummary.bullishCount}, Neutral=${newsSummary.neutralCount}, Bearish=${newsSummary.bearishCount})"
+        val nowSec = clockMillis() / 1000L
+        val cutoff14dSec = nowSec - (14L * 86_400L)
+        val freshArticles = newsSummary?.articles.orEmpty()
+            .filter { art ->
+                !com.example.domain.indicator.NewsSentimentAnalyzer.isNoiseHeadline(art.title) &&
+                    (art.publishedAtSec <= 0L || art.publishedAtSec >= cutoff14dSec)
+            }
+            .sortedWith(
+                compareByDescending<com.example.domain.model.StockNewsArticle> { it.publishedAtSec }
+                    .thenBy { com.example.domain.indicator.NewsSentimentAnalyzer.catalystPriority(it.category, it.title) }
+            )
+            .take(5)
+
+        val uScores = com.example.domain.indicator.UnifiedScoreEngine.resolve(
+            com.example.domain.indicator.UnifiedScoreEngine.scores.value,
+            m.symbol
+        )
+        val compactJsonSnapshot = buildString {
+            append("{")
+            append("\"symbol\":\"${m.ticker}\",")
+            append("\"FS\":${uScores?.fsScore ?: fs.fundamentalScore},")
+            append("\"MS\":${uScores?.msScore ?: "null"},")
+            append("\"SS\":${uScores?.ssScore ?: "null"},")
+            append("\"MAS\":${uScores?.masScore ?: "null"},")
+            append("\"TS\":${uScores?.tsScore ?: stock.technicals.technicalScore},")
+            append("\"RS\":${uScores?.rsScore ?: "null"},")
+            append("\"TOT\":${uScores?.totalScore ?: "null"},")
+            append("\"PE\":${(om?.peRatio ?: fm.peRatio.takeIf { it > 0.0 && it != 22.0 })?.let { String.format(Locale.US, "%.1f", it) } ?: "null"},")
+            append("\"ROCE\":${(om?.rocePct ?: fm.roicPct)?.let { String.format(Locale.US, "%.1f", it) } ?: "null"},")
+            append("\"QoQ\":${fm.qoqGrowthPct.takeIf { it.isFinite() && it != 0.0 }?.let { String.format(Locale.US, "%.1f", it) } ?: "null"},")
+            append("\"YoY\":${fm.yoyGrowthPct.takeIf { it.isFinite() && it != 0.0 }?.let { String.format(Locale.US, "%.1f", it) } ?: "null"},")
+            if (newsSummary != null && newsSummary.articles.isNotEmpty()) {
+                append("\"sentiment\":{\"score\":${newsSummary.overallScore},\"B\":${newsSummary.bullishCount},\"N\":${newsSummary.neutralCount},\"S\":${newsSummary.bearishCount}}")
+            } else {
+                append("\"sentiment\":null")
+            }
+            append("}")
+        }
+
+        val newsLine = if (newsSummary != null && freshArticles.isNotEmpty()) {
+            val headlines = freshArticles.joinToString("\n") { a ->
+                "- [${a.sentiment.label} | ${a.category.ifBlank { a.publisher }}] ${a.title}"
+            }
+            "Recent News Sentiment (<=14d): ${newsSummary.overallSentiment.label} (Score ${newsSummary.overallScore}/100; B=${newsSummary.bullishCount}, N=${newsSummary.neutralCount}, S=${newsSummary.bearishCount})\n$headlines"
         } else {
-            "Recent News Sentiment: No recent headlines returned"
+            "Recent News Sentiment (<=14d): No recent verified headlines returned"
         }
 
         return """
-            Perform a rigorous AI Fundamental Analysis for this Indian listed company using ONLY the verified metrics below. Any field marked N/A must be treated as undisclosed/unavailable and must NOT be guessed or invented.
+            Perform a rigorous AI Fundamental Analysis for this Indian listed company using ONLY the verified metrics below. Any field marked N/A or null must be treated as undisclosed/unavailable and must NOT be guessed or invented.
+
+            Compact Score & Valuation Snapshot (JSON):
+            $compactJsonSnapshot
 
             Company: ${m.ticker} (${m.companyName}) | Exchange: ${m.exchange} | Sector: ${m.sector} | MCap: ₹${m.marketCapCr} Cr
             Current Price: ₹${String.format(Locale.US, "%.2f", stock.lastPrice)} (${String.format(Locale.US, "%+.2f%%", stock.changePercent)})
@@ -974,20 +1077,38 @@ class PortfolioAiRepository internal constructor(
         val m = stock.metadata
         val fs = stock.fundamentalSummary.metrics
         fun fmtOpt(v: Double?): String = v?.let { String.format(Locale.US, "%+.1f%%", it) } ?: "N/A"
-        val announcementsText = if (announcements.isNotEmpty()) {
-            announcements.take(6).joinToString("\n") { ann ->
+        val cutoff14dSec = (clockMillis() / 1000L) - (14L * 86_400L)
+        val cleanAnnouncements = announcements
+            .filter { ann ->
+                !com.example.domain.indicator.NewsSentimentAnalyzer.isNoiseHeadline(ann.title) &&
+                    (ann.publishedAtSec <= 0L || ann.publishedAtSec >= cutoff14dSec)
+            }
+            .sortedWith(
+                compareByDescending<CorporateAnnouncement> { it.publishedAtSec }
+                    .thenBy { com.example.domain.indicator.NewsSentimentAnalyzer.catalystPriority(it.category, it.title) }
+            )
+            .take(5)
+        val announcementsText = if (cleanAnnouncements.isNotEmpty()) {
+            cleanAnnouncements.joinToString("\n") { ann ->
                 val dt = ann.dateText.ifBlank { "Recent" }
                 "- [$dt | ${ann.exchange}] ${ann.title}"
             }
         } else {
-            "- Corporate announcements feed unavailable for this symbol."
+            "- No material corporate announcements in the last 14 days."
         }
-        val headlinesText = if (newsSummary != null && newsSummary.articles.isNotEmpty()) {
-            newsSummary.articles.take(6).joinToString("\n") { article ->
+        val cleanHeadlines = newsSummary?.articles.orEmpty()
+            .filter { art ->
+                !com.example.domain.indicator.NewsSentimentAnalyzer.isNoiseHeadline(art.title) &&
+                    (art.publishedAtSec <= 0L || art.publishedAtSec >= cutoff14dSec)
+            }
+            .sortedByDescending { it.publishedAtSec }
+            .take(5)
+        val headlinesText = if (cleanHeadlines.isNotEmpty()) {
+            cleanHeadlines.joinToString("\n") { article ->
                 "- [${article.sentiment.label} | ${article.publisher}] ${article.title}"
             }
         } else {
-            "- No recent company news headlines returned."
+            "- No recent company news headlines returned in the last 14 days."
         }
         return """
             Generate a Trendlyne-style stock-specific SWOT Analysis (Strengths, Weaknesses, Opportunities, Threats) for ${m.ticker} (${m.companyName}).
@@ -1005,10 +1126,10 @@ class PortfolioAiRepository internal constructor(
             - RSI(14): ${String.format(Locale.US, "%.1f", stock.technicals.rsi14)} | MACD: ${if (stock.technicals.isMacdBullish) "Bullish" else "Bearish"}
             - Quarterly & Annual Growth Snapshot: Sales TTM=${fmtOpt(fs.salesTtmGrowthPct)}, Profit TTM=${fmtOpt(fs.profitTtmGrowthPct)}, EPS TTM=${fmtOpt(fs.epsTtmGrowthPct)}, EBITDA TTM=${fmtOpt(fs.ebitdaTtmGrowthPct)}
 
-            Exchange Corporate Announcements:
+            Exchange Corporate Announcements (<=14d):
             $announcementsText
 
-            Recent Company News Headlines:
+            Recent Company News Headlines (<=14d):
             $headlinesText
         """.trimIndent()
     }
@@ -1027,6 +1148,7 @@ class PortfolioAiRepository internal constructor(
                 systemPrompt === PORTFOLIO_SYSTEM_INSTRUCTION -> "portfolio"
                 systemPrompt === FUNDAMENTAL_SYSTEM_INSTRUCTION -> "fundamental"
                 systemPrompt === SWOT_SYSTEM_INSTRUCTION -> "swot"
+                systemPrompt === QUICK_STOCK_SYSTEM_INSTRUCTION -> "quick_stock"
                 else -> "stock"
             }
             val cacheKey = "$promptRoleKey:$modelName"
@@ -1123,5 +1245,8 @@ class PortfolioAiRepository internal constructor(
 
         private const val SWOT_SYSTEM_INSTRUCTION =
             "You are an Indian equity research analyst producing a structured Trendlyne-style SWOT Analysis (Strengths, Weaknesses, Opportunities, Threats) for NSE/BSE stocks. Base every finding strictly on the supplied verified financial statements, ratios, P&L growth, shareholding pattern, exchange announcements, and company news. Never invent figures or unsupported claims, and explicitly report data gaps when fields are N/A or unavailable."
+
+        private const val QUICK_STOCK_SYSTEM_INSTRUCTION =
+            "You are a concise Indian equity analyst. Return strictly 4 to 5 ultra-short bullets and an actionable verdict based ONLY on the supplied JSON metrics. Never invent numbers."
     }
 }

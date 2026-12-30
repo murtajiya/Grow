@@ -72,6 +72,7 @@ fun StockSortBar(
                 HoldingSortField.DEFAULT -> "${tagPrefix}_sort_default"
                 HoldingSortField.PERCENT_GAIN -> "${tagPrefix}_sort_percent_gain"
                 HoldingSortField.DAY_CHANGE -> "${tagPrefix}_sort_day_change"
+                HoldingSortField.VG_SCORE -> "${tagPrefix}_sort_vg_score"
                 HoldingSortField.COMBINED_SCORE -> "${tagPrefix}_sort_combined_score"
                 HoldingSortField.PRICE -> "${tagPrefix}_sort_price"
                 HoldingSortField.SYMBOL -> "${tagPrefix}_sort_symbol"

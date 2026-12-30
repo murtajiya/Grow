@@ -3,7 +3,9 @@ package com.example.data.local
 import android.content.Context
 import android.util.Log
 import com.example.domain.model.AiFundamentalAnalysis
+import com.example.domain.model.AiPortfolioReview
 import com.example.domain.model.AiStockAnalysis
+import com.example.domain.model.QuickAiTake
 import com.example.domain.model.StockActionVerdict
 import com.example.domain.model.normalizeStockActionVerdict
 import kotlinx.coroutines.Dispatchers
@@ -22,18 +24,26 @@ import java.util.concurrent.ConcurrentHashMap
  */
 class AiStockCacheStore private constructor(
     private val stockCacheFile: File?,
-    private val fundamentalCacheFile: File?
+    private val fundamentalCacheFile: File?,
+    private val quickTakeCacheFile: File?,
+    private val portfolioReviewCacheFile: File?
 ) {
     private val stockEntries = ConcurrentHashMap<String, AiStockAnalysis>()
     private val fundamentalEntries = ConcurrentHashMap<String, AiFundamentalAnalysis>()
+    private val quickTakeEntries = ConcurrentHashMap<String, QuickAiTake>()
+    @Volatile
+    private var cachedPortfolioReview: AiPortfolioReview? = null
     private val ioMutex = Mutex()
 
     @Volatile
-    private var loadedFromDisk = stockCacheFile == null && fundamentalCacheFile == null
+    private var loadedFromDisk = stockCacheFile == null && fundamentalCacheFile == null &&
+        quickTakeCacheFile == null && portfolioReviewCacheFile == null
 
     constructor(context: Context) : this(
         stockCacheFile = File(context.applicationContext.filesDir, STOCK_CACHE_FILE_NAME),
-        fundamentalCacheFile = File(context.applicationContext.filesDir, FUNDAMENTAL_CACHE_FILE_NAME)
+        fundamentalCacheFile = File(context.applicationContext.filesDir, FUNDAMENTAL_CACHE_FILE_NAME),
+        quickTakeCacheFile = File(context.applicationContext.filesDir, QUICK_TAKE_CACHE_FILE_NAME),
+        portfolioReviewCacheFile = File(context.applicationContext.filesDir, PORTFOLIO_REVIEW_CACHE_FILE_NAME)
     )
 
     suspend fun ensureLoaded() {
@@ -71,6 +81,32 @@ class AiStockCacheStore private constructor(
                         }
                     }.onFailure { err ->
                         Log.w(TAG, "Failed to read AI fundamental cache: ${err.message}")
+                    }
+                }
+                quickTakeCacheFile?.takeIf { it.exists() }?.let { file ->
+                    runCatching {
+                        val raw = file.readText(Charsets.UTF_8)
+                        if (raw.isNotBlank()) {
+                            val arr = JSONArray(raw)
+                            for (i in 0 until arr.length()) {
+                                val obj = arr.optJSONObject(i) ?: continue
+                                decodeQuickTake(obj)?.let { entry ->
+                                    quickTakeEntries.putIfAbsent(normalizeKey(entry.symbol), entry)
+                                }
+                            }
+                        }
+                    }.onFailure { err ->
+                        Log.w(TAG, "Failed to read Quick AI cache: ${err.message}")
+                    }
+                }
+                portfolioReviewCacheFile?.takeIf { it.exists() }?.let { file ->
+                    runCatching {
+                        val raw = file.readText(Charsets.UTF_8)
+                        if (raw.isNotBlank()) {
+                            cachedPortfolioReview = decodePortfolioReview(JSONObject(raw))
+                        }
+                    }.onFailure { err ->
+                        Log.w(TAG, "Failed to read portfolio AI review cache: ${err.message}")
                     }
                 }
             }
@@ -126,6 +162,111 @@ class AiStockCacheStore private constructor(
         val key = normalizeKey(analysis.symbol)
         fundamentalEntries[key] = analysis
         persistFundamentalCache()
+    }
+
+    suspend fun getQuickTake(symbol: String): QuickAiTake? {
+        ensureLoaded()
+        return quickTakeEntries[normalizeKey(symbol)]
+    }
+
+    suspend fun getAllQuickTakes(): Map<String, QuickAiTake> {
+        ensureLoaded()
+        return quickTakeEntries.values.associateBy { normalizeKey(it.symbol) }
+    }
+
+    suspend fun putQuickTake(take: QuickAiTake) {
+        ensureLoaded()
+        quickTakeEntries[normalizeKey(take.symbol)] = take
+        persistQuickTakes()
+    }
+
+    suspend fun getCachedPortfolioReview(): AiPortfolioReview? {
+        ensureLoaded()
+        return cachedPortfolioReview
+    }
+
+    suspend fun putPortfolioReview(review: AiPortfolioReview) {
+        ensureLoaded()
+        cachedPortfolioReview = review
+        persistPortfolioReview(review)
+    }
+
+    private suspend fun persistQuickTakes() {
+        val file = quickTakeCacheFile ?: return
+        ioMutex.withLock {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val pruned = quickTakeEntries.values
+                        .sortedByDescending { it.generatedAtMillis }
+                        .take(MAX_CACHED_ENTRIES)
+                    val arr = JSONArray()
+                    for (item in pruned) {
+                        arr.put(JSONObject().apply {
+                            put("symbol", item.symbol)
+                            put("verdict", item.verdict)
+                            put("bullets", JSONArray(item.bullets))
+                            put("generatedAtMillis", item.generatedAtMillis)
+                        })
+                    }
+                    atomicWrite(file, arr.toString())
+                }.onFailure { err ->
+                    Log.w(TAG, "Failed to persist Quick AI cache: ${err.message}")
+                }
+            }
+        }
+    }
+
+    private suspend fun persistPortfolioReview(review: AiPortfolioReview) {
+        val file = portfolioReviewCacheFile ?: return
+        ioMutex.withLock {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val obj = JSONObject().apply {
+                        put("overallHealth", review.overallHealth)
+                        put("headline", review.headline)
+                        put("sectorAndDiversification", review.sectorAndDiversification)
+                        put("multiTimeframeMomentum", review.multiTimeframeMomentum)
+                        put("fundamentalQualitySummary", review.fundamentalQualitySummary)
+                        put("topStrengths", JSONArray(review.topStrengths))
+                        put("watchouts", JSONArray(review.watchouts))
+                        put("generatedAtMillis", review.generatedAtMillis)
+                    }
+                    atomicWrite(file, obj.toString())
+                }.onFailure { err ->
+                    Log.w(TAG, "Failed to persist portfolio AI review cache: ${err.message}")
+                }
+            }
+        }
+    }
+
+    private fun decodeQuickTake(obj: JSONObject): QuickAiTake? {
+        val sym = obj.optString("symbol", "").trim()
+        if (sym.isEmpty()) return null
+        val bullets = obj.optJsonStringList("bullets")
+        if (bullets.isEmpty()) return null
+        return QuickAiTake(
+            symbol = sym,
+            verdict = obj.optString("verdict", "Hold").ifBlank { "Hold" },
+            bullets = bullets,
+            generatedAtMillis = obj.optLong("generatedAtMillis", 0L)
+        )
+    }
+
+    private fun decodePortfolioReview(obj: JSONObject): AiPortfolioReview? {
+        val headline = obj.optString("headline", "").trim()
+        val fundamental = obj.optString("fundamentalQualitySummary", "").trim()
+        val mom = obj.optString("multiTimeframeMomentum", "").trim()
+        if (headline.isBlank() && fundamental.isBlank() && mom.isBlank()) return null
+        return AiPortfolioReview(
+            overallHealth = obj.optString("overallHealth", "Balanced").ifBlank { "Balanced" },
+            headline = headline,
+            sectorAndDiversification = obj.optString("sectorAndDiversification", "").trim(),
+            multiTimeframeMomentum = mom,
+            fundamentalQualitySummary = fundamental,
+            topStrengths = obj.optJsonStringList("topStrengths"),
+            watchouts = obj.optJsonStringList("watchouts"),
+            generatedAtMillis = obj.optLong("generatedAtMillis", 0L)
+        )
     }
 
     private suspend fun persistStockCache() {
@@ -261,6 +402,8 @@ class AiStockCacheStore private constructor(
         private const val TAG = "AiStockCacheStore"
         private const val STOCK_CACHE_FILE_NAME = "ai_stock_analysis_cache_v1.json"
         private const val FUNDAMENTAL_CACHE_FILE_NAME = "ai_fundamental_analysis_cache_v1.json"
+        private const val QUICK_TAKE_CACHE_FILE_NAME = "ai_quick_take_cache_v1.json"
+        private const val PORTFOLIO_REVIEW_CACHE_FILE_NAME = "ai_portfolio_review_cache_v1.json"
         private const val MAX_CACHED_ENTRIES = 120
         const val CACHE_TTL_MS = 24L * 60L * 60L * 1000L
         const val INTRADAY_CACHE_TTL_MS = 15L * 60L * 1000L

@@ -6,14 +6,25 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -34,6 +45,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.domain.indicator.StockAttributeEngine
 import com.example.domain.model.ConditionMatchMode
 import com.example.domain.model.PriceMaComparisonOperator
 import com.example.domain.model.ScreenerConditionConfig
@@ -45,27 +57,57 @@ import java.util.Locale
 import kotlin.math.abs
 
 /**
- * Editable "Match Any N of 5" Unified Scores Gate editor evaluating FS, RS, SS, MS, and MAS
- * strictly from precomputed in-memory [com.example.domain.indicator.UnifiedScoreEngine] scores.
+ * Editable "Match Any N" Unified Scores Gate editor evaluating TOT, TS, FS, RS, SS, MS, MAS
+ * strictly from cached [com.example.domain.indicator.UnifiedScoreEngine] scores plus optional
+ * peer-relative attribute tags (0 extra network calls).
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun UnifiedScoreGateSectionEditor(
     cfg: ScreenerConditionConfig,
     onUpdate: ((ScreenerConditionConfig) -> ScreenerConditionConfig) -> Unit
 ) {
     val marketColors = LocalMarketColors.current
+    var searchQuery by remember { mutableStateOf("") }
+    val normalizedQuery = searchQuery.trim().lowercase(Locale.US)
+
     val rules = remember(cfg.unifiedScoreGateRules) {
-        val existing = cfg.unifiedScoreGateRules
+        val existing = cfg.unifiedScoreGateRules.distinctBy { it.metric }
         val byMetric = existing.associateBy { it.metric }
         val defaults = defaultUnifiedScoreGateRules()
         defaults.map { def -> byMetric[def.metric] ?: def }
     }
-    val enabledCount = rules.count { it.enabled }
+    val selectedTags = remember(cfg.unifiedScoreGateAttributeTags) {
+        cfg.unifiedScoreGateAttributeTags
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinctBy { it.lowercase(Locale.US) }
+    }
+    val selectedTagsLower = remember(selectedTags) {
+        selectedTags.mapTo(HashSet()) { it.lowercase(Locale.US) }
+    }
+    val filteredRules = remember(rules, normalizedQuery) {
+        if (normalizedQuery.isEmpty()) rules
+        else rules.filter { r ->
+            r.metric.shortLabel.lowercase(Locale.US).contains(normalizedQuery) ||
+                r.metric.label.lowercase(Locale.US).contains(normalizedQuery)
+        }
+    }
+    val filteredTags = remember(normalizedQuery) {
+        if (normalizedQuery.isEmpty()) StockAttributeEngine.ALL_ATTRIBUTE_TAGS
+        else StockAttributeEngine.ALL_ATTRIBUTE_TAGS.filter { tag ->
+            tag.lowercase(Locale.US).contains(normalizedQuery)
+        }
+    }
+
+    val enabledScoreCount = rules.count { it.enabled }
+    val enabledCount = enabledScoreCount + selectedTags.size
+    val maxMatchOption = enabledCount.coerceAtLeast(1)
     val isAllMode = cfg.unifiedScoreGateMatchMode == ConditionMatchMode.ALL
     val effectiveN = when (cfg.unifiedScoreGateMatchMode) {
-        ConditionMatchMode.ALL -> enabledCount.coerceAtLeast(1)
+        ConditionMatchMode.ALL -> maxMatchOption
         ConditionMatchMode.ANY -> 1
-        ConditionMatchMode.AT_LEAST_N -> cfg.unifiedScoreGateMinMatchCount.coerceIn(1, 5)
+        ConditionMatchMode.AT_LEAST_N -> cfg.unifiedScoreGateMinMatchCount.coerceIn(1, maxMatchOption)
     }
 
     Column(
@@ -75,12 +117,50 @@ fun UnifiedScoreGateSectionEditor(
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Text(
-            text = "Evaluate precomputed UnifiedScoreEngine scores (FS, RS, SS, MS, MAS). Unavailable scores are skipped cleanly without crashing.",
+            text = "Evaluate cached UnifiedScoreEngine scores (TOT, TS, FS, RS, SS, MS, MAS) & peer-relative tags. Unavailable values are skipped cleanly.",
             style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
             color = marketColors.subtleText
         )
 
-        // Match Any N selector: 1, 2, 3, 4, 5, ALL
+        // Compact searchable picker for scores & attribute tags
+        OutlinedTextField(
+            value = searchQuery,
+            onValueChange = { searchQuery = it },
+            singleLine = true,
+            placeholder = {
+                Text(
+                    text = "Search scores (TOT, TS, FS…) or tags…",
+                    style = MaterialTheme.typography.labelSmall
+                )
+            },
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Rounded.Search,
+                    contentDescription = "Search scores and tags",
+                    tint = marketColors.subtleText,
+                    modifier = Modifier.size(18.dp)
+                )
+            },
+            trailingIcon = if (searchQuery.isNotEmpty()) {
+                {
+                    IconButton(onClick = { searchQuery = "" }) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Clear search",
+                            tint = marketColors.subtleText,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            } else null,
+            textStyle = MaterialTheme.typography.bodySmall,
+            shape = RoundedCornerShape(9.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("usg_search_input")
+        )
+
+        // Dynamic Match Any N selector: 1..enabledCount, ALL
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -94,7 +174,7 @@ fun UnifiedScoreGateSectionEditor(
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurface
             )
-            (1..5).forEach { n ->
+            (1..maxMatchOption).forEach { n ->
                 val selected = !isAllMode && effectiveN == n
                 Surface(
                     shape = RoundedCornerShape(8.dp),
@@ -152,7 +232,7 @@ fun UnifiedScoreGateSectionEditor(
                         onUpdate { cur ->
                             cur.copy(
                                 unifiedScoreGateMatchMode = ConditionMatchMode.ALL,
-                                unifiedScoreGateMinMatchCount = enabledCount.coerceIn(1, 5),
+                                unifiedScoreGateMinMatchCount = maxMatchOption,
                                 unifiedScoreGateRules = rules
                             )
                         }
@@ -174,9 +254,9 @@ fun UnifiedScoreGateSectionEditor(
         }
 
         val summaryText = when {
-            enabledCount == 0 -> "No metrics enabled (gate is skipped)"
-            isAllMode -> "Stock passes when ALL $enabledCount enabled score(s) match"
-            else -> "Stock passes when ≥ ${effectiveN.coerceIn(1, enabledCount)} of $enabledCount enabled score(s) match"
+            enabledCount == 0 -> "No scores or tags enabled (gate is skipped)"
+            isAllMode -> "Stock passes when ALL $enabledCount enabled condition(s) match"
+            else -> "Any ${effectiveN.coerceIn(1, enabledCount)}/$enabledCount enabled score(s) & tag(s) must match"
         }
         Text(
             text = summaryText,
@@ -185,18 +265,88 @@ fun UnifiedScoreGateSectionEditor(
             color = MaterialTheme.colorScheme.primary
         )
 
-        rules.forEach { rule ->
-            UnifiedScoreGateRuleRow(
-                rule = rule,
-                onUpdateRule = { nextRule ->
-                    onUpdate { cur ->
-                        val nextList = rules.map { r ->
-                            if (r.metric == nextRule.metric) nextRule else r
+        if (filteredRules.isNotEmpty()) {
+            filteredRules.forEach { rule ->
+                UnifiedScoreGateRuleRow(
+                    rule = rule,
+                    onUpdateRule = { nextRule ->
+                        onUpdate { cur ->
+                            val nextList = rules.map { r ->
+                                if (r.metric == nextRule.metric) nextRule else r
+                            }.distinctBy { it.metric }
+                            cur.copy(unifiedScoreGateRules = nextList)
                         }
-                        cur.copy(unifiedScoreGateRules = nextList)
                     }
-                }
+                )
+            }
+        }
+
+        if (filteredTags.isNotEmpty()) {
+            Text(
+                text = "Peer-Relative Attribute Tags (${selectedTags.size} selected)",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.Bold
+                ),
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.padding(top = 4.dp)
             )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("usg_attribute_tags_group")
+            ) {
+                filteredTags.forEach { tag ->
+                    val tagLower = tag.lowercase(Locale.US)
+                    val isSelected = tagLower in selectedTagsLower
+                    FilterChip(
+                        selected = isSelected,
+                        onClick = {
+                            onUpdate { cur ->
+                                val current = cur.unifiedScoreGateAttributeTags
+                                    .map { it.trim() }
+                                    .filter { it.isNotEmpty() }
+                                    .distinctBy { it.lowercase(Locale.US) }
+                                val next = if (current.any { it.equals(tag, ignoreCase = true) }) {
+                                    current.filterNot { it.equals(tag, ignoreCase = true) }
+                                } else {
+                                    (current + tag).distinctBy { it.lowercase(Locale.US) }
+                                }
+                                cur.copy(
+                                    unifiedScoreGateRules = rules,
+                                    unifiedScoreGateAttributeTags = next
+                                )
+                            }
+                        },
+                        label = {
+                            Text(
+                                text = tag,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 10.sp,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                                ),
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                            selectedLabelColor = MaterialTheme.colorScheme.primary
+                        ),
+                        border = FilterChipDefaults.filterChipBorder(
+                            enabled = true,
+                            selected = isSelected,
+                            borderColor = marketColors.cardBorder,
+                            selectedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
+                        ),
+                        modifier = Modifier
+                            .heightIn(min = 32.dp)
+                            .testTag("usg_tag_${tagLower.replace(" ", "_").replace("↑", "up")}")
+                    )
+                }
+            }
         }
     }
 }
@@ -330,14 +480,21 @@ private fun formatScoreThreshold(value: Double): String {
 }
 
 fun buildUnifiedScoreGateSubtitle(cfg: ScreenerConditionConfig): String {
-    val active = cfg.unifiedScoreGateRules.count { it.enabled }
-    if (active == 0) return "FS, RS, SS, MS, MAS (0 active)"
+    val activeScores = cfg.unifiedScoreGateRules.distinctBy { it.metric }.count { it.enabled }
+    val activeTags = cfg.unifiedScoreGateAttributeTags
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .distinctBy { it.lowercase(Locale.US) }
+        .size
+    val active = activeScores + activeTags
+    val tagSuffix = if (activeTags > 0) " • $activeTags tag${if (activeTags == 1) "" else "s"}" else ""
+    if (active == 0) return "TOT, TS, FS, RS, SS, MS, MAS (0 active)"
     return when (cfg.unifiedScoreGateMatchMode) {
-        ConditionMatchMode.ALL -> "ALL $active/$active • FS/RS/SS/MS/MAS"
-        ConditionMatchMode.ANY -> "Any 1/$active • FS/RS/SS/MS/MAS"
+        ConditionMatchMode.ALL -> "ALL $active/$active • TOT/TS/FS/RS/SS/MS/MAS$tagSuffix"
+        ConditionMatchMode.ANY -> "Any 1/$active • TOT/TS/FS/RS/SS/MS/MAS$tagSuffix"
         ConditionMatchMode.AT_LEAST_N -> {
             val req = cfg.unifiedScoreGateMinMatchCount.coerceIn(1, active)
-            "Any $req/$active • FS/RS/SS/MS/MAS"
+            "Any $req/$active • TOT/TS/FS/RS/SS/MS/MAS$tagSuffix"
         }
     }
 }
@@ -357,6 +514,8 @@ private fun rememberCachedAverageScore(metric: UnifiedScoreMetric?): Int? {
         var count = 0
         for (entry in scoresMap.values) {
             val value: Int? = when (metric) {
+                UnifiedScoreMetric.TOT -> entry.totalScore
+                UnifiedScoreMetric.TS -> entry.tsScore
                 UnifiedScoreMetric.FS -> entry.fsScore
                 UnifiedScoreMetric.RS -> entry.rsScore
                 UnifiedScoreMetric.SS -> entry.ssScore
