@@ -1,6 +1,6 @@
 {
-  "name": "Grow",
-  "description": "Indian NSE/BSE intraday stock screener with live market indices, technical indicators (RSI, MACD, VWAP, Pivots), interactive candlestick charts, and intraday margin & brokerage calculator.",
+  "name": "STOCKPULSE",
+  "description": "STOCKPULSE — Intelligence • Momentum • Opportunity. Indian NSE/BSE stock intelligence screener with OSS scoring, Sector & Industry leadership, live indices, multi-timeframe technicals, candlestick charts, and portfolio analytics.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

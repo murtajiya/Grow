@@ -1182,154 +1182,258 @@ fun StockDetailScreen(
                         .fillMaxWidth()
                         .padding(horizontal = 8.dp)
                 ) {
-                // 0. Unified Total Score Summary Heatmap Grid (zero extra network calls)
+                // 0. Unified Overall Stock Score (OSS) Interactive Heatmap Grid (zero extra network calls)
                 if (stock != null) {
                     val unifiedMap by UnifiedScoreEngine.scores.collectAsStateWithLifecycle()
+                    val hubTsMap by TechnicalScoreHub.scores.collectAsStateWithLifecycle()
                     val uScores = remember(unifiedMap, stock.metadata.symbol) {
                         UnifiedScoreEngine.resolve(unifiedMap, stock.metadata.symbol)
                     }
-                    val fsVal = uScores?.fsScore ?: stock.fundamentalSummary.fundamentalScore
-                    val rsVal = uScores?.rsScore ?: (uiState.returnSummary ?: stock.returnSummary)
-                        .takeIf { it.hasAnyMultiPeriodData }?.returnScore
-                    val detailSsScore = if (uScores != null) {
-                        uScores.ssScore
-                    } else {
-                        uiState.shareholdingScore.takeIf { it.hasData }?.score
+                    val hubTsEntry = remember(hubTsMap, stock.metadata.symbol, activeTfLabel) {
+                        TechnicalScoreHub.resolve(hubTsMap, stock.metadata.symbol, activeTfLabel)
+                            ?: TechnicalScoreHub.resolve(hubTsMap, stock.metadata.symbol, "15m")
+                            ?: TechnicalScoreHub.resolve(hubTsMap, stock.metadata.symbol, "1D")
                     }
-                    val msVal = uScores?.msScore ?: uiState.marginSummary.takeIf { it.hasData }?.score
-                    val masVal = uScores?.masScore
-                    val fmDetail = stock.fundamentalSummary.metrics
-                    val detailTotal = UnifiedScoreEngine.computeTotalScore(
-                        fsScore = fsVal,
-                        rsScore = rsVal,
-                        ssScore = detailSsScore,
-                        msScore = msVal,
-                        masScore = masVal,
-                        tsScore = uScores?.tsScore ?: technicals?.technicalScore,
-                        growthPct = fmDetail.profitTtmGrowthPct ?: fmDetail.salesTtmGrowthPct ?: fmDetail.yoyGrowthPct.takeIf { it != 0.0 },
-                        roePct = uiState.deepFinancialData?.metrics?.roePct ?: fmDetail.roePct.takeIf { it.isFinite() && it != 0.0 && it != 14.0 },
-                        rocePct = uiState.deepFinancialData?.metrics?.rocePct ?: fmDetail.roicPct,
-                        fPercent = uScores?.ssSummary?.pdfQoqPct
-                    )
-                    if (detailTotal != null || uScores != null) {
-                        Spacer(modifier = Modifier.height(6.dp))
-                        val scoreBoxEntries = listOf(
-                            Triple("Total", detailTotal, "detail_total_score_badge"),
-                            Triple("FS", fsVal, "detail_chip_fs"),
-                            Triple("RS", rsVal, "detail_chip_rs"),
-                            Triple("SS", detailSsScore, "detail_chip_ss"),
-                            Triple("MS", msVal, "detail_chip_ms"),
-                            Triple("MAS", masVal, "detail_chip_mas")
+                    val computedFreshScores = remember(
+                        stock,
+                        uScores,
+                        hubTsEntry,
+                        uiState.deepFinancialData,
+                        uiState.shareholdingScore,
+                        uiState.marginSummary,
+                        uiState.returnSummary
+                    ) {
+                        uScores ?: UnifiedScoreEngine.compute(
+                            stock = stock,
+                            hubScoresSnapshot = hubTsMap,
+                            fundamentalTimestampMillis = uiState.deepFinancialData?.fetchedAtMillis ?: stock.fetchedAtMillis,
+                            publishToCache = false
                         )
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("detail_total_score_row"),
-                            verticalArrangement = Arrangement.spacedBy(5.dp)
+                    }
+                    val ossBd = remember(
+                        stock,
+                        computedFreshScores,
+                        hubTsEntry,
+                        uiState.deepFinancialData,
+                        uiState.peerComparisons
+                    ) {
+                        val industryPe = uiState.peerComparisons
+                            .mapNotNull { it.peRatio?.takeIf { pe -> pe.isFinite() && pe > 0.0 && pe < 500.0 } }
+                            .takeIf { it.size >= 2 }
+                            ?.sorted()
+                            ?.let { sorted -> sorted[sorted.size / 2] }
+                        val masBd = computedFreshScores.masBreakdown
+                            ?: com.example.domain.indicator.OssBreakdownBuilder.computeMasBreakdown(
+                                stock = stock,
+                                dailyCandles = stock.candlesByTimeframe[com.example.domain.model.ChartTimeframe.D1].orEmpty(),
+                                intradayCandles = uiState.candles
+                            )
+                        val enrichedScores = if (hubTsEntry != null) {
+                            computedFreshScores.copy(
+                                tsScore = hubTsEntry.nonMaScore,
+                                tsDedupedScore = hubTsEntry.nonMaScore,
+                                tsRating = com.example.domain.indicator.TechnicalIndicators.ratingForScore(hubTsEntry.nonMaScore),
+                                masBreakdown = masBd
+                            )
+                        } else {
+                            computedFreshScores.copy(masBreakdown = masBd)
+                        }
+                        com.example.domain.indicator.OssBreakdownBuilder.buildOssBreakdown(
+                            stock = stock,
+                            scores = enrichedScores,
+                            masBreakdown = masBd,
+                            hubTs = hubTsEntry,
+                            weights = UnifiedScoreEngine.getOssWeights(),
+                            deepMetrics = uiState.deepFinancialData?.metrics,
+                            pnlGrowthRows = uiState.deepFinancialData?.pnlGrowthRows.orEmpty(),
+                            shareholdingData = uiState.deepFinancialData?.shareholding,
+                            industryPe = industryPe,
+                            fundamentalTimestampMillis = uiState.deepFinancialData?.fetchedAtMillis ?: stock.fetchedAtMillis,
+                            coveragePolicy = UnifiedScoreEngine.getCoveragePolicy()
+                        )
+                    }
+                    var activeBreakdownCode by rememberSaveable { mutableStateOf<String?>(null) }
+
+                    val fsVal = ossBd.components["FS"]?.score
+                    val valSubVal = ossBd.valuationSubscore
+                    val msVal = ossBd.components["MS"]?.score
+                    val rsVal = ossBd.components["RS"]?.score
+                    val ssVal = ossBd.components["SS"]?.score
+                    val tsVal = ossBd.components["TS"]?.score
+                    val masVal = ossBd.components["MAS"]?.score
+                    val detailOss = ossBd.ossScore
+
+                    Spacer(modifier = Modifier.height(6.dp))
+                    val scoreBoxEntries = listOf(
+                        Triple("OSS", detailOss, "detail_total_score_badge"),
+                        Triple("FS", fsVal, "detail_chip_fs"),
+                        Triple("MS", msVal, "detail_chip_ms"),
+                        Triple("RS", rsVal, "detail_chip_rs"),
+                        Triple("SS", ssVal, "detail_chip_ss"),
+                        Triple("TS", tsVal, "detail_chip_ts"),
+                        Triple("MAS", masVal, "detail_chip_mas"),
+                        Triple("VAL", valSubVal, "detail_chip_val")
+                    )
+                    val leadershipLabel = remember(stock.metadata.symbol, stock.metadata.sector, detailOss) {
+                        com.example.domain.indicator.StockAttributeEngine.resolveLeadershipLabel(
+                            stock.metadata.symbol,
+                            stock.metadata.sector
+                        )
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("detail_total_score_row"),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            scoreBoxEntries.chunked(3).forEach { rowItems ->
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    rowItems.forEach { (label, scoreVal, tag) ->
-                                        val isTotal = label == "Total"
-                                        val accentColor = when {
-                                            scoreVal == null -> marketColors.subtleText
-                                            scoreVal >= 70 -> if (isTotal) marketColors.strongGain else marketColors.gain
-                                            scoreVal >= 45 -> marketColors.signalAmber
-                                            else -> marketColors.loss
+                            Text(
+                                text = "OSS • FS20 MS15 RS15 SS15 TS20 MAS15",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp),
+                                color = marketColors.subtleText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = if (ossBd.isLimitedHistory) {
+                                    "Limited History • Cov ${ossBd.coveragePct}%"
+                                } else {
+                                    "Cov ${ossBd.coveragePct}% • $leadershipLabel"
+                                },
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 8.5.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                ),
+                                color = if (ossBd.isPartial || ossBd.isLimitedHistory) marketColors.signalAmber else MaterialTheme.colorScheme.primary,
+                                maxLines = 1
+                            )
+                        }
+                        scoreBoxEntries.chunked(4).forEach { rowItems ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                rowItems.forEach { (label, scoreVal, tag) ->
+                                    val isOss = label == "OSS"
+                                    val isVal = label == "VAL"
+                                    val accentColor = when {
+                                        scoreVal == null -> marketColors.subtleText
+                                        scoreVal >= 70 -> if (isOss) marketColors.strongGain else marketColors.gain
+                                        scoreVal >= 45 -> marketColors.signalAmber
+                                        else -> marketColors.loss
+                                    }
+                                    val containerColor = when {
+                                        scoreVal == null -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                                        scoreVal >= 70 -> marketColors.gain.copy(alpha = if (isOss) 0.22f else 0.14f)
+                                        scoreVal >= 45 -> marketColors.signalAmber.copy(alpha = 0.14f)
+                                        else -> marketColors.loss.copy(alpha = 0.14f)
+                                    }
+                                    val borderColor = if (scoreVal == null) {
+                                        marketColors.cardBorder
+                                    } else {
+                                        accentColor.copy(alpha = if (isOss) 0.5f else 0.32f)
+                                    }
+                                    val tierLabel = when {
+                                        scoreVal == null -> "N/A"
+                                        isVal -> when {
+                                            scoreVal >= 70 -> "Attr."
+                                            scoreVal >= 45 -> "Fair"
+                                            else -> "Rich"
                                         }
-                                        val containerColor = when {
-                                            scoreVal == null -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-                                            scoreVal >= 70 -> marketColors.gain.copy(alpha = 0.16f)
-                                            scoreVal >= 45 -> marketColors.signalAmber.copy(alpha = 0.16f)
-                                            else -> marketColors.loss.copy(alpha = 0.16f)
+                                        scoreVal >= 70 -> "Strong"
+                                        scoreVal >= 45 -> "Mod."
+                                        else -> "Weak"
+                                    }
+                                    val boxContent: @Composable () -> Unit = {
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(1.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = 48.dp)
+                                                .padding(horizontal = 4.dp, vertical = 5.dp)
+                                        ) {
+                                            Text(
+                                                text = if (isVal) "VAL*" else label,
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontSize = 8.5.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    letterSpacing = 0.2.sp
+                                                ),
+                                                color = marketColors.subtleText,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = scoreVal?.toString() ?: "—",
+                                                style = TabularPriceStyle.copy(
+                                                    fontSize = if (isOss) 12.5.sp else 11.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                ),
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                            Text(
+                                                text = tierLabel,
+                                                style = TabularPriceStyle.copy(
+                                                    fontSize = 8.5.sp,
+                                                    fontWeight = FontWeight.SemiBold
+                                                ),
+                                                color = accentColor,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
                                         }
-                                        val borderColor = if (scoreVal == null) {
-                                            marketColors.cardBorder
-                                        } else {
-                                            accentColor.copy(alpha = 0.35f)
-                                        }
-                                        val tierLabel = when {
-                                            scoreVal == null -> "—"
-                                            scoreVal >= 70 -> "Strong"
-                                            scoreVal >= 45 -> "Moderate"
-                                            else -> "Weak"
-                                        }
-                                        val boxContent: @Composable () -> Unit = {
-                                            Column(
-                                                horizontalAlignment = Alignment.CenterHorizontally,
-                                                verticalArrangement = Arrangement.spacedBy(1.dp),
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = Color.Transparent,
+                                        border = BorderStroke(if (isOss) 1.dp else 0.75.dp, borderColor),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable { activeBreakdownCode = label }
+                                    ) {
+                                        if (isOss) {
+                                            AnimatedScoreBadgeSurface(
+                                                valueKey = scoreVal,
+                                                targetContainerColor = containerColor,
+                                                shape = RoundedCornerShape(8.dp),
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .padding(horizontal = 6.dp, vertical = 6.dp)
-                                            ) {
-                                                Text(
-                                                    text = label,
-                                                    style = MaterialTheme.typography.labelSmall.copy(
-                                                        fontSize = 8.5.sp,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                        letterSpacing = 0.25.sp
-                                                    ),
-                                                    color = marketColors.subtleText,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                                Text(
-                                                    text = scoreVal?.toString() ?: "—",
-                                                    style = TabularPriceStyle.copy(
-                                                        fontSize = if (isTotal) 12.5.sp else 11.5.sp,
-                                                        fontWeight = FontWeight.Bold
-                                                    ),
-                                                    color = MaterialTheme.colorScheme.onSurface,
-                                                    maxLines = 1,
-                                                    softWrap = false
-                                                )
-                                                Text(
-                                                    text = tierLabel,
-                                                    style = TabularPriceStyle.copy(
-                                                        fontSize = 9.sp,
-                                                        fontWeight = FontWeight.SemiBold
-                                                    ),
-                                                    color = accentColor,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                            }
-                                        }
-                                        Surface(
-                                            shape = RoundedCornerShape(8.dp),
-                                            color = Color.Transparent,
-                                            border = BorderStroke(if (isTotal) 1.dp else 0.75.dp, borderColor),
-                                            modifier = Modifier.weight(1f)
-                                        ) {
-                                            if (isTotal) {
-                                                AnimatedScoreBadgeSurface(
-                                                    valueKey = scoreVal,
-                                                    targetContainerColor = containerColor,
-                                                    shape = RoundedCornerShape(8.dp),
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .testTag(tag),
-                                                    content = boxContent
-                                                )
-                                            } else {
-                                                Surface(
-                                                    shape = RoundedCornerShape(8.dp),
-                                                    color = containerColor,
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .testTag(tag),
-                                                    content = boxContent
-                                                )
-                                            }
+                                                    .testTag(tag),
+                                                content = boxContent
+                                            )
+                                        } else {
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = containerColor,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .testTag(tag),
+                                                content = boxContent
+                                            )
                                         }
                                     }
                                 }
                             }
                         }
+                    }
+
+                    activeBreakdownCode?.let { selectedCode ->
+                        com.example.ui.components.OssBreakdownSheet(
+                            ticker = tickerLabel,
+                            selectedCode = selectedCode,
+                            ossBreakdown = ossBd,
+                            onDismiss = { activeBreakdownCode = null }
+                        )
                     }
                 }
 

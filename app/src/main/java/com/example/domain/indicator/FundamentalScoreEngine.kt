@@ -32,7 +32,13 @@ data class FundamentalScoreResult(
     val ttmPct: Double?,
     val yoyPct: Double?,
     val availableMetricCount: Int,
-    val metrics: FundamentalMetrics
+    val metrics: FundamentalMetrics,
+    val valuationSubscore: Int? = null,
+    val growthSubscore: Double = 50.0,
+    val efficiencyAdjustment: Double = 0.0,
+    val leverageAdjustment: Double = 0.0,
+    val valuationAdjustment: Double = 0.0,
+    val legacyMarginAdjustment: Double = 0.0
 ) {
     val summary: FundamentalSummary
         get() = FundamentalSummary(
@@ -133,7 +139,8 @@ object FundamentalScoreEngine {
 
         // Growth matrix normalized in [-1.0 .. +1.0] mapped to [-38 .. +38] around neutral midpoint 50
         val growthNormalized = if (pillarScores.isNotEmpty()) pillarScores.average() else 0.0
-        var score = 50.0 + (growthNormalized * 38.0)
+        val growthSubscore = (50.0 + (growthNormalized * 38.0)).coerceIn(0.0, 100.0)
+        var score = growthSubscore
 
         // Capital Efficiency: ROE % & ROIC % (-5 to +6) — skip missing/non-finite inputs
         val validRoe = data.roePct.takeIf { it.isFinite() }
@@ -144,53 +151,57 @@ object FundamentalScoreEngine {
             validRoic != null -> validRoic
             else -> null
         }
-        if (efficiencyPct != null) {
-            score += when {
+        val efficiencyAdj = if (efficiencyPct != null) {
+            when {
                 efficiencyPct >= 22.0 -> 6.0
                 efficiencyPct >= 15.0 -> 3.5
                 efficiencyPct >= 10.0 -> 1.0
                 efficiencyPct < 6.0 -> -5.0
                 else -> -1.5
             }
-        }
+        } else 0.0
+        score += efficiencyAdj
 
-        // Operating & Net Profit Margins (-3 to +3)
+        // Note: OPM/NPM margin adjustment removed from FS to prevent double-counting with MS (10% in OSS).
+        // Legacy margin adjustment tracked transparently for audit comparison only.
         val opm = data.operatingMarginPct?.takeIf { it.isFinite() }
         val npm = data.netMarginPct?.takeIf { it.isFinite() }
-        if (opm != null || npm != null) {
+        val legacyMarginAdj = if (opm != null || npm != null) {
             val marginComposite = when {
                 opm != null && npm != null -> opm * 0.55 + npm * 0.45
                 opm != null -> opm
                 else -> npm!! * 1.4
             }
-            score += when {
+            when {
                 marginComposite >= 20.0 -> 3.0
                 marginComposite >= 12.0 -> 1.5
                 marginComposite < 3.0 -> -3.0
                 else -> 0.0
             }
-        }
+        } else 0.0
 
         // Balance Sheet Leverage: Debt-to-Equity (-4 to +2)
-        data.debtToEquity?.takeIf { it.isFinite() }?.let { de ->
-            score += when {
+        val leverageAdj = data.debtToEquity?.takeIf { it.isFinite() }?.let { de ->
+            when {
                 de <= 0.3 -> 2.0
                 de <= 0.8 -> 1.0
                 de > 2.0 -> -4.0
                 de > 1.2 -> -2.0
                 else -> 0.0
             }
-        }
+        } ?: 0.0
+        score += leverageAdj
 
-        // Valuation discipline: P/E ratio (-3 to +2)
-        if (data.peRatio.isFinite() && data.peRatio > 0.0) {
-            score += when {
-                data.peRatio in 8.0..28.0 -> 2.0
-                data.peRatio in 28.0..45.0 -> 0.5
-                data.peRatio > 75.0 -> -3.0
-                else -> 0.0
-            }
-        }
+        // Valuation discipline subscore (0..100) folded cleanly inside FS (-4 to +4) without duplicate OSS weight
+        val peg = computePegRatio(data)
+        val valSub = computeValuationSubscore(
+            peRatio = data.peRatio.takeIf { it.isFinite() && it > 0.0 },
+            pegRatio = peg
+        )
+        val valuationAdj = if (valSub != null) {
+            ((valSub - 50.0) / 50.0 * 4.0).coerceIn(-4.0, 4.0)
+        } else 0.0
+        score += valuationAdj
 
         // Integrity guard: do not overstate Buy/Strong Buy when majority of available recent
         // quarterly profit & EPS metrics are negative.
@@ -218,14 +229,105 @@ object FundamentalScoreEngine {
             rating = ratingForScore(finalScore),
             tierLabel = tierLabelForScore(finalScore),
             qualityTier = qualityTierForScore(finalScore),
-            pegRatio = computePegRatio(data),
+            pegRatio = peg,
             qoqPct = qoqPct,
             qoyPct = qoyPct,
             ttmPct = ttmPct,
             yoyPct = yoyPct,
             availableMetricCount = availableCount,
-            metrics = data
+            metrics = data,
+            valuationSubscore = valSub,
+            growthSubscore = growthSubscore,
+            efficiencyAdjustment = efficiencyAdj,
+            leverageAdjustment = leverageAdj,
+            valuationAdjustment = valuationAdj,
+            legacyMarginAdjustment = legacyMarginAdj
         )
+    }
+
+    /**
+     * Separately visible Valuation Subscore (0..100) using only genuinely available multiples:
+     * P/E, PEG, Industry-relative P/E, P/B, and EV/EBITDA. Missing multiples are skipped neutrally.
+     */
+    fun computeValuationSubscore(
+        peRatio: Double?,
+        pegRatio: Double? = null,
+        pbRatio: Double? = null,
+        evToEbitda: Double? = null,
+        industryPe: Double? = null
+    ): Int? {
+        var weighted = 0.0
+        var totalW = 0.0
+
+        peRatio?.takeIf { it.isFinite() && it > 0.0 && it < 500.0 }?.let { pe ->
+            val s = when {
+                pe <= 12.0 -> 90.0
+                pe <= 20.0 -> 82.0
+                pe <= 28.0 -> 70.0
+                pe <= 40.0 -> 54.0
+                pe <= 60.0 -> 38.0
+                pe <= 80.0 -> 24.0
+                else -> 12.0
+            }
+            weighted += s * 0.30
+            totalW += 0.30
+        }
+
+        pegRatio?.takeIf { it.isFinite() && it > 0.0 && it < 20.0 }?.let { peg ->
+            val s = when {
+                peg <= 0.8 -> 94.0
+                peg <= 1.2 -> 80.0
+                peg <= 1.8 -> 64.0
+                peg <= 2.5 -> 44.0
+                peg <= 4.0 -> 26.0
+                else -> 12.0
+            }
+            weighted += s * 0.25
+            totalW += 0.25
+        }
+
+        val indPe = industryPe?.takeIf { it.isFinite() && it > 0.0 && it < 500.0 }
+        val validPe = peRatio?.takeIf { it.isFinite() && it > 0.0 && it < 500.0 }
+        if (validPe != null && indPe != null) {
+            val ratio = validPe / indPe
+            val s = when {
+                ratio <= 0.75 -> 92.0
+                ratio <= 0.95 -> 76.0
+                ratio <= 1.15 -> 58.0
+                ratio <= 1.40 -> 36.0
+                else -> 18.0
+            }
+            weighted += s * 0.20
+            totalW += 0.20
+        }
+
+        pbRatio?.takeIf { it.isFinite() && it > 0.0 && it < 150.0 }?.let { pb ->
+            val s = when {
+                pb <= 1.5 -> 90.0
+                pb <= 3.0 -> 76.0
+                pb <= 5.0 -> 58.0
+                pb <= 8.0 -> 40.0
+                pb <= 12.0 -> 26.0
+                else -> 14.0
+            }
+            weighted += s * 0.15
+            totalW += 0.15
+        }
+
+        evToEbitda?.takeIf { it.isFinite() && it > 0.0 && it < 150.0 }?.let { ev ->
+            val s = when {
+                ev <= 8.0 -> 92.0
+                ev <= 14.0 -> 76.0
+                ev <= 20.0 -> 58.0
+                ev <= 30.0 -> 38.0
+                else -> 18.0
+            }
+            weighted += s * 0.10
+            totalW += 0.10
+        }
+
+        if (totalW <= 0.0) return null
+        return (weighted / totalW).roundToInt().coerceIn(0, 100)
     }
 
     /**

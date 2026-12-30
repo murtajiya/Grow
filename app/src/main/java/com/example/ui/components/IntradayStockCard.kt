@@ -23,6 +23,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -31,6 +33,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -236,24 +241,34 @@ fun IntradayStockCard(
                     shape = RoundedCornerShape(if (compact) 5.dp else 6.dp),
                     color = deltaBg
                 ) {
-                    Text(
-                        text = if (compact) {
-                            "₹${Formatters.formatNumber(liveStock.lastPrice, 1)}"
-                        } else {
-                            Formatters.formatSignedPercent(liveStock.changePercent)
-                        },
-                        style = TabularPriceStyle.copy(
-                            fontSize = if (compact) 10.5.sp else 11.sp,
-                            fontWeight = FontWeight.SemiBold
-                        ),
-                        color = if (compact) MaterialTheme.colorScheme.onSurface else deltaColor,
+                    Column(
+                        horizontalAlignment = Alignment.End,
                         modifier = Modifier.padding(
                             horizontal = if (compact) 5.dp else 6.dp,
                             vertical = if (compact) 2.dp else 3.dp
-                        ),
-                        maxLines = 1,
-                        softWrap = false
-                    )
+                        )
+                    ) {
+                        Text(
+                            text = "₹${Formatters.formatNumber(liveStock.lastPrice, if (compact) 1 else 2)}",
+                            style = TabularPriceStyle.copy(
+                                fontSize = if (compact) 10.sp else 11.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                        Text(
+                            text = Formatters.formatSignedPercent(liveStock.changePercent),
+                            style = TabularPriceStyle.copy(
+                                fontSize = if (compact) 8.5.sp else 9.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            color = deltaColor,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
                 }
 
                 if (onDelete != null) {
@@ -300,293 +315,245 @@ fun IntradayStockCard(
             )
             Spacer(modifier = Modifier.height(if (compact) 4.dp else 6.dp))
 
-            // Screener Attribute Grid: Row 1 (%Chg | Vol1W | 52H | 52L), Row 2 (TS | FS | RS | F% | MAS)
+            // Universal Stock Intelligence Card Strip:
+            // Prominent OSS + Coverage% + Leadership | Fixed order: FS | MS | RS | SS | TS | MAS | TS MTF▾ | VG MTF▾
             val hubScores by TechnicalScoreHub.scores.collectAsStateWithLifecycle()
             val unifiedScores by com.example.domain.indicator.UnifiedScoreEngine.scores.collectAsStateWithLifecycle()
+            val uvgMap by com.example.data.repository.UnifiedVolumeGainerEngine.snapshots.collectAsStateWithLifecycle()
             val uScores = com.example.domain.indicator.UnifiedScoreEngine.resolve(unifiedScores, stock.metadata.symbol)
-            val hubTs = TechnicalScoreHub.resolve(hubScores, stock.metadata.symbol, "15m")
+            var cardTsTf by remember { mutableStateOf(com.example.domain.model.ChartTimeframe.M15) }
+            var showCardTsMenu by remember { mutableStateOf(false) }
+            var cardVgTf by remember { mutableStateOf(com.example.data.repository.VgTimeframe.M15) }
+            var showCardVgMenu by remember { mutableStateOf(false) }
+
+            val hubTsSelected = TechnicalScoreHub.resolve(hubScores, stock.metadata.symbol, cardTsTf.label)
+                ?: TechnicalScoreHub.resolve(hubScores, stock.metadata.symbol, "15m")
                 ?: TechnicalScoreHub.resolve(hubScores, stock.metadata.symbol, "1D")
-            val effectiveTsScore = liveSnap?.tsScore ?: hubTs?.score ?: uScores?.tsScore ?: liveStock.technicals.technicalScore
-            val effectiveTsRating = liveSnap?.tsRating ?: hubTs?.scoreRating ?: uScores?.tsRating ?: liveStock.technicals.technicalRating
+            val effectiveTsScore = hubTsSelected?.nonMaScore
+                ?: uScores?.tsScore
+                ?: liveStock.technicalsByTimeframe[cardTsTf]?.technicalScore
+                ?: liveStock.technicals.technicalScore
+            val effectiveTsRating = com.example.domain.indicator.TechnicalIndicators.ratingForScore(effectiveTsScore)
             val effectiveFsScore = uScores?.fsScore ?: stock.fundamentalSummary.fundamentalScore
-            val effectiveFsRating = uScores?.fsRating ?: stock.fundamentalSummary.fundamentalRating
-            val effectiveMas = uScores?.masScore
-            val masColor = effectiveMas?.let {
-                when {
-                    it >= 70 -> marketColors.strongGain
-                    it >= 45 -> marketColors.gain
-                    it >= 25 -> marketColors.subtleText
-                    else -> marketColors.loss
-                }
-            } ?: marketColors.subtleText
-            val masBg = effectiveMas?.let { masColor.copy(alpha = 0.14f) }
-                ?: MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
-            val volWeekColor = if (stock.volumeVsWeekAvgPercent >= 0) marketColors.gain else marketColors.loss
-            val (tsColor, tsBg) = scoreColors(effectiveTsRating, marketColors)
-            val (fsColor, fsBg) = scoreColors(effectiveFsRating, marketColors)
+            val effectiveMsScore = uScores?.msScore
             val rs = uScores?.rsSummary ?: stock.returnSummary
-            val effectiveTotal = uScores?.totalScore ?: com.example.domain.indicator.UnifiedScoreEngine.computeTotalScore(
+            val effectiveRsScore = uScores?.rsScore ?: rs.takeIf { it.hasAnyMultiPeriodData }?.returnScore
+            val effectiveSsScore = uScores?.ssScore
+            val effectiveMas = uScores?.masScore
+            val effectiveTotal = uScores?.ossScore ?: uScores?.totalScore ?: com.example.domain.indicator.UnifiedScoreEngine.computeTotalScore(
                 fsScore = effectiveFsScore,
-                rsScore = rs.takeIf { it.hasAnyMultiPeriodData }?.returnScore,
-                ssScore = uScores?.ssScore,
-                msScore = uScores?.msScore,
-                masScore = effectiveMas
+                rsScore = effectiveRsScore,
+                ssScore = effectiveSsScore,
+                msScore = effectiveMsScore,
+                masScore = effectiveMas,
+                tsScore = effectiveTsScore
             )
-            val totalColor = effectiveTotal?.let {
-                when {
-                    it >= 70 -> marketColors.strongGain
-                    it >= 45 -> marketColors.gain
-                    it >= 25 -> marketColors.subtleText
+            val coveragePct = uScores?.coveragePct ?: (
+                listOfNotNull(effectiveFsScore, effectiveMsScore, effectiveRsScore, effectiveSsScore, effectiveTsScore, effectiveMas).size * 100 / 6
+            )
+            val isLimitedHistory = uScores?.isLimitedHistory == true
+            val leadershipLabel = com.example.domain.indicator.StockAttributeEngine.resolveLeadershipLabel(
+                stock.metadata.symbol,
+                stock.metadata.sector
+            )
+            val vgSelectedScore = com.example.data.repository.UnifiedVolumeGainerEngine
+                .resolve(uvgMap, stock.metadata.symbol)?.scoreFor(cardVgTf)
+
+            val neutralScoreBg = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+            fun cardScoreTone(v: Int?): Pair<Color, Color> {
+                val c = when {
+                    v == null -> marketColors.subtleText
+                    v >= 70 -> marketColors.strongGain
+                    v >= 45 -> marketColors.gain
+                    v >= 30 -> marketColors.signalAmber
                     else -> marketColors.loss
                 }
-            } ?: marketColors.subtleText
-            val totalBg = effectiveTotal?.let { totalColor.copy(alpha = 0.14f) }
-                ?: MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
-            val (rsColor, rsBg) = returnScoreColors(
-                rating = rs.rating,
-                hasData = rs.hasAnyMultiPeriodData,
-                marketColors = marketColors,
-                neutralBg = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
-            )
-            val effectiveFPctQoq = uScores?.ssSummary?.pdfQoqPct?.takeIf { it.isFinite() }
-            val (pdfColor, pdfBg) = shareholdingFPctColors(
-                qoqPct = effectiveFPctQoq,
-                marketColors = marketColors,
-                neutralBg = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
-            )
+                val bg = if (v == null) neutralScoreBg else c.copy(alpha = 0.14f)
+                return c to bg
+            }
 
-            if (compact) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    verticalAlignment = Alignment.CenterVertically
+            // Row 1: Prominent OSS + Coverage + Limited History + Leadership + MTF dropdowns
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val (ossFg, ossBg) = cardScoreTone(effectiveTotal)
+                AnimatedScoreBadgeSurface(
+                    valueKey = effectiveTotal,
+                    targetContainerColor = ossBg,
+                    shape = RoundedCornerShape(6.dp)
                 ) {
-                    CompactMetricPair(
-                        label = "%",
-                        value = formatCompactCardSignedPercent(stock.changePercent),
-                        valueColor = deltaColor,
-                        modifier = Modifier.weight(0.95f)
-                    )
-                    CompactMetricPair(
-                        label = "Vol",
-                        value = formatCompactCardSignedPercent(stock.volumeVsWeekAvgPercent, wholeIfLarge = true),
-                        valueColor = volWeekColor,
-                        modifier = Modifier.weight(1.22f)
-                    )
-                    CompactMetricPair(
-                        label = "52H",
-                        value = String.format(Locale.US, "%.1f%%", stock.downFrom52WHighPercent),
-                        valueColor = if (stock.downFrom52WHighPercent >= -5.0) marketColors.gain else marketColors.loss,
-                        modifier = Modifier.weight(0.91f)
-                    )
-                    CompactMetricPair(
-                        label = "52L",
-                        value = formatCompactCardUnsignedPercent(stock.upFrom52WLowPercent),
-                        valueColor = marketColors.gain,
-                        modifier = Modifier.weight(0.92f)
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(2.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    CompactScorePair(
-                        label = "TS",
-                        score = effectiveTsScore,
-                        rating = effectiveTsRating,
-                        textColor = tsColor,
-                        bgColor = tsBg,
-                        modifier = Modifier.weight(0.96f)
-                    )
-                    CompactScorePair(
-                        label = "FS",
-                        score = effectiveFsScore,
-                        rating = effectiveFsRating,
-                        textColor = fsColor,
-                        bgColor = fsBg,
-                        modifier = Modifier.weight(0.96f)
-                    )
-                    CompactReturnScorePair(
-                        summary = rs,
-                        textColor = rsColor,
-                        bgColor = rsBg,
-                        modifier = Modifier
-                            .weight(0.88f)
-                            .testTag("screener_rs_${stock.metadata.ticker}")
-                    )
-                    CompactPdfPair(
-                        value = formatCompactShareholdingFPctValue(effectiveFPctQoq),
-                        textColor = pdfColor,
-                        bgColor = pdfBg,
-                        modifier = Modifier
-                            .weight(1.06f)
-                            .testTag("screener_f_pct_${stock.metadata.ticker}")
-                    )
-                    CompactPdfPair(
-                        value = effectiveMas?.toString() ?: "—",
-                        textColor = masColor,
-                        bgColor = masBg,
-                        label = "MAS",
-                        modifier = Modifier
-                            .weight(0.77f)
-                            .testTag("screener_mas_${stock.metadata.ticker}")
-                    )
                     Row(
-                        modifier = Modifier
-                            .weight(0.77f)
-                            .testTag("screener_total_${stock.metadata.ticker}"),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(1.5.dp)
-                    ) {
-                        Text(
-                            text = "TOT",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp),
-                            color = marketColors.subtleText,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                        AnimatedScoreBadgeSurface(
-                            valueKey = effectiveTotal,
-                            targetContainerColor = totalBg,
-                            shape = RoundedCornerShape(4.dp)
-                        ) {
-                            Text(
-                                text = effectiveTotal?.toString() ?: "—",
-                                style = TabularPriceStyle.copy(
-                                    fontSize = 9.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    fontFeatureSettings = "tnum"
-                                ),
-                                color = totalColor,
-                                maxLines = 1,
-                                softWrap = false,
-                                modifier = Modifier.padding(horizontal = 2.5.dp, vertical = 1.dp)
-                            )
-                        }
-                    }
-                }
-            } else {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    MetricColumn(
-                        label = "% Chg",
-                        value = Formatters.formatSignedPercent(stock.changePercent),
-                        valueColor = deltaColor,
-                        modifier = Modifier.weight(0.95f)
-                    )
-                    MetricColumn(
-                        label = "Vol 1W",
-                        value = formatCompactCardSignedPercent(stock.volumeVsWeekAvgPercent, wholeIfLarge = true),
-                        valueColor = volWeekColor,
-                        modifier = Modifier.weight(1.15f)
-                    )
-                    MetricColumn(
-                        label = "52W High",
-                        value = String.format(Locale.US, "%.1f%%", stock.downFrom52WHighPercent),
-                        valueColor = if (stock.downFrom52WHighPercent >= -5.0) marketColors.gain else marketColors.loss,
-                        modifier = Modifier.weight(0.95f)
-                    )
-                    MetricColumn(
-                        label = "52W Low",
-                        value = formatCompactCardUnsignedPercent(stock.upFrom52WLowPercent),
-                        valueColor = marketColors.gain,
-                        modifier = Modifier.weight(0.95f)
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(4.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    ScoreBadgeColumn(
-                        label = "TS",
-                        score = effectiveTsScore,
-                        rating = effectiveTsRating,
-                        textColor = tsColor,
-                        bgColor = tsBg,
-                        modifier = Modifier.weight(1f)
-                    )
-                    ScoreBadgeColumn(
-                        label = "FS",
-                        score = effectiveFsScore,
-                        rating = effectiveFsRating,
-                        textColor = fsColor,
-                        bgColor = fsBg,
-                        modifier = Modifier.weight(1f)
-                    )
-                    ReturnScoreBadgeColumn(
-                        summary = rs,
-                        textColor = rsColor,
-                        bgColor = rsBg,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
                         modifier = Modifier
-                            .weight(1f)
-                            .testTag("screener_rs_${stock.metadata.ticker}")
-                    )
-                    PdfBadgeColumn(
-                        value = formatShareholdingFPctValue(effectiveFPctQoq),
-                        textColor = pdfColor,
-                        bgColor = pdfBg,
-                        modifier = Modifier
-                            .weight(1.0f)
-                            .testTag("screener_f_pct_${stock.metadata.ticker}")
-                    )
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier
-                            .weight(0.80f)
-                            .testTag("screener_mas_${stock.metadata.ticker}")
-                    ) {
-                        Text(
-                            text = "MAS",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
-                            color = marketColors.subtleText,
-                            maxLines = 1
-                        )
-                        Surface(
-                            shape = RoundedCornerShape(4.dp),
-                            color = masBg
-                        ) {
-                            Text(
-                                text = effectiveMas?.toString() ?: "—",
-                                style = TabularPriceStyle.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
-                                color = masColor,
-                                maxLines = 1,
-                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                            )
-                        }
-                    }
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier
-                            .weight(0.80f)
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
                             .testTag("screener_total_${stock.metadata.ticker}")
                     ) {
                         Text(
-                            text = "TOT",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
-                            color = marketColors.subtleText,
-                            maxLines = 1
+                            text = "OSS ${effectiveTotal ?: "N/A"}",
+                            style = TabularPriceStyle.copy(
+                                fontSize = if (compact) 10.sp else 11.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            ),
+                            color = ossFg,
+                            maxLines = 1,
+                            softWrap = false
                         )
-                        AnimatedScoreBadgeSurface(
-                            valueKey = effectiveTotal,
-                            targetContainerColor = totalBg,
-                            shape = RoundedCornerShape(4.dp)
+                        Text(
+                            text = "| Cov $coveragePct%",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = if (compact) 8.5.sp else 9.sp,
+                                fontWeight = FontWeight.Medium
+                            ),
+                            color = if (isLimitedHistory || coveragePct < 70) marketColors.signalAmber else marketColors.subtleText,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+                if (leadershipLabel != "N/A") {
+                    val isTop = leadershipLabel.contains("#1")
+                    val leadFg = if (isTop) Color(0xFFF59E0B) else marketColors.gain
+                    Surface(
+                        shape = RoundedCornerShape(5.dp),
+                        color = leadFg.copy(alpha = 0.15f)
+                    ) {
+                        Text(
+                            text = leadershipLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 8.5.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = leadFg,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                        )
+                    }
+                } else if (isLimitedHistory) {
+                    Surface(
+                        shape = RoundedCornerShape(5.dp),
+                        color = marketColors.signalAmber.copy(alpha = 0.14f)
+                    ) {
+                        Text(
+                            text = "New Listing",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 8.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            color = marketColors.signalAmber,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.weight(1f))
+                // Compact TS MTF dropdown (precomputed cache only)
+                Box {
+                    Surface(
+                        shape = RoundedCornerShape(5.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(5.dp))
+                            .clickable { showCardTsMenu = true }
+                            .testTag("card_ts_mtf_${stock.metadata.ticker}")
+                    ) {
+                        Text(
+                            text = "TS ${cardTsTf.label}: $effectiveTsScore ▾",
+                            style = TabularPriceStyle.copy(fontSize = 8.5.sp, fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                        )
+                    }
+                    DropdownMenu(expanded = showCardTsMenu, onDismissRequest = { showCardTsMenu = false }) {
+                        com.example.domain.model.ChartTimeframe.entries.forEach { tf ->
+                            DropdownMenuItem(
+                                text = { Text("TS (${tf.label})", fontSize = 12.sp) },
+                                onClick = { cardTsTf = tf; showCardTsMenu = false }
+                            )
+                        }
+                    }
+                }
+                // Compact VG MTF dropdown (precomputed cache only)
+                Box {
+                    Surface(
+                        shape = RoundedCornerShape(5.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(5.dp))
+                            .clickable { showCardVgMenu = true }
+                            .testTag("card_vg_mtf_${stock.metadata.ticker}")
+                    ) {
+                        Text(
+                            text = "VG ${cardVgTf.dropdownLabel}: ${com.example.data.repository.UnifiedVolumeGainerEngine.formatScore(vgSelectedScore)} ▾",
+                            style = TabularPriceStyle.copy(fontSize = 8.5.sp, fontWeight = FontWeight.SemiBold),
+                            color = marketColors.gain,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                        )
+                    }
+                    DropdownMenu(expanded = showCardVgMenu, onDismissRequest = { showCardVgMenu = false }) {
+                        com.example.data.repository.VgTimeframe.entries.forEach { tf ->
+                            DropdownMenuItem(
+                                text = { Text("VG (${tf.dropdownLabel})", fontSize = 12.sp) },
+                                onClick = { cardVgTf = tf; showCardVgMenu = false }
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(if (compact) 3.dp else 5.dp))
+
+            // Row 2: Universal fixed score order: FS | MS | RS | SS | TS | MAS
+            val orderedCardScores = listOf(
+                Triple("FS", effectiveFsScore, "screener_fs_${stock.metadata.ticker}"),
+                Triple("MS", effectiveMsScore, "screener_ms_${stock.metadata.ticker}"),
+                Triple("RS", effectiveRsScore, "screener_rs_${stock.metadata.ticker}"),
+                Triple("SS", effectiveSsScore, "screener_ss_${stock.metadata.ticker}"),
+                Triple("TS", effectiveTsScore, "screener_ts_${stock.metadata.ticker}"),
+                Triple("MAS", effectiveMas, "screener_mas_${stock.metadata.ticker}")
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                orderedCardScores.forEach { (label, valOpt, tag) ->
+                    val (fg, bg) = cardScoreTone(valOpt)
+                    Surface(
+                        shape = RoundedCornerShape(4.dp),
+                        color = bg,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag(tag)
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier.padding(vertical = if (compact) 2.dp else 3.dp, horizontal = 2.dp)
                         ) {
                             Text(
-                                text = effectiveTotal?.toString() ?: "—",
-                                style = TabularPriceStyle.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
-                                color = totalColor,
+                                text = label,
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp, fontWeight = FontWeight.Medium),
+                                color = marketColors.subtleText,
                                 maxLines = 1,
-                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                softWrap = false
+                            )
+                            Text(
+                                text = valOpt?.toString() ?: "N/A",
+                                style = TabularPriceStyle.copy(
+                                    fontSize = if (compact) 9.5.sp else 10.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = fg,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }

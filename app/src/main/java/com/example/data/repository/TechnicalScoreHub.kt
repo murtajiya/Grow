@@ -41,7 +41,8 @@ data class TechnicalScoreResult(
     val isMacdBullish: Boolean = macdSignal.equals("Bullish", ignoreCase = true) ||
         macdSignal.equals("MACD+", ignoreCase = true) ||
         macdSignal.equals("Buy", ignoreCase = true),
-    val sourcePriority: Int = SOURCE_SNAPSHOT
+    val sourcePriority: Int = SOURCE_SNAPSHOT,
+    val nonMaScore: Int = score
 ) {
     companion object {
         const val SOURCE_SNAPSHOT = 1
@@ -537,7 +538,8 @@ object TechnicalScoreHub {
             scoreRating = summary.rating,
             summary = summary,
             isMacdBullish = macdBull,
-            sourcePriority = TechnicalScoreResult.SOURCE_CANDLE_COMPUTED
+            sourcePriority = TechnicalScoreResult.SOURCE_CANDLE_COMPUTED,
+            nonMaScore = summary.nonMaScore.coerceIn(0, 100)
         )
     }
 

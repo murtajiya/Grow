@@ -354,7 +354,7 @@ fun PeerComparisonCard(
                                         visiblePeerColumns.forEach { col ->
                                             val colTint = tableColumnHeaderColor(col, isDarkTheme)
                                             when (col) {
-                                                CompactTableColumn.TOTAL -> PeerHeaderCol("TOT", Modifier.width(52.dp), colTint)
+                                                CompactTableColumn.TOTAL -> PeerHeaderCol("OSS", Modifier.width(52.dp), colTint)
                                                 CompactTableColumn.TS -> PeerHeaderCol("TS", Modifier.width(48.dp), colTint)
                                                 CompactTableColumn.MAS -> PeerHeaderCol("MAS", Modifier.width(50.dp), colTint)
                                                 CompactTableColumn.FS -> PeerHeaderCol("FS", Modifier.width(48.dp), colTint)
@@ -362,6 +362,7 @@ fun PeerComparisonCard(
                                                 CompactTableColumn.RS -> PeerHeaderCol("RS", Modifier.width(48.dp), colTint)
                                                 CompactTableColumn.SS -> PeerHeaderCol("SS", Modifier.width(48.dp), colTint)
                                                 CompactTableColumn.F_PCT -> PeerHeaderCol("F%", Modifier.width(64.dp), colTint)
+                                                CompactTableColumn.LEADERSHIP -> PeerHeaderCol("Leadership", Modifier.width(80.dp), colTint)
                                                 CompactTableColumn.VG -> {
                                                     Box(
                                                         modifier = Modifier.width(64.dp),
@@ -659,6 +660,31 @@ fun PeerComparisonCard(
                                                         marketColors = marketColors,
                                                         modifier = Modifier.width(64.dp)
                                                     )
+                                                    CompactTableColumn.LEADERSHIP -> {
+                                                        val leadLabel = com.example.domain.indicator.StockAttributeEngine
+                                                            .resolveLeadershipLabel(row.symbol, sector)
+                                                        Box(
+                                                            contentAlignment = Alignment.CenterEnd,
+                                                            modifier = Modifier.width(80.dp)
+                                                        ) {
+                                                            Text(
+                                                                text = leadLabel,
+                                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                                    fontSize = 9.5.sp,
+                                                                    fontWeight = if (leadLabel != "N/A") FontWeight.Bold else FontWeight.Normal
+                                                                ),
+                                                                color = if (leadLabel.contains("#1")) {
+                                                                    if (isDarkTheme) Color(0xFFFBBF24) else Color(0xFFB45309)
+                                                                } else if (leadLabel != "N/A") {
+                                                                    marketColors.gain
+                                                                } else {
+                                                                    marketColors.subtleText
+                                                                },
+                                                                maxLines = 1,
+                                                                softWrap = false
+                                                            )
+                                                        }
+                                                    }
                                                     CompactTableColumn.VG -> {
                                                         val sc = com.example.data.repository.UnifiedVolumeGainerEngine
                                                             .resolve(uvgMap, row.symbol)?.scoreFor(selectedVgTimeframe)

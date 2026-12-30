@@ -93,7 +93,18 @@ data class StockScores(
     val tsRating: ScoreRating,
     val tsTimeframe: ChartTimeframe,
     val payloadTimestampMillis: Long = 0L,
-    val totalScore: Int? = null
+    val totalScore: Int? = null,
+    val ossScore: Int? = totalScore,
+    val valuationSubscore: Int? = fsResult.valuationSubscore,
+    val legacyTotScore: Int? = null,
+    val isPartialOss: Boolean = false,
+    val tsDedupedScore: Int = tsScore,
+    val masBreakdown: MasBreakdown? = null,
+    val ossBreakdown: OssBreakdown? = null,
+    val coveragePct: Int = ossBreakdown?.confidencePct ?: 100,
+    val isLimitedHistory: Boolean = ossBreakdown?.isLimitedHistory ?: false,
+    val meetsRankingCoverage: Boolean = ossBreakdown?.meetsRankingCoverage ?: true,
+    val meetsStrongRatingCoverage: Boolean = ossBreakdown?.meetsStrongRatingCoverage ?: true
 ) {
     val ssTier: String?
         get() = ssScore?.let { UnifiedScoreEngine.shareholdingTierLabel(it) }
@@ -111,6 +122,49 @@ object UnifiedScoreEngine {
     val MAS_EMA_PERIODS: List<Int> = listOf(5, 10, 20, 30, 50, 100, 150, 200)
     const val SS_COMPONENT_WEIGHT: Double = 0.25
     const val SS_NEUTRAL_SCORE: Double = 50.0
+
+    @Volatile
+    private var activeOssWeights: OssWeights = OssWeights.DEFAULT
+
+    @Volatile
+    private var activeCoveragePolicy: OssCoveragePolicy = OssCoveragePolicy.DEFAULT
+
+    fun getOssWeights(): OssWeights = activeOssWeights
+
+    fun getCoveragePolicy(): OssCoveragePolicy = activeCoveragePolicy
+
+    /**
+     * Updates the active [OssWeights] for backtesting / customization and invalidates cached
+     * scores so callers re-evaluate deterministically under the new weight profile.
+     */
+    fun updateOssWeights(weights: OssWeights) {
+        activeOssWeights = weights.normalized()
+        cache.clear()
+        _scores.value = emptyMap()
+    }
+
+    fun resetOssWeights() {
+        updateOssWeights(OssWeights.DEFAULT)
+    }
+
+    /**
+     * Updates configurable minimum coverage thresholds for IPO / limited-history stocks
+     * (ranking eligibility & strong-rating classification) without excluding sparse stocks
+     * from discovery.
+     */
+    fun updateCoveragePolicy(policy: OssCoveragePolicy) {
+        activeCoveragePolicy = policy.copy(
+            minCoverageForRankingPct = policy.minCoverageForRankingPct.coerceIn(0, 100),
+            minCoverageForStrongRatingPct = policy.minCoverageForStrongRatingPct.coerceIn(0, 100),
+            limitedHistoryDailyCandles = policy.limitedHistoryDailyCandles.coerceAtLeast(1)
+        )
+        cache.clear()
+        _scores.value = emptyMap()
+    }
+
+    fun resetCoveragePolicy() {
+        updateCoveragePolicy(OssCoveragePolicy.DEFAULT)
+    }
 
     /**
      * Converts a single QoQ shareholding delta (%) into a 0..100 sub-score:
@@ -268,65 +322,96 @@ object UnifiedScoreEngine {
     }
 
     /**
-     * Clean Zero-Duplication 5-Pillar Total Score (`TOT`, 0..100):
-     * - `FS` (Fundamentals): 25%
-     * - `TS` (Technicals — Oscillators + MAs): 25%
-     * - `RS` (Relative Strength — 50% Absolute + 50% Sector/Nifty Outperformance): 20%
-     * - `MS` (Margins): 15%
-     * - `SS` (Shareholding, incl. `F%`): 15%
+     * Overall Stock Score (`OSS`, 0–100) using configurable weights (defaults):
+     * - `FS` (Fundamentals, incl. Valuation discipline): **25%**
+     * - `MS` (Margins): **10%**
+     * - `RS` (Relative Strength): **20%**
+     * - `SS` (Shareholding): **10%**
+     * - `TS` (Technicals — Non-MA deduplicated): **15%**
+     * - `MAS` (Moving Averages — alignment, crossover, slope, distance, MTF): **20%**
      *
-     * Dynamically re-normalizes weights if any pillar is `null` (never treats missing as `0`).
-     * `MAS` and `F%` are strictly display columns and are NOT double-counted inside `TOT`.
+     * Normalizes all components to 0–100 and re-normalizes weights if any component is `null`.
+     */
+    fun computeOssScore(
+        fsScore: Int?,
+        msScore: Int?,
+        rsScore: Int?,
+        ssScore: Int?,
+        tsScore: Int?,
+        masScore: Int?,
+        weights: OssWeights = activeOssWeights
+    ): Int? {
+        val w = weights.normalized()
+        var weightedSum = 0.0
+        var totalWeight = 0.0
+        if (fsScore != null) { weightedSum += fsScore.coerceIn(0, 100) * w.fs; totalWeight += w.fs }
+        if (msScore != null) { weightedSum += msScore.coerceIn(0, 100) * w.ms; totalWeight += w.ms }
+        if (rsScore != null) { weightedSum += rsScore.coerceIn(0, 100) * w.rs; totalWeight += w.rs }
+        if (ssScore != null) { weightedSum += ssScore.coerceIn(0, 100) * w.ss; totalWeight += w.ss }
+        if (tsScore != null) { weightedSum += tsScore.coerceIn(0, 100) * w.ts; totalWeight += w.ts }
+        if (masScore != null) { weightedSum += masScore.coerceIn(0, 100) * w.mas; totalWeight += w.mas }
+        if (totalWeight <= 0.0) return null
+        return (weightedSum / totalWeight).roundToInt().coerceIn(0, 100)
+    }
+
+    /**
+     * Legacy 5-pillar `TOT` formula retained strictly for side-by-side audit comparison
+     * (`FS=25%, TS=25%, RS=20%, MS=15%, SS=15%`).
+     */
+    fun computeLegacyTotalScore(
+        fsScore: Int?,
+        rsScore: Int?,
+        ssScore: Int?,
+        msScore: Int?,
+        tsScore: Int?
+    ): Int? {
+        var weightedSum = 0.0
+        var totalWeight = 0.0
+        if (fsScore != null) { weightedSum += fsScore.coerceIn(0, 100) * 0.25; totalWeight += 0.25 }
+        if (tsScore != null) { weightedSum += tsScore.coerceIn(0, 100) * 0.25; totalWeight += 0.25 }
+        if (rsScore != null) { weightedSum += rsScore.coerceIn(0, 100) * 0.20; totalWeight += 0.20 }
+        if (msScore != null) { weightedSum += msScore.coerceIn(0, 100) * 0.15; totalWeight += 0.15 }
+        if (ssScore != null) { weightedSum += ssScore.coerceIn(0, 100) * 0.15; totalWeight += 0.15 }
+        if (totalWeight <= 0.0) return null
+        return (weightedSum / totalWeight).roundToInt().coerceIn(0, 100)
+    }
+
+    /**
+     * Backward-compatible alias that now computes the canonical **OSS** score
+     * (`FS×20% + MS×15% + RS×15% + SS×15% + TS×20% + MAS×15%`).
      */
     fun computeTotalScore(
         fsScore: Int?,
         rsScore: Int?,
         ssScore: Int?,
         msScore: Int?,
-        masScore: Int? = null, // Display-only — intentionally excluded from TOT to avoid double-counting MAs in TS
+        masScore: Int? = null,
         tsScore: Int? = null,
         growthPct: Double? = null,
         roePct: Double? = null,
         rocePct: Double? = null,
-        fPercent: Double? = null, // Display-only — intentionally excluded from TOT since F% is inside SS
+        fPercent: Double? = null,
         peRatio: Double? = null,
         peerMedianPe: Double? = null,
         pbRatio: Double? = null,
-        peerMedianPb: Double? = null
-    ): Int? {
-        var weightedSum = 0.0
-        var totalWeight = 0.0
-
-        if (fsScore != null) {
-            weightedSum += fsScore.coerceIn(0, 100) * 0.25
-            totalWeight += 0.25
-        }
-        if (tsScore != null) {
-            weightedSum += tsScore.coerceIn(0, 100) * 0.25
-            totalWeight += 0.25
-        }
-        if (rsScore != null) {
-            weightedSum += rsScore.coerceIn(0, 100) * 0.20
-            totalWeight += 0.20
-        }
-        if (msScore != null) {
-            weightedSum += msScore.coerceIn(0, 100) * 0.15
-            totalWeight += 0.15
-        }
-        if (ssScore != null) {
-            weightedSum += ssScore.coerceIn(0, 100) * 0.15
-            totalWeight += 0.15
-        }
-
-        if (totalWeight <= 0.0) return null
-        return (weightedSum / totalWeight).roundToInt().coerceIn(0, 100)
-    }
+        peerMedianPb: Double? = null,
+        weights: OssWeights = activeOssWeights
+    ): Int? = computeOssScore(
+        fsScore = fsScore,
+        msScore = msScore,
+        rsScore = rsScore,
+        ssScore = ssScore,
+        tsScore = tsScore,
+        masScore = masScore,
+        weights = weights
+    )
 
     data class BenchmarkReturns(
         val return1M: Double? = null,
         val return3M: Double? = null,
         val return6M: Double? = null,
-        val return1Y: Double? = null
+        val return1Y: Double? = null,
+        val return1W: Double? = null
     )
 
     private val benchmarkReturnsByKey = ConcurrentHashMap<String, BenchmarkReturns>()
@@ -437,7 +522,8 @@ object UnifiedScoreEngine {
             benchmark1M = bench?.return1M,
             benchmark3M = bench?.return3M,
             benchmark6M = bench?.return6M,
-            benchmark1Y = bench?.return1Y
+            benchmark1Y = bench?.return1Y,
+            benchmark1W = bench?.return1W
         )
         val rsSummary = if ((!baseRs.hasAnyMultiPeriodData || baseRs.return3Y == null) &&
             dailyCandles.size >= 2 && stock.lastPrice > 0.0
@@ -467,39 +553,52 @@ object UnifiedScoreEngine {
             MarginScoreCalculator.evaluate(fundamentals = metrics)
         }
 
-        // MAS — Moving Average Score (0..100): (Close > EMA count / available EMAs among 5..200) * 100
+        // MAS — Enhanced Moving Average Score (0..100): alignment, crossover, slope, distance, MTF
         val effectiveDaily = when {
             dailyCandles.isNotEmpty() -> dailyCandles
             stock.candlesByTimeframe[ChartTimeframe.D1].orEmpty().isNotEmpty() ->
                 stock.candlesByTimeframe[ChartTimeframe.D1].orEmpty()
             else -> emptyList()
         }
-        val masComputed = computeMasWithAlignment(
+        val masBd = OssBreakdownBuilder.computeMasBreakdown(
             stock = stock,
             dailyCandles = effectiveDaily,
             intradayCandles = intradayCandles
         )
-        val masScore = masComputed.score
-        val masAbove = masComputed.aboveCount
-        val masAvailable = masComputed.availableCount
-        val masAlignment = masComputed.alignment
+        val masScore = masBd.score
+        val masAbove = masBd.aboveCount
+        val masAvailable = masBd.availableCount
+        val masAlignment = masBd.alignment
 
-        // TS — Technical Score (0..100) delegated to TechnicalScoreHub
+        // TS — Technical Score (0..100): strictly non-MA deduplicated consensus for OSS
         val effectiveHub = hubScoresSnapshot ?: TechnicalScoreHub.scores.value
         val hubTs = TechnicalScoreHub.resolve(effectiveHub, sym, activeTimeframe)
             ?: TechnicalScoreHub.resolve(effectiveHub, sym, ChartTimeframe.M15)
             ?: TechnicalScoreHub.resolve(effectiveHub, sym, ChartTimeframe.D1)
-        val tsScore = hubTs?.score
+        val tsScore = hubTs?.nonMaScore
             ?: stock.technicalsByTimeframe[activeTimeframe]?.technicalScore
             ?: stock.technicals.technicalScore
-        val tsRating = hubTs?.scoreRating
-            ?: stock.technicalsByTimeframe[activeTimeframe]?.technicalRating
-            ?: stock.technicals.technicalRating
+        val tsRating = TechnicalIndicators.ratingForScore(tsScore)
 
         val rsVal = rsSummary.takeIf { it.hasAnyMultiPeriodData }?.returnScore
         val ssVal = ssSummary.takeIf { it.hasData }?.score
         val msVal = msSummary.takeIf { it.hasData }?.score
-        val computed = StockScores(
+        val ossVal = computeOssScore(
+            fsScore = fsRes.score,
+            msScore = msVal,
+            rsScore = rsVal,
+            ssScore = ssVal,
+            tsScore = tsScore,
+            masScore = masScore
+        )
+        val legacyTot = computeLegacyTotalScore(
+            fsScore = fsRes.score,
+            rsScore = rsVal,
+            ssScore = ssVal,
+            msScore = msVal,
+            tsScore = hubTs?.score ?: stock.technicals.technicalScore
+        )
+        val baseScores = StockScores(
             symbol = sym,
             fsScore = fsRes.score,
             fsRating = fsRes.rating,
@@ -524,18 +623,32 @@ object UnifiedScoreEngine {
             tsRating = tsRating,
             tsTimeframe = activeTimeframe,
             payloadTimestampMillis = maxOf(fundamentalTimestampMillis, stock.lastUpdatedMillis),
-            totalScore = computeTotalScore(
-                fsScore = fsRes.score,
-                rsScore = rsVal,
-                ssScore = ssVal,
-                msScore = msVal,
-                masScore = masScore,
-                tsScore = tsScore,
-                growthPct = metrics.profitTtmGrowthPct ?: metrics.salesTtmGrowthPct ?: metrics.yoyGrowthPct.takeIf { it != 0.0 },
-                roePct = metrics.roePct.takeIf { it.isFinite() && it != 0.0 && it != 14.0 },
-                rocePct = metrics.roicPct?.takeIf { it.isFinite() },
-                fPercent = ssSummary.pdfQoqPct
-            )
+            totalScore = ossVal,
+            ossScore = ossVal,
+            valuationSubscore = fsRes.valuationSubscore,
+            legacyTotScore = legacyTot,
+            isPartialOss = ossVal == null || listOfNotNull(rsVal, ssVal, msVal, masScore).size < 2,
+            tsDedupedScore = tsScore,
+            masBreakdown = masBd
+        )
+        val ossBd = OssBreakdownBuilder.buildOssBreakdown(
+            stock = stock,
+            scores = baseScores,
+            masBreakdown = masBd,
+            hubTs = hubTs,
+            weights = activeOssWeights,
+            fundamentalTimestampMillis = fundamentalTimestampMillis,
+            coveragePolicy = activeCoveragePolicy
+        )
+        val computed = baseScores.copy(
+            totalScore = ossBd.ossScore,
+            ossScore = ossBd.ossScore,
+            isPartialOss = ossBd.isPartial,
+            ossBreakdown = ossBd,
+            coveragePct = ossBd.confidencePct,
+            isLimitedHistory = ossBd.isLimitedHistory,
+            meetsRankingCoverage = ossBd.meetsRankingCoverage,
+            meetsStrongRatingCoverage = ossBd.meetsStrongRatingCoverage
         )
 
         if (publishToCache && sym.isNotEmpty()) {
@@ -560,7 +673,7 @@ object UnifiedScoreEngine {
         val hubTs = TechnicalScoreHub.resolve(effectiveHub, sym, activeTimeframe)
         if (existing != null) {
             val sameTs = if (hubTs != null) {
-                existing.tsScore == hubTs.score && existing.tsTimeframe == activeTimeframe
+                existing.tsScore == hubTs.nonMaScore && existing.tsTimeframe == activeTimeframe
             } else {
                 existing.tsTimeframe == activeTimeframe
             }
@@ -621,31 +734,28 @@ object UnifiedScoreEngine {
             } else {
                 existing.ssRating
             }
-            val nextTsScore = hubTs?.score
+            val nextTsScore = hubTs?.nonMaScore
                 ?: stock.technicalsByTimeframe[activeTimeframe]?.technicalScore
                 ?: existing.tsScore
-            val nextTsRating = hubTs?.scoreRating
-                ?: stock.technicalsByTimeframe[activeTimeframe]?.technicalRating
-                ?: existing.tsRating
+            val nextTsRating = TechnicalIndicators.ratingForScore(nextTsScore)
+            val nextOss = computeOssScore(
+                fsScore = existing.fsScore,
+                msScore = existing.msScore,
+                rsScore = existing.rsScore,
+                ssScore = nextSsScore,
+                tsScore = nextTsScore,
+                masScore = existing.masScore
+            )
             return existing.copy(
                 ssScore = nextSsScore,
                 ssRating = nextSsRating,
                 ssSummary = nextSsSummary,
                 tsScore = nextTsScore,
                 tsRating = nextTsRating,
+                tsDedupedScore = nextTsScore,
                 tsTimeframe = activeTimeframe,
-                totalScore = computeTotalScore(
-                    fsScore = existing.fsScore,
-                    rsScore = existing.rsScore,
-                    ssScore = nextSsScore,
-                    msScore = existing.msScore,
-                    masScore = existing.masScore,
-                    tsScore = nextTsScore,
-                    growthPct = growthVal,
-                    roePct = roeVal,
-                    rocePct = roceVal,
-                    fPercent = nextSsSummary.pdfQoqPct
-                )
+                totalScore = nextOss,
+                ossScore = nextOss
             )
         }
         return compute(
@@ -685,19 +795,21 @@ object UnifiedScoreEngine {
                 existing.ssSummary.fiiQoqPct != normalized.fiiQoqPct ||
                 existing.ssSummary.diiQoqPct != normalized.diiQoqPct
             ) {
+                val nextOss = computeOssScore(
+                    fsScore = existing.fsScore,
+                    msScore = existing.msScore,
+                    rsScore = existing.rsScore,
+                    ssScore = normalized.score,
+                    tsScore = existing.tsScore,
+                    masScore = existing.masScore
+                )
                 cache[existing.symbol] = existing.copy(
                     ssScore = normalized.score,
                     ssRating = normalized.rating,
                     ssSummary = normalized,
-                    totalScore = computeTotalScore(
-                        fsScore = existing.fsScore,
-                        rsScore = existing.rsScore,
-                        ssScore = normalized.score,
-                        msScore = existing.msScore,
-                        masScore = existing.masScore,
-                        tsScore = existing.tsScore,
-                        fPercent = normalized.pdfQoqPct
-                    )
+                    totalScore = nextOss,
+                    ossScore = nextOss,
+                    isPartialOss = nextOss == null || listOfNotNull(existing.rsScore, normalized.score, existing.msScore, existing.masScore).size < 2
                 )
                 changed = true
             }

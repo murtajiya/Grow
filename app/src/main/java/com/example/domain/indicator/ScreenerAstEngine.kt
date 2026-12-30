@@ -321,7 +321,8 @@ object ScreenerAstEngine {
             "ss" -> unified?.ssScore?.toDouble()
             "ms" -> unified?.msScore?.toDouble()
             "mas" -> unified?.masScore?.toDouble()
-            "tot" -> unified?.totalScore?.toDouble()
+            "tot", "oss" -> (unified?.ossScore ?: unified?.totalScore)?.toDouble()
+            "val_subscore" -> unified?.valuationSubscore?.toDouble()
             "f_pct" -> (unified?.ssSummary?.pdfQoqPct ?: snapshot.shareholdingPdf?.qoqChangePct)?.takeIf { it.isFinite() }
             "down_52w_high" -> abs(snapshot.downFrom52WHighPercent).takeIf { it.isFinite() }
             "up_52w_low" -> snapshot.upFrom52WLowPercent.takeIf { it.isFinite() }
@@ -336,7 +337,11 @@ object ScreenerAstEngine {
             "return_3y" -> (unified?.rsSummary?.return3Y ?: snapshot.returnSummary.return3Y)?.takeIf { it.isFinite() }
             "return_5y" -> (unified?.rsSummary?.return5Y ?: snapshot.returnSummary.return5Y)?.takeIf { it.isFinite() }
             "pe" -> snapshot.metadata.fundamentals.peRatio.takeIf { it.isFinite() && it > 0.0 }
+            "peg" -> (unified?.pegRatio ?: snapshot.metadata.fundamentals.pegRatio)?.takeIf { it.isFinite() && it > 0.0 }
             "roe" -> snapshot.metadata.fundamentals.roePct.takeIf { it.isFinite() }
+            "roce" -> snapshot.metadata.fundamentals.roicPct?.takeIf { it.isFinite() }
+            "debt_to_equity" -> snapshot.metadata.fundamentals.debtToEquity?.takeIf { it.isFinite() }
+            "margin_delta" -> (unified?.msSummary?.marginDeltaPct ?: snapshot.marginSummary.marginDeltaPct)?.takeIf { it.isFinite() }
             "opm" -> snapshot.metadata.fundamentals.operatingMarginPct?.takeIf { it.isFinite() }
             "npm" -> snapshot.metadata.fundamentals.netMarginPct?.takeIf { it.isFinite() }
             "ebitda" -> snapshot.metadata.fundamentals.ebitdaMarginPct?.takeIf { it.isFinite() }

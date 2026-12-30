@@ -510,13 +510,13 @@ fun buildUnifiedScoreGateSubtitle(cfg: ScreenerConditionConfig): String {
         .size
     val active = activeScores + activeTags
     val tagSuffix = if (activeTags > 0) " • $activeTags tag${if (activeTags == 1) "" else "s"}" else ""
-    if (active == 0) return "TOT, TS, FS, RS, SS, MS, MAS (0 active)"
+    if (active == 0) return "OSS, TS, FS, RS, SS, MS, MAS (0 active)"
     return when (cfg.unifiedScoreGateMatchMode) {
-        ConditionMatchMode.ALL -> "ALL $active/$active • TOT/TS/FS/RS/SS/MS/MAS$tagSuffix"
-        ConditionMatchMode.ANY -> "Any 1/$active • TOT/TS/FS/RS/SS/MS/MAS$tagSuffix"
+        ConditionMatchMode.ALL -> "ALL $active/$active • OSS/TS/FS/RS/SS/MS/MAS$tagSuffix"
+        ConditionMatchMode.ANY -> "Any 1/$active • OSS/TS/FS/RS/SS/MS/MAS$tagSuffix"
         ConditionMatchMode.AT_LEAST_N -> {
             val req = cfg.unifiedScoreGateMinMatchCount.coerceIn(1, active)
-            "Any $req/$active • TOT/TS/FS/RS/SS/MS/MAS$tagSuffix"
+            "Any $req/$active • OSS/TS/FS/RS/SS/MS/MAS$tagSuffix"
         }
     }
 }
@@ -559,7 +559,7 @@ private fun rememberCachedAverageScore(metric: UnifiedScoreMetric?): Int? {
 fun EditorTotalScoreBadge(modifier: Modifier = Modifier) {
     val marketColors = LocalMarketColors.current
     val avgTotal = rememberCachedAverageScore(metric = null)
-    val label = avgTotal?.let { "Total $it" } ?: "Total —"
+    val label = avgTotal?.let { "OSS $it" } ?: "OSS —"
     val fg = when {
         avgTotal == null -> marketColors.subtleText
         avgTotal >= 65 -> marketColors.gain

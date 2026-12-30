@@ -268,6 +268,13 @@ fun GoogleAuthScreen(
                     color = MaterialTheme.colorScheme.onBackground
                 )
                 Text(
+                    text = stringResource(R.string.app_tagline),
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = marketColors.gain,
+                    textAlign = TextAlign.Center
+                )
+                Text(
                     text = "Real-time NSE screeners and watchlists synced automatically across every device you sign into.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = marketColors.subtleText,

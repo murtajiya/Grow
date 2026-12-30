@@ -204,14 +204,21 @@ object AstIndicatorCatalog {
 
     val items: List<AstIndicatorMeta> = listOf(
         // ── Unified Scores & Metrics ────────────────────────────────────────────────
-        AstIndicatorMeta("tot", "TOT (Total Score)", category = "Scores", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 70.0, aliases = listOf("total", "composite", "overall")),
-        AstIndicatorMeta("ts", "TS (Technical Score)", category = "Scores", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 60.0, aliases = listOf("technical", "tech score")),
+        AstIndicatorMeta("tot", "OSS (Overall Stock Score)", category = "Scores", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 70.0, aliases = listOf("oss", "tot", "total", "composite", "overall")),
+        AstIndicatorMeta("ts", "TS (Technical Score)", category = "Scores", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 60.0, aliases = listOf("technical", "tech score", "momentum")),
         AstIndicatorMeta("mas", "MAS (Moving Avg Score)", category = "Scores", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 60.0, aliases = listOf("moving average score", "ma score")),
         AstIndicatorMeta("fs", "FS (Fundamental Score)", category = "Scores", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 60.0, aliases = listOf("fundamental", "quality")),
-        AstIndicatorMeta("ms", "MS (Margin Score)", category = "Scores", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 60.0, aliases = listOf("margin score", "profitability")),
-        AstIndicatorMeta("rs", "RS (Relative Strength)", category = "Scores", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 60.0, aliases = listOf("return score", "relative strength")),
-        AstIndicatorMeta("ss", "SS (Shareholding Score)", category = "Scores", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 60.0, aliases = listOf("shareholding", "promoter", "fii", "dii")),
-        AstIndicatorMeta("f_pct", "F% (P+F+D QoQ %)", category = "Scores", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 0.0, aliases = listOf("pfd", "institutional", "qoq")),
+        AstIndicatorMeta("val_subscore", "VAL (Valuation Subscore)", category = "Valuation", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 60.0, aliases = listOf("valuation", "val", "fair value")),
+        AstIndicatorMeta("ms", "MS (Margin Score)", category = "Scores", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 60.0, aliases = listOf("margin score", "profitability", "margin expansion")),
+        AstIndicatorMeta("rs", "RS (Relative Strength)", category = "Scores", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 60.0, aliases = listOf("return score", "relative strength", "sector leadership")),
+        AstIndicatorMeta("ss", "SS (Shareholding Score)", category = "Scores", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 60.0, aliases = listOf("shareholding", "promoter", "fii", "dii", "institutional buying", "accumulation")),
+        AstIndicatorMeta("f_pct", "F% (P+F+D QoQ %)", category = "Scores", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 0.0, aliases = listOf("pfd", "institutional", "qoq", "institutional buying")),
+        AstIndicatorMeta("pe", "P/E Ratio", category = "Valuation", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 25.0, aliases = listOf("pe", "price to earnings", "valuation")),
+        AstIndicatorMeta("peg", "PEG Ratio", category = "Valuation", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 1.5, aliases = listOf("peg", "valuation", "growth")),
+        AstIndicatorMeta("roe", "ROE (%)", category = "Fundamentals", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 15.0, aliases = listOf("return on equity", "profitability")),
+        AstIndicatorMeta("roce", "ROCE / ROIC (%)", category = "Fundamentals", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 15.0, aliases = listOf("roic", "return on capital", "profitability")),
+        AstIndicatorMeta("debt_to_equity", "Debt / Equity", category = "Fundamentals", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 0.5, aliases = listOf("de", "leverage", "debt")),
+        AstIndicatorMeta("margin_delta", "Margin Expansion Δ (pp)", category = "Margins", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 0.0, aliases = listOf("margin expansion", "opm delta", "margin up")),
 
         // ── Multi-Period Returns (RS) ───────────────────────────────────────────────
         AstIndicatorMeta("return_1d", "RS 1D (%)", category = "Returns", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 0.0, aliases = listOf("1 day return", "daily return")),

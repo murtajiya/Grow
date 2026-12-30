@@ -42,7 +42,12 @@ data class TimeframeTechnicalSummary(
     val candleCount: Int,
     val oscillatorRec: Double = 0.0,
     val maRec: Double = 0.0,
-    val overallRec: Double = 0.0
+    val overallRec: Double = 0.0,
+    val nonMaBuy: Int = 0,
+    val nonMaNeutral: Int = 0,
+    val nonMaSell: Int = 0,
+    val nonMaRec: Double = 0.0,
+    val nonMaScore: Int = score
 )
 
 /**
@@ -723,6 +728,98 @@ object MultiTimeframeTechnicalCalculator {
         val score = TechnicalIndicators.scoreFromRecommendAll(overallRec)
         val rating = TechnicalIndicators.ratingForScore(score)
 
+        // Deduplicated Non-MA TS consensus for OSS: excludes EMA/SMA 10..200 & Hull MA
+        // (those live strictly inside MAS) while keeping Oscillators + VWAP + Ichimoku + Supertrend
+        // + price-action breakout + volume-confirmed momentum.
+        var nonMaBuy = oscBuy
+        var nonMaNeutral = oscNeutral
+        var nonMaSell = oscSell
+        for (i in 0 until readings.size) {
+            val r = readings[i]
+            if (r.isOscillator) continue
+            val isNonMaTrend = r.name.equals("VWAP", ignoreCase = true) ||
+                r.name.startsWith("Ichimoku", ignoreCase = true) ||
+                r.name.startsWith("Supertrend", ignoreCase = true)
+            if (isNonMaTrend) {
+                when (r.signal) {
+                    IndicatorSignal.BUY -> nonMaBuy++
+                    IndicatorSignal.NEUTRAL -> nonMaNeutral++
+                    IndicatorSignal.SELL -> nonMaSell++
+                }
+            }
+        }
+        // Breakout structure (20-bar range position) + volume-confirmed price action (no MA overlap)
+        val breakoutLookback = min(20, n - 1)
+        if (breakoutLookback >= 5) {
+            var hh = Double.NEGATIVE_INFINITY
+            var ll = Double.POSITIVE_INFINITY
+            var volSum = 0.0
+            var volCnt = 0
+            for (j in (n - 1 - breakoutLookback) until (n - 1)) {
+                if (highs[j] > hh) hh = highs[j]
+                if (lows[j] < ll) ll = lows[j]
+                if (volumes[j] > 0L) {
+                    volSum += volumes[j].toDouble()
+                    volCnt++
+                }
+            }
+            val span = hh - ll
+            if (span > 1e-9 && hh.isFinite() && ll.isFinite()) {
+                val rangePos = ((lastClose - ll) / span).coerceIn(0.0, 1.0)
+                val bkSig = when {
+                    lastClose >= hh -> IndicatorSignal.BUY
+                    rangePos >= 0.80 -> IndicatorSignal.BUY
+                    lastClose <= ll -> IndicatorSignal.SELL
+                    rangePos <= 0.20 -> IndicatorSignal.SELL
+                    else -> IndicatorSignal.NEUTRAL
+                }
+                when (bkSig) {
+                    IndicatorSignal.BUY -> nonMaBuy++
+                    IndicatorSignal.NEUTRAL -> nonMaNeutral++
+                    IndicatorSignal.SELL -> nonMaSell++
+                }
+                readings.add(
+                    TechnicalIndicatorReading(
+                        name = "Breakout (${breakoutLookback}B)",
+                        formattedValue = "${(rangePos * 100.0).roundToInt()}%",
+                        signal = bkSig,
+                        isOscillator = false
+                    )
+                )
+            }
+            val lastVol = volumes[n - 1].toDouble()
+            if (volCnt >= 3 && lastVol > 0.0) {
+                val avgVol = volSum / volCnt.toDouble()
+                val volRatio = if (avgVol > 0.0) lastVol / avgVol else 1.0
+                val prevClose = closes[n - 2]
+                val volSig = when {
+                    volRatio >= 1.25 && lastClose > prevClose -> IndicatorSignal.BUY
+                    volRatio >= 1.25 && lastClose < prevClose -> IndicatorSignal.SELL
+                    else -> IndicatorSignal.NEUTRAL
+                }
+                when (volSig) {
+                    IndicatorSignal.BUY -> nonMaBuy++
+                    IndicatorSignal.NEUTRAL -> nonMaNeutral++
+                    IndicatorSignal.SELL -> nonMaSell++
+                }
+                readings.add(
+                    TechnicalIndicatorReading(
+                        name = "Vol Confirm (${breakoutLookback}B)",
+                        formattedValue = "${fmt2(volRatio)}x",
+                        signal = volSig,
+                        isOscillator = false
+                    )
+                )
+            }
+        }
+        val nonMaTotal = nonMaBuy + nonMaNeutral + nonMaSell
+        val nonMaRec = if (nonMaTotal > 0) {
+            ((nonMaBuy - nonMaSell).toDouble() / nonMaTotal.toDouble()).coerceIn(-1.0, 1.0)
+        } else {
+            oscRec.coerceIn(-1.0, 1.0)
+        }
+        val nonMaScore = TechnicalIndicators.scoreFromRecommendAll(nonMaRec)
+
         val summary = TimeframeTechnicalSummary(
             timeframeLabel = timeframeLabel,
             score = score,
@@ -740,7 +837,12 @@ object MultiTimeframeTechnicalCalculator {
             candleCount = n,
             oscillatorRec = oscRec,
             maRec = maRec,
-            overallRec = overallRec
+            overallRec = overallRec,
+            nonMaBuy = nonMaBuy,
+            nonMaNeutral = nonMaNeutral,
+            nonMaSell = nonMaSell,
+            nonMaRec = nonMaRec,
+            nonMaScore = nonMaScore
         )
 
         if (cacheKey != null) {

@@ -584,7 +584,7 @@ internal fun AnalyzePeersTabContent(
     onOpenPeerDetail: (String) -> Unit
 ) {
     val marketColors = LocalMarketColors.current
-    var sortKey by remember { mutableStateOf("TOT") }
+    var sortKey by remember { mutableStateOf("OSS") }
     if (peerIntel == null || peerIntel.rows.isEmpty()) {
         Text(
             text = "N/A — ${peerIntel?.note ?: "No cached sector peers available in local universe"}",
@@ -645,7 +645,7 @@ internal fun AnalyzePeersTabContent(
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("Peer", style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold), modifier = Modifier.width(68.dp))
-                    listOf("TOT" to "TOT", "TS" to "TS", "FS" to "FS", "ROCE" to "ROCE", "PE" to "P/E").forEach { (k, lbl) ->
+                    listOf("OSS" to "OSS", "TS" to "TS", "FS" to "FS", "ROCE" to "ROCE", "PE" to "P/E").forEach { (k, lbl) ->
                         Text(
                             text = if (sortKey == k) "$lbl▾" else lbl,
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),

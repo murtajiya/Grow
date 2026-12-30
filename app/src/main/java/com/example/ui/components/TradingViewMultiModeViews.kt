@@ -685,6 +685,7 @@ fun tableColumnHeaderColor(col: CompactTableColumn, isDark: Boolean): Color = wh
     CompactTableColumn.DETECTED -> if (isDark) Color(0xFF94A3B8) else Color(0xFF475569)  // Slate
     CompactTableColumn.ATTRIBUTES -> if (isDark) Color(0xFF34D399) else Color(0xFF059669)
     CompactTableColumn.VG -> if (isDark) Color(0xFF2DD4BF) else Color(0xFF0F766E)
+    CompactTableColumn.LEADERSHIP -> if (isDark) Color(0xFFF59E0B) else Color(0xFFB45309) // Gold/Amber
 }
 
 /**
@@ -776,7 +777,7 @@ private enum class CompactTableSortCol(val label: String) {
     SS("SS"),
     MS("MS"),
     MAS("MAS"),
-    TOTAL("TOT"),
+    TOTAL("OSS"),
     VG("VG")
 }
 
@@ -792,25 +793,27 @@ enum class CompactTableColumn(
     val screenerOnly: Boolean = false,
     val peerAllowed: Boolean = false
 ) {
-    CHG_1D("1D%"),
+    // Universal fixed sequence across ALL tables:
+    // Symbol | LTP (pinned left) | D% | OSS | FS | MS | RS | SS | TS (MTF▾) | MAS | VG (MTF▾) | Leadership
+    CHG_1D("D%"),
+    TOTAL("OSS", peerAllowed = true),
+    FS("FS", peerAllowed = true),
+    MS("MS", peerAllowed = true),
+    RS("RS", peerAllowed = true),
+    SS("SS", peerAllowed = true),
+    TS("TS MTF", peerAllowed = true),
+    MAS("MAS", peerAllowed = true),
+    VG("VG MTF", peerAllowed = true),
+    LEADERSHIP("Leadership", peerAllowed = true),
+    // Additional optional / context columns preserved in Customize Columns
     PNL("P&L%", portfolioOnly = true),
     SOURCE("Source", newStocksOnly = true),
     DETECTED("Detected", newStocksOnly = true),
     VOL_PCT("Vol %"),
     HIGH_52W("52W High ↓"),
     LOW_52W("52W Low ↑"),
-    // Canonical score sequence across ALL tables: TOT | TS | MAS | FS | MS | RS | SS | F%
-    TOTAL("TOT", peerAllowed = true),
-    TS("TS", peerAllowed = true),
-    MAS("MAS", peerAllowed = true),
-    FS("FS", peerAllowed = true),
-    MS("MS", peerAllowed = true),
-    RS("RS", peerAllowed = true),
-    SS("SS", peerAllowed = true),
     F_PCT("F%", peerAllowed = true),
     RET_3Y("3Y%"),
-    // Centralized single-column UVGE score with TF dropdown (1m..1W), matching TS (15m)
-    VG("VG", peerAllowed = true),
     ATTRIBUTES("Attributes", screenerOnly = true);
 
     fun isApplicable(isPortfolio: Boolean, showNewStocksColumns: Boolean): Boolean = when {
@@ -822,7 +825,7 @@ enum class CompactTableColumn(
 
     companion object {
         val canonicalPeerColumns: List<CompactTableColumn> = listOf(
-            TOTAL, TS, MAS, FS, MS, RS, SS, F_PCT, VG
+            TOTAL, FS, MS, RS, SS, TS, MAS, VG, LEADERSHIP
         )
     }
 }
@@ -1399,18 +1402,14 @@ fun TradingViewCompactTable(
     }
 
     var attributeTagsBySymbol by remember { mutableStateOf<Map<String, List<String>>>(emptyMap()) }
-    LaunchedEffect(liveItems, unifiedMap, showAttributeControls) {
-        if (!showAttributeControls) {
-            attributeTagsBySymbol = emptyMap()
-            return@LaunchedEffect
-        }
+    LaunchedEffect(liveItems, unifiedMap) {
         attributeTagsBySymbol = withContext(Dispatchers.Default) {
             val inputs = liveItems.map { item ->
                 val u = com.example.domain.indicator.UnifiedScoreEngine.resolve(unifiedMap, item.symbol)
                 AttributeInput(
                     symbol = item.symbol,
                     sector = item.sector,
-                    tot = u?.totalScore ?: item.total,
+                    tot = u?.ossScore ?: u?.totalScore ?: item.total,
                     fs = u?.fsScore ?: item.fs,
                     ts = u?.tsScore ?: item.ts,
                     rs = u?.rsScore ?: item.rs,
@@ -1421,7 +1420,10 @@ fun TradingViewCompactTable(
                     pbRatio = item.pbRatio,
                     roePct = item.roePct,
                     rocePct = item.rocePct,
-                    marginDeltaPct = item.marginDeltaPct
+                    marginDeltaPct = item.marginDeltaPct,
+                    mas = u?.masScore ?: item.mas,
+                    coveragePct = u?.coveragePct ?: 100,
+                    isLimitedHistory = u?.isLimitedHistory ?: false
                 )
             }
             val computed = StockAttributeEngine.computeTagsBySymbol(inputs)
@@ -1764,7 +1766,7 @@ fun TradingViewCompactTable(
                         when (col) {
                             CompactTableColumn.CHG_1D -> {
                                 CompactSortHeader(
-                                    label = "1D%",
+                                    label = "D%",
                                     modifier = Modifier.width(pctColWidth),
                                     active = effectiveSortCol == CompactTableSortCol.CHG,
                                     ascending = sortAsc,
@@ -2086,7 +2088,7 @@ fun TradingViewCompactTable(
                                 CompactSortHeader("MAS", Modifier.width(scoreColWidth).testTag("tv_table_header_mas"), effectiveSortCol == CompactTableSortCol.MAS, sortAsc, accentColor = headerTint) { onTapHeader(CompactTableSortCol.MAS) }
                             }
                             CompactTableColumn.TOTAL -> {
-                                CompactSortHeader("TOT", Modifier.width(scoreColWidth).testTag("tv_table_header_total"), effectiveSortCol == CompactTableSortCol.TOTAL, sortAsc, accentColor = headerTint) { onTapHeader(CompactTableSortCol.TOTAL) }
+                                CompactSortHeader("OSS", Modifier.width(scoreColWidth).testTag("tv_table_header_total"), effectiveSortCol == CompactTableSortCol.TOTAL, sortAsc, accentColor = headerTint) { onTapHeader(CompactTableSortCol.TOTAL) }
                             }
                             CompactTableColumn.VG -> {
                                 Box(
@@ -2184,6 +2186,27 @@ fun TradingViewCompactTable(
                                             )
                                         }
                                     }
+                                }
+                            }
+                            CompactTableColumn.LEADERSHIP -> {
+                                Box(
+                                    modifier = Modifier
+                                        .width(84.dp)
+                                        .padding(horizontal = 3.dp, vertical = 4.dp)
+                                        .testTag("tv_table_header_leadership"),
+                                    contentAlignment = Alignment.CenterEnd
+                                ) {
+                                    Text(
+                                        text = "Leadership",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold
+                                        ),
+                                        color = headerTint,
+                                        textAlign = TextAlign.End,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
                                 }
                             }
                             CompactTableColumn.ATTRIBUTES -> Unit
@@ -2897,6 +2920,45 @@ fun TradingViewCompactTable(
                                                 maxLines = 1,
                                                 softWrap = false,
                                                 modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                                CompactTableColumn.LEADERSHIP -> {
+                                    val leadLabel = StockAttributeEngine.resolveLeadershipLabel(item.symbol, item.sector)
+                                    val isLeader = leadLabel != "N/A"
+                                    val isGold = leadLabel.contains("#1")
+                                    val fg = when {
+                                        isGold -> if (MaterialTheme.colorScheme.background.luminance() < 0.5f) Color(0xFFFBBF24) else Color(0xFFB45309)
+                                        isLeader -> marketColors.gain
+                                        else -> marketColors.subtleText
+                                    }
+                                    val bg = when {
+                                        isGold -> fg.copy(alpha = 0.16f)
+                                        isLeader -> marketColors.gain.copy(alpha = 0.13f)
+                                        else -> Color.Transparent
+                                    }
+                                    Box(
+                                        contentAlignment = Alignment.CenterEnd,
+                                        modifier = Modifier
+                                            .width(84.dp)
+                                            .padding(horizontal = 2.dp)
+                                            .testTag("tv_table_leadership_cell_${item.ticker}")
+                                    ) {
+                                        Surface(
+                                            shape = RoundedCornerShape(4.dp),
+                                            color = bg
+                                        ) {
+                                            Text(
+                                                text = leadLabel,
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontSize = 9.5.sp,
+                                                    fontWeight = if (isLeader) FontWeight.Bold else FontWeight.Normal
+                                                ),
+                                                color = fg,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
                                             )
                                         }
                                     }

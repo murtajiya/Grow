@@ -444,7 +444,7 @@ fun ChartinkScreenerWebView(
     val isLoginState = !isUserLoggedIn
     val activeTitle = when (activeTab) {
       MainShellTab.ATLAS -> "Atlas"
-      MainShellTab.GROW -> "Grow"
+      MainShellTab.GROW -> "STOCKPULSE"
       MainShellTab.PORTFOLIO -> "Portfolio"
       MainShellTab.WATCHLIST -> "Watchlist"
     }

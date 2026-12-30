@@ -454,12 +454,12 @@ fun DashboardScreen(
             ) {
               Icon(
                 imageVector = Icons.Default.TrendingUp,
-                contentDescription = "Open Grow Screener & Portfolio",
+                contentDescription = "Open STOCKPULSE Screener & Portfolio",
                 tint = BullishGreen,
                 modifier = Modifier.size(11.dp)
               )
               Text(
-                text = "Grow",
+                text = "StockPulse",
                 color = BullishGreen,
                 fontSize = 10.sp,
                 fontWeight = FontWeight.ExtraBold,

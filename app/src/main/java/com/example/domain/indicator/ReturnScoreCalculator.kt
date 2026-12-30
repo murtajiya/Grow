@@ -37,7 +37,8 @@ object ReturnScoreCalculator {
         benchmark1M: Double? = null,
         benchmark3M: Double? = null,
         benchmark6M: Double? = null,
-        benchmark1Y: Double? = null
+        benchmark1Y: Double? = null,
+        benchmark1W: Double? = null
     ): ReturnScoreSummary {
         val d1 = return1D?.takeIf { it.isFinite() }
         val w1 = return1W?.takeIf { it.isFinite() }
@@ -66,7 +67,8 @@ object ReturnScoreCalculator {
         }
         val absScore: Double? = if (absWeight > 0.0) absSum / absWeight else null
 
-        // Part 2 (50%): Excess Return / Outperformance Score (Stock - Benchmark) across 1M / 3M / 6M / 1Y
+        // Part 2 (50%): Excess Return / Outperformance Score (Stock - Benchmark) across 1W / 1M / 3M / 6M / 1Y
+        val b1W = benchmark1W?.takeIf { it.isFinite() }
         val b1M = benchmark1M?.takeIf { it.isFinite() }
         val b3M = benchmark3M?.takeIf { it.isFinite() }
         val b6M = benchmark6M?.takeIf { it.isFinite() }
@@ -80,10 +82,11 @@ object ReturnScoreCalculator {
             exSum += scoreReturn(excess, negFloor = -bandPct, posCap = bandPct) * weight
             exWeight += weight
         }
-        accumExcess(m1, b1M, WEIGHT_1M, bandPct = 15.0)
-        accumExcess(m3, b3M, WEIGHT_3M, bandPct = 22.0)
-        accumExcess(m6, b6M, WEIGHT_6M, bandPct = 30.0)
-        accumExcess(y1, b1Y, WEIGHT_1Y, bandPct = 40.0)
+        accumExcess(w1, b1W, 0.10, bandPct = 8.0)
+        accumExcess(m1, b1M, 0.20, bandPct = 15.0)
+        accumExcess(m3, b3M, 0.22, bandPct = 22.0)
+        accumExcess(m6, b6M, 0.23, bandPct = 30.0)
+        accumExcess(y1, b1Y, 0.25, bandPct = 40.0)
         val excessScore: Double? = if (exWeight > 0.0) exSum / exWeight else null
 
         val hasMultiPeriod = w1 != null || m1 != null || m3 != null || m6 != null || y1 != null

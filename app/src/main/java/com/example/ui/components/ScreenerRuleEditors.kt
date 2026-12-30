@@ -3312,8 +3312,8 @@ internal val deduplicatedPriceIndicatorTemplates: List<PriceIndicatorTemplateOpt
     },
     PriceIndicatorTemplateOption(
         id = "tpl_tot_gt_70",
-        label = "TOT > 70",
-        hint = "UnifiedScoreEngine • High Total Score",
+        label = "OSS > 70",
+        hint = "UnifiedScoreEngine • High Overall Stock Score",
         normalizedKey = normalizeTemplateKey("score_tot>70")
     ) {
         PriceIndicatorConditionRule(

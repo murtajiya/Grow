@@ -229,7 +229,7 @@ fun defaultMarginScoreRules(): List<MarginScoreConditionRule> = listOf(
 
 @Serializable
 enum class UnifiedScoreMetric(val label: String, val shortLabel: String) {
-    TOT("Total Score (TOT)", "TOT"),
+    TOT("Overall Stock Score (OSS)", "OSS"),
     TS("Technical Score (TS)", "TS"),
     FS("Fundamental Score (FS)", "FS"),
     RS("Relative Strength (RS)", "RS"),
@@ -935,7 +935,7 @@ enum class PriceIndicatorSource(
     SCORE_SS("SS", "Shareholding Score (UnifiedScoreEngine)", isPriceOhlc = false),
     SCORE_MS("MS", "Margin Score (UnifiedScoreEngine)", isPriceOhlc = false),
     SCORE_MAS("MAS", "Moving Avg Score (UnifiedScoreEngine)", isPriceOhlc = false),
-    SCORE_TOT("TOT", "Total Score (UnifiedScoreEngine)", isPriceOhlc = false),
+    SCORE_TOT("OSS", "Overall Stock Score (UnifiedScoreEngine)", isPriceOhlc = false),
     VG_MTF("VG-MTF", "Unified Volume Gainer Score", isPriceOhlc = false),
     MACD("MACD", "MACD Line (12,26,9)", isPriceOhlc = false),
     F_PCT("F%", "Promoter+FII+DII QoQ (%)", isPriceOhlc = false),

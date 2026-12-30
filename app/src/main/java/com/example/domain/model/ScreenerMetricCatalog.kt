@@ -60,14 +60,15 @@ object ScreenerMetricCatalog {
         // ── Unified Scores ──────────────────────────────────────────────────────────
         ScreenerMetricEntry(
             key = "score_tot",
-            label = "TOT (Total Score)",
-            shortLabel = "TOT",
+            label = "OSS (Overall Stock Score)",
+            shortLabel = "OSS",
             category = "Scores",
             source = PriceIndicatorSource.SCORE_TOT,
             defaultThreshold = 60.0,
             minValue = 0.0,
             maxValue = 100.0,
-            hint = "Total composite score (0–100)"
+            hint = "Overall Stock Score: FS25% + MS10% + RS20% + SS10% + TS15% + MAS20%",
+            aliases = listOf("oss", "tot", "total", "overall", "composite")
         ),
         ScreenerMetricEntry(
             key = "score_ts",

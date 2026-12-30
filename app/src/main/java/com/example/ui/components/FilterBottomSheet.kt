@@ -979,58 +979,11 @@ private fun FilterGroupBlockCard(
                         testTag = "group_${group.groupId}_mode_all"
                     )
                     CompactTogglePill(
-                        label = "ANY N",
-                        selected = isAnyNMode,
-                        onClick = { onSelectMatchMode(ConditionMatchMode.AT_LEAST_N) },
+                        label = "ANY",
+                        selected = group.matchMode == ConditionMatchMode.ANY || isAnyNMode,
+                        onClick = { onSelectMatchMode(ConditionMatchMode.ANY) },
                         testTag = "group_${group.groupId}_mode_any_n"
                     )
-                    if (isAnyNMode) {
-                        Surface(
-                            shape = RoundedCornerShape(7.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
-                            modifier = Modifier.height(26.dp)
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                                modifier = Modifier.padding(horizontal = 2.dp)
-                            ) {
-                                IconButton(
-                                    onClick = { onChangeMinPassN((clampedN - 1).coerceAtLeast(1)) },
-                                    enabled = clampedN > 1,
-                                    modifier = Modifier
-                                        .size(24.dp)
-                                        .testTag("group_${group.groupId}_n_minus")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Remove,
-                                        contentDescription = "Decrease required count",
-                                        modifier = Modifier.size(13.dp)
-                                    )
-                                }
-                                Text(
-                                    text = "$clampedN/$maxN",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                                IconButton(
-                                    onClick = { onChangeMinPassN((clampedN + 1).coerceAtMost(maxN)) },
-                                    enabled = clampedN < maxN,
-                                    modifier = Modifier
-                                        .size(24.dp)
-                                        .testTag("group_${group.groupId}_n_plus")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Add,
-                                        contentDescription = "Increase required count",
-                                        modifier = Modifier.size(13.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
                     Box(
                         contentAlignment = Alignment.CenterStart,
                         modifier = Modifier.height(26.dp)

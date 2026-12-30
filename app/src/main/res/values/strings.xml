@@ -1,5 +1,6 @@
 <resources>
-    <string name="app_name">Grow</string>
+    <string name="app_name">STOCKPULSE</string>
+    <string name="app_tagline">Intelligence • Momentum • Opportunity</string>
     <string name="nav_screener">Screener</string>
     <string name="nav_chartink_atlas">Chartink Atlas</string>
     <string name="nav_portfolio">Portfolio</string>
