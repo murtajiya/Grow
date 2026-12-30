@@ -19,6 +19,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ArrowDropDown
+import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -28,14 +30,14 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FileCopy
-import androidx.compose.material.icons.rounded.Functions
+import androidx.compose.material.icons.rounded.FilterList
+import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -89,7 +91,10 @@ fun FilterGroupNode(
     onAddFilter: (targetGroupId: String) -> Unit = {},
     onAddFormula: (targetGroupId: String) -> Unit = {},
     onAddSubGroup: (targetGroupId: String) -> Unit = {},
+    onAddSavedScan: (targetGroupId: String) -> Unit = {},
     onEditRule: (groupId: String, rule: ScreenerNode.Rule) -> Unit = { _, _ -> },
+    onPickRuleOperand: (groupId: String, rule: ScreenerNode.Rule, isRight: Boolean) -> Unit = { _, _, _ -> },
+    onUpdateRule: (ruleId: String, (ScreenerNode.Rule) -> ScreenerNode.Rule) -> Unit = { _, _ -> },
     onDuplicateRule: (ruleId: String) -> Unit = {},
     onDeleteRule: (ruleId: String) -> Unit = {},
     onToggleRuleEnabled: (ruleId: String, enabled: Boolean) -> Unit = { _, _ -> },
@@ -146,35 +151,44 @@ fun FilterGroupNode(
         modifier = containerModifier,
         verticalArrangement = Arrangement.spacedBy(3.dp)
     ) {
-        // Ultra-compact single-row group header (~34.dp)
+        // Chartink-style single-row group header: "Stock passes [all ▾] of the below filters"
+        var showAddMenu by remember(node.id) { mutableStateOf(false) }
+        val joinLabel = when (node.matchMode) {
+            AstMatchMode.ALL -> "all"
+            AstMatchMode.ANY -> "any 1"
+            AstMatchMode.AT_LEAST_N -> "any $clampedN"
+            AstMatchMode.NONE -> "none"
+        }
+        val dynamicMaxN = maxOf(5, node.children.size.coerceAtLeast(1))
+        val modeColor = MaterialTheme.colorScheme.primary
+
         Surface(
-            shape = RoundedCornerShape(7.dp),
+            shape = RoundedCornerShape(8.dp),
             color = when {
-                !node.isActive -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.16f)
+                !node.isActive -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.14f)
                 isRoot -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.34f)
-                else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.24f)
+                else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.22f)
             },
             border = BorderStroke(
                 width = if (isRoot) 1.dp else 0.75.dp,
                 color = if (node.isActive && isRoot) {
-                    MaterialTheme.colorScheme.primary.copy(alpha = 0.42f)
+                    MaterialTheme.colorScheme.primary.copy(alpha = 0.38f)
                 } else {
                     marketColors.cardBorder.copy(alpha = 0.6f)
                 }
             ),
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 34.dp)
+                .heightIn(min = 38.dp)
                 .alpha(rowAlpha)
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                    .padding(horizontal = 4.dp, vertical = 3.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(3.dp)
             ) {
-                // Expand/Collapse chevron
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
@@ -191,78 +205,7 @@ fun FilterGroupNode(
                     )
                 }
 
-                // Match-mode selector kept outside horizontalScroll so DropdownMenu anchors cleanly inside ModalBottomSheet
-                val modeColor = when (node.matchMode) {
-                    AstMatchMode.ALL -> MaterialTheme.colorScheme.primary
-                    AstMatchMode.ANY -> MaterialTheme.colorScheme.tertiary
-                    AstMatchMode.AT_LEAST_N -> MaterialTheme.colorScheme.secondary
-                    AstMatchMode.NONE -> MaterialTheme.colorScheme.error
-                }
-                Box {
-                    Surface(
-                        shape = RoundedCornerShape(5.dp),
-                        color = modeColor.copy(alpha = 0.16f),
-                        border = BorderStroke(0.8.dp, modeColor.copy(alpha = 0.5f)),
-                        modifier = Modifier
-                            .height(22.dp)
-                            .clip(RoundedCornerShape(5.dp))
-                            .clickable { showModeMenu = true }
-                            .testTag("ast_group_mode_${node.id}")
-                    ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier.padding(horizontal = 6.dp)
-                        ) {
-                            Text(
-                                text = when (node.matchMode) {
-                                    AstMatchMode.AT_LEAST_N -> "ANY $clampedN"
-                                    else -> node.matchMode.shortLabel
-                                },
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold
-                                ),
-                                color = modeColor,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
-                    }
-                    DropdownMenu(
-                        expanded = showModeMenu,
-                        onDismissRequest = { showModeMenu = false }
-                    ) {
-                        AstMatchMode.entries.forEach { mode ->
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = when (mode) {
-                                            AstMatchMode.ALL -> "ALL — Match every filter"
-                                            AstMatchMode.ANY -> "ANY — Match at least 1"
-                                            AstMatchMode.AT_LEAST_N -> "ANY N — Match at least N"
-                                            AstMatchMode.NONE -> "NONE — Exclude matches"
-                                        },
-                                        style = MaterialTheme.typography.bodySmall
-                                    )
-                                },
-                                onClick = {
-                                    showModeMenu = false
-                                    applySelfUpdate { current ->
-                                        val currentActive = current.children.count { it.isActive }.coerceAtLeast(1)
-                                        val nextN = if (mode == AstMatchMode.AT_LEAST_N) {
-                                            current.minMatches.coerceIn(if (currentActive >= 2) 2 else 1, currentActive)
-                                        } else {
-                                            current.minMatches.coerceIn(1, currentActive)
-                                        }
-                                        current.copy(matchMode = mode, minMatches = nextN)
-                                    }
-                                }
-                            )
-                        }
-                    }
-                }
-
-                // Scrollable inline stepper + label so nothing ever collides on narrow phones
+                // Inline sentence: "Stock passes [all ▾] of the below filters"
                 Row(
                     modifier = Modifier
                         .weight(1f)
@@ -270,65 +213,122 @@ fun FilterGroupNode(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    if (node.matchMode == AstMatchMode.AT_LEAST_N) {
-                        CompactMiniStepper(
-                            value = clampedN,
-                            maxValue = maxN,
-                            onDecrement = {
-                                applySelfUpdate { current ->
-                                    val currentActive = current.children.count { it.isActive }.coerceAtLeast(1)
-                                    current.copy(minMatches = (current.minMatches.coerceIn(1, currentActive) - 1).coerceAtLeast(1))
+                    Text(
+                        text = "Stock passes",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                    Box {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = modeColor.copy(alpha = 0.14f),
+                            border = BorderStroke(0.8.dp, modeColor.copy(alpha = 0.5f)),
+                            modifier = Modifier
+                                .height(24.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable { showModeMenu = true }
+                                .testTag("ast_group_mode_${node.id}")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(start = 7.dp, end = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = joinLabel,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.Bold
+                                    ),
+                                    color = modeColor,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                                Icon(
+                                    imageVector = Icons.Rounded.ArrowDropDown,
+                                    contentDescription = "Change match mode",
+                                    tint = modeColor,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                        }
+                        DropdownMenu(
+                            expanded = showModeMenu,
+                            onDismissRequest = { showModeMenu = false },
+                            modifier = Modifier.heightIn(max = 320.dp)
+                        ) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = "all",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = if (node.matchMode == AstMatchMode.ALL) FontWeight.Bold else FontWeight.Normal,
+                                        color = if (node.matchMode == AstMatchMode.ALL) modeColor else MaterialTheme.colorScheme.onSurface
+                                    )
+                                },
+                                onClick = {
+                                    showModeMenu = false
+                                    applySelfUpdate { it.copy(matchMode = AstMatchMode.ALL, minMatches = 1) }
                                 }
-                            },
-                            onIncrement = {
-                                applySelfUpdate { current ->
-                                    val currentActive = current.children.count { it.isActive }.coerceAtLeast(1)
-                                    current.copy(minMatches = (current.minMatches.coerceIn(1, currentActive) + 1).coerceAtMost(currentActive))
-                                }
-                            },
-                            testTagPrefix = "ast_group_step_${node.id}"
-                        )
-                    }
-
-                    val headerLabel = buildString {
-                        if (node.label.isNotBlank()) {
-                            append(node.label)
-                        } else {
-                            append(
-                                when (node.matchMode) {
-                                    AstMatchMode.ALL -> "All of (${node.children.size})"
-                                    AstMatchMode.ANY -> "Any of (${node.children.size})"
-                                    AstMatchMode.AT_LEAST_N -> "of ${node.children.size}"
-                                    AstMatchMode.NONE -> "None of (${node.children.size})"
+                            )
+                            (1..dynamicMaxN).forEach { n ->
+                                val isSel = (n == 1 && node.matchMode == AstMatchMode.ANY) ||
+                                    (node.matchMode == AstMatchMode.AT_LEAST_N && clampedN == n)
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = "any $n",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = if (isSel) FontWeight.Bold else FontWeight.Normal,
+                                            color = if (isSel) modeColor else MaterialTheme.colorScheme.onSurface
+                                        )
+                                    },
+                                    onClick = {
+                                        showModeMenu = false
+                                        applySelfUpdate { current ->
+                                            if (n == 1) {
+                                                current.copy(matchMode = AstMatchMode.ANY, minMatches = 1)
+                                            } else {
+                                                current.copy(matchMode = AstMatchMode.AT_LEAST_N, minMatches = n)
+                                            }
+                                        }
+                                    }
+                                )
+                            }
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = "none",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = if (node.matchMode == AstMatchMode.NONE) FontWeight.Bold else FontWeight.Normal,
+                                        color = if (node.matchMode == AstMatchMode.NONE) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+                                    )
+                                },
+                                onClick = {
+                                    showModeMenu = false
+                                    applySelfUpdate { it.copy(matchMode = AstMatchMode.NONE, minMatches = 1) }
                                 }
                             )
                         }
                     }
                     Text(
-                        text = headerLabel,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold
-                        ),
+                        text = "of the below filters",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = if (onRenameGroup != null && !isRoot) {
-                            Modifier.clickable { onRenameGroup(node) }
-                        } else Modifier
+                        softWrap = false
                     )
                 }
 
-                // Inline compact action icons: Duplicate, Copy, Paste, Toggle (0.75f), Delete
-                if (!isRoot && onRenameGroup != null) {
-                    CompactActionIcon(
-                        icon = Icons.Rounded.Edit,
-                        contentDescription = "Rename group",
-                        tint = marketColors.subtleText,
-                        onClick = { onRenameGroup(node) },
-                        testTag = "ast_group_rename_${node.id}"
-                    )
-                }
+                // Trailing group icons: Copy, Duplicate, Enable/Disable (⏻), Delete (NO comments icon)
+                CompactActionIcon(
+                    icon = Icons.Rounded.FileCopy,
+                    contentDescription = "Copy group",
+                    tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
+                    onClick = { onCopy(node) },
+                    testTag = "ast_group_copy_${node.id}"
+                )
                 if (!isRoot) {
                     CompactActionIcon(
                         icon = Icons.Rounded.ContentCopy,
@@ -341,35 +341,12 @@ fun FilterGroupNode(
                     )
                 }
                 CompactActionIcon(
-                    icon = Icons.Rounded.FileCopy,
-                    contentDescription = "Copy group",
-                    tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
-                    onClick = { onCopy(node) },
-                    testTag = "ast_group_copy_${node.id}"
+                    icon = Icons.Rounded.PowerSettingsNew,
+                    contentDescription = if (node.isActive) "Disable group" else "Enable group",
+                    tint = if (node.isActive) marketColors.gain else marketColors.subtleText,
+                    onClick = { applySelfUpdate { it.copy(isActive = !it.isActive) } },
+                    testTag = "ast_group_toggle_${node.id}"
                 )
-                if (hasClipboard) {
-                    CompactActionIcon(
-                        icon = Icons.Rounded.ContentPaste,
-                        contentDescription = "Paste node into group",
-                        tint = MaterialTheme.colorScheme.tertiary,
-                        onClick = { onPaste(node.id) },
-                        testTag = "ast_group_paste_${node.id}"
-                    )
-                }
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .width(40.dp)
-                        .height(28.dp)
-                ) {
-                    Switch(
-                        checked = node.isActive,
-                        onCheckedChange = { checked -> applySelfUpdate { it.copy(isActive = checked) } },
-                        modifier = Modifier
-                            .scale(0.75f)
-                            .testTag("ast_group_toggle_${node.id}")
-                    )
-                }
                 if (!isRoot) {
                     CompactActionIcon(
                         icon = Icons.Rounded.Close,
@@ -436,7 +413,10 @@ fun FilterGroupNode(
                                     onAddFilter = onAddFilter,
                                     onAddFormula = onAddFormula,
                                     onAddSubGroup = onAddSubGroup,
+                                    onAddSavedScan = onAddSavedScan,
                                     onEditRule = onEditRule,
+                                    onPickRuleOperand = onPickRuleOperand,
+                                    onUpdateRule = onUpdateRule,
                                     onDuplicateRule = onDuplicateRule,
                                     onDeleteRule = onDeleteRule,
                                     onToggleRuleEnabled = onToggleRuleEnabled,
@@ -469,7 +449,8 @@ fun FilterGroupNode(
                                     CompactAstRuleRow(
                                         rule = child,
                                         depth = depth + 1,
-                                        onEdit = { onEditRule(node.id, child) },
+                                        onPickOperand = { isRight -> onPickRuleOperand(node.id, child, isRight) },
+                                        onUpdateRule = { transform -> onUpdateRule(child.id, transform) },
                                         onDuplicate = { onDuplicateRule(child.id) },
                                         onCopy = { onCopy(child) },
                                         onToggleEnabled = { checked -> onToggleRuleEnabled(child.id, checked) },
@@ -481,38 +462,125 @@ fun FilterGroupNode(
                     }
                 }
 
-                // Bottom slim 28.dp pills: "+ Filter", "+ Sub-group", and "fx"
+                // Bottom Chartink-style [ + ] (menu: Add Filter, Add Group, Add Saved Scan) & [ Paste ] bar
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = if (isRoot) 2.dp else 14.dp, top = 2.dp, bottom = 2.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        .padding(start = if (isRoot) 2.dp else 14.dp, top = 4.dp, bottom = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    SlimActionPill(
-                        icon = Icons.Rounded.Add,
-                        label = "+ Filter",
-                        containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
-                        contentColor = MaterialTheme.colorScheme.primary,
-                        onClick = { onAddFilter(node.id) },
-                        testTag = "ast_group_add_filter_${node.id}"
-                    )
-                    SlimActionPill(
-                        icon = Icons.Rounded.CreateNewFolder,
-                        label = "+ Sub-group",
-                        containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
-                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                        onClick = { onAddSubGroup(node.id) },
-                        testTag = "ast_group_add_subgroup_${node.id}"
-                    )
-                    SlimActionPill(
-                        icon = Icons.Rounded.Functions,
-                        label = "fx",
-                        containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.6f),
-                        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                        onClick = { onAddFormula(node.id) },
-                        testTag = "ast_group_add_formula_${node.id}"
-                    )
+                    Box {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.primary,
+                            onClick = { showAddMenu = true },
+                            modifier = Modifier
+                                .height(30.dp)
+                                .testTag("ast_group_add_menu_${node.id}")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Add,
+                                    contentDescription = "Add filter, group, or saved scan",
+                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                        DropdownMenu(
+                            expanded = showAddMenu,
+                            onDismissRequest = { showAddMenu = false }
+                        ) {
+                            DropdownMenuItem(
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.FilterList,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                },
+                                text = { Text("Add Filter", style = MaterialTheme.typography.bodySmall) },
+                                onClick = {
+                                    showAddMenu = false
+                                    onAddFilter(node.id)
+                                }
+                            )
+                            DropdownMenuItem(
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CreateNewFolder,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                },
+                                text = { Text("Add Group", style = MaterialTheme.typography.bodySmall) },
+                                onClick = {
+                                    showAddMenu = false
+                                    onAddSubGroup(node.id)
+                                }
+                            )
+                            DropdownMenuItem(
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.BookmarkAdd,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                },
+                                text = { Text("Add Saved Scan", style = MaterialTheme.typography.bodySmall) },
+                                onClick = {
+                                    showAddMenu = false
+                                    onAddSavedScan(node.id)
+                                }
+                            )
+                        }
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (hasClipboard) {
+                            MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
+                        },
+                        border = BorderStroke(
+                            0.75.dp,
+                            if (hasClipboard) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f) else marketColors.cardBorder.copy(alpha = 0.5f)
+                        ),
+                        onClick = { if (hasClipboard) onPaste(node.id) },
+                        enabled = hasClipboard,
+                        modifier = Modifier
+                            .height(30.dp)
+                            .alpha(if (hasClipboard) 1f else 0.45f)
+                            .testTag("ast_group_paste_${node.id}")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ContentPaste,
+                                contentDescription = "Paste copied filters or groups",
+                                tint = if (hasClipboard) MaterialTheme.colorScheme.primary else marketColors.subtleText,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = "Paste",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                ),
+                                color = if (hasClipboard) MaterialTheme.colorScheme.primary else marketColors.subtleText,
+                                maxLines = 1
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -523,7 +591,8 @@ fun FilterGroupNode(
 private fun CompactAstRuleRow(
     rule: ScreenerNode.Rule,
     depth: Int,
-    onEdit: () -> Unit,
+    onPickOperand: (isRight: Boolean) -> Unit,
+    onUpdateRule: ((ScreenerNode.Rule) -> ScreenerNode.Rule) -> Unit,
     onDuplicate: () -> Unit,
     onCopy: () -> Unit,
     onToggleEnabled: (Boolean) -> Unit,
@@ -531,10 +600,14 @@ private fun CompactAstRuleRow(
 ) {
     val marketColors = LocalMarketColors.current
     val guideColor = marketColors.cardBorder.copy(alpha = 0.55f)
+    var showOpMenu by remember(rule.id) { mutableStateOf(false) }
+    var showLeftTfMenu by remember(rule.id) { mutableStateOf(false) }
+    var showRightTfMenu by remember(rule.id) { mutableStateOf(false) }
+
     Surface(
-        shape = RoundedCornerShape(6.dp),
+        shape = RoundedCornerShape(7.dp),
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(0.7.dp, marketColors.cardBorder.copy(alpha = 0.55f)),
+        border = BorderStroke(0.75.dp, marketColors.cardBorder.copy(alpha = 0.6f)),
         modifier = Modifier
             .fillMaxWidth()
             .padding(start = if (depth > 0) 14.dp else 0.dp)
@@ -548,17 +621,16 @@ private fun CompactAstRuleRow(
                     )
                 }
             }
-            .heightIn(min = 32.dp)
-            .alpha(if (rule.isActive) 1f else 0.48f)
+            .heightIn(min = 36.dp)
+            .alpha(if (rule.isActive) 1f else 0.45f)
             .testTag("ast_rule_row_${rule.id}")
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(onClick = onEdit)
-                .padding(horizontal = 6.dp, vertical = 3.dp),
+                .padding(horizontal = 6.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(3.dp)
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             Row(
                 modifier = Modifier
@@ -567,19 +639,114 @@ private fun CompactAstRuleRow(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                OperandToken(operand = rule.left)
-                Text(
-                    text = rule.operator.label,
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.Bold
-                    ),
-                    color = MaterialTheme.colorScheme.primary,
-                    maxLines = 1,
-                    softWrap = false
+                // Left operand inline tokens
+                InlineOperandTokens(
+                    operand = rule.left,
+                    tfMenuExpanded = showLeftTfMenu,
+                    onToggleTfMenu = { showLeftTfMenu = it },
+                    onUpdateTimeframeOffset = { tf, off ->
+                        onUpdateRule { cur ->
+                            val nextLeft = when (val l = cur.left) {
+                                is Operand.Indicator -> l.copy(timeframe = tf, offset = off)
+                                is Operand.CustomFormula -> l.copy(timeframe = tf)
+                                else -> l
+                            }
+                            cur.copy(left = nextLeft)
+                        }
+                    },
+                    onClickAttribute = { onPickOperand(false) },
+                    testTagPrefix = "ast_rule_l_${rule.id}"
                 )
-                OperandToken(operand = rule.right)
+
+                // Operator token
+                Box {
+                    Surface(
+                        shape = RoundedCornerShape(5.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(5.dp))
+                            .clickable { showOpMenu = true }
+                            .testTag("ast_rule_op_${rule.id}")
+                    ) {
+                        Text(
+                            text = rule.operator.label,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                        )
+                    }
+                    ChartinkOperatorMenu(
+                        expanded = showOpMenu,
+                        currentOperator = rule.operator,
+                        onDismiss = { showOpMenu = false },
+                        onSelectComparison = { nextOp ->
+                            onUpdateRule { it.copy(operator = nextOp) }
+                        },
+                        onSelectArithmetic = { arithSym ->
+                            onUpdateRule { cur ->
+                                val baseExpr = when (val l = cur.left) {
+                                    is Operand.Indicator -> l.key
+                                    is Operand.CustomFormula -> "(${l.expression})"
+                                    is Operand.Constant -> com.example.domain.model.formatAstNumber(l.value)
+                                    is Operand.TextValue -> "close"
+                                }
+                                val baseTf = when (val l = cur.left) {
+                                    is Operand.Indicator -> l.timeframe
+                                    is Operand.CustomFormula -> l.timeframe
+                                    else -> AstTimeframe.DAILY
+                                }
+                                val baseLabel = cur.left.displayText(includeTimeframe = false)
+                                val defaultRhs = if (arithSym == "*" || arithSym == "/") "1" else "0"
+                                cur.copy(
+                                    left = Operand.CustomFormula(
+                                        id = com.example.domain.model.ScreenerAstTree.nextId("fx"),
+                                        displayName = "$baseLabel $arithSym $defaultRhs",
+                                        timeframe = baseTf,
+                                        expression = "($baseExpr $arithSym $defaultRhs)"
+                                    )
+                                )
+                            }
+                            onPickOperand(false)
+                        },
+                        onRemoveAllOnRight = {
+                            onUpdateRule { cur -> cur.copy(right = Operand.Constant(0.0)) }
+                        }
+                    )
+                }
+
+                // Right operand inline tokens
+                InlineOperandTokens(
+                    operand = rule.right,
+                    tfMenuExpanded = showRightTfMenu,
+                    onToggleTfMenu = { showRightTfMenu = it },
+                    onUpdateTimeframeOffset = { tf, off ->
+                        onUpdateRule { cur ->
+                            val nextRight = when (val r = cur.right) {
+                                is Operand.Indicator -> r.copy(timeframe = tf, offset = off)
+                                is Operand.CustomFormula -> r.copy(timeframe = tf)
+                                else -> r
+                            }
+                            cur.copy(right = nextRight)
+                        }
+                    },
+                    onClickAttribute = { onPickOperand(true) },
+                    testTagPrefix = "ast_rule_r_${rule.id}"
+                )
             }
+
+            // Trailing rule icons: Copy, Duplicate, Enable/Disable (⏻), Delete (NO comments icon)
+            CompactActionIcon(
+                icon = Icons.Rounded.FileCopy,
+                contentDescription = "Copy rule",
+                tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
+                onClick = onCopy,
+                testTag = "ast_rule_copy_${rule.id}"
+            )
             CompactActionIcon(
                 icon = Icons.Rounded.ContentCopy,
                 contentDescription = "Duplicate rule",
@@ -588,26 +755,12 @@ private fun CompactAstRuleRow(
                 testTag = "ast_rule_duplicate_${rule.id}"
             )
             CompactActionIcon(
-                icon = Icons.Rounded.FileCopy,
-                contentDescription = "Copy rule",
-                tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
-                onClick = onCopy,
-                testTag = "ast_rule_copy_${rule.id}"
+                icon = Icons.Rounded.PowerSettingsNew,
+                contentDescription = if (rule.isActive) "Disable rule" else "Enable rule",
+                tint = if (rule.isActive) marketColors.gain else marketColors.subtleText,
+                onClick = { onToggleEnabled(!rule.isActive) },
+                testTag = "ast_rule_toggle_${rule.id}"
             )
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .width(34.dp)
-                    .height(24.dp)
-            ) {
-                Switch(
-                    checked = rule.isActive,
-                    onCheckedChange = onToggleEnabled,
-                    modifier = Modifier
-                        .scale(0.60f)
-                        .testTag("ast_rule_toggle_${rule.id}")
-                )
-            }
             CompactActionIcon(
                 icon = Icons.Rounded.Close,
                 contentDescription = "Delete rule",
@@ -615,6 +768,182 @@ private fun CompactAstRuleRow(
                 onClick = onDelete,
                 testTag = "ast_rule_delete_${rule.id}"
             )
+        }
+    }
+}
+
+@Composable
+private fun InlineOperandTokens(
+    operand: Operand,
+    tfMenuExpanded: Boolean,
+    onToggleTfMenu: (Boolean) -> Unit,
+    onUpdateTimeframeOffset: (AstTimeframe, Int) -> Unit,
+    onClickAttribute: () -> Unit,
+    testTagPrefix: String
+) {
+    val tokenColor = MaterialTheme.colorScheme.primary
+    val marketColors = LocalMarketColors.current
+
+    when (operand) {
+        is Operand.Constant -> {
+            Surface(
+                shape = RoundedCornerShape(5.dp),
+                color = tokenColor.copy(alpha = 0.12f),
+                border = BorderStroke(0.75.dp, tokenColor.copy(alpha = 0.4f)),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(5.dp))
+                    .clickable(onClick = onClickAttribute)
+                    .testTag("${testTagPrefix}_const")
+            ) {
+                Text(
+                    text = operand.displayText(includeTimeframe = false),
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold
+                    ),
+                    color = tokenColor,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                )
+            }
+        }
+        is Operand.TextValue -> {
+            Surface(
+                shape = RoundedCornerShape(5.dp),
+                color = tokenColor.copy(alpha = 0.12f),
+                border = BorderStroke(0.75.dp, tokenColor.copy(alpha = 0.4f)),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(5.dp))
+                    .clickable(onClick = onClickAttribute)
+                    .testTag("${testTagPrefix}_text")
+            ) {
+                Text(
+                    text = operand.displayText(includeTimeframe = false),
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold
+                    ),
+                    color = tokenColor,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                )
+            }
+        }
+        is Operand.Indicator -> {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Box {
+                    val tfText = if (operand.timeframe != AstTimeframe.LATEST && operand.offset > 0) {
+                        "${operand.timeframe.label}(-${operand.offset})"
+                    } else {
+                        operand.timeframe.label
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(5.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(5.dp))
+                            .clickable { onToggleTfMenu(true) }
+                            .testTag("${testTagPrefix}_tf")
+                    ) {
+                        Text(
+                            text = tfText,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Medium
+                            ),
+                            color = marketColors.subtleText,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 3.dp)
+                        )
+                    }
+                    ChartinkTimeframeOffsetMenu(
+                        expanded = tfMenuExpanded,
+                        currentTimeframe = operand.timeframe,
+                        currentOffset = operand.offset,
+                        onDismiss = { onToggleTfMenu(false) },
+                        onSelect = onUpdateTimeframeOffset
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(5.dp),
+                    color = tokenColor.copy(alpha = 0.12f),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(5.dp))
+                        .clickable(onClick = onClickAttribute)
+                        .testTag("${testTagPrefix}_attr")
+                ) {
+                    Text(
+                        text = operand.displayText(includeTimeframe = false),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = tokenColor,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                    )
+                }
+            }
+        }
+        is Operand.CustomFormula -> {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Box {
+                    Surface(
+                        shape = RoundedCornerShape(5.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(5.dp))
+                            .clickable { onToggleTfMenu(true) }
+                            .testTag("${testTagPrefix}_tf")
+                    ) {
+                        Text(
+                            text = operand.timeframe.label,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            color = marketColors.subtleText,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 3.dp)
+                        )
+                    }
+                    ChartinkTimeframeOffsetMenu(
+                        expanded = tfMenuExpanded,
+                        currentTimeframe = operand.timeframe,
+                        currentOffset = 0,
+                        onDismiss = { onToggleTfMenu(false) },
+                        onSelect = { tf, _ -> onUpdateTimeframeOffset(tf, 0) }
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(5.dp),
+                    color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.55f),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(5.dp))
+                        .clickable(onClick = onClickAttribute)
+                        .testTag("${testTagPrefix}_formula")
+                ) {
+                    Text(
+                        text = operand.displayName,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = MaterialTheme.colorScheme.tertiary,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                    )
+                }
+            }
         }
     }
 }
@@ -641,12 +970,42 @@ private fun OperandToken(operand: Operand) {
                 )
             }
         }
+        is Operand.TextValue -> {
+            Surface(
+                shape = RoundedCornerShape(4.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                border = BorderStroke(0.6.dp, LocalMarketColors.current.cardBorder)
+            ) {
+                Text(
+                    text = operand.displayText(includeTimeframe = false),
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold
+                    ),
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                )
+            }
+        }
         is Operand.Indicator -> {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(3.dp)
             ) {
                 if (operand.timeframe != AstTimeframe.LATEST) {
+                    val offsetText = if (operand.offset <= 0) "(0)" else "(-${operand.offset})"
+                    Text(
+                        text = offsetText,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Medium
+                        ),
+                        color = LocalMarketColors.current.subtleText,
+                        maxLines = 1,
+                        softWrap = false
+                    )
                     Text(
                         text = operand.timeframe.label,
                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
@@ -785,6 +1144,13 @@ private fun CompactLegacyRuleNode(
                         )
                     }
                     CompactActionIcon(
+                        icon = Icons.Rounded.FileCopy,
+                        contentDescription = "Copy rule",
+                        tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
+                        onClick = onCopy,
+                        testTag = "ast_rule_copy_${rule.id}"
+                    )
+                    CompactActionIcon(
                         icon = Icons.Rounded.ContentCopy,
                         contentDescription = "Duplicate rule",
                         tint = Color(0xFFE67E22),
@@ -792,26 +1158,12 @@ private fun CompactLegacyRuleNode(
                         testTag = "ast_rule_duplicate_${rule.id}"
                     )
                     CompactActionIcon(
-                        icon = Icons.Rounded.FileCopy,
-                        contentDescription = "Copy rule",
-                        tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
-                        onClick = onCopy,
-                        testTag = "ast_rule_copy_${rule.id}"
+                        icon = Icons.Rounded.PowerSettingsNew,
+                        contentDescription = if (rule.isActive) "Disable rule" else "Enable rule",
+                        tint = if (rule.isActive) marketColors.gain else marketColors.subtleText,
+                        onClick = { onToggleEnabled(!rule.isActive) },
+                        testTag = "ast_rule_toggle_${rule.id}"
                     )
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .width(34.dp)
-                            .height(24.dp)
-                    ) {
-                        Switch(
-                            checked = rule.isActive,
-                            onCheckedChange = onToggleEnabled,
-                            modifier = Modifier
-                                .scale(0.60f)
-                                .testTag("ast_rule_toggle_${rule.id}")
-                        )
-                    }
                     CompactActionIcon(
                         icon = Icons.Rounded.Close,
                         contentDescription = "Delete rule",

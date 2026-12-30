@@ -58,6 +58,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
@@ -244,6 +245,8 @@ class PortfolioViewModel(
         latestHoldings = holdings
         PortfolioBaseData(stocks, holdings, sortState)
     }
+        .conflate()
+        .distinctUntilChanged()
 
     private val attachedPdfsFlow = pdfRepository?.observePdfs() ?: flowOf(emptyList())
     private val pdfMetaFlow = combine(
@@ -273,6 +276,8 @@ class PortfolioViewModel(
     ) { liveOverrides, pdfMap ->
         liveOverrides to pdfMap
     }
+        .conflate()
+        .distinctUntilChanged()
 
     // Decoupled from searchQueryFlow so typing never re-runs full 5,000+ stock matching
     private val holdingsSnapshotFlow = combine(
@@ -321,6 +326,8 @@ class PortfolioViewModel(
             avgFundamentalScore = avgFs
         )
     }.flowOn(Dispatchers.Default)
+        .conflate()
+        .distinctUntilChanged()
 
     // Dedicated lightweight search pipeline so keystrokes filter local universe immediately
     // while remoteSearchResultsFlow merges newly resolved IPO/newly-listed matches seamlessly.
@@ -372,6 +379,8 @@ class PortfolioViewModel(
             isSearchingRemote = isSearchingRemote
         )
     }.flowOn(Dispatchers.Default)
+        .conflate()
+        .distinctUntilChanged()
         .catch { e ->
             Log.w(TAG, "Portfolio uiState error: ${e.message}")
         }

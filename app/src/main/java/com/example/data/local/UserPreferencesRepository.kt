@@ -71,6 +71,9 @@ class UserPreferencesRepository(private val context: Context) {
     fun getCachedBuiltInConfigsSync(): Map<GrowwScreenerTab, SavedScreener> =
         fastStore.getBuiltInConfigs()
 
+    fun getCachedScreenerTombstonesSync(): Map<String, Long> =
+        fastStore.getScreenerTombstones()
+
     private val safePrefsData: Flow<Preferences> = context.dataStore.data
         .catch { err ->
             if (err is IOException) {
@@ -96,6 +99,7 @@ class UserPreferencesRepository(private val context: Context) {
         val SAVED_SCREENERS_JSON = stringPreferencesKey("saved_screeners_json")
         val BUILT_IN_CONFIGS_JSON = stringPreferencesKey("built_in_screener_configs_json")
         val DELETED_BUILT_IN_TABS = stringSetPreferencesKey("deleted_built_in_screener_tabs")
+        val SCREENER_TOMBSTONES_JSON = stringPreferencesKey("screener_tombstones_json")
         val PORTFOLIO_HOLDINGS_JSON = stringPreferencesKey("portfolio_holdings_json")
         val PRICE_ALERTS_JSON = stringPreferencesKey("price_alerts_json")
         val GROW_AUTO_REFRESH_ENABLED = booleanPreferencesKey("grow_auto_refresh_enabled")
@@ -519,9 +523,39 @@ class UserPreferencesRepository(private val context: Context) {
         }
     }
 
+    val screenerTombstones: Flow<Map<String, Long>> = safePrefsData.map { prefs ->
+        val raw = prefs[Keys.SCREENER_TOMBSTONES_JSON]
+        if (raw == null) {
+            fastStore.getScreenerTombstones()
+        } else {
+            val decoded = decodeScreenerTombstones(raw)
+            fastStore.saveScreenerTombstones(decoded)
+            decoded
+        }
+    }
+
     suspend fun saveScreener(screener: SavedScreener) {
         val safe = com.example.domain.indicator.normalizeMasterScreenerFlags(screener)
         context.dataStore.edit { prefs ->
+            val tombstones = decodeScreenerTombstones(prefs[Keys.SCREENER_TOMBSTONES_JSON]).toMutableMap()
+            val existingTombstoneTs = tombstones[safe.id] ?: 0L
+            if (!safe.isSystemMaster && safe.isDeleted) {
+                val deletedAt = safe.effectiveMutationTimestamp().takeIf { it > 0L } ?: System.currentTimeMillis()
+                tombstones[safe.id] = maxOf(existingTombstoneTs, deletedAt)
+                val capped = trimScreenerTombstones(tombstones)
+                runCatching { json.encodeToString(capped) }.getOrNull()?.let { prefs[Keys.SCREENER_TOMBSTONES_JSON] = it }
+                fastStore.saveScreenerTombstones(capped)
+                return@edit
+            }
+            if (!safe.isSystemMaster && existingTombstoneTs > 0L && safe.updatedAtMillis <= existingTombstoneTs) {
+                return@edit
+            }
+            if (existingTombstoneTs > 0L && safe.updatedAtMillis > existingTombstoneTs) {
+                tombstones.remove(safe.id)
+                val capped = trimScreenerTombstones(tombstones)
+                runCatching { json.encodeToString(capped) }.getOrNull()?.let { prefs[Keys.SCREENER_TOMBSTONES_JSON] = it }
+                fastStore.saveScreenerTombstones(capped)
+            }
             val existing = decodeSavedScreeners(prefs[Keys.SAVED_SCREENERS_JSON])
             val idx = existing.indexOfFirst { it.id == safe.id }
             val updated = if (idx >= 0) {
@@ -537,12 +571,55 @@ class UserPreferencesRepository(private val context: Context) {
         }
     }
 
-    suspend fun deleteSavedScreener(id: String) {
+    suspend fun recordScreenerTombstones(newTombstones: Map<String, Long>) {
+        if (newTombstones.isEmpty()) return
+        context.dataStore.edit { prefs ->
+            val merged = decodeScreenerTombstones(prefs[Keys.SCREENER_TOMBSTONES_JSON]).toMutableMap()
+            var changed = false
+            newTombstones.forEach { (id, ts) ->
+                val cleanId = id.trim()
+                if (cleanId.isNotEmpty() && !com.example.domain.indicator.isMasterQualityScreenerId(cleanId)) {
+                    val safeTs = ts.coerceAtLeast(1L)
+                    if (safeTs > (merged[cleanId] ?: 0L)) {
+                        merged[cleanId] = safeTs
+                        changed = true
+                    }
+                }
+            }
+            if (changed) {
+                val capped = trimScreenerTombstones(merged)
+                runCatching { json.encodeToString(capped) }.getOrNull()?.let { prefs[Keys.SCREENER_TOMBSTONES_JSON] = it }
+                fastStore.saveScreenerTombstones(capped)
+            }
+        }
+    }
+
+    suspend fun clearScreenerTombstone(id: String) {
+        val cleanId = id.trim()
+        if (cleanId.isEmpty()) return
+        context.dataStore.edit { prefs ->
+            val merged = decodeScreenerTombstones(prefs[Keys.SCREENER_TOMBSTONES_JSON]).toMutableMap()
+            if (merged.remove(cleanId) != null) {
+                val capped = trimScreenerTombstones(merged)
+                runCatching { json.encodeToString(capped) }.getOrNull()?.let { prefs[Keys.SCREENER_TOMBSTONES_JSON] = it }
+                fastStore.saveScreenerTombstones(capped)
+            }
+        }
+    }
+
+    suspend fun deleteSavedScreener(id: String, deletedAtMillis: Long = System.currentTimeMillis()) {
         if (com.example.domain.indicator.isMasterQualityScreenerId(id)) return
+        val safeDeletedAt = deletedAtMillis.coerceAtLeast(1L)
         context.dataStore.edit { prefs ->
             val existing = decodeSavedScreeners(prefs[Keys.SAVED_SCREENERS_JSON])
             val target = existing.firstOrNull { it.id == id }
             if (target != null && (target.isSystemMaster || !target.canDelete)) return@edit
+            val tombstones = decodeScreenerTombstones(prefs[Keys.SCREENER_TOMBSTONES_JSON]).toMutableMap()
+            tombstones[id] = maxOf(tombstones[id] ?: 0L, safeDeletedAt)
+            val capped = trimScreenerTombstones(tombstones)
+            runCatching { json.encodeToString(capped) }.getOrNull()?.let { prefs[Keys.SCREENER_TOMBSTONES_JSON] = it }
+            fastStore.saveScreenerTombstones(capped)
+
             val updated = existing.filterNot { it.id == id }
             runCatching { json.encodeToString(updated) }.getOrNull()?.let { encoded ->
                 prefs[Keys.SAVED_SCREENERS_JSON] = encoded
@@ -1034,7 +1111,8 @@ class UserPreferencesRepository(private val context: Context) {
     suspend fun replaceScreenersAndDeletedTabsFromCloud(
         saved: List<SavedScreener>,
         builtIns: Map<GrowwScreenerTab, SavedScreener>,
-        deletedBuiltIns: Set<GrowwScreenerTab>
+        deletedBuiltIns: Set<GrowwScreenerTab>,
+        tombstones: Map<String, Long>? = null
     ) {
         val dedupedSaved = com.example.domain.indicator.pinAndNormalizeMasterScreener(
             saved.filterNot { it.isDeleted && !com.example.domain.indicator.isMasterQualityScreener(it) }
@@ -1042,6 +1120,10 @@ class UserPreferencesRepository(private val context: Context) {
         )
         fastStore.saveSavedScreeners(dedupedSaved)
         fastStore.saveBuiltInConfigs(builtIns)
+        val cappedTombstones = tombstones?.let { trimScreenerTombstones(it) }
+        if (cappedTombstones != null) {
+            fastStore.saveScreenerTombstones(cappedTombstones)
+        }
         context.dataStore.edit { prefs ->
             runCatching { json.encodeToString(dedupedSaved) }.getOrNull()?.let { encoded ->
                 prefs[Keys.SAVED_SCREENERS_JSON] = encoded
@@ -1050,6 +1132,11 @@ class UserPreferencesRepository(private val context: Context) {
                 prefs[Keys.BUILT_IN_CONFIGS_JSON] = encoded
             }
             prefs[Keys.DELETED_BUILT_IN_TABS] = deletedBuiltIns.map { it.name }.toSet()
+            if (cappedTombstones != null) {
+                runCatching { json.encodeToString(cappedTombstones) }.getOrNull()?.let { encoded ->
+                    prefs[Keys.SCREENER_TOMBSTONES_JSON] = encoded
+                }
+            }
         }
     }
 
@@ -1299,6 +1386,23 @@ class UserPreferencesRepository(private val context: Context) {
         return runCatching {
             json.decodeFromString<Map<String, ScreenerSeenBaseline>>(raw)
         }.getOrDefault(emptyMap())
+    }
+
+    private fun decodeScreenerTombstones(raw: String?): Map<String, Long> {
+        if (raw.isNullOrBlank()) return emptyMap()
+        return runCatching {
+            json.decodeFromString<Map<String, Long>>(raw)
+                .filter { (k, v) -> k.isNotBlank() && v > 0L }
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun trimScreenerTombstones(tombstones: Map<String, Long>, maxEntries: Int = 300): Map<String, Long> {
+        val cleaned = tombstones.filter { (k, v) -> k.isNotBlank() && v > 0L }
+        if (cleaned.size <= maxEntries) return cleaned
+        return cleaned.entries
+            .sortedByDescending { it.value }
+            .take(maxEntries)
+            .associate { it.key to it.value }
     }
 
     private fun decodeNewStocksWatchlist(raw: String?): List<NewDetectedStockEntry> {

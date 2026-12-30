@@ -60,7 +60,7 @@ fun AstRuleEditorDialog(
             when (initialLeft) {
                 is Operand.CustomFormula -> "FORMULA"
                 is Operand.Indicator -> "INDICATOR"
-                is Operand.Constant -> "CONSTANT"
+                is Operand.Constant, is Operand.TextValue -> "CONSTANT"
             }
         )
     }
@@ -69,7 +69,7 @@ fun AstRuleEditorDialog(
             when (initialLeft) {
                 is Operand.CustomFormula -> initialLeft.timeframe
                 is Operand.Indicator -> initialLeft.timeframe
-                is Operand.Constant -> AstTimeframe.DAILY
+                is Operand.Constant, is Operand.TextValue -> AstTimeframe.DAILY
             }
         )
     }

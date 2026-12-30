@@ -114,6 +114,18 @@ object ScreenerAstEngine {
             }.getOrDefault(false)
         }
 
+        // Text attribute comparison (Symbol / Sector)
+        val leftText = resolveTextOperand(rule.left, snapshot)
+        if (leftText != null) {
+            val rightText = resolveTextOperand(rule.right, snapshot) ?: return false
+            val eq = leftText.trim().equals(rightText.trim(), ignoreCase = true)
+            return when (rule.operator) {
+                CompareOp.EQ -> eq
+                CompareOp.NEQ -> !eq
+                else -> eq
+            }
+        }
+
         val leftVal = evaluateOperand(rule.left, snapshot, liveCandleMode, scoresSnapshot, extraOffset = 0)
             ?: return false
         val rightVal = evaluateOperand(rule.right, snapshot, liveCandleMode, scoresSnapshot, extraOffset = 0)
@@ -152,6 +164,7 @@ object ScreenerAstEngine {
         extraOffset: Int = 0
     ): Double? = when (operand) {
         is Operand.Constant -> operand.value.takeIf { it.isFinite() }
+        is Operand.TextValue -> null
         is Operand.Indicator -> resolveIndicatorValue(
             key = operand.key,
             timeframe = operand.timeframe,
@@ -171,15 +184,32 @@ object ScreenerAstEngine {
         )
     }
 
+    private fun resolveTextOperand(operand: Operand, snapshot: IntradayStock): String? = when (operand) {
+        is Operand.TextValue -> operand.value
+        is Operand.Indicator -> when (operand.key.trim().lowercase(Locale.US)) {
+            "symbol" -> snapshot.metadata.symbol
+            "sector" -> snapshot.metadata.sector
+            else -> null
+        }
+        else -> null
+    }
+
     private fun resolveCandles(
         snapshot: IntradayStock,
         timeframe: AstTimeframe
     ): List<OhlcCandle> {
-        val chartTf = timeframe.toChartTimeframe() ?: return snapshot.candles
-        snapshot.candlesByTimeframe[chartTf]?.takeIf { it.isNotEmpty() }?.let { return it }
-        if (chartTf == ChartTimeframe.D1) {
-            snapshot.candlesByPriceTimeframe[PriceIndicatorTimeframe.D1]?.takeIf { it.isNotEmpty() }?.let { return it }
+        if (timeframe == AstTimeframe.LATEST) return snapshot.candles
+        val chartTf = timeframe.toChartTimeframe()
+        if (chartTf != null) {
+            snapshot.candlesByTimeframe[chartTf]?.takeIf { it.isNotEmpty() }?.let { return it }
         }
+        val piTf = timeframe.toPriceIndicatorTimeframe()
+        val resampled = PriceIndicatorCalculator.candlesForTimeframe(
+            stock = snapshot,
+            timeframe = piTf,
+            useIncompleteCandle = true
+        )
+        if (resampled.isNotEmpty()) return resampled
         if (chartTf == ChartTimeframe.M15 && snapshot.candles.isNotEmpty()) return snapshot.candles
         return emptyList()
     }
@@ -255,6 +285,27 @@ object ScreenerAstEngine {
                 ?: if (offset == 0 && period == 14) {
                     snapshot.technicals.rsi14.takeIf { it.isFinite() }
                 } else null
+            "macd" -> {
+                if (candles.size < 26) null else {
+                    val baseShift = if (liveCandleMode || candles.size < 2) 0 else 1
+                    val idx = candles.lastIndex - baseShift - offset
+                    if (idx !in candles.indices) null else {
+                        TechnicalIndicators.computeMacdSeries(candles.map { it.close }).macdLine.getOrNull(idx)?.takeIf { it.isFinite() }
+                    }
+                }
+            }
+            "supertrend" -> {
+                PriceIndicatorCalculator.computeReading(
+                    stock = snapshot,
+                    operand = com.example.domain.model.PriceIndicatorOperand(
+                        source = com.example.domain.model.PriceIndicatorSource.SUPERTREND,
+                        timeframe = timeframe.toPriceIndicatorTimeframe(),
+                        candleOffset = offset
+                    ),
+                    useIncompleteCandle = liveCandleMode,
+                    precomputedCandles = candles
+                )?.current?.takeIf { it.isFinite() }
+            }
             "ts" -> (unified?.tsScore ?: snapshot.technicals.technicalScore).toDouble()
             "fs" -> (unified?.fsScore ?: snapshot.fundamentalSummary.fundamentalScore).toDouble()
             "rs" -> unified?.rsScore?.toDouble()
@@ -262,11 +313,20 @@ object ScreenerAstEngine {
             "ms" -> unified?.msScore?.toDouble()
             "mas" -> unified?.masScore?.toDouble()
             "tot" -> unified?.totalScore?.toDouble()
-            "f_pct" -> unified?.ssSummary?.pdfQoqPct?.takeIf { it.isFinite() }
+            "f_pct" -> (unified?.ssSummary?.pdfQoqPct ?: snapshot.shareholdingPdf?.qoqChangePct)?.takeIf { it.isFinite() }
+            "vg_1m" -> com.example.data.repository.UnifiedVolumeGainerEngine.getScore(snapshot.metadata.symbol, com.example.data.repository.VgTimeframe.M1)?.toDouble()
+            "vg_5m" -> com.example.data.repository.UnifiedVolumeGainerEngine.getScore(snapshot.metadata.symbol, com.example.data.repository.VgTimeframe.M5)?.toDouble()
+            "vg_10m" -> com.example.data.repository.UnifiedVolumeGainerEngine.getScore(snapshot.metadata.symbol, com.example.data.repository.VgTimeframe.M10)?.toDouble()
+            "vg_15m" -> com.example.data.repository.UnifiedVolumeGainerEngine.getScore(snapshot.metadata.symbol, com.example.data.repository.VgTimeframe.M15)?.toDouble()
+            "vg_30m" -> com.example.data.repository.UnifiedVolumeGainerEngine.getScore(snapshot.metadata.symbol, com.example.data.repository.VgTimeframe.M30)?.toDouble()
+            "vg_1h" -> com.example.data.repository.UnifiedVolumeGainerEngine.getScore(snapshot.metadata.symbol, com.example.data.repository.VgTimeframe.H1)?.toDouble()
+            "vg_1d" -> com.example.data.repository.UnifiedVolumeGainerEngine.getScore(snapshot.metadata.symbol, com.example.data.repository.VgTimeframe.D1)?.toDouble()
+            "vg_1w" -> com.example.data.repository.UnifiedVolumeGainerEngine.getScore(snapshot.metadata.symbol, com.example.data.repository.VgTimeframe.W1)?.toDouble()
             "down_52w_high" -> abs(snapshot.downFrom52WHighPercent).takeIf { it.isFinite() }
             "up_52w_low" -> snapshot.upFrom52WLowPercent.takeIf { it.isFinite() }
             "high_52w", "high52" -> snapshot.week52High.takeIf { it.isFinite() && it > 0.0 }
             "low_52w", "low52" -> snapshot.week52Low.takeIf { it.isFinite() && it > 0.0 }
+            "return_1d" -> (unified?.rsSummary?.return1D ?: snapshot.returnSummary.return1D ?: snapshot.changePercent).takeIf { it.isFinite() }
             "return_1w" -> (unified?.rsSummary?.return1W ?: snapshot.returnSummary.return1W)?.takeIf { it.isFinite() }
             "return_1m" -> (unified?.rsSummary?.return1M ?: snapshot.returnSummary.return1M)?.takeIf { it.isFinite() }
             "return_3m" -> (unified?.rsSummary?.return3M ?: snapshot.returnSummary.return3M)?.takeIf { it.isFinite() }

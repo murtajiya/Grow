@@ -1432,25 +1432,10 @@ fun TradingViewCompactTable(
         }
     }
 
+    // Render cached snapshot immediately at 0ms; perform ALL UnifiedScoreEngine/UVGE sorting & filtering
+    // strictly on Dispatchers.Default in the LaunchedEffect below.
     var sortedItems by remember {
-        mutableStateOf(
-            if (liveItems.size <= 150 && selectedAttrFilters.isEmpty()) {
-                sortCompactTableItems(
-                    items = liveItems,
-                    sortCol = effectiveSortCol,
-                    sortAsc = sortAsc,
-                    tsTimeframe = selectedTsTimeframe,
-                    hubScores = hubScores,
-                    vgMetric = selectedVgMetric,
-                    vgMap = vgMap,
-                    unifiedMap = unifiedMap,
-                    uvgMap = uvgMap,
-                    vgTimeframe = selectedVgTimeframe
-                )
-            } else {
-                emptyList()
-            }
-        )
+        mutableStateOf(liveItems)
     }
 
     LaunchedEffect(
@@ -2210,6 +2195,13 @@ fun TradingViewCompactTable(
             }
         }
 
+        val scoreTextStyle = remember {
+            TabularPriceStyle.copy(
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                fontFeatureSettings = "tnum"
+            )
+        }
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
@@ -2428,24 +2420,21 @@ fun TradingViewCompactTable(
                         val rowMs = if (rowScores != null) rowScores.msScore else item.ms
                         val rowMas = if (rowScores != null) rowScores.masScore else item.mas
                         val rowTotal = if (rowScores != null) rowScores.totalScore else item.total
-                        val scoreTextStyle = TabularPriceStyle.copy(
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            fontFeatureSettings = "tnum"
-                        )
                         visibleOrderedColumns.forEach { col ->
                             when (col) {
                                 CompactTableColumn.CHG_1D -> {
+                                    val dayText = remember(item.changePct) { Formatters.formatSignedPercent(item.changePct) }
                                     CompactValueCell(
-                                        text = Formatters.formatSignedPercent(item.changePct),
+                                        text = dayText,
                                         color = dayColor,
                                         modifier = Modifier.width(pctColWidth)
                                     )
                                 }
                                 CompactTableColumn.PNL -> {
                                     val pnl = item.pnlPct ?: 0.0
+                                    val pnlText = remember(pnl) { Formatters.formatSignedPercent(pnl) }
                                     CompactValueCell(
-                                        text = Formatters.formatSignedPercent(pnl),
+                                        text = pnlText,
                                         color = if (pnl >= 0.0) marketColors.gain else marketColors.loss,
                                         modifier = Modifier.width(pctColWidth)
                                     )

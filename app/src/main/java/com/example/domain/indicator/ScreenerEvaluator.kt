@@ -466,10 +466,17 @@ object ScreenerEvaluator {
             evaluateMatchCount(conditions, c.effectiveMatchMode, c.effectiveMinMatchCount)
         }
 
+        val symKey: (IntradayStock) -> String = { it.metadata.symbol.trim().uppercase(Locale.US) }
         val sorted = when (c.sortOption) {
-            SortOption.CHANGE_DESC -> filtered.sortedByDescending { it.changePercent }
-            SortOption.CHANGE_ASC -> filtered.sortedBy { it.changePercent }
-            SortOption.VOL_WEEK_AVG_DESC -> filtered.sortedByDescending { it.volumeVsWeekAvgPercent }
+            SortOption.CHANGE_DESC -> filtered.sortedWith(
+                compareByDescending<IntradayStock> { it.changePercent }.thenBy(symKey)
+            )
+            SortOption.CHANGE_ASC -> filtered.sortedWith(
+                compareBy<IntradayStock> { it.changePercent }.thenBy(symKey)
+            )
+            SortOption.VOL_WEEK_AVG_DESC -> filtered.sortedWith(
+                compareByDescending<IntradayStock> { it.volumeVsWeekAvgPercent }.thenBy(symKey)
+            )
             SortOption.VG_SCORE_DESC -> {
                 val vgMap = com.example.data.repository.VolumeGainerEngine.results.value
                 filtered.sortedWith(
@@ -477,7 +484,7 @@ object ScreenerEvaluator {
                         com.example.data.repository.VolumeGainerEngine.resolve(vgMap, it.metadata.symbol)?.hasData != true
                     }.thenByDescending {
                         com.example.data.repository.VolumeGainerEngine.resolve(vgMap, it.metadata.symbol)?.vgScore ?: -1
-                    }.thenByDescending { it.volumeVsWeekAvgPercent }
+                    }.thenByDescending { it.volumeVsWeekAvgPercent }.thenBy(symKey)
                 )
             }
             SortOption.VG_1M_DESC,
@@ -504,36 +511,55 @@ object ScreenerEvaluator {
                         com.example.data.repository.UnifiedVolumeGainerEngine.resolve(uvgMap, it.metadata.symbol)?.scoreFor(vgTf) == null
                     }.thenByDescending {
                         com.example.data.repository.UnifiedVolumeGainerEngine.resolve(uvgMap, it.metadata.symbol)?.scoreFor(vgTf) ?: -1
-                    }.thenByDescending { it.volumeVsWeekAvgPercent }
+                    }.thenByDescending { it.volumeVsWeekAvgPercent }.thenBy(symKey)
                 )
             }
-            SortOption.TRADED_VALUE_DESC -> filtered.sortedByDescending { it.lastPrice * it.volume.toDouble() }
+            SortOption.TRADED_VALUE_DESC -> filtered.sortedWith(
+                compareByDescending<IntradayStock> { it.lastPrice * it.volume.toDouble() }.thenBy(symKey)
+            )
             SortOption.POPULARITY_DESC -> filtered.sortedWith(
                 compareBy<IntradayStock> { it.metadata.mostBoughtRank }
                     .thenByDescending { it.lastPrice * it.volume.toDouble() }
                     .thenByDescending { it.volumeVsWeekAvgPercent }
+                    .thenBy(symKey)
             )
-            SortOption.DOWN_52W_HIGH_DESC -> filtered.sortedByDescending { it.downFrom52WHighPercent }
-            SortOption.UP_52W_LOW_DESC -> filtered.sortedByDescending { it.upFrom52WLowPercent }
-            SortOption.TECH_SCORE_DESC -> filtered.sortedByDescending {
-                (it.technicalsByTimeframe[c.timeframe] ?: it.technicals).technicalScore
-            }
-            SortOption.FUND_SCORE_DESC -> filtered.sortedByDescending { it.fundamentalSummary.fundamentalScore }
+            SortOption.DOWN_52W_HIGH_DESC -> filtered.sortedWith(
+                compareByDescending<IntradayStock> { it.downFrom52WHighPercent }.thenBy(symKey)
+            )
+            SortOption.UP_52W_LOW_DESC -> filtered.sortedWith(
+                compareByDescending<IntradayStock> { it.upFrom52WLowPercent }.thenBy(symKey)
+            )
+            SortOption.TECH_SCORE_DESC -> filtered.sortedWith(
+                compareByDescending<IntradayStock> {
+                    (it.technicalsByTimeframe[c.timeframe] ?: it.technicals).technicalScore
+                }.thenBy(symKey)
+            )
+            SortOption.FUND_SCORE_DESC -> filtered.sortedWith(
+                compareByDescending<IntradayStock> { it.fundamentalSummary.fundamentalScore }.thenBy(symKey)
+            )
             SortOption.RETURN_SCORE_DESC -> filtered.sortedWith(
                 compareByDescending<IntradayStock> { it.returnSummary.hasAnyMultiPeriodData }
                     .thenByDescending { it.returnSummary.returnScore }
                     .thenByDescending { it.changePercent }
+                    .thenBy(symKey)
             )
             SortOption.PDF_CHANGE_DESC -> filtered.sortedWith(
                 compareByDescending<IntradayStock> { it.shareholdingPdf != null }
                     .thenByDescending { it.shareholdingPdf?.qoqChangePct ?: Double.NEGATIVE_INFINITY }
                     .thenByDescending { it.changePercent }
+                    .thenBy(symKey)
             )
-            SortOption.VOLUME_DESC -> filtered.sortedByDescending { it.volume }
-            SortOption.RSI_DESC -> filtered.sortedByDescending {
-                (it.technicalsByTimeframe[c.timeframe] ?: it.technicals).rsi14
-            }
-            SortOption.PRICE_DESC -> filtered.sortedByDescending { it.lastPrice }
+            SortOption.VOLUME_DESC -> filtered.sortedWith(
+                compareByDescending<IntradayStock> { it.volume }.thenBy(symKey)
+            )
+            SortOption.RSI_DESC -> filtered.sortedWith(
+                compareByDescending<IntradayStock> {
+                    (it.technicalsByTimeframe[c.timeframe] ?: it.technicals).rsi14
+                }.thenBy(symKey)
+            )
+            SortOption.PRICE_DESC -> filtered.sortedWith(
+                compareByDescending<IntradayStock> { it.lastPrice }.thenBy(symKey)
+            )
         }
         return if (q.isEmpty()) {
             sorted
@@ -847,16 +873,43 @@ object ScreenerEvaluator {
     fun evaluateConditionInstance(stock: IntradayStock, instance: ScreenerConditionInstance): Boolean {
         if (!instance.enabled) return true
         val inlineMetric = instance.type.inlineUnifiedScoreMetric()
-        if (inlineMetric != null && instance.inlineScoreEnabled) {
-            if (!evaluateInlineScoreThreshold(
+        if (instance.inlineScoreEnabled && (instance.inlineScoreMetricKey != null || inlineMetric != null)) {
+            val selectedEntry = com.example.domain.model.ScreenerMetricCatalog.findByKey(instance.inlineScoreMetricKey)
+            val passed = if (selectedEntry != null) {
+                val reading = PriceIndicatorCalculator.computeReading(
+                    stock = stock,
+                    operand = com.example.domain.model.PriceIndicatorOperand(
+                        source = selectedEntry.source,
+                        timeframe = selectedEntry.timeframe,
+                        period = selectedEntry.period,
+                        candleOffset = 0
+                    ),
+                    useIncompleteCandle = true
+                )
+                val value = reading?.current
+                if (value == null || !value.isFinite()) {
+                    false
+                } else {
+                    val threshold = instance.inlineScoreThreshold
+                    when (instance.inlineScoreOperator) {
+                        PriceMaComparisonOperator.GT -> value > threshold
+                        PriceMaComparisonOperator.GTE -> value >= threshold
+                        PriceMaComparisonOperator.LT -> value < threshold
+                        PriceMaComparisonOperator.LTE -> value <= threshold
+                        PriceMaComparisonOperator.EQ -> abs(value - threshold) <= 1e-3
+                    }
+                }
+            } else if (inlineMetric != null) {
+                evaluateInlineScoreThreshold(
                     stock = stock,
                     metric = inlineMetric,
                     operator = instance.inlineScoreOperator,
                     threshold = instance.inlineScoreThreshold
                 )
-            ) {
-                return false
+            } else {
+                true
             }
+            if (!passed) return false
         }
         return evaluateConditionInstanceRules(stock, instance)
     }
@@ -886,6 +939,7 @@ object ScreenerEvaluator {
             PriceMaComparisonOperator.GTE -> rawScore >= clamped
             PriceMaComparisonOperator.LT -> rawScore < clamped
             PriceMaComparisonOperator.LTE -> rawScore <= clamped
+            PriceMaComparisonOperator.EQ -> abs(rawScore - clamped) <= 1e-3
         }
     }
 
@@ -1464,6 +1518,7 @@ object ScreenerEvaluator {
                 PriceMaComparisonOperator.GTE -> rawScore >= threshold
                 PriceMaComparisonOperator.LT -> rawScore < threshold
                 PriceMaComparisonOperator.LTE -> rawScore <= threshold
+                PriceMaComparisonOperator.EQ -> abs(rawScore - threshold) <= 1e-3
             }
             if (matched) passedCount++
         }
@@ -2398,6 +2453,7 @@ object ScreenerEvaluator {
         PriceMaComparisonOperator.GTE -> leftVal >= rightVal
         PriceMaComparisonOperator.LT -> leftVal < rightVal
         PriceMaComparisonOperator.LTE -> leftVal <= rightVal
+        PriceMaComparisonOperator.EQ -> abs(leftVal - rightVal) <= 1e-3
     }
 
     fun evaluatePriceVsMaRule(
@@ -2476,7 +2532,7 @@ object ScreenerEvaluator {
                     val closeAbove = MovingAverageBitmask.isCloseAbove(mask, rule.maType, stdPeriod)
                     return when (rule.effectiveComparisonOp()) {
                         PriceMaComparisonOperator.LT, PriceMaComparisonOperator.LTE -> !closeAbove
-                        PriceMaComparisonOperator.GT, PriceMaComparisonOperator.GTE -> closeAbove
+                        PriceMaComparisonOperator.GT, PriceMaComparisonOperator.GTE, PriceMaComparisonOperator.EQ -> closeAbove
                     }
                 }
             }

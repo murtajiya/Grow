@@ -149,6 +149,22 @@ class FastLocalStateStore(context: Context) {
         prefs.edit().putString(KEY_BUILT_IN_CONFIGS_JSON, encoded).apply()
     }
 
+    fun getScreenerTombstones(): Map<String, Long> {
+        val raw = prefs.getString(KEY_SCREENER_TOMBSTONES_JSON, null) ?: return emptyMap()
+        return runCatching { json.decodeFromString<Map<String, Long>>(raw) }
+            .getOrElse { emptyMap() }
+    }
+
+    fun saveScreenerTombstones(tombstones: Map<String, Long>) {
+        val bounded = if (tombstones.size > 300) {
+            tombstones.entries.sortedByDescending { it.value }.take(300).associate { it.key to it.value }
+        } else {
+            tombstones
+        }
+        val encoded = runCatching { json.encodeToString(bounded) }.getOrNull() ?: return
+        prefs.edit().putString(KEY_SCREENER_TOMBSTONES_JSON, encoded).apply()
+    }
+
     fun getLastMarketSnapshot(): LastViewedMarketSnapshot? {
         val raw = snapshotPrefs.getString(KEY_LAST_MARKET_SNAPSHOT_JSON, null)
             ?: prefs.getString(KEY_LAST_MARKET_SNAPSHOT_JSON, null)
@@ -277,6 +293,7 @@ class FastLocalStateStore(context: Context) {
         private const val KEY_PORTFOLIO_HOLDINGS_JSON = "portfolio_holdings_json"
         private const val KEY_SAVED_SCREENERS_JSON = "saved_screeners_json"
         private const val KEY_BUILT_IN_CONFIGS_JSON = "built_in_configs_json"
+        private const val KEY_SCREENER_TOMBSTONES_JSON = "screener_tombstones_json"
         private const val KEY_LAST_MARKET_SNAPSHOT_JSON = "last_market_snapshot_json"
         private const val KEY_PORTFOLIO_PNL_RANGE = "portfolio_pnl_growth_range"
         private const val KEY_TAB_VIEW_TYPE_PREFIX = "tab_view_type_"

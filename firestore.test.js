@@ -958,3 +958,67 @@ test("Alert history: owner deduplicated upsert, mark read, bounds checks, and cr
   await assertSucceeds(histRef.delete());
 });
 
+test("Screeners and tabs allow rootNodeJson, groupJoinMode, and deletion tombstones", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const scrCol = aliceDb.collection("users").doc(ALICE_UID).collection("screeners");
+
+  // Full screener payload with canonical AST rootNodeJson and groupJoinMode
+  await assertSucceeds(
+    scrCol.doc("scr_ast_sync").set(
+      validScreenerPayload(ALICE_UID, {
+        rootNodeJson: JSON.stringify({ id: "root", matchMode: "ALL", children: [] }),
+        groupJoinMode: "AND",
+        deletedAtMillis: 0,
+      })
+    )
+  );
+
+  // Valid tombstone creation when doc does not yet exist on server
+  await assertSucceeds(
+    scrCol.doc("scr_deleted_offline").set({
+      userId: ALICE_UID,
+      id: "scr_deleted_offline",
+      isBuiltIn: false,
+      screenerTab: "INTRADAY",
+      isDeleted: true,
+      deletedAtMillis: 1700000500000,
+      deletedAt: recentTimestamp(1000),
+      updatedAtMillis: 1700000500000,
+      createdAt: recentTimestamp(1000),
+      updatedAt: recentTimestamp(1000),
+    })
+  );
+
+  // Valid tombstone merge-update on existing screener
+  await assertSucceeds(
+    scrCol.doc("scr_ast_sync").set(
+      {
+        isDeleted: true,
+        deletedAtMillis: 1700000600000,
+        deletedAt: recentTimestamp(500),
+        updatedAtMillis: 1700000600000,
+        updatedAt: recentTimestamp(500),
+      },
+      { merge: true }
+    )
+  );
+
+  // Invalid groupJoinMode rejected
+  await assertFails(
+    scrCol.doc("scr_ast_sync").set(
+      { groupJoinMode: "XOR", updatedAt: recentTimestamp(200) },
+      { merge: true }
+    )
+  );
+
+  // Negative deletedAtMillis rejected
+  await assertFails(
+    scrCol.doc("scr_ast_sync").set(
+      { deletedAtMillis: -1, updatedAt: recentTimestamp(200) },
+      { merge: true }
+    )
+  );
+
+  await assertSucceeds(scrCol.doc("scr_ast_sync").delete());
+  await assertSucceeds(scrCol.doc("scr_deleted_offline").delete());
+});

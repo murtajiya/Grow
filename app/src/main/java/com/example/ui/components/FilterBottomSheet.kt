@@ -28,6 +28,7 @@ import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandLess
@@ -35,6 +36,7 @@ import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.NotificationsNone
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material3.AlertDialog
@@ -74,14 +76,18 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.domain.model.AstMatchMode
+import com.example.domain.model.AstTimeframe
+import com.example.domain.model.CompareOp
 import com.example.domain.model.ConditionLogic
 import com.example.domain.model.ConditionMatchMode
 import com.example.domain.model.MarginFilterMetric
 import com.example.domain.model.MarginScoreConditionRule
+import com.example.domain.model.Operand
 import com.example.domain.model.PdfComparisonOperator
 import com.example.domain.model.ReturnPeriod
 import com.example.domain.model.ReturnPeriodConditionRule
 import com.example.domain.model.RuleComparisonOperator
+import com.example.domain.model.SavedScreener
 import com.example.domain.model.ScreenerAstClipboard
 import com.example.domain.model.ScreenerAstMigration
 import com.example.domain.model.ScreenerAstTree
@@ -89,6 +95,7 @@ import com.example.domain.model.ScreenerConditionConfig
 import com.example.domain.model.ScreenerConditionInstance
 import com.example.domain.model.ScreenerConditionType
 import com.example.domain.model.ScreenerFilterGroup
+import com.example.domain.model.ScreenerMetricCatalog
 import com.example.domain.model.ScreenerNode
 import com.example.domain.model.ShareholdingQoqConditionRule
 import com.example.domain.model.ShareholdingQoqMetric
@@ -125,14 +132,18 @@ fun FilterBottomSheet(
     isQualityFundamental: Boolean = false,
     isSystemMaster: Boolean = false,
     autoAddSubScreenerOnOpen: Boolean = false,
-    onConsumedAutoAddSubScreener: () -> Unit = {}
+    onConsumedAutoAddSubScreener: () -> Unit = {},
+    savedScreeners: List<SavedScreener> = emptyList(),
+    onRunScan: (() -> Unit)? = null
 ) {
     var editedName by remember(activeScreenerName, isCustomScreener) {
         mutableStateOf(activeScreenerName)
     }
     var addConditionTargetGroupId by remember { mutableStateOf<String?>(null) }
     var addFormulaTargetGroupId by remember { mutableStateOf<String?>(null) }
+    var addSavedScanTargetGroupId by remember { mutableStateOf<String?>(null) }
     var editingAstRuleTarget by remember { mutableStateOf<Pair<String, ScreenerNode.Rule>?>(null) }
+    var pickingOperandTarget by remember { mutableStateOf<Triple<String, ScreenerNode.Rule, Boolean>?>(null) }
     var renameTargetGroup by remember { mutableStateOf<ScreenerFilterGroup?>(null) }
     var renameTargetAstGroup by remember { mutableStateOf<ScreenerNode.Group?>(null) }
     var expandedByInstanceId by remember { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
@@ -410,11 +421,33 @@ fun FilterBottomSheet(
                         },
                         onAddFilter = { targetGroupId ->
                             focusManager.clearFocus(force = true)
-                            addConditionTargetGroupId = targetGroupId
+                            val newRule = ScreenerNode.Rule(
+                                id = ScreenerAstTree.nextId("rule"),
+                                isActive = true,
+                                left = Operand.Indicator(
+                                    timeframe = AstTimeframe.DAILY,
+                                    offset = 0,
+                                    key = "close"
+                                ),
+                                operator = CompareOp.GT,
+                                right = Operand.Indicator(
+                                    timeframe = AstTimeframe.DAILY,
+                                    offset = 0,
+                                    key = "high"
+                                )
+                            )
+                            updateRootNode { root ->
+                                ScreenerAstTree.insertChildInGroup(root, targetGroupId, newRule)
+                            }
+                            pickingOperandTarget = Triple(targetGroupId, newRule, false)
                         },
                         onAddFormula = { targetGroupId ->
                             focusManager.clearFocus(force = true)
                             addFormulaTargetGroupId = targetGroupId
+                        },
+                        onAddSavedScan = { targetGroupId ->
+                            focusManager.clearFocus(force = true)
+                            addSavedScanTargetGroupId = targetGroupId
                         },
                         onAddSubGroup = { targetGroupId ->
                             focusManager.clearFocus(force = true)
@@ -434,6 +467,17 @@ fun FilterBottomSheet(
                         onEditRule = { groupId, rule ->
                             focusManager.clearFocus(force = true)
                             editingAstRuleTarget = groupId to rule
+                        },
+                        onPickRuleOperand = { groupId, rule, isRight ->
+                            focusManager.clearFocus(force = true)
+                            pickingOperandTarget = Triple(groupId, rule, isRight)
+                        },
+                        onUpdateRule = { ruleId, transform ->
+                            updateRootNode { root ->
+                                ScreenerAstTree.updateNodeById(root, ruleId) { node ->
+                                    if (node is ScreenerNode.Rule) transform(node) else node
+                                }
+                            }
                         },
                         onDuplicateRule = { ruleId ->
                             updateRootNode { root ->
@@ -479,31 +523,75 @@ fun FilterBottomSheet(
                 }
             }
 
-            // Pinned Bottom Save Bar
+            // Pinned Bottom Actions Bar (Run / Copy / Save as New / Save)
             HorizontalDivider(color = marketColors.cardBorder.copy(alpha = 0.6f))
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
+                Button(
+                    onClick = {
+                        focusManager.clearFocus(force = true)
+                        if (onRunScan != null) {
+                            onRunScan()
+                        } else {
+                            onDismiss()
+                        }
+                    },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                    modifier = Modifier
+                        .weight(0.9f)
+                        .height(44.dp)
+                        .testTag("sheet_run_scan_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(3.dp))
+                    Text("Run", maxLines = 1, fontSize = 12.sp)
+                }
+                OutlinedButton(
+                    onClick = {
+                        focusManager.clearFocus(force = true)
+                        ScreenerAstClipboard.copy(effectiveRoot)
+                    },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                    modifier = Modifier
+                        .weight(0.85f)
+                        .height(44.dp)
+                        .testTag("sheet_copy_scan_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ContentCopy,
+                        contentDescription = null,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(modifier = Modifier.width(3.dp))
+                    Text("Copy", maxLines = 1, fontSize = 12.sp)
+                }
                 OutlinedButton(
                     onClick = {
                         focusManager.clearFocus(force = true)
                         onSaveAsNew()
                     },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                     modifier = Modifier
-                        .weight(1f)
+                        .weight(1.05f)
                         .height(44.dp)
                         .testTag("sheet_save_as_new_button")
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.BookmarkAdd,
                         contentDescription = null,
-                        modifier = Modifier.size(17.dp)
+                        modifier = Modifier.size(15.dp)
                     )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Save as New", maxLines = 1)
+                    Spacer(modifier = Modifier.width(3.dp))
+                    Text("New", maxLines = 1, fontSize = 12.sp)
                 }
                 Button(
                     onClick = {
@@ -511,18 +599,19 @@ fun FilterBottomSheet(
                         onSaveCurrent(editedName)
                         onDismiss()
                     },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                     modifier = Modifier
-                        .weight(1f)
+                        .weight(0.95f)
                         .height(44.dp)
                         .testTag("sheet_save_screener_button")
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Save,
                         contentDescription = null,
-                        modifier = Modifier.size(17.dp)
+                        modifier = Modifier.size(15.dp)
                     )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Save", maxLines = 1)
+                    Spacer(modifier = Modifier.width(3.dp))
+                    Text("Save", maxLines = 1, fontSize = 12.sp)
                 }
             }
         }
@@ -538,6 +627,20 @@ fun FilterBottomSheet(
                     instanceId = nextRuleId("inst_${type.name.lowercase()}"),
                     enabled = true,
                     multiTimeframe = multiTimeframe
+                )
+                val newRule = ScreenerAstMigration.instanceToRule(newInstance)
+                updateRootNode { root ->
+                    ScreenerAstTree.insertChildInGroup(root, targetGroupId, newRule)
+                }
+                addConditionTargetGroupId = null
+            },
+            onSelectTemplate = { templateRule ->
+                val newInstance = ScreenerConditionInstance(
+                    instanceId = nextRuleId("inst_price_indicators"),
+                    type = ScreenerConditionType.PRICE_INDICATORS,
+                    enabled = true,
+                    priceIndicatorsIncludeIncomplete = true,
+                    priceIndicatorRules = listOf(templateRule)
                 )
                 val newRule = ScreenerAstMigration.instanceToRule(newInstance)
                 updateRootNode { root ->
@@ -569,6 +672,87 @@ fun FilterBottomSheet(
                 }
                 addFormulaTargetGroupId = null
                 editingAstRuleTarget = null
+            }
+        )
+    }
+
+    val pickTarget = pickingOperandTarget
+    if (pickTarget != null) {
+        val (_, targetRule, isRight) = pickTarget
+        val currentOperand = if (isRight) targetRule.right else targetRule.left
+        val leftKey = (targetRule.left as? Operand.Indicator)?.key
+        val allowTextValue = isRight && (leftKey == "symbol" || leftKey == "sector")
+        ChartinkIndicatorPickerDialog(
+            initialOperand = currentOperand,
+            isRightOperand = isRight,
+            allowTextValue = allowTextValue,
+            onDismiss = { pickingOperandTarget = null },
+            onSelectOperand = { selectedOperand ->
+                updateRootNode { root ->
+                    ScreenerAstTree.updateNodeById(root, targetRule.id) { node ->
+                        if (node is ScreenerNode.Rule) {
+                            if (isRight) {
+                                node.copy(right = selectedOperand)
+                            } else {
+                                val nextKey = (selectedOperand as? Operand.Indicator)?.key
+                                if (nextKey == "symbol" || nextKey == "sector") {
+                                    val nextOp = if (node.operator == CompareOp.EQ || node.operator == CompareOp.NEQ) {
+                                        node.operator
+                                    } else {
+                                        CompareOp.EQ
+                                    }
+                                    val nextRight = if (node.right is Operand.TextValue) {
+                                        node.right
+                                    } else {
+                                        Operand.TextValue("")
+                                    }
+                                    node.copy(left = selectedOperand, operator = nextOp, right = nextRight)
+                                } else {
+                                    val nextRight = if (node.right is Operand.TextValue) {
+                                        Operand.Constant(60.0)
+                                    } else {
+                                        node.right
+                                    }
+                                    node.copy(left = selectedOperand, right = nextRight)
+                                }
+                            }
+                        } else node
+                    }
+                }
+                pickingOperandTarget = null
+            }
+        )
+    }
+
+    val savedScanTargetGroupId = addSavedScanTargetGroupId
+    if (savedScanTargetGroupId != null) {
+        ChartinkSavedScanPickerDialog(
+            savedScreeners = savedScreeners,
+            onDismiss = { addSavedScanTargetGroupId = null },
+            onSelectScan = { scan ->
+                val clonedScanRoot = ScreenerAstTree.deepCloneWithNewIds(
+                    scan.conditionConfig.toEffectiveRootNode()
+                )
+                val insertedGroup = if (clonedScanRoot is ScreenerNode.Group) {
+                    clonedScanRoot.copy(
+                        label = scan.name.ifBlank { clonedScanRoot.label },
+                        isExpanded = false
+                    )
+                } else {
+                    ScreenerNode.Group(
+                        id = ScreenerAstTree.nextId("grp"),
+                        label = scan.name.ifBlank { "Saved Scan" },
+                        matchMode = AstMatchMode.ALL,
+                        minMatches = 1,
+                        isActive = true,
+                        isExpanded = false,
+                        children = listOf(clonedScanRoot)
+                    )
+                }
+                updateRootNode { root ->
+                    ScreenerAstTree.insertChildInGroup(root, savedScanTargetGroupId, insertedGroup)
+                }
+                addSavedScanTargetGroupId = null
             }
         )
     }
@@ -1397,7 +1581,8 @@ private data class ConditionPickerOption(
 @Composable
 private fun AddConditionPickerDialog(
     onDismiss: () -> Unit,
-    onSelectCondition: (ScreenerConditionType, Boolean) -> Unit
+    onSelectCondition: (ScreenerConditionType, Boolean) -> Unit,
+    onSelectTemplate: (com.example.domain.model.PriceIndicatorConditionRule) -> Unit = {}
 ) {
     val marketColors = LocalMarketColors.current
     var query by remember { mutableStateOf("") }
@@ -1415,11 +1600,25 @@ private fun AddConditionPickerDialog(
             ConditionPickerOption("mac", ScreenerConditionType.MA_CROSS, "10. EMA / SMA Crossover (Multi-TF)", "5m–1D • Live/Completed • Fast EMA/SMA(N) vs Slow EMA/SMA(N)")
         )
     }
+    val metrics = remember {
+        ScreenerMetricCatalog.canonicalMetrics
+    }
     val filteredOptions = remember(options, query) {
         val q = query.trim().lowercase(Locale.US)
         if (q.isEmpty()) options
         else options.filter {
             it.label.lowercase(Locale.US).contains(q) || it.hint.lowercase(Locale.US).contains(q)
+        }
+    }
+    val filteredMetrics = remember(metrics, query) {
+        val q = query.trim().lowercase(Locale.US)
+        if (q.isEmpty()) metrics
+        else metrics.filter {
+            it.label.lowercase(Locale.US).contains(q) ||
+                it.shortLabel.lowercase(Locale.US).contains(q) ||
+                it.category.lowercase(Locale.US).contains(q) ||
+                it.hint.lowercase(Locale.US).contains(q) ||
+                it.key.lowercase(Locale.US).contains(q)
         }
     }
 
@@ -1441,7 +1640,7 @@ private fun AddConditionPickerDialog(
                     value = query,
                     onValueChange = { query = it },
                     singleLine = true,
-                    placeholder = { Text("Search conditions, scores, tags…", style = MaterialTheme.typography.labelSmall) },
+                    placeholder = { Text("Search metrics (MAS, TS, FS, RSI, F%, VG…)", style = MaterialTheme.typography.labelSmall) },
                     shape = RoundedCornerShape(9.dp),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1455,35 +1654,102 @@ private fun AddConditionPickerDialog(
                 ) {
                     itemsIndexed(
                         items = filteredOptions,
-                        key = { _, opt -> opt.id }
+                        key = { _, opt -> opt.id },
+                        contentType = { _, _ -> "condition_option" }
                     ) { _, opt ->
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-                        border = BorderStroke(1.dp, marketColors.cardBorder),
-                        onClick = { onSelectCondition(opt.type, opt.multiTimeframe) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("pick_condition_${opt.id}")
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                            border = BorderStroke(1.dp, marketColors.cardBorder),
+                            onClick = { onSelectCondition(opt.type, opt.multiTimeframe) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("pick_condition_${opt.id}")
                         ) {
-                            Text(
-                                text = opt.label,
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = opt.hint,
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                                color = marketColors.subtleText
-                            )
+                            Column(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = opt.label,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = opt.hint,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                                    color = marketColors.subtleText
+                                )
+                            }
                         }
                     }
-                }
+
+                    if (filteredMetrics.isNotEmpty()) {
+                        item(key = "canonical_metrics_header", contentType = "metrics_header") {
+                            Text(
+                                text = "Metrics (${filteredMetrics.size})",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(top = 6.dp, bottom = 2.dp, start = 2.dp)
+                            )
+                        }
+                        itemsIndexed(
+                            items = filteredMetrics,
+                            key = { _, metric -> "metric_${metric.key}" },
+                            contentType = { _, _ -> "condition_metric" }
+                        ) { _, metric ->
+                            Surface(
+                                shape = RoundedCornerShape(9.dp),
+                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.35f),
+                                border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)),
+                                onClick = {
+                                    onSelectTemplate(metric.buildThresholdRule(id = nextRuleId("pi")))
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("pick_metric_${metric.key}")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(1.dp)
+                                    ) {
+                                        Text(
+                                            text = metric.label,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        if (metric.hint.isNotBlank()) {
+                                            Text(
+                                                text = metric.hint,
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                                color = marketColors.subtleText,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = metric.category,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                                        color = marketColors.subtleText,
+                                        modifier = Modifier.padding(start = 8.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         },

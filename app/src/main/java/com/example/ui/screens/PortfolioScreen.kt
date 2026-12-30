@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.repository.QuoteHub
 import com.example.data.repository.TechnicalScoreHub
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -789,6 +790,7 @@ fun PortfolioScreen(
                 }
                 TradingViewDisplayMode.CARDS -> {
                     val listState = rememberLazyListState()
+                    val liveQuotes by QuoteHub.sharedLiveQuotes.collectAsStateWithLifecycle()
                     LazyColumn(
                         state = listState,
                         contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 2.dp, bottom = 10.dp),
@@ -834,6 +836,9 @@ fun PortfolioScreen(
                             key = { it.holding.symbol },
                             contentType = { "portfolio_holding_card" }
                         ) { item ->
+                            val liveSnap = remember(liveQuotes, item.holding.symbol) {
+                                QuoteHub.resolveLiveSnapshot(liveQuotes, item.holding.symbol)
+                            }
                             PortfolioHoldingCard(
                                 item = item,
                                 isWatchlisted = item.holding.symbol in watchlistSymbols,
@@ -843,7 +848,9 @@ fun PortfolioScreen(
                                 onRemove = onRemoveHolding,
                                 onAnalyzeAi = onAnalyzeStockAi,
                                 onAnalyzeSwot = onAnalyzeStockSwot,
-                                onOpenUnifiedAnalyze = { sym -> analyzeSymbol = sym }
+                                onOpenUnifiedAnalyze = { sym -> analyzeSymbol = sym },
+                                liveSnapOverride = liveSnap,
+                                useHoistedLiveQuotes = true
                             )
                         }
                     }
@@ -1258,6 +1265,7 @@ private fun UniverseSearchResultsPanel(
                 )
             }
             else -> {
+                val hubScores by TechnicalScoreHub.scores.collectAsStateWithLifecycle()
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1265,12 +1273,12 @@ private fun UniverseSearchResultsPanel(
                 ) {
                     items(
                         items = results,
-                        key = { it.metadata.symbol }
+                        key = { it.metadata.symbol },
+                        contentType = { "portfolio_search_row" }
                     ) { stock ->
                         val isAdded = stock.metadata.symbol.uppercase() in portfolioSymbols
                         val isPos = stock.change >= 0
                         val deltaColor = if (isPos) marketColors.gain else marketColors.loss
-                        val hubScores by TechnicalScoreHub.scores.collectAsStateWithLifecycle()
                         val hubTs = TechnicalScoreHub.resolve(hubScores, stock.metadata.symbol, "15m")
                             ?: TechnicalScoreHub.resolve(hubScores, stock.metadata.symbol, "1D")
                         val effTsScore = hubTs?.score ?: stock.technicals.technicalScore

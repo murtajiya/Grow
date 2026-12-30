@@ -243,14 +243,14 @@ internal fun ValuationDivergenceTableCard(
     var expanded by rememberSaveable("portfolio_valuation_table_expanded") { mutableStateOf(false) }
     val scrollState = rememberScrollState()
 
-    val symWidth = 84.dp
-    val colPe = 46.dp
-    val colIndPe = 50.dp
-    val colGap = 52.dp
-    val colPeg = 44.dp
-    val colRoce = 48.dp
-    val colScores = 70.dp
-    val colStatus = 76.dp
+    val symWidth = 78.dp
+    val colStatus = 80.dp
+    val colGap = 44.dp
+    val colRoce = 44.dp
+    val colScores = 68.dp
+    val colPe = 44.dp
+    val colIndPe = 48.dp
+    val colPeg = 42.dp
 
     Surface(
         shape = RoundedCornerShape(9.dp),
@@ -312,13 +312,13 @@ internal fun ValuationDivergenceTableCard(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            TableHeaderCell("PE", colPe)
-                            TableHeaderCell("Ind PE", colIndPe)
-                            TableHeaderCell("Gap%", colGap)
-                            TableHeaderCell("PEG", colPeg)
+                            TableHeaderCell("Status", colStatus, TextAlign.Start)
+                            TableHeaderCell("G", colGap)
                             TableHeaderCell("ROCE", colRoce)
                             TableHeaderCell("FS/TS/MS", colScores)
-                            TableHeaderCell("Status", colStatus, TextAlign.Start)
+                            TableHeaderCell("PE", colPe)
+                            TableHeaderCell("Ind PE", colIndPe)
+                            TableHeaderCell("PEG", colPeg)
                         }
                     }
                     HorizontalDivider(thickness = 0.6.dp, color = marketColors.cardBorder)
@@ -361,8 +361,23 @@ internal fun ValuationDivergenceTableCard(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                TableValueCell(row.peRatio?.let { String.format(Locale.US, "%.1f", it) } ?: "N/A", colPe)
-                                TableValueCell(row.industryPe?.let { String.format(Locale.US, "%.1f", it) } ?: "N/A", colIndPe)
+                                Box(modifier = Modifier.width(colStatus)) {
+                                    Surface(shape = RoundedCornerShape(4.dp), color = stBg) {
+                                        Text(
+                                            text = row.status.shortLabel,
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontSize = 9.sp,
+                                                lineHeight = 11.sp,
+                                                fontWeight = FontWeight.Bold
+                                            ),
+                                            color = stFg,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
                                 TableValueCell(
                                     text = row.peGapPct?.let { String.format(Locale.US, "%+.0f%%", it) } ?: "N/A",
                                     width = colGap,
@@ -373,25 +388,12 @@ internal fun ValuationDivergenceTableCard(
                                         else -> MaterialTheme.colorScheme.onSurface
                                     }
                                 )
-                                TableValueCell(row.peg?.let { String.format(Locale.US, "%.2f", it) } ?: "N/A", colPeg)
                                 TableValueCell(row.rocePct?.let { String.format(Locale.US, "%.0f%%", it) } ?: "N/A", colRoce)
                                 val msText = row.msScore?.toString() ?: "—"
                                 TableValueCell("${row.fsScore}/${row.tsScore}/$msText", colScores)
-                                Box(modifier = Modifier.width(colStatus)) {
-                                    Surface(shape = RoundedCornerShape(4.dp), color = stBg) {
-                                        Text(
-                                            text = row.status.shortLabel,
-                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                fontSize = 10.sp,
-                                                fontWeight = FontWeight.Bold
-                                            ),
-                                            color = stFg,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
-                                        )
-                                    }
-                                }
+                                TableValueCell(row.peRatio?.let { String.format(Locale.US, "%.1f", it) } ?: "N/A", colPe)
+                                TableValueCell(row.industryPe?.let { String.format(Locale.US, "%.1f", it) } ?: "N/A", colIndPe)
+                                TableValueCell(row.peg?.let { String.format(Locale.US, "%.2f", it) } ?: "N/A", colPeg)
                             }
                         }
                         HorizontalDivider(thickness = 0.5.dp, color = marketColors.cardBorder.copy(alpha = 0.45f))

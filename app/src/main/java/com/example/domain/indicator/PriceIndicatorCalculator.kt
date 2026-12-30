@@ -83,9 +83,45 @@ object PriceIndicatorCalculator {
                 )
                 PriceIndicatorSource.MIDDLE_BB -> computeSmaSeries(closes, period = 20)
                 PriceIndicatorSource.ICHIMOKU_TENKAN -> computeKijunSeries(highs, lows, period = 9)
-                // SMA/EMA are parameterized by operand.period and resolved in computeReading()
+                PriceIndicatorSource.VOLUME -> DoubleArray(n) { i -> volumes[i].toDouble() }
+                PriceIndicatorSource.RSI -> {
+                    val rsi = TechnicalIndicators.computeRsiSeries(closes.toList(), period = 14)
+                    DoubleArray(n) { i -> rsi.getOrNull(i) ?: Double.NaN }
+                }
+                PriceIndicatorSource.MACD -> {
+                    val macd = TechnicalIndicators.computeMacdSeries(closes.toList())
+                    DoubleArray(n) { i -> macd.macdLine.getOrNull(i) ?: Double.NaN }
+                }
+                // SMA/EMA are parameterized by operand.period and resolved in computeReading();
+                // SINGLE and score/VG-MTF/global fields are resolved directly before series lookup.
                 PriceIndicatorSource.SMA,
-                PriceIndicatorSource.EMA -> closes
+                PriceIndicatorSource.EMA,
+                PriceIndicatorSource.SINGLE,
+                PriceIndicatorSource.SCORE_TS,
+                PriceIndicatorSource.SCORE_FS,
+                PriceIndicatorSource.SCORE_RS,
+                PriceIndicatorSource.SCORE_SS,
+                PriceIndicatorSource.SCORE_MS,
+                PriceIndicatorSource.SCORE_MAS,
+                PriceIndicatorSource.SCORE_TOT,
+                PriceIndicatorSource.VG_MTF,
+                PriceIndicatorSource.F_PCT,
+                PriceIndicatorSource.CHANGE_PCT,
+                PriceIndicatorSource.DOWN_52W_HIGH,
+                PriceIndicatorSource.UP_52W_LOW,
+                PriceIndicatorSource.RETURN_1D,
+                PriceIndicatorSource.RETURN_1W,
+                PriceIndicatorSource.RETURN_1M,
+                PriceIndicatorSource.RETURN_3M,
+                PriceIndicatorSource.RETURN_6M,
+                PriceIndicatorSource.RETURN_1Y,
+                PriceIndicatorSource.RETURN_3Y,
+                PriceIndicatorSource.RETURN_5Y,
+                PriceIndicatorSource.MARKET_CAP,
+                PriceIndicatorSource.PE_RATIO,
+                PriceIndicatorSource.OPM_PCT,
+                PriceIndicatorSource.NPM_PCT,
+                PriceIndicatorSource.EBITDA_PCT -> closes
             }
             computed.compareAndSet(idx, null, result)
             return computed.get(idx) ?: result
@@ -93,10 +129,11 @@ object PriceIndicatorCalculator {
     }
 
     fun computeBarValue(candle: OhlcCandle, source: PriceIndicatorSource): Double = when (source) {
-        PriceIndicatorSource.CLOSE -> candle.close
+        PriceIndicatorSource.CLOSE, PriceIndicatorSource.SINGLE -> candle.close
         PriceIndicatorSource.OPEN -> candle.open
         PriceIndicatorSource.HIGH -> candle.high
         PriceIndicatorSource.LOW -> candle.low
+        PriceIndicatorSource.VOLUME -> candle.volume.toDouble()
         PriceIndicatorSource.HL2 -> (candle.high + candle.low) / 2.0
         PriceIndicatorSource.HLC3 -> (candle.high + candle.low + candle.close) / 3.0
         PriceIndicatorSource.OHLC4 -> (candle.open + candle.high + candle.low + candle.close) / 4.0
@@ -243,6 +280,71 @@ object PriceIndicatorCalculator {
         referenceTimeSec: Long = defaultReferenceTimeSec(stock),
         precomputedCandles: List<OhlcCandle>? = null
     ): IndicatorPairReading? {
+        // Constant numeric Single operand (0 network calls, no candles required)
+        if (operand.source == PriceIndicatorSource.SINGLE && operand.constantValue != null && operand.constantValue.isFinite()) {
+            return IndicatorPairReading(previous = operand.constantValue, current = operand.constantValue)
+        }
+        // Cached UnifiedScoreEngine, VG-MTF, returns, 52W & fundamental fields (0 network calls)
+        if (operand.source.isScoreOrGlobal) {
+            val cachedScore: Double? = when (operand.source) {
+                PriceIndicatorSource.VG_MTF -> {
+                    val vgTf = when (operand.timeframe) {
+                        PriceIndicatorTimeframe.M1 -> com.example.data.repository.VgTimeframe.M1
+                        PriceIndicatorTimeframe.M5 -> com.example.data.repository.VgTimeframe.M5
+                        PriceIndicatorTimeframe.M10 -> com.example.data.repository.VgTimeframe.M10
+                        PriceIndicatorTimeframe.M15 -> com.example.data.repository.VgTimeframe.M15
+                        PriceIndicatorTimeframe.M30 -> com.example.data.repository.VgTimeframe.M30
+                        PriceIndicatorTimeframe.H1 -> com.example.data.repository.VgTimeframe.H1
+                        PriceIndicatorTimeframe.W1, PriceIndicatorTimeframe.MO1 -> com.example.data.repository.VgTimeframe.W1
+                        PriceIndicatorTimeframe.D1 -> com.example.data.repository.VgTimeframe.D1
+                    }
+                    com.example.data.repository.UnifiedVolumeGainerEngine.getScore(stock.metadata.symbol, vgTf)?.toDouble()
+                }
+                PriceIndicatorSource.CHANGE_PCT -> stock.changePercent.takeIf { it.isFinite() }
+                PriceIndicatorSource.DOWN_52W_HIGH -> {
+                    if (stock.week52High > 0.0 && stock.lastPrice > 0.0) {
+                        ((stock.week52High - stock.lastPrice) / stock.week52High) * 100.0
+                    } else {
+                        abs(stock.downFrom52WHighPercent).takeIf { it.isFinite() }
+                    }
+                }
+                PriceIndicatorSource.UP_52W_LOW -> {
+                    if (stock.week52Low > 0.0 && stock.lastPrice > 0.0) {
+                        ((stock.lastPrice - stock.week52Low) / stock.week52Low) * 100.0
+                    } else {
+                        stock.upFrom52WLowPercent.takeIf { it.isFinite() }
+                    }
+                }
+                PriceIndicatorSource.RETURN_1D -> stock.returnSummary.return1D ?: stock.changePercent.takeIf { it.isFinite() }
+                PriceIndicatorSource.RETURN_1W -> stock.returnSummary.return1W
+                PriceIndicatorSource.RETURN_1M -> stock.returnSummary.return1M
+                PriceIndicatorSource.RETURN_3M -> stock.returnSummary.return3M
+                PriceIndicatorSource.RETURN_6M -> stock.returnSummary.return6M
+                PriceIndicatorSource.RETURN_1Y -> stock.returnSummary.return1Y
+                PriceIndicatorSource.RETURN_3Y -> stock.returnSummary.return3Y
+                PriceIndicatorSource.RETURN_5Y -> stock.returnSummary.return5Y
+                PriceIndicatorSource.MARKET_CAP -> stock.metadata.marketCapCr.takeIf { it > 0L }?.toDouble()
+                PriceIndicatorSource.PE_RATIO -> stock.fundamentalSummary.metrics.peRatio.takeIf { it.isFinite() && it > 0.0 }
+                PriceIndicatorSource.OPM_PCT -> stock.marginSummary.opmPct
+                PriceIndicatorSource.NPM_PCT -> stock.marginSummary.npmPct
+                PriceIndicatorSource.EBITDA_PCT -> stock.marginSummary.ebitdaMarginPct
+                else -> {
+                    val u = UnifiedScoreEngine.getCached(stock.metadata.symbol)
+                    when (operand.source) {
+                        PriceIndicatorSource.SCORE_TS -> (u?.tsScore ?: stock.technicals.technicalScore).toDouble()
+                        PriceIndicatorSource.SCORE_FS -> (u?.fsScore ?: stock.fundamentalSummary.fundamentalScore).toDouble()
+                        PriceIndicatorSource.SCORE_RS -> u?.rsScore?.toDouble()
+                        PriceIndicatorSource.SCORE_SS -> u?.ssScore?.toDouble()
+                        PriceIndicatorSource.SCORE_MS -> u?.msScore?.toDouble()
+                        PriceIndicatorSource.SCORE_MAS -> u?.masScore?.toDouble()
+                        PriceIndicatorSource.SCORE_TOT -> u?.totalScore?.toDouble()
+                        PriceIndicatorSource.F_PCT -> u?.ssSummary?.pdfQoqPct ?: stock.shareholdingPdf?.qoqChangePct
+                        else -> null
+                    }
+                }
+            }
+            return cachedScore?.takeIf { it.isFinite() }?.let { IndicatorPairReading(previous = it, current = it) }
+        }
         val candles = precomputedCandles ?: candlesForTimeframe(
             stock = stock,
             timeframe = operand.timeframe,
@@ -489,7 +591,17 @@ object PriceIndicatorCalculator {
         }
 
         val left = computeReading(stock, rule.left, useIncomplete, referenceTimeSec, leftCandles) ?: return false
-        val right = computeReading(stock, rule.right, useIncomplete, referenceTimeSec, rightCandles) ?: return false
+        val right = if (rule.operator == PriceComparisonOperator.MAX || rule.operator == PriceComparisonOperator.MIN) {
+            val rangeOp = if (rule.right.rangeMode == PriceIndicatorRangeMode.SINGLE) {
+                rule.right.copy(
+                    rangeMode = if (rule.operator == PriceComparisonOperator.MAX) PriceIndicatorRangeMode.MAX_N else PriceIndicatorRangeMode.MIN_N,
+                    rangeLength = rule.right.rangeLength.coerceIn(2, 500)
+                )
+            } else rule.right
+            computeReading(stock, rangeOp, useIncomplete, referenceTimeSec, rightCandles) ?: return false
+        } else {
+            computeReading(stock, rule.right, useIncomplete, referenceTimeSec, rightCandles) ?: return false
+        }
 
         return when (rule.operator) {
             PriceComparisonOperator.GREATER_THAN -> left.current > right.current
@@ -507,6 +619,8 @@ object PriceIndicatorCalculator {
                 val rp = right.previous ?: return false
                 lp >= rp && left.current < right.current
             }
+            PriceComparisonOperator.MAX -> left.current >= right.current - RELATIVE_EPSILON
+            PriceComparisonOperator.MIN -> left.current <= right.current + RELATIVE_EPSILON
         }
     }
 

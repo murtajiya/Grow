@@ -19,8 +19,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -49,6 +52,7 @@ import com.example.domain.indicator.StockAttributeEngine
 import com.example.domain.model.ConditionMatchMode
 import com.example.domain.model.PriceMaComparisonOperator
 import com.example.domain.model.ScreenerConditionConfig
+import com.example.domain.model.ScreenerMetricCatalog
 import com.example.domain.model.UnifiedScoreGateRule
 import com.example.domain.model.UnifiedScoreMetric
 import com.example.domain.model.defaultUnifiedScoreGateRules
@@ -464,11 +468,20 @@ private fun UnifiedScoreGateRuleRow(
 }
 
 private fun nextComparisonOperator(current: PriceMaComparisonOperator): PriceMaComparisonOperator = when (current) {
-    PriceMaComparisonOperator.GT -> PriceMaComparisonOperator.GTE
-    PriceMaComparisonOperator.GTE -> PriceMaComparisonOperator.LT
-    PriceMaComparisonOperator.LT -> PriceMaComparisonOperator.LTE
-    PriceMaComparisonOperator.LTE -> PriceMaComparisonOperator.GT
+    PriceMaComparisonOperator.GTE -> PriceMaComparisonOperator.GT
+    PriceMaComparisonOperator.GT -> PriceMaComparisonOperator.LTE
+    PriceMaComparisonOperator.LTE -> PriceMaComparisonOperator.LT
+    PriceMaComparisonOperator.LT -> PriceMaComparisonOperator.EQ
+    PriceMaComparisonOperator.EQ -> PriceMaComparisonOperator.GTE
 }
+
+private val THRESHOLD_OPERATORS: List<PriceMaComparisonOperator> = listOf(
+    PriceMaComparisonOperator.GTE,
+    PriceMaComparisonOperator.GT,
+    PriceMaComparisonOperator.LTE,
+    PriceMaComparisonOperator.LT,
+    PriceMaComparisonOperator.EQ
+)
 
 private fun formatScoreThreshold(value: Double): String {
     val clamped = value.coerceIn(0.0, 100.0)
@@ -476,6 +489,15 @@ private fun formatScoreThreshold(value: Double): String {
         clamped.toLong().toString()
     } else {
         String.format(Locale.US, "%.1f", clamped)
+    }
+}
+
+private fun formatMetricThreshold(value: Double): String {
+    if (!value.isFinite()) return "0"
+    return if (abs(value - value.toLong()) < 1e-6) {
+        value.toLong().toString()
+    } else {
+        String.format(Locale.US, "%.2f", value).trimEnd('0').trimEnd('.')
     }
 }
 
@@ -498,8 +520,6 @@ fun buildUnifiedScoreGateSubtitle(cfg: ScreenerConditionConfig): String {
         }
     }
 }
-
-private val INLINE_SCORE_PRESETS = listOf(50, 60, 70, 80)
 
 /**
  * Computes the average score for [metric] (or combined Total Score when [metric] is null)
@@ -575,9 +595,13 @@ fun InlineSectionScoreBadge(
 ) {
     val marketColors = LocalMarketColors.current
     val avgScore = rememberCachedAverageScore(metric)
-    val badgeText = remember(metric, cfg.inlineScoreEnabled, cfg.inlineScoreOperator, cfg.inlineScoreThreshold, cfg.priceVsMaRules, avgScore) {
+    val selectedEntry = remember(cfg.inlineScoreMetricKey, metric) {
+        ScreenerMetricCatalog.findByKey(cfg.inlineScoreMetricKey)
+            ?: ScreenerMetricCatalog.findByUnifiedScoreMetric(metric)
+    }
+    val badgeText = remember(selectedEntry, metric, cfg.inlineScoreEnabled, cfg.inlineScoreOperator, cfg.inlineScoreThreshold, cfg.priceVsMaRules, avgScore) {
         if (cfg.inlineScoreEnabled) {
-            "${metric.shortLabel} ${cfg.inlineScoreOperator.symbol} ${formatScoreThreshold(cfg.inlineScoreThreshold)}"
+            "${selectedEntry.shortLabel} ${cfg.inlineScoreOperator.symbol} ${formatMetricThreshold(cfg.inlineScoreThreshold)}"
         } else if (metric == UnifiedScoreMetric.MAS) {
             val activeEmas = cfg.priceVsMaRules.count { it.enabled }
             val totalEmas = cfg.priceVsMaRules.size
@@ -613,8 +637,9 @@ fun InlineSectionScoreBadge(
 }
 
 /**
- * Compact inline score threshold filter (`>=`, `>`, `<=`, `<`, value `0–100`) with one-tap
- * preset chips (`≥ 50`, `≥ 60`, `≥ 70`, `≥ 80`) embedded inside screener condition sections.
+ * Single clean horizontal numeric-threshold row: `[Metric▾]  [Op▾]  [Value]`.
+ * Backed by [ScreenerMetricCatalog.canonicalMetrics] with zero duplicate metrics
+ * and zero preset/suggestion chip clutter.
  */
 @Composable
 fun InlineScoreFilterStrip(
@@ -624,186 +649,231 @@ fun InlineScoreFilterStrip(
     modifier: Modifier = Modifier
 ) {
     val marketColors = LocalMarketColors.current
-    val metricKey = metric.name.lowercase(Locale.US)
-    var textValue by remember(metric) { mutableStateOf(formatScoreThreshold(cfg.inlineScoreThreshold)) }
+    val selectedEntry = remember(cfg.inlineScoreMetricKey, metric) {
+        ScreenerMetricCatalog.findByKey(cfg.inlineScoreMetricKey)
+            ?: ScreenerMetricCatalog.findByUnifiedScoreMetric(metric)
+    }
+    val metricKey = selectedEntry.key
+    val allMetrics = remember { ScreenerMetricCatalog.canonicalMetrics }
+    var metricMenuExpanded by remember { mutableStateOf(false) }
+    var opMenuExpanded by remember { mutableStateOf(false) }
+    var textValue by remember(metricKey) { mutableStateOf(formatMetricThreshold(cfg.inlineScoreThreshold)) }
+
     LaunchedEffect(cfg.inlineScoreThreshold) {
         val parsed = textValue.toDoubleOrNull()
         if (parsed == null || abs(parsed - cfg.inlineScoreThreshold) > 1e-6) {
-            textValue = formatScoreThreshold(cfg.inlineScoreThreshold)
+            textValue = formatMetricThreshold(cfg.inlineScoreThreshold)
         }
     }
 
-    Surface(
-        shape = RoundedCornerShape(9.dp),
-        color = if (cfg.inlineScoreEnabled) {
-            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.22f)
-        } else {
-            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f)
-        },
-        border = BorderStroke(
-            width = 1.dp,
-            color = if (cfg.inlineScoreEnabled) {
-                MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
-            } else {
-                marketColors.cardBorder
-            }
-        ),
+    Row(
         modifier = modifier
             .fillMaxWidth()
-            .testTag("inline_score_strip_$metricKey")
+            .testTag("inline_score_strip_$metricKey"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(5.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(7.dp),
+        // 1. [Metric▾] dropdown (all canonical deduplicated scores & metrics)
+        Box {
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = if (cfg.inlineScoreEnabled) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.surfaceVariant
+                },
+                border = BorderStroke(
+                    width = 1.dp,
                     color = if (cfg.inlineScoreEnabled) {
                         MaterialTheme.colorScheme.primary
                     } else {
-                        MaterialTheme.colorScheme.surfaceVariant
-                    },
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .height(28.dp)
-                        .width(52.dp)
-                        .clickable {
-                            onUpdate { cur -> cur.copy(inlineScoreEnabled = !cur.inlineScoreEnabled) }
-                        }
-                        .testTag("inline_score_toggle_$metricKey")
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Text(
-                            text = metric.shortLabel,
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                            fontWeight = FontWeight.Bold,
-                            color = if (cfg.inlineScoreEnabled) {
-                                MaterialTheme.colorScheme.onPrimary
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                            maxLines = 1
-                        )
+                        marketColors.cardBorder
                     }
-                }
-
-                Surface(
-                    shape = RoundedCornerShape(7.dp),
-                    color = MaterialTheme.colorScheme.secondaryContainer,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .height(28.dp)
-                        .width(44.dp)
-                        .clickable {
-                            val nextOp = nextComparisonOperator(cfg.inlineScoreOperator)
-                            onUpdate { cur -> cur.copy(inlineScoreEnabled = true, inlineScoreOperator = nextOp) }
-                        }
-                        .testTag("inline_score_op_$metricKey")
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Text(
-                            text = cfg.inlineScoreOperator.symbol,
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                }
-
-                OutlinedTextField(
-                    value = textValue,
-                    onValueChange = { raw ->
-                        val cleaned = raw.filter { it.isDigit() || it == '.' }
-                        textValue = cleaned
-                        cleaned.toDoubleOrNull()?.let { parsed ->
-                            val clamped = parsed.coerceIn(0.0, 100.0)
-                            onUpdate { cur ->
-                                cur.copy(inlineScoreEnabled = true, inlineScoreThreshold = clamped)
-                            }
-                        }
-                    },
-                    singleLine = true,
-                    placeholder = { Text("0–100", style = MaterialTheme.typography.labelSmall) },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    textStyle = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                    shape = RoundedCornerShape(8.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("inline_score_input_$metricKey")
-                )
-            }
-
-            Row(
+                ),
+                onClick = { metricMenuExpanded = true },
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .minimumInteractiveComponentSize()
+                    .height(40.dp)
+                    .testTag("inline_score_metric_$metricKey")
             ) {
-                Text(
-                    text = "Presets:",
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
-                    color = marketColors.subtleText
-                )
-                INLINE_SCORE_PRESETS.forEach { preset ->
-                    val isSelected = cfg.inlineScoreEnabled &&
-                        cfg.inlineScoreOperator == PriceMaComparisonOperator.GTE &&
-                        abs(cfg.inlineScoreThreshold - preset.toDouble()) < 1e-6
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = if (isSelected) {
-                            MaterialTheme.colorScheme.primary
+                Row(
+                    modifier = Modifier.padding(start = 10.dp, end = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = selectedEntry.shortLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = if (cfg.inlineScoreEnabled) {
+                            MaterialTheme.colorScheme.onPrimary
                         } else {
-                            MaterialTheme.colorScheme.surface
+                            MaterialTheme.colorScheme.onSurfaceVariant
                         },
-                        border = BorderStroke(
-                            1.dp,
-                            if (isSelected) MaterialTheme.colorScheme.primary else marketColors.cardBorder
-                        ),
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .height(24.dp)
-                            .clickable {
-                                onUpdate { cur ->
-                                    cur.copy(
-                                        inlineScoreEnabled = true,
-                                        inlineScoreOperator = PriceMaComparisonOperator.GTE,
-                                        inlineScoreThreshold = preset.toDouble()
-                                    )
-                                }
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.ArrowDropDown,
+                        contentDescription = "Select metric",
+                        tint = if (cfg.inlineScoreEnabled) {
+                            MaterialTheme.colorScheme.onPrimary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+            DropdownMenu(
+                expanded = metricMenuExpanded,
+                onDismissRequest = { metricMenuExpanded = false },
+                modifier = Modifier.heightIn(max = 320.dp)
+            ) {
+                allMetrics.forEach { entry ->
+                    DropdownMenuItem(
+                        text = {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = entry.label,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = if (entry.key == selectedEntry.key) FontWeight.Bold else FontWeight.Normal,
+                                    color = if (entry.key == selectedEntry.key) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                Text(
+                                    text = entry.category,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                                    color = marketColors.subtleText,
+                                    modifier = Modifier.padding(start = 10.dp)
+                                )
                             }
-                            .testTag("inline_score_preset_${metricKey}_$preset")
-                    ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier.padding(horizontal = 8.dp)
-                        ) {
-                            Text(
-                                text = "≥ $preset",
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontSize = 9.5.sp,
-                                    fontWeight = FontWeight.Bold
-                                ),
-                                color = if (isSelected) {
-                                    MaterialTheme.colorScheme.onPrimary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurface
-                                },
-                                maxLines = 1,
-                                softWrap = false
-                            )
+                        },
+                        onClick = {
+                            metricMenuExpanded = false
+                            val nextDefault = entry.defaultThreshold
+                            textValue = formatMetricThreshold(nextDefault)
+                            onUpdate { cur ->
+                                cur.copy(
+                                    inlineScoreEnabled = true,
+                                    inlineScoreMetricKey = entry.key,
+                                    inlineScoreThreshold = nextDefault
+                                )
+                            }
                         }
-                    }
+                    )
                 }
             }
         }
+
+        // 2. [Op▾] dropdown: >=, >, <=, <, ==
+        Box {
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
+                onClick = { opMenuExpanded = true },
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .height(40.dp)
+                    .testTag("inline_score_op_$metricKey")
+            ) {
+                Row(
+                    modifier = Modifier.padding(start = 10.dp, end = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(1.dp)
+                ) {
+                    Text(
+                        text = cfg.inlineScoreOperator.symbol,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.ArrowDropDown,
+                        contentDescription = "Select operator",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+            DropdownMenu(
+                expanded = opMenuExpanded,
+                onDismissRequest = { opMenuExpanded = false }
+            ) {
+                THRESHOLD_OPERATORS.forEach { op ->
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = op.symbol,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = if (op == cfg.inlineScoreOperator) FontWeight.Bold else FontWeight.Normal,
+                                color = if (op == cfg.inlineScoreOperator) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                }
+                            )
+                        },
+                        onClick = {
+                            opMenuExpanded = false
+                            onUpdate { cur ->
+                                cur.copy(
+                                    inlineScoreEnabled = true,
+                                    inlineScoreOperator = op
+                                )
+                            }
+                        }
+                    )
+                }
+            }
+        }
+
+        // 3. [Value] numeric input box
+        OutlinedTextField(
+            value = textValue,
+            onValueChange = { raw ->
+                val cleaned = raw.filterIndexed { idx, ch ->
+                    ch.isDigit() || ch == '.' || (selectedEntry.allowNegative && ch == '-' && idx == 0)
+                }
+                textValue = cleaned
+                cleaned.toDoubleOrNull()?.let { parsed ->
+                    val clamped = parsed.coerceIn(selectedEntry.minValue, selectedEntry.maxValue)
+                    onUpdate { cur ->
+                        cur.copy(
+                            inlineScoreEnabled = true,
+                            inlineScoreMetricKey = selectedEntry.key,
+                            inlineScoreThreshold = clamped
+                        )
+                    }
+                }
+            },
+            singleLine = true,
+            placeholder = {
+                Text(
+                    text = formatMetricThreshold(selectedEntry.defaultThreshold),
+                    style = MaterialTheme.typography.labelSmall
+                )
+            },
+            keyboardOptions = KeyboardOptions(
+                keyboardType = if (selectedEntry.allowNegative) KeyboardType.Text else KeyboardType.Decimal
+            ),
+            textStyle = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+            shape = RoundedCornerShape(8.dp),
+            modifier = Modifier
+                .weight(1f)
+                .testTag("inline_score_input_$metricKey")
+        )
     }
 }

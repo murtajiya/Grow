@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -32,6 +33,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -82,6 +84,8 @@ import com.example.domain.model.DynamicIndicatorMetric
 import com.example.domain.model.DynamicIndicatorRule
 import com.example.domain.model.ScoreRating
 import com.example.domain.model.ScreenerConditionConfig
+import com.example.domain.model.ScreenerMetricCatalog
+import com.example.domain.model.ScreenerMetricEntry
 import com.example.domain.model.TechnicalScoreConditionRule
 import com.example.domain.model.VolumeConditionRule
 import com.example.domain.model.VolumeGainerOperator
@@ -2715,7 +2719,7 @@ internal fun PriceVsMaSectionEditor(
                                             val legacyOp = when (op) {
                                                 PriceMaComparisonOperator.LT, PriceMaComparisonOperator.LTE ->
                                                     RuleComparisonOperator.LESS_THAN
-                                                PriceMaComparisonOperator.GT, PriceMaComparisonOperator.GTE ->
+                                                PriceMaComparisonOperator.GT, PriceMaComparisonOperator.GTE, PriceMaComparisonOperator.EQ ->
                                                     RuleComparisonOperator.GREATER_THAN
                                             }
                                             it.copy(operator = legacyOp, comparisonOp = op)
@@ -3073,6 +3077,267 @@ private data class PriceIndicatorQuickPreset(
     val buildRule: (selectedIntradayTf: PriceIndicatorTimeframe) -> PriceIndicatorConditionRule
 )
 
+internal data class PriceIndicatorTemplateOption(
+    val id: String,
+    val label: String,
+    val hint: String,
+    val normalizedKey: String,
+    val buildRule: () -> PriceIndicatorConditionRule
+)
+
+private fun normalizeTemplateKey(raw: String): String =
+    raw.lowercase(Locale.US).replace(Regex("\\s+"), "")
+
+internal val deduplicatedPriceIndicatorTemplates: List<PriceIndicatorTemplateOption> = listOf(
+    PriceIndicatorTemplateOption(
+        id = "tpl_c_gt_0h",
+        label = "(0) 1D Close > (0) 1D High",
+        hint = "Price Indicators • Live breakout above day high",
+        normalizedKey = normalizeTemplateKey("(0)1dclose>(0)1dhigh")
+    ) {
+        PriceIndicatorConditionRule(
+            id = nextRuleId("pi"),
+            left = PriceIndicatorOperand(source = PriceIndicatorSource.CLOSE, timeframe = PriceIndicatorTimeframe.D1, candleOffset = 0),
+            operator = PriceComparisonOperator.GREATER_THAN,
+            right = PriceIndicatorOperand(source = PriceIndicatorSource.HIGH, timeframe = PriceIndicatorTimeframe.D1, candleOffset = 0)
+        )
+    },
+    PriceIndicatorTemplateOption(
+        id = "tpl_c_gt_m1h",
+        label = "(0) 1D Close > (-1) 1D High",
+        hint = "Price Indicators • Above previous candle high",
+        normalizedKey = normalizeTemplateKey("(0)1dclose>(-1)1dhigh")
+    ) {
+        PriceIndicatorConditionRule(
+            id = nextRuleId("pi"),
+            left = PriceIndicatorOperand(source = PriceIndicatorSource.CLOSE, timeframe = PriceIndicatorTimeframe.D1, candleOffset = 0),
+            operator = PriceComparisonOperator.GREATER_THAN,
+            right = PriceIndicatorOperand(source = PriceIndicatorSource.HIGH, timeframe = PriceIndicatorTimeframe.D1, candleOffset = 1)
+        )
+    },
+    PriceIndicatorTemplateOption(
+        id = "tpl_c_gt_m1l",
+        label = "(0) 1D Close > (-1) 1D Low",
+        hint = "Price Indicators • Above previous candle low",
+        normalizedKey = normalizeTemplateKey("(0)1dclose>(-1)1dlow")
+    ) {
+        PriceIndicatorConditionRule(
+            id = nextRuleId("pi"),
+            left = PriceIndicatorOperand(source = PriceIndicatorSource.CLOSE, timeframe = PriceIndicatorTimeframe.D1, candleOffset = 0),
+            operator = PriceComparisonOperator.GREATER_THAN,
+            right = PriceIndicatorOperand(source = PriceIndicatorSource.LOW, timeframe = PriceIndicatorTimeframe.D1, candleOffset = 1)
+        )
+    },
+    PriceIndicatorTemplateOption(
+        id = "tpl_c_gt_st",
+        label = "(0) 1D Close > (0) 1D Supertrend",
+        hint = "Price Indicators • Bullish above Supertrend(10,3)",
+        normalizedKey = normalizeTemplateKey("(0)1dclose>(0)1dsupertrend")
+    ) {
+        PriceIndicatorConditionRule(
+            id = nextRuleId("pi"),
+            left = PriceIndicatorOperand(source = PriceIndicatorSource.CLOSE, timeframe = PriceIndicatorTimeframe.D1, candleOffset = 0),
+            operator = PriceComparisonOperator.GREATER_THAN,
+            right = PriceIndicatorOperand(source = PriceIndicatorSource.SUPERTREND, timeframe = PriceIndicatorTimeframe.D1, candleOffset = 0)
+        )
+    },
+    PriceIndicatorTemplateOption(
+        id = "tpl_c_gt_vwap",
+        label = "(0) 15m Close > (0) 15m VWAP",
+        hint = "Price Indicators • 15m Close above session VWAP",
+        normalizedKey = normalizeTemplateKey("(0)15mclose>(0)15mvwap")
+    ) {
+        PriceIndicatorConditionRule(
+            id = nextRuleId("pi"),
+            left = PriceIndicatorOperand(source = PriceIndicatorSource.CLOSE, timeframe = PriceIndicatorTimeframe.M15, candleOffset = 0),
+            operator = PriceComparisonOperator.GREATER_THAN,
+            right = PriceIndicatorOperand(source = PriceIndicatorSource.VWAP, timeframe = PriceIndicatorTimeframe.M15, candleOffset = 0)
+        )
+    },
+    PriceIndicatorTemplateOption(
+        id = "tpl_c_gt_ema20",
+        label = "(0) 1D Close > (0) 1D EMA(20)",
+        hint = "Price Indicators • Above 20-period EMA",
+        normalizedKey = normalizeTemplateKey("(0)1dclose>(0)1dema20")
+    ) {
+        PriceIndicatorConditionRule(
+            id = nextRuleId("pi"),
+            left = PriceIndicatorOperand(source = PriceIndicatorSource.CLOSE, timeframe = PriceIndicatorTimeframe.D1, candleOffset = 0),
+            operator = PriceComparisonOperator.GREATER_THAN,
+            right = PriceIndicatorOperand(source = PriceIndicatorSource.EMA, timeframe = PriceIndicatorTimeframe.D1, period = 20, candleOffset = 0)
+        )
+    },
+    PriceIndicatorTemplateOption(
+        id = "tpl_c_gt_ema50",
+        label = "(0) 1D Close > (0) 1D EMA(50)",
+        hint = "Price Indicators • Above 50-period EMA",
+        normalizedKey = normalizeTemplateKey("(0)1dclose>(0)1dema50")
+    ) {
+        PriceIndicatorConditionRule(
+            id = nextRuleId("pi"),
+            left = PriceIndicatorOperand(source = PriceIndicatorSource.CLOSE, timeframe = PriceIndicatorTimeframe.D1, candleOffset = 0),
+            operator = PriceComparisonOperator.GREATER_THAN,
+            right = PriceIndicatorOperand(source = PriceIndicatorSource.EMA, timeframe = PriceIndicatorTimeframe.D1, period = 50, candleOffset = 0)
+        )
+    },
+    PriceIndicatorTemplateOption(
+        id = "tpl_c_gt_sma20",
+        label = "(0) 1D Close > (0) 1D SMA(20)",
+        hint = "Price Indicators • Above 20-period SMA",
+        normalizedKey = normalizeTemplateKey("(0)1dclose>(0)1dsma20")
+    ) {
+        PriceIndicatorConditionRule(
+            id = nextRuleId("pi"),
+            left = PriceIndicatorOperand(source = PriceIndicatorSource.CLOSE, timeframe = PriceIndicatorTimeframe.D1, candleOffset = 0),
+            operator = PriceComparisonOperator.GREATER_THAN,
+            right = PriceIndicatorOperand(source = PriceIndicatorSource.SMA, timeframe = PriceIndicatorTimeframe.D1, period = 20, candleOffset = 0)
+        )
+    },
+    PriceIndicatorTemplateOption(
+        id = "tpl_c_gt_sma200",
+        label = "(0) 1D Close > (0) 1D SMA(200)",
+        hint = "Price Indicators • Above 200-period SMA",
+        normalizedKey = normalizeTemplateKey("(0)1dclose>(0)1dsma200")
+    ) {
+        PriceIndicatorConditionRule(
+            id = nextRuleId("pi"),
+            left = PriceIndicatorOperand(source = PriceIndicatorSource.CLOSE, timeframe = PriceIndicatorTimeframe.D1, candleOffset = 0),
+            operator = PriceComparisonOperator.GREATER_THAN,
+            right = PriceIndicatorOperand(source = PriceIndicatorSource.SMA, timeframe = PriceIndicatorTimeframe.D1, period = 200, candleOffset = 0)
+        )
+    },
+    PriceIndicatorTemplateOption(
+        id = "tpl_c_x_ema20",
+        label = "(0) 1D Close Crosses Above (0) 1D EMA(20)",
+        hint = "Price Indicators • Fresh EMA(20) crossover",
+        normalizedKey = normalizeTemplateKey("(0)1dclosecrossesabove(0)1dema20")
+    ) {
+        PriceIndicatorConditionRule(
+            id = nextRuleId("pi"),
+            left = PriceIndicatorOperand(source = PriceIndicatorSource.CLOSE, timeframe = PriceIndicatorTimeframe.D1, candleOffset = 0),
+            operator = PriceComparisonOperator.CROSSES_ABOVE,
+            right = PriceIndicatorOperand(source = PriceIndicatorSource.EMA, timeframe = PriceIndicatorTimeframe.D1, period = 20, candleOffset = 0)
+        )
+    },
+    PriceIndicatorTemplateOption(
+        id = "tpl_c_x_vwap",
+        label = "(0) 15m Close Crosses Above (0) 15m VWAP",
+        hint = "Price Indicators • 15m fresh VWAP breakout",
+        normalizedKey = normalizeTemplateKey("(0)15mclosecrossesabove(0)15mvwap")
+    ) {
+        PriceIndicatorConditionRule(
+            id = nextRuleId("pi"),
+            left = PriceIndicatorOperand(source = PriceIndicatorSource.CLOSE, timeframe = PriceIndicatorTimeframe.M15, candleOffset = 0),
+            operator = PriceComparisonOperator.CROSSES_ABOVE,
+            right = PriceIndicatorOperand(source = PriceIndicatorSource.VWAP, timeframe = PriceIndicatorTimeframe.M15, candleOffset = 0)
+        )
+    },
+    PriceIndicatorTemplateOption(
+        id = "tpl_c_max20_h",
+        label = "(0) 1D Close Max (-1) 1D High(20)",
+        hint = "Price Indicators • 20-bar breakout high",
+        normalizedKey = normalizeTemplateKey("(0)1dclosemax(-1)1dhigh20")
+    ) {
+        PriceIndicatorConditionRule(
+            id = nextRuleId("pi"),
+            left = PriceIndicatorOperand(source = PriceIndicatorSource.CLOSE, timeframe = PriceIndicatorTimeframe.D1, candleOffset = 0),
+            operator = PriceComparisonOperator.MAX,
+            right = PriceIndicatorOperand(source = PriceIndicatorSource.HIGH, timeframe = PriceIndicatorTimeframe.D1, candleOffset = 1, rangeMode = PriceIndicatorRangeMode.MAX_N, rangeLength = 20)
+        )
+    },
+    PriceIndicatorTemplateOption(
+        id = "tpl_c_min20_l",
+        label = "(0) 1D Close Min (-1) 1D Low(20)",
+        hint = "Price Indicators • 20-bar breakdown low",
+        normalizedKey = normalizeTemplateKey("(0)1dclosemin(-1)1dlow20")
+    ) {
+        PriceIndicatorConditionRule(
+            id = nextRuleId("pi"),
+            left = PriceIndicatorOperand(source = PriceIndicatorSource.CLOSE, timeframe = PriceIndicatorTimeframe.D1, candleOffset = 0),
+            operator = PriceComparisonOperator.MIN,
+            right = PriceIndicatorOperand(source = PriceIndicatorSource.LOW, timeframe = PriceIndicatorTimeframe.D1, candleOffset = 1, rangeMode = PriceIndicatorRangeMode.MIN_N, rangeLength = 20)
+        )
+    },
+    PriceIndicatorTemplateOption(
+        id = "tpl_vol_gt_m1",
+        label = "(0) 1D Volume > (-1) 1D Volume",
+        hint = "Volume • Expanding vs previous candle",
+        normalizedKey = normalizeTemplateKey("(0)1dvolume>(-1)1dvolume")
+    ) {
+        PriceIndicatorConditionRule(
+            id = nextRuleId("pi"),
+            left = PriceIndicatorOperand(source = PriceIndicatorSource.VOLUME, timeframe = PriceIndicatorTimeframe.D1, candleOffset = 0),
+            operator = PriceComparisonOperator.GREATER_THAN,
+            right = PriceIndicatorOperand(source = PriceIndicatorSource.VOLUME, timeframe = PriceIndicatorTimeframe.D1, candleOffset = 1)
+        )
+    },
+    PriceIndicatorTemplateOption(
+        id = "tpl_rsi_gt_60",
+        label = "(0) 1D RSI(14) > 60",
+        hint = "Momentum • Bullish RSI(14) strength",
+        normalizedKey = normalizeTemplateKey("(0)1drsi>60")
+    ) {
+        PriceIndicatorConditionRule(
+            id = nextRuleId("pi"),
+            left = PriceIndicatorOperand(source = PriceIndicatorSource.RSI, timeframe = PriceIndicatorTimeframe.D1, candleOffset = 0),
+            operator = PriceComparisonOperator.GREATER_THAN,
+            right = PriceIndicatorOperand(source = PriceIndicatorSource.SINGLE, timeframe = PriceIndicatorTimeframe.D1, candleOffset = 0, constantValue = 60.0)
+        )
+    },
+    PriceIndicatorTemplateOption(
+        id = "tpl_ts_gt_65",
+        label = "TS > 65",
+        hint = "UnifiedScoreEngine • Strong Technical Score",
+        normalizedKey = normalizeTemplateKey("score_ts>65")
+    ) {
+        PriceIndicatorConditionRule(
+            id = nextRuleId("pi"),
+            left = PriceIndicatorOperand(source = PriceIndicatorSource.SCORE_TS, timeframe = PriceIndicatorTimeframe.D1, candleOffset = 0),
+            operator = PriceComparisonOperator.GREATER_THAN,
+            right = PriceIndicatorOperand(source = PriceIndicatorSource.SINGLE, timeframe = PriceIndicatorTimeframe.D1, candleOffset = 0, constantValue = 65.0)
+        )
+    },
+    PriceIndicatorTemplateOption(
+        id = "tpl_fs_gt_65",
+        label = "FS > 65",
+        hint = "UnifiedScoreEngine • Strong Fundamental Score",
+        normalizedKey = normalizeTemplateKey("score_fs>65")
+    ) {
+        PriceIndicatorConditionRule(
+            id = nextRuleId("pi"),
+            left = PriceIndicatorOperand(source = PriceIndicatorSource.SCORE_FS, timeframe = PriceIndicatorTimeframe.D1, candleOffset = 0),
+            operator = PriceComparisonOperator.GREATER_THAN,
+            right = PriceIndicatorOperand(source = PriceIndicatorSource.SINGLE, timeframe = PriceIndicatorTimeframe.D1, candleOffset = 0, constantValue = 65.0)
+        )
+    },
+    PriceIndicatorTemplateOption(
+        id = "tpl_tot_gt_70",
+        label = "TOT > 70",
+        hint = "UnifiedScoreEngine • High Total Score",
+        normalizedKey = normalizeTemplateKey("score_tot>70")
+    ) {
+        PriceIndicatorConditionRule(
+            id = nextRuleId("pi"),
+            left = PriceIndicatorOperand(source = PriceIndicatorSource.SCORE_TOT, timeframe = PriceIndicatorTimeframe.D1, candleOffset = 0),
+            operator = PriceComparisonOperator.GREATER_THAN,
+            right = PriceIndicatorOperand(source = PriceIndicatorSource.SINGLE, timeframe = PriceIndicatorTimeframe.D1, candleOffset = 0, constantValue = 70.0)
+        )
+    },
+    PriceIndicatorTemplateOption(
+        id = "tpl_vg_mtf_gt_70",
+        label = "VG-MTF > 70",
+        hint = "Volume Gainer • High Multi-TF Volume Score",
+        normalizedKey = normalizeTemplateKey("vg_mtf>70")
+    ) {
+        PriceIndicatorConditionRule(
+            id = nextRuleId("pi"),
+            left = PriceIndicatorOperand(source = PriceIndicatorSource.VG_MTF, timeframe = PriceIndicatorTimeframe.D1, candleOffset = 0),
+            operator = PriceComparisonOperator.GREATER_THAN,
+            right = PriceIndicatorOperand(source = PriceIndicatorSource.SINGLE, timeframe = PriceIndicatorTimeframe.D1, candleOffset = 0, constantValue = 70.0)
+        )
+    }
+).distinctBy { it.normalizedKey }
+
 private val priceIndicatorQuickPresets: List<PriceIndicatorQuickPreset> = listOf(
     PriceIndicatorQuickPreset("close_gt_prev_high", "Prev High") { _ ->
         PriceIndicatorConditionRule(
@@ -3275,218 +3540,13 @@ internal fun PriceIndicatorsSectionEditor(
     val hasDyn = cfg.dynamicIndicatorRules.isNotEmpty()
     val hasOtherSubRules = hasPma || hasH52 || hasL52 || hasDyn
     val showPiBuilder = hasPi || !hasOtherSubRules
-    val rules = cfg.priceIndicatorRules.ifEmpty { listOf(PriceIndicatorConditionRule(id = "pi_1")) }
+    val rules = cfg.priceIndicatorRules.ifEmpty {
+        listOf(
+            ScreenerMetricCatalog.findByKey("score_mas")!!.buildThresholdRule(id = "pi_1")
+        )
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        // Candle completion compact toggle (applies to ALL rules in #9)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            CompactTogglePill(
-                label = "Completed Candle (Close)",
-                selected = !cfg.priceIndicatorsIncludeIncomplete,
-                onClick = { onUpdate { it.copy(priceIndicatorsIncludeIncomplete = false) } },
-                testTag = "price_indicators_completed_only"
-            )
-            CompactTogglePill(
-                label = "Live Candle (LTP)",
-                selected = cfg.priceIndicatorsIncludeIncomplete,
-                onClick = { onUpdate { it.copy(priceIndicatorsIncludeIncomplete = true) } },
-                testTag = "price_indicators_include_incomplete"
-            )
-        }
-
-        // One-tap Quick Presets row
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .testTag("pi_quick_presets_row"),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            priceIndicatorQuickPresets.forEach { preset ->
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
-                    onClick = {
-                        onUpdate { c ->
-                            val selectedIntradayTf = c.priceIndicatorRules
-                                .asReversed()
-                                .firstNotNullOfOrNull { rule ->
-                                    rule.left.timeframe.takeIf { it.isIntraday }
-                                        ?: rule.right.timeframe.takeIf { it.isIntraday }
-                                }
-                                ?: PriceIndicatorTimeframe.M5
-                            val nextRule = preset.buildRule(selectedIntradayTf)
-                            val updatedRules = if (c.priceIndicatorRules.isEmpty() || c.isDefaultUntouchedPriceIndicator()) {
-                                listOf(nextRule)
-                            } else {
-                                c.priceIndicatorRules.appendRuleCapped(nextRule)
-                            }
-                            c.copy(
-                                priceIndicatorsEnabled = true,
-                                priceIndicatorRules = updatedRules
-                            )
-                        }
-                    },
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .height(30.dp)
-                        .testTag("pi_preset_${preset.id}")
-                ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier.padding(horizontal = 10.dp)
-                    ) {
-                        Text(
-                            text = preset.label,
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer,
-                            maxLines = 1
-                        )
-                    }
-                }
-            }
-        }
-
-        // Quick-add sub-rules integrated inside #9 (52W High/Low, RSI 14, Max Dist EMA20)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .testTag("pi_subrules_row"),
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            if (!hasH52) {
-                CompactTogglePill(
-                    label = "+ Down 52W High (%)",
-                    selected = false,
-                    onClick = {
-                        onUpdate { c ->
-                            c.copy(
-                                priceIndicatorsEnabled = true,
-                                downFrom52WHighEnabled = true,
-                                downFrom52WHighRules = defaultDown52WHighRules()
-                            )
-                        }
-                    },
-                    testTag = "pi_add_h52"
-                )
-            }
-            if (!hasL52) {
-                CompactTogglePill(
-                    label = "+ Up 52W Low (%)",
-                    selected = false,
-                    onClick = {
-                        onUpdate { c ->
-                            c.copy(
-                                priceIndicatorsEnabled = true,
-                                upFrom52WLowEnabled = true,
-                                upFrom52WLowRules = defaultUp52WLowRules()
-                            )
-                        }
-                    },
-                    testTag = "pi_add_l52"
-                )
-            }
-            CompactTogglePill(
-                label = "+ RSI (14) Range",
-                selected = false,
-                onClick = {
-                    val fresh = DynamicIndicatorRule(
-                        id = nextRuleId("dyn_rsi"),
-                        metric = DynamicIndicatorMetric.RSI_14_RANGE,
-                        timeframe = ChartTimeframe.M15,
-                        minValue = 45.0,
-                        maxValue = 65.0,
-                        enabled = true,
-                        label = "RSI (14) 45–65"
-                    )
-                    onUpdate { c ->
-                        c.copy(
-                            priceIndicatorsEnabled = true,
-                            dynamicIndicatorsEnabled = true,
-                            dynamicIndicatorRules = c.dynamicIndicatorRules.appendRuleCapped(fresh)
-                        )
-                    }
-                },
-                testTag = "pi_add_rsi"
-            )
-            CompactTogglePill(
-                label = "+ Max Dist EMA20 (%)",
-                selected = false,
-                onClick = {
-                    val fresh = DynamicIndicatorRule(
-                        id = nextRuleId("dyn_dema"),
-                        metric = DynamicIndicatorMetric.MAX_DIST_EMA20,
-                        timeframe = ChartTimeframe.M15,
-                        maxValue = 3.0,
-                        enabled = true,
-                        label = "Dist EMA20 ≤ +3.0%"
-                    )
-                    onUpdate { c ->
-                        c.copy(
-                            priceIndicatorsEnabled = true,
-                            dynamicIndicatorsEnabled = true,
-                            dynamicIndicatorRules = c.dynamicIndicatorRules.appendRuleCapped(fresh)
-                        )
-                    }
-                },
-                testTag = "pi_add_dist_ema20"
-            )
-            CompactTogglePill(
-                label = "+ Green Candle",
-                selected = false,
-                onClick = {
-                    val fresh = DynamicIndicatorRule(
-                        id = nextRuleId("dyn_green"),
-                        metric = DynamicIndicatorMetric.GREEN_CANDLE,
-                        timeframe = ChartTimeframe.M15,
-                        enabled = true,
-                        label = "Green Candle (Close > Open)"
-                    )
-                    onUpdate { c ->
-                        c.copy(
-                            priceIndicatorsEnabled = true,
-                            dynamicIndicatorsEnabled = true,
-                            dynamicIndicatorRules = c.dynamicIndicatorRules.appendRuleCapped(fresh)
-                        )
-                    }
-                },
-                testTag = "pi_add_green_candle"
-            )
-            CompactTogglePill(
-                label = "+ Close Near High (75%)",
-                selected = false,
-                onClick = {
-                    val fresh = DynamicIndicatorRule(
-                        id = nextRuleId("dyn_cnh"),
-                        metric = DynamicIndicatorMetric.CLOSE_NEAR_HIGH,
-                        timeframe = ChartTimeframe.M15,
-                        minValue = 75.0,
-                        enabled = true,
-                        label = "Close near High (Top 25%)"
-                    )
-                    onUpdate { c ->
-                        c.copy(
-                            priceIndicatorsEnabled = true,
-                            dynamicIndicatorsEnabled = true,
-                            dynamicIndicatorRules = c.dynamicIndicatorRules.appendRuleCapped(fresh)
-                        )
-                    }
-                },
-                testTag = "pi_add_close_near_high"
-            )
-        }
-
         if (showPiBuilder) {
             GroupLogicBar(
                 matchMode = cfg.priceIndicatorsMatchMode,
@@ -3505,7 +3565,7 @@ internal fun PriceIndicatorsSectionEditor(
                     }
                 },
                 onAddRule = {
-                    val fresh = PriceIndicatorConditionRule(id = nextRuleId("pi"))
+                    val fresh = ScreenerMetricCatalog.findByKey("score_mas")!!.buildThresholdRule(id = nextRuleId("pi"))
                     onUpdate { c ->
                         c.copy(
                             priceIndicatorsEnabled = true,
@@ -3518,7 +3578,13 @@ internal fun PriceIndicatorsSectionEditor(
 
             rules.forEachIndexed { ruleIndex, rule ->
                 key("${ruleIndex}_${rule.id}") {
-                    val summary = "${rule.left.displayLabel()} ${rule.operator.symbol} ${rule.right.displayLabel()}"
+                    val isSimpleThreshold = rule.right.source == PriceIndicatorSource.SINGLE
+                    val summary = if (isSimpleThreshold) {
+                        val leftLabel = ScreenerMetricCatalog.resolveDisplayLabel(rule.left)
+                        "$leftLabel ${rule.operator.symbol} ${rule.right.displayLabel()}"
+                    } else {
+                        "${rule.left.displayLabel()} ${rule.operator.symbol} ${rule.right.displayLabel()}"
+                    }
                     CompactRuleCard(
                         enabled = rule.enabled,
                         onToggleEnabled = {
@@ -3544,7 +3610,7 @@ internal fun PriceIndicatorsSectionEditor(
                                     }
                                 },
                                 onAddBelow = {
-                                    val fresh = PriceIndicatorConditionRule(id = nextRuleId("pi"))
+                                    val fresh = ScreenerMetricCatalog.findByKey("score_mas")!!.buildThresholdRule(id = nextRuleId("pi"))
                                     onUpdate { c ->
                                         c.copy(
                                             priceIndicatorsEnabled = true,
@@ -3567,7 +3633,7 @@ internal fun PriceIndicatorsSectionEditor(
                                             )
                                         } else {
                                             val nextRules = remaining.ifEmpty {
-                                                listOf(PriceIndicatorConditionRule(id = "pi_1"))
+                                                listOf(ScreenerMetricCatalog.findByKey("score_mas")!!.buildThresholdRule(id = "pi_1"))
                                             }
                                             c.copy(
                                                 priceIndicatorsEnabled = remaining.isNotEmpty() || stillHasOthers,
@@ -3583,27 +3649,44 @@ internal fun PriceIndicatorsSectionEditor(
                         },
                         testTag = "pi_rule_card_${rule.id}"
                     ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                            CompactOperandRow(
-                                operand = rule.left,
-                                isRightOperand = false,
-                                onUpdateOperand = { nextOp ->
+                        if (isSimpleThreshold) {
+                            SimpleMetricThresholdRow(
+                                rule = rule,
+                                onUpdateRule = { updatedRule ->
                                     onUpdate { c ->
+                                        val base = c.priceIndicatorRules.ifEmpty { listOf(rule) }
                                         c.copy(
                                             priceIndicatorsEnabled = true,
-                                            priceIndicatorRules = c.priceIndicatorRules.updateRuleById(rule.id, { it.id }) {
-                                                it.copy(left = nextOp)
-                                            }
+                                            priceIndicatorRules = base.updateRuleById(rule.id, { it.id }) { updatedRule }
                                         )
                                     }
                                 },
-                                testTagPrefix = "pi_l_${rule.id}"
+                                testTagPrefix = "pi_simple_${rule.id}"
                             )
-
+                        } else {
                             Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
+                                CompactOperandTokenGroup(
+                                    operand = rule.left,
+                                    isRightOperand = false,
+                                    onUpdateOperand = { nextOp ->
+                                        onUpdate { c ->
+                                            c.copy(
+                                                priceIndicatorsEnabled = true,
+                                                priceIndicatorRules = c.priceIndicatorRules.updateRuleById(rule.id, { it.id }) {
+                                                    it.copy(left = nextOp)
+                                                }
+                                            )
+                                        }
+                                    },
+                                    testTagPrefix = "pi_l_${rule.id}"
+                                )
+
                                 CompactDropdownPill(
                                     selectedLabel = rule.operator.symbol,
                                     options = PriceComparisonOperator.selectableOperators.map { op ->
@@ -3614,7 +3697,18 @@ internal fun PriceIndicatorsSectionEditor(
                                             c.copy(
                                                 priceIndicatorsEnabled = true,
                                                 priceIndicatorRules = c.priceIndicatorRules.updateRuleById(rule.id, { it.id }) {
-                                                    it.copy(operator = op)
+                                                    val nextRight = when (op) {
+                                                        PriceComparisonOperator.MAX -> it.right.copy(
+                                                            rangeMode = PriceIndicatorRangeMode.MAX_N,
+                                                            rangeLength = it.right.rangeLength.coerceIn(2, 500)
+                                                        )
+                                                        PriceComparisonOperator.MIN -> it.right.copy(
+                                                            rangeMode = PriceIndicatorRangeMode.MIN_N,
+                                                            rangeLength = it.right.rangeLength.coerceIn(2, 500)
+                                                        )
+                                                        else -> it.right
+                                                    }
+                                                    it.copy(operator = op, right = nextRight)
                                                 }
                                             )
                                         }
@@ -3622,28 +3716,23 @@ internal fun PriceIndicatorsSectionEditor(
                                     accent = true,
                                     testTag = "pi_op_${rule.id}"
                                 )
-                                Text(
-                                    text = "Compare against",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                    color = marketColors.subtleText
+
+                                CompactOperandTokenGroup(
+                                    operand = rule.right,
+                                    isRightOperand = true,
+                                    onUpdateOperand = { nextOp ->
+                                        onUpdate { c ->
+                                            c.copy(
+                                                priceIndicatorsEnabled = true,
+                                                priceIndicatorRules = c.priceIndicatorRules.updateRuleById(rule.id, { it.id }) {
+                                                    it.copy(right = nextOp)
+                                                }
+                                            )
+                                        }
+                                    },
+                                    testTagPrefix = "pi_r_${rule.id}"
                                 )
                             }
-
-                            CompactOperandRow(
-                                operand = rule.right,
-                                isRightOperand = true,
-                                onUpdateOperand = { nextOp ->
-                                    onUpdate { c ->
-                                        c.copy(
-                                            priceIndicatorsEnabled = true,
-                                            priceIndicatorRules = c.priceIndicatorRules.updateRuleById(rule.id, { it.id }) {
-                                                it.copy(right = nextOp)
-                                            }
-                                        )
-                                    }
-                                },
-                                testTagPrefix = "pi_r_${rule.id}"
-                            )
                         }
                     }
                 }
@@ -3755,153 +3844,303 @@ internal fun PriceIndicatorsSectionEditor(
     }
 }
 
-private sealed interface OperandOffsetChoice {
-    data object Current : OperandOffsetChoice
-    data object NAgo : OperandOffsetChoice
-    data object LegacyOneDayAgo : OperandOffsetChoice
-    data object LegacyOneWeekAgo : OperandOffsetChoice
+private val simpleThresholdOperators: List<PriceComparisonOperator> = listOf(
+    PriceComparisonOperator.GREATER_THAN_OR_EQUAL,
+    PriceComparisonOperator.GREATER_THAN,
+    PriceComparisonOperator.LESS_THAN_OR_EQUAL,
+    PriceComparisonOperator.LESS_THAN,
+    PriceComparisonOperator.EQUAL_TO
+)
+
+@Composable
+private fun SimpleMetricThresholdRow(
+    rule: PriceIndicatorConditionRule,
+    onUpdateRule: (PriceIndicatorConditionRule) -> Unit,
+    testTagPrefix: String
+) {
+    val marketColors = LocalMarketColors.current
+    val allMetrics = remember { ScreenerMetricCatalog.canonicalMetrics }
+    val selectedEntry = remember(rule.left) {
+        ScreenerMetricCatalog.findForOperand(rule.left)
+            ?: ScreenerMetricCatalog.findByKey("score_mas")!!
+    }
+    var metricMenuExpanded by remember { mutableStateOf(false) }
+    var opMenuExpanded by remember { mutableStateOf(false) }
+    val currentVal = rule.right.constantValue ?: selectedEntry.defaultThreshold
+    var textValue by remember(rule.id, selectedEntry.key) {
+        mutableStateOf(formatCompactNumber(currentVal))
+    }
+
+    LaunchedEffect(currentVal) {
+        val parsed = textValue.toDoubleOrNull()
+        if (parsed == null || kotlin.math.abs(parsed - currentVal) > 1e-6) {
+            textValue = formatCompactNumber(currentVal)
+        }
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        // [Metric▾]
+        Box {
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = MaterialTheme.colorScheme.primary,
+                onClick = { metricMenuExpanded = true },
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .height(38.dp)
+                    .testTag("${testTagPrefix}_metric")
+            ) {
+                Row(
+                    modifier = Modifier.padding(start = 10.dp, end = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = selectedEntry.shortLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onPrimary,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.ArrowDropDown,
+                        contentDescription = "Select metric",
+                        tint = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+            DropdownMenu(
+                expanded = metricMenuExpanded,
+                onDismissRequest = { metricMenuExpanded = false },
+                modifier = Modifier.heightIn(max = 320.dp)
+            ) {
+                allMetrics.forEach { entry ->
+                    DropdownMenuItem(
+                        text = {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = entry.label,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = if (entry.key == selectedEntry.key) FontWeight.Bold else FontWeight.Normal,
+                                    color = if (entry.key == selectedEntry.key) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                Text(
+                                    text = entry.category,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                                    color = marketColors.subtleText,
+                                    modifier = Modifier.padding(start = 10.dp)
+                                )
+                            }
+                        },
+                        onClick = {
+                            metricMenuExpanded = false
+                            textValue = formatCompactNumber(entry.defaultThreshold)
+                            onUpdateRule(
+                                entry.buildThresholdRule(
+                                    id = rule.id,
+                                    operator = rule.operator.takeIf { it in simpleThresholdOperators }
+                                        ?: entry.defaultOperator,
+                                    threshold = entry.defaultThreshold
+                                ).copy(enabled = rule.enabled)
+                            )
+                        }
+                    )
+                }
+            }
+        }
+
+        // [Op▾]
+        val opLabel = if (rule.operator in simpleThresholdOperators) rule.operator.symbol else ">="
+        Box {
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
+                onClick = { opMenuExpanded = true },
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .height(38.dp)
+                    .testTag("${testTagPrefix}_op")
+            ) {
+                Row(
+                    modifier = Modifier.padding(start = 10.dp, end = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(1.dp)
+                ) {
+                    Text(
+                        text = opLabel,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.ArrowDropDown,
+                        contentDescription = "Select operator",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+            DropdownMenu(
+                expanded = opMenuExpanded,
+                onDismissRequest = { opMenuExpanded = false }
+            ) {
+                simpleThresholdOperators.forEach { op ->
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = op.symbol,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = if (op == rule.operator) FontWeight.Bold else FontWeight.Normal,
+                                color = if (op == rule.operator) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                }
+                            )
+                        },
+                        onClick = {
+                            opMenuExpanded = false
+                            onUpdateRule(rule.copy(operator = op))
+                        }
+                    )
+                }
+            }
+        }
+
+        // [Value]
+        OutlinedTextField(
+            value = textValue,
+            onValueChange = { raw ->
+                val cleaned = raw.filterIndexed { idx, ch ->
+                    ch.isDigit() || ch == '.' || (selectedEntry.allowNegative && ch == '-' && idx == 0)
+                }
+                textValue = cleaned
+                cleaned.toDoubleOrNull()?.let { parsed ->
+                    val clamped = parsed.coerceIn(selectedEntry.minValue, selectedEntry.maxValue)
+                    onUpdateRule(
+                        rule.copy(
+                            right = rule.right.copy(
+                                source = PriceIndicatorSource.SINGLE,
+                                constantValue = clamped
+                            )
+                        )
+                    )
+                }
+            },
+            singleLine = true,
+            placeholder = {
+                Text(
+                    text = formatCompactNumber(selectedEntry.defaultThreshold),
+                    style = MaterialTheme.typography.labelSmall
+                )
+            },
+            keyboardOptions = KeyboardOptions(
+                keyboardType = if (selectedEntry.allowNegative) KeyboardType.Text else KeyboardType.Decimal
+            ),
+            textStyle = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+            shape = RoundedCornerShape(8.dp),
+            modifier = Modifier
+                .weight(1f)
+                .testTag("${testTagPrefix}_value")
+        )
+    }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+private val compactCandleOffsetOptions: List<Pair<Int, String>> = listOf(
+    0 to "0 (live)",
+    1 to "-1 (prev)",
+    2 to "-2",
+    3 to "-3",
+    4 to "-4",
+    5 to "-5",
+    10 to "-10",
+    20 to "-20"
+)
+
 @Composable
-private fun CompactOperandRow(
+private fun CompactOperandTokenGroup(
     operand: PriceIndicatorOperand,
     isRightOperand: Boolean,
     onUpdateOperand: (PriceIndicatorOperand) -> Unit,
     testTagPrefix: String
 ) {
-    val marketColors = LocalMarketColors.current
-    val effectiveOffset = operand.effectiveCandleOffset()
-    val offsetChoice: OperandOffsetChoice = when {
-        effectiveOffset == null && operand.lookback == PriceIndicatorLookback.ONE_DAY_AGO -> OperandOffsetChoice.LegacyOneDayAgo
-        effectiveOffset == null && operand.lookback == PriceIndicatorLookback.ONE_WEEK_AGO -> OperandOffsetChoice.LegacyOneWeekAgo
-        (effectiveOffset ?: 0) > 0 -> OperandOffsetChoice.NAgo
-        else -> OperandOffsetChoice.Current
-    }
-    val offsetLabel = when (offsetChoice) {
-        OperandOffsetChoice.Current -> "Current (0)"
-        OperandOffsetChoice.NAgo -> "N Ago"
-        OperandOffsetChoice.LegacyOneDayAgo -> "1D ago"
-        OperandOffsetChoice.LegacyOneWeekAgo -> "1W ago"
-    }
-    val offsetOptions = remember(offsetChoice) {
+    val effectiveOffset = (operand.effectiveCandleOffset() ?: 0).coerceAtLeast(0)
+    val offsetLabel = if (effectiveOffset == 0) "(0)" else "(-$effectiveOffset)"
+    val offsetOptions = remember(effectiveOffset) {
         buildList {
-            add(OperandOffsetChoice.Current to "Current Candle (0)")
-            add(OperandOffsetChoice.NAgo to "N Candles Ago")
-            if (offsetChoice == OperandOffsetChoice.LegacyOneDayAgo) {
-                add(OperandOffsetChoice.LegacyOneDayAgo to "1 day ago (legacy)")
-            }
-            if (offsetChoice == OperandOffsetChoice.LegacyOneWeekAgo) {
-                add(OperandOffsetChoice.LegacyOneWeekAgo to "1 week ago (legacy)")
+            addAll(compactCandleOffsetOptions)
+            if (none { it.first == effectiveOffset }) {
+                add(effectiveOffset to "-$effectiveOffset")
             }
         }
     }
 
     val sourceOptions = remember(isRightOperand) {
         val list = if (isRightOperand) {
-            PriceIndicatorSource.rightOperandPriceSources + PriceIndicatorSource.rightOperandIndicatorSources
+            PriceIndicatorSource.rightOperandIndicatorSources + PriceIndicatorSource.rightOperandPriceSources
         } else {
             PriceIndicatorSource.leftOperandSources
         }
-        list.map { src ->
+        list.distinct().map { src ->
             val desc = if (src.formulaLabel != src.label) "${src.label} — ${src.formulaLabel}" else src.label
             src to desc
         }
     }
 
-    FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp)
     ) {
-        // 1. Timeframe (1m, 5m, 10m, 15m, 30m, 1h, 1D, 1W)
-        CompactDropdownPill(
-            selectedLabel = operand.timeframe.compactLabel(),
-            options = PriceIndicatorTimeframe.selectableTimeframes.map { it to it.compactLabel() },
-            onSelect = { tf -> onUpdateOperand(operand.copy(timeframe = tf)) },
-            accent = true,
-            testTag = "${testTagPrefix}_tf"
-        )
-
-        // 2. Candle Offset (Current (0) / N Candles Ago)
-        CompactDropdownPill(
-            selectedLabel = offsetLabel,
-            options = offsetOptions,
-            onSelect = { choice ->
-                when (choice) {
-                    OperandOffsetChoice.Current -> onUpdateOperand(
-                        operand.copy(candleOffset = 0, lookback = PriceIndicatorLookback.CURRENT)
-                    )
-                    OperandOffsetChoice.NAgo -> {
-                        val nextOffset = (operand.candleOffset ?: 1).coerceAtLeast(1)
-                        onUpdateOperand(
-                            operand.copy(candleOffset = nextOffset, lookback = PriceIndicatorLookback.CURRENT)
-                        )
-                    }
-                    OperandOffsetChoice.LegacyOneDayAgo -> onUpdateOperand(
-                        operand.copy(candleOffset = null, lookback = PriceIndicatorLookback.ONE_DAY_AGO)
-                    )
-                    OperandOffsetChoice.LegacyOneWeekAgo -> onUpdateOperand(
-                        operand.copy(candleOffset = null, lookback = PriceIndicatorLookback.ONE_WEEK_AGO)
-                    )
-                }
-            },
-            testTag = "${testTagPrefix}_offset_mode"
-        )
-
-        if (offsetChoice == OperandOffsetChoice.NAgo) {
-            CompactIntBox(
-                value = (operand.candleOffset ?: 1).coerceIn(1, 500),
-                minValue = 1,
-                maxValue = 500,
-                minWidth = 34.dp,
-                onValueChanged = { n ->
+        if (!operand.source.isScoreOrGlobal) {
+            // 1. [(n)▾] compact numeric candle offset: (0), (-1), (-2), (-3)...
+            CompactDropdownPill(
+                selectedLabel = offsetLabel,
+                options = offsetOptions,
+                onSelect = { n ->
                     onUpdateOperand(operand.copy(candleOffset = n, lookback = PriceIndicatorLookback.CURRENT))
                 },
-                testTag = "${testTagPrefix}_offset_n"
+                testTag = "${testTagPrefix}_offset_mode"
             )
-            Text(
-                text = "ago",
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                color = marketColors.subtleText,
-                modifier = Modifier.align(Alignment.CenterVertically)
-            )
-        }
 
-        // 3. Range Function on Right Operand (Single / Max N / Min N)
-        if (isRightOperand) {
+            // 2. [TF▾]
             CompactDropdownPill(
-                selectedLabel = operand.rangeMode.shortLabel,
-                options = PriceIndicatorRangeMode.entries.map { it to it.label },
-                onSelect = { mode ->
-                    onUpdateOperand(
-                        operand.copy(
-                            rangeMode = mode,
-                            rangeLength = operand.rangeLength.coerceIn(1, 500)
-                        )
-                    )
-                },
-                testTag = "${testTagPrefix}_range_mode"
+                selectedLabel = operand.timeframe.compactLabel(),
+                options = PriceIndicatorTimeframe.selectableTimeframes.map { it to it.compactLabel() },
+                onSelect = { tf -> onUpdateOperand(operand.copy(timeframe = tf)) },
+                accent = true,
+                testTag = "${testTagPrefix}_tf"
             )
-            if (operand.rangeMode != PriceIndicatorRangeMode.SINGLE) {
-                CompactIntBox(
-                    value = operand.rangeLength.coerceIn(1, 500),
-                    minValue = 1,
-                    maxValue = 500,
-                    minWidth = 36.dp,
-                    onValueChanged = { n -> onUpdateOperand(operand.copy(rangeLength = n)) },
-                    testTag = "${testTagPrefix}_range_n"
-                )
-            }
         }
 
-        // 4. Price / Indicator Source
-        CompactDropdownPill(
-            selectedLabel = if (operand.source.usesPeriod) {
+        // 3. [Attr▾]
+        val attrLabel = when {
+            operand.source.usesPeriod -> {
                 val baseName = if (operand.source == PriceIndicatorSource.SMA) "SMA" else "EMA"
                 "$baseName(${operand.period.coerceIn(1, 500)})"
-            } else {
-                operand.source.label
-            },
+            }
+            else -> operand.source.label
+        }
+        CompactDropdownPill(
+            selectedLabel = attrLabel,
             options = sourceOptions,
             onSelect = { src ->
                 val nextPeriod = when {
@@ -3909,20 +4148,53 @@ private fun CompactOperandRow(
                     !src.usesPeriod -> 1
                     else -> operand.period
                 }
-                onUpdateOperand(operand.copy(source = src, period = nextPeriod))
+                val nextConst = if (src == PriceIndicatorSource.SINGLE) operand.constantValue ?: 0.0 else null
+                onUpdateOperand(
+                    operand.copy(
+                        source = src,
+                        period = nextPeriod,
+                        rangeMode = if (src == PriceIndicatorSource.SINGLE) PriceIndicatorRangeMode.SINGLE else operand.rangeMode,
+                        constantValue = nextConst
+                    )
+                )
             },
             testTag = "${testTagPrefix}_src"
         )
 
-        // Editable Period N for SMA(N) / EMA(N) or legacy SMA rules
-        if (operand.source.usesPeriod || (operand.rangeMode == PriceIndicatorRangeMode.SINGLE && operand.period > 1)) {
+        // Compact inline period box when EMA/SMA is selected
+        if (operand.source.usesPeriod) {
             CompactIntBox(
                 value = operand.period.coerceIn(1, 500),
                 minValue = 1,
                 maxValue = 500,
-                minWidth = 36.dp,
+                minWidth = 34.dp,
                 onValueChanged = { p -> onUpdateOperand(operand.copy(period = p)) },
                 testTag = "${testTagPrefix}_p"
+            )
+        }
+
+        // Compact inline numeric box when Single (value comparison) is selected on RHS
+        if (isRightOperand && operand.source == PriceIndicatorSource.SINGLE) {
+            CompactNumberBox(
+                value = operand.constantValue ?: 0.0,
+                allowDecimal = true,
+                allowNegative = true,
+                minWidth = 42.dp,
+                maxWidth = 68.dp,
+                onValueChanged = { v -> onUpdateOperand(operand.copy(constantValue = v)) },
+                testTag = "${testTagPrefix}_val"
+            )
+        }
+
+        // Compact inline range length box for Max/Min N
+        if (isRightOperand && operand.rangeMode != PriceIndicatorRangeMode.SINGLE && operand.source != PriceIndicatorSource.SINGLE) {
+            CompactIntBox(
+                value = operand.rangeLength.coerceIn(2, 500),
+                minValue = 2,
+                maxValue = 500,
+                minWidth = 34.dp,
+                onValueChanged = { n -> onUpdateOperand(operand.copy(rangeLength = n)) },
+                testTag = "${testTagPrefix}_range_n"
             )
         }
     }

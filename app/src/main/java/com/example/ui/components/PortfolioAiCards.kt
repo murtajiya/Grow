@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.repository.LiveQuoteSnapshot
 import com.example.data.repository.QuoteHub
 import com.example.data.repository.TechnicalScoreHub
 import com.example.data.repository.VolumeGainerBand
@@ -426,13 +427,20 @@ fun PortfolioHoldingCard(
     onAnalyzeAi: (IntradayStock) -> Unit,
     onAnalyzeSwot: (IntradayStock, Boolean) -> Unit = { _, _ -> },
     onOpenUnifiedAnalyze: ((String) -> Unit)? = null,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    liveSnapOverride: LiveQuoteSnapshot? = null,
+    useHoistedLiveQuotes: Boolean = false
 ) {
     val marketColors = LocalMarketColors.current
     val holding = item.holding
-    val liveQuotes by QuoteHub.sharedLiveQuotes.collectAsStateWithLifecycle()
-    val liveSnap = QuoteHub.resolveLiveSnapshot(liveQuotes, holding.symbol)
-    val stock = item.stock?.let { raw ->
+    val liveSnap = if (useHoistedLiveQuotes) {
+        liveSnapOverride
+    } else {
+        val liveQuotes by QuoteHub.sharedLiveQuotes.collectAsStateWithLifecycle()
+        QuoteHub.resolveLiveSnapshot(liveQuotes, holding.symbol)
+    }
+    val stock = remember(item.stock, liveSnap) {
+        item.stock?.let { raw ->
         if (liveSnap != null) {
             raw.copy(
                 lastPrice = if (liveSnap.ltp.isFinite() && liveSnap.ltp > 0.0) liveSnap.ltp else raw.lastPrice,
@@ -446,6 +454,7 @@ fun PortfolioHoldingCard(
         } else {
             raw
         }
+    }
     }
     val liveCurrentValue = if (stock != null && holding.quantity > 0.0 && stock.lastPrice > 0.0) {
         holding.quantity * stock.lastPrice
@@ -544,9 +553,11 @@ fun PortfolioHoldingCard(
                     val isPos = stock.change >= 0
                     val deltaColor = if (isPos) marketColors.gain else marketColors.loss
                     val deltaBg = if (isPos) marketColors.gainContainer else marketColors.lossContainer
+                    val formattedPrice = remember(stock.lastPrice) { Formatters.formatInr(stock.lastPrice) }
+                    val formattedChangePct = remember(stock.changePercent) { Formatters.formatSignedPercent(stock.changePercent) }
                     Column(horizontalAlignment = Alignment.End) {
                         Text(
-                            text = Formatters.formatInr(stock.lastPrice),
+                            text = formattedPrice,
                             style = TabularPriceStyle.copy(fontSize = 12.sp, lineHeight = 14.sp, fontWeight = FontWeight.Bold),
                             color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
@@ -554,7 +565,7 @@ fun PortfolioHoldingCard(
                         )
                         Surface(shape = RoundedCornerShape(4.dp), color = deltaBg) {
                             Text(
-                                text = Formatters.formatSignedPercent(stock.changePercent),
+                                text = formattedChangePct,
                                 style = TabularPriceStyle.copy(fontSize = 9.sp, lineHeight = 11.sp, fontWeight = FontWeight.SemiBold),
                                 color = deltaColor,
                                 maxLines = 1,

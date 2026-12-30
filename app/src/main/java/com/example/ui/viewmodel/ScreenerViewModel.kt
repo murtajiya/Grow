@@ -199,14 +199,8 @@ data class ScreenerUiState(
         }
 
     val activeScreenerAlertCount: Int
-        get() {
-            val builtInCount = GrowwScreenerTab.entries.count { tab ->
-                tab !in deletedBuiltInTabs && isBuiltInAlertEnabled(tab)
-            }
-            val customCount = savedScreeners.count {
-                !com.example.domain.indicator.isMasterQualityScreener(it) && it.id in screenerAlertIds
-            }
-            return builtInCount + customCount
+        get() = savedScreeners.count {
+            !com.example.domain.indicator.isMasterQualityScreener(it) && it.id in screenerAlertIds
         }
 
     val unreadNewStockAlertCount: Int
@@ -276,6 +270,7 @@ class ScreenerViewModel(
     private var latestSavedScreeners: List<SavedScreener> = emptyList()
     private var latestBuiltInConfigs: Map<GrowwScreenerTab, SavedScreener> = emptyMap()
     private var latestDeletedBuiltInTabs: Set<GrowwScreenerTab> = emptySet()
+    private var latestScreenerTombstones: Map<String, Long> = emptyMap()
     private var latestWatchlistSymbols: Set<String> = UserPreferencesRepository.DEFAULT_WATCHLIST_SYMBOLS
     private var latestPortfolioSymbols: Set<String> = emptySet()
     private var latestAlertSymbols: Set<String> = emptySet()
@@ -305,6 +300,7 @@ class ScreenerViewModel(
     private val pendingSavedUpserts = ConcurrentHashMap<String, SavedScreener>()
     private val pendingBuiltInUpserts = ConcurrentHashMap<GrowwScreenerTab, SavedScreener>()
     private val pendingSavedDeletes: MutableSet<String> = Collections.synchronizedSet(HashSet())
+    private val pendingSavedDeleteTimestamps = ConcurrentHashMap<String, Long>()
     private val pendingBuiltInResets: MutableSet<GrowwScreenerTab> = Collections.synchronizedSet(HashSet())
     private val pendingBuiltInDeletes: MutableSet<GrowwScreenerTab> = Collections.synchronizedSet(HashSet())
     private val pendingBuiltInRestores: MutableSet<GrowwScreenerTab> = Collections.synchronizedSet(HashSet())
@@ -576,12 +572,23 @@ class ScreenerViewModel(
                         }
                     }
                 }
+                val atlasSymKey: (IntradayStock) -> String = { it.metadata.symbol.trim().uppercase(Locale.US) }
                 when (filters.sortOption) {
-                    SortOption.CHANGE_DESC -> atlasStocks.sortedByDescending { it.changePercent }
-                    SortOption.CHANGE_ASC -> atlasStocks.sortedBy { it.changePercent }
-                    SortOption.PRICE_DESC -> atlasStocks.sortedByDescending { it.lastPrice }
-                    SortOption.VOLUME_DESC -> atlasStocks.sortedByDescending { it.volume }
-                    SortOption.VOL_WEEK_AVG_DESC -> atlasStocks.sortedByDescending { it.volumeVsWeekAvgPercent }
+                    SortOption.CHANGE_DESC -> atlasStocks.sortedWith(
+                        compareByDescending<IntradayStock> { it.changePercent }.thenBy(atlasSymKey)
+                    )
+                    SortOption.CHANGE_ASC -> atlasStocks.sortedWith(
+                        compareBy<IntradayStock> { it.changePercent }.thenBy(atlasSymKey)
+                    )
+                    SortOption.PRICE_DESC -> atlasStocks.sortedWith(
+                        compareByDescending<IntradayStock> { it.lastPrice }.thenBy(atlasSymKey)
+                    )
+                    SortOption.VOLUME_DESC -> atlasStocks.sortedWith(
+                        compareByDescending<IntradayStock> { it.volume }.thenBy(atlasSymKey)
+                    )
+                    SortOption.VOL_WEEK_AVG_DESC -> atlasStocks.sortedWith(
+                        compareByDescending<IntradayStock> { it.volumeVsWeekAvgPercent }.thenBy(atlasSymKey)
+                    )
                     SortOption.VG_SCORE_DESC -> {
                         val vgMap = com.example.data.repository.VolumeGainerEngine.results.value
                         atlasStocks.sortedWith(
@@ -589,7 +596,7 @@ class ScreenerViewModel(
                                 com.example.data.repository.VolumeGainerEngine.resolve(vgMap, it.metadata.symbol)?.hasData != true
                             }.thenByDescending {
                                 com.example.data.repository.VolumeGainerEngine.resolve(vgMap, it.metadata.symbol)?.vgScore ?: -1
-                            }.thenByDescending { it.volumeVsWeekAvgPercent }
+                            }.thenByDescending { it.volumeVsWeekAvgPercent }.thenBy(atlasSymKey)
                         )
                     }
                     SortOption.VG_1M_DESC,
@@ -616,18 +623,26 @@ class ScreenerViewModel(
                                 com.example.data.repository.UnifiedVolumeGainerEngine.resolve(uvgMap, it.metadata.symbol)?.scoreFor(vgTf) == null
                             }.thenByDescending {
                                 com.example.data.repository.UnifiedVolumeGainerEngine.resolve(uvgMap, it.metadata.symbol)?.scoreFor(vgTf) ?: -1
-                            }.thenByDescending { it.volumeVsWeekAvgPercent }
+                            }.thenByDescending { it.volumeVsWeekAvgPercent }.thenBy(atlasSymKey)
                         )
                     }
-                    SortOption.TECH_SCORE_DESC -> atlasStocks.sortedByDescending {
-                        com.example.data.repository.TechnicalScoreHub.getScore(it.metadata.symbol, "15m")?.score
-                            ?: com.example.data.repository.TechnicalScoreHub.getScore(it.metadata.symbol, "1D")?.score
-                            ?: it.technicals.technicalScore
-                    }
-                    SortOption.FUND_SCORE_DESC -> atlasStocks.sortedByDescending { it.fundamentalSummary.fundamentalScore }
-                    SortOption.RETURN_SCORE_DESC -> atlasStocks.sortedByDescending { it.returnSummary.returnScore }
-                    SortOption.RSI_DESC -> atlasStocks.sortedByDescending { it.technicals.rsi14 }
-                    else -> atlasStocks
+                    SortOption.TECH_SCORE_DESC -> atlasStocks.sortedWith(
+                        compareByDescending<IntradayStock> {
+                            com.example.data.repository.TechnicalScoreHub.getScore(it.metadata.symbol, "15m")?.score
+                                ?: com.example.data.repository.TechnicalScoreHub.getScore(it.metadata.symbol, "1D")?.score
+                                ?: it.technicals.technicalScore
+                        }.thenBy(atlasSymKey)
+                    )
+                    SortOption.FUND_SCORE_DESC -> atlasStocks.sortedWith(
+                        compareByDescending<IntradayStock> { it.fundamentalSummary.fundamentalScore }.thenBy(atlasSymKey)
+                    )
+                    SortOption.RETURN_SCORE_DESC -> atlasStocks.sortedWith(
+                        compareByDescending<IntradayStock> { it.returnSummary.returnScore }.thenBy(atlasSymKey)
+                    )
+                    SortOption.RSI_DESC -> atlasStocks.sortedWith(
+                        compareByDescending<IntradayStock> { it.technicals.rsi14 }.thenBy(atlasSymKey)
+                    )
+                    else -> atlasStocks.sortedBy(atlasSymKey)
                 }
             }
         } else {
@@ -770,66 +785,74 @@ class ScreenerViewModel(
                 latestBuiltInConfigs = savedBuiltIns
                 val deletedBuiltIns = prefsRepository.deletedBuiltInTabs.first()
                 latestDeletedBuiltInTabs = deletedBuiltIns
-                val savedCustomList = prefsRepository.ensureMasterQualitySeeded {
+                val localTombstones = runCatching { prefsRepository.screenerTombstones.first() }
+                    .getOrElse { prefsRepository.getCachedScreenerTombstonesSync() }
+                latestScreenerTombstones = localTombstones
+                val rawSavedList = prefsRepository.ensureMasterQualitySeeded {
                     com.example.domain.indicator.defaultMasterQualityScreener(System.currentTimeMillis())
                 }
+                val savedCustomList = com.example.domain.indicator.pinAndNormalizeMasterScreener(
+                    rawSavedList.filterNot { screener ->
+                        if (com.example.domain.indicator.isMasterQualityScreener(screener)) {
+                            false
+                        } else {
+                            val tombTs = maxOf(
+                                localTombstones[screener.id] ?: 0L,
+                                localTombstones[CloudSyncRepository.sanitizeDocId(screener.id)] ?: 0L
+                            )
+                            screener.isDeleted || (tombTs > 0L && screener.updatedAtMillis <= tombTs)
+                        }
+                    }
+                )
                 latestSavedScreeners = savedCustomList
                 val migration = prefsRepository.initializeDefaultOnAlertsIfNeeded()
                 if (migration.didMigrate) {
-                    if (migration.migratedBuiltIns.isNotEmpty()) {
-                        latestBuiltInConfigs = latestBuiltInConfigs + migration.migratedBuiltIns
-                        migration.migratedBuiltIns.forEach { (tab, cfg) ->
-                            pendingBuiltInUpserts[tab] = cfg
-                            syncScreenerToCloud(cfg, isBuiltIn = true, preserveZeroUpdatedAt = true)
-                        }
-                    }
                     if (migration.migratedSavedScreeners.isNotEmpty()) {
-                        val migratedById = migration.migratedSavedScreeners.associateBy { it.id }
-                        latestSavedScreeners = com.example.domain.indicator.pinAndNormalizeMasterScreener(
-                            latestSavedScreeners.map { migratedById[it.id] ?: it }
-                        )
-                        migration.migratedSavedScreeners.forEach { saved ->
-                            pendingSavedUpserts[saved.id] = saved
-                            syncScreenerToCloud(saved, isBuiltIn = false, preserveZeroUpdatedAt = true)
+                        val migratedById = migration.migratedSavedScreeners
+                            .filterNot { screener ->
+                                val tombTs = maxOf(
+                                    localTombstones[screener.id] ?: 0L,
+                                    localTombstones[CloudSyncRepository.sanitizeDocId(screener.id)] ?: 0L
+                                )
+                                !com.example.domain.indicator.isMasterQualityScreener(screener) &&
+                                    tombTs > 0L && screener.updatedAtMillis <= tombTs
+                            }
+                            .associateBy { it.id }
+                        if (migratedById.isNotEmpty()) {
+                            latestSavedScreeners = com.example.domain.indicator.pinAndNormalizeMasterScreener(
+                                latestSavedScreeners.map { migratedById[it.id] ?: it }
+                            )
+                            migratedById.values.forEach { saved ->
+                                pendingSavedUpserts[saved.id] = saved
+                                syncScreenerToCloud(saved, isBuiltIn = false, preserveZeroUpdatedAt = true)
+                            }
                         }
                     }
                 }
                 latestWatchlistSymbols = prefsRepository.watchlistSymbols.first()
 
-                // Restore the last viewed dashboard tab / saved screener from DataStore.
-                // Each screener strictly keeps its own saved timeframe (never overridden by a global timeframe).
+                // Restore the last viewed saved screener from DataStore.
+                // Prefer Dynamic Setups or Master Quality Screener (or All Screeners) instead of hidden legacy tabs.
                 val lastSnapshot = fastSnapshotFlow.value
                     ?: runCatching { marketDataCacheStore?.cachedMarketSnapshot?.first() }.getOrNull()
                 val restoredCustom = lastSnapshot?.activeSavedScreenerId?.let { id ->
                     savedCustomList.firstOrNull { it.id == id }
-                }
+                } ?: savedCustomList.firstOrNull {
+                    com.example.domain.indicator.isDynamicSetupsScreenerId(it.id) ||
+                        it.name.equals("Dynamic Setups", ignoreCase = true)
+                } ?: savedCustomList.firstOrNull {
+                    com.example.domain.indicator.isMasterQualityScreener(it)
+                } ?: savedCustomList.firstOrNull()
                 if (restoredCustom != null) {
+                    allScreenersSelectedFlow.value = false
                     activeSavedIdFlow.value = restoredCustom.id
                     filterFlow.update { current ->
                         restoredCustom.toCriteria(query = current.query)
                     }
                     quoteHub?.updateActiveTimeframe(restoredCustom.timeframe)
                 } else {
-                    val requestedTab = lastSnapshot?.resolvedTab() ?: GrowwScreenerTab.INTRADAY
-                    val visibleTab = if (requestedTab !in deletedBuiltIns) {
-                        requestedTab
-                    } else {
-                        GrowwScreenerTab.entries.firstOrNull { it !in deletedBuiltIns }
-                    }
-                    if (visibleTab != null) {
-                        val tabConfig = savedBuiltIns[visibleTab]
-                        val nextCriteria = tabConfig?.toCriteria(query = filterFlow.value.query)
-                            ?: defaultCriteriaForTab(visibleTab, query = filterFlow.value.query)
-                        filterFlow.value = nextCriteria
-                        quoteHub?.updateActiveTimeframe(nextCriteria.timeframe)
-                    } else if (savedCustomList.isNotEmpty()) {
-                        val firstCustom = savedCustomList.first()
-                        activeSavedIdFlow.value = firstCustom.id
-                        filterFlow.update { current ->
-                            firstCustom.toCriteria(query = current.query)
-                        }
-                        quoteHub?.updateActiveTimeframe(firstCustom.timeframe)
-                    }
+                    activeSavedIdFlow.value = null
+                    allScreenersSelectedFlow.value = true
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -2096,19 +2119,63 @@ class ScreenerViewModel(
                 synchronized(pendingBuiltInDeletes) { pendingBuiltInDeletes.removeAll(pulled.deletedBuiltInTabs) }
                 synchronized(pendingBuiltInRestores) { pendingBuiltInRestores.removeAll { it !in pulled.deletedBuiltInTabs } }
 
+                val mergedTombstones = LinkedHashMap<String, Long>()
+                latestScreenerTombstones.forEach { (id, ts) ->
+                    if (ts > 0L) mergedTombstones[id] = maxOf(mergedTombstones[id] ?: 0L, ts)
+                }
+                pendingSavedDeleteTimestamps.forEach { (id, ts) ->
+                    if (ts > 0L) mergedTombstones[id] = maxOf(mergedTombstones[id] ?: 0L, ts)
+                }
+                pulled.deletedScreenerTimestamps.forEach { (id, ts) ->
+                    if (ts > 0L) mergedTombstones[id] = maxOf(mergedTombstones[id] ?: 0L, ts)
+                }
+                pendingSavedDeleteTimestamps.entries.removeIf { (id, pendingTs) ->
+                    val remoteTs = maxOf(
+                        pulled.deletedScreenerTimestamps[id] ?: 0L,
+                        pulled.deletedScreenerTimestamps[CloudSyncRepository.sanitizeDocId(id)] ?: 0L
+                    )
+                    remoteTs >= pendingTs
+                }
+
+                fun tombstoneFor(id: String): Long = maxOf(
+                    mergedTombstones[id] ?: 0L,
+                    mergedTombstones[CloudSyncRepository.sanitizeDocId(id)] ?: 0L
+                )
+
+                fun isBlockedByTombstone(screener: SavedScreener): Boolean {
+                    if (com.example.domain.indicator.isMasterQualityScreener(screener)) return false
+                    if (screener.isDeleted) return true
+                    val tombTs = tombstoneFor(screener.id)
+                    if (tombTs > 0L && screener.updatedAtMillis <= tombTs) return true
+                    if (tombTs == 0L && (screener.id in pulled.deletedTabIds || CloudSyncRepository.sanitizeDocId(screener.id) in pulled.deletedTabIds || screener.id in pendingSavedDeletesSnap)) {
+                        return true
+                    }
+                    return false
+                }
+
                 val remoteSavedById = pulled.savedScreeners
-                    .filterNot { it.isDeleted || it.id in pulled.deletedTabIds || it.id in pendingSavedDeletesSnap }
+                    .filterNot(::isBlockedByTombstone)
                     .associateBy { it.id }
                 val localSavedById = latestSavedScreeners
-                    .filterNot { it.isDeleted || it.id in pulled.deletedTabIds || it.id in pendingSavedDeletesSnap }
+                    .filterNot(::isBlockedByTombstone)
                     .associateBy { it.id }
                     .toMutableMap()
                 pendingSavedUpserts.forEach { (id, localScreener) ->
-                    if (id !in pendingSavedDeletesSnap && id !in pulled.deletedTabIds) {
-                        val existing = localSavedById[id]
-                        if (existing == null || localScreener.updatedAtMillis >= existing.updatedAtMillis) {
-                            localSavedById[id] = localScreener
+                    val tombTs = tombstoneFor(id)
+                    val remoteTs = remoteSavedById[id]?.updatedAtMillis ?: 0L
+                    val canKeepUpsert = !isBlockedByTombstone(localScreener) &&
+                        (tombTs == 0L || localScreener.updatedAtMillis > tombTs)
+                    if (canKeepUpsert) {
+                        if (remoteTs >= localScreener.updatedAtMillis && remoteSavedById.containsKey(id)) {
+                            pendingSavedUpserts.remove(id, localScreener)
+                        } else {
+                            val existing = localSavedById[id]
+                            if (existing == null || localScreener.updatedAtMillis >= existing.updatedAtMillis) {
+                                localSavedById[id] = localScreener
+                            }
                         }
+                    } else if (tombTs > 0L && tombTs >= localScreener.updatedAtMillis) {
+                        pendingSavedUpserts.remove(id, localScreener)
                     }
                 }
 
@@ -2122,16 +2189,16 @@ class ScreenerViewModel(
                     val remote = remoteSavedById[id]
                     val local = localSavedById[id]
                     val winner = mergeScreenerLww(local, remote)?.sanitizedForUi() ?: continue
+                    if (isBlockedByTombstone(winner)) continue
                     mergedSavedMap[id] = winner
-                    if (local != null && (remote == null || local.updatedAtMillis > remote.updatedAtMillis)) {
+                    if (local != null && !isBlockedByTombstone(local) &&
+                        (remote == null || local.updatedAtMillis > remote.updatedAtMillis)
+                    ) {
                         savedToPush.add(local.sanitizedForUi())
                     }
                 }
                 val cleanedSaved = com.example.domain.indicator.pinAndNormalizeMasterScreener(
-                    mergedSavedMap.values.filterNot {
-                        !com.example.domain.indicator.isMasterQualityScreener(it) &&
-                            (it.isDeleted || it.id in pulled.deletedTabIds || it.id in pendingSavedDeletesSnap)
-                    }
+                    mergedSavedMap.values.filterNot(::isBlockedByTombstone)
                 )
 
                 val localBuiltInsSnap = LinkedHashMap<GrowwScreenerTab, SavedScreener>()
@@ -2195,11 +2262,13 @@ class ScreenerViewModel(
                 latestSavedScreeners = cleanedSaved
                 latestBuiltInConfigs = mergedBuiltIns
                 latestDeletedBuiltInTabs = reconciledDeletedBuiltIns
+                latestScreenerTombstones = mergedTombstones
                 runCatching {
                     prefsRepository.replaceScreenersAndDeletedTabsFromCloud(
                         saved = cleanedSaved,
                         builtIns = mergedBuiltIns,
-                        deletedBuiltIns = reconciledDeletedBuiltIns
+                        deletedBuiltIns = reconciledDeletedBuiltIns,
+                        tombstones = mergedTombstones
                     )
                 }.onFailure { err ->
                     if (err is CancellationException) throw err
@@ -2325,39 +2394,42 @@ class ScreenerViewModel(
                         }?.let { activeTableTsTimeframe = it }
                         activeCustom
                     } else {
-                        activeSavedIdFlow.value = null
-                        val nextTab = GrowwScreenerTab.entries.firstOrNull { it !in reconciledDeletedBuiltIns }
-                        if (nextTab != null) {
-                            val cfg = mergedBuiltIns[nextTab]
-                            val nextCriteria = cfg?.toCriteria(query = currentFilters.query)
-                                ?: defaultCriteriaForTab(nextTab, query = currentFilters.query)
-                            filterFlow.value = nextCriteria
-                            quoteHub?.updateActiveTimeframe(nextCriteria.timeframe)
-                            cfg
-                        } else if (cleanedSaved.isNotEmpty()) {
-                            val first = cleanedSaved.first()
-                            activeSavedIdFlow.value = first.id
-                            filterFlow.value = first.toCriteria(query = currentFilters.query)
-                            quoteHub?.updateActiveTimeframe(first.timeframe)
-                            first
-                        } else null
+                        val fallback = cleanedSaved.firstOrNull {
+                            com.example.domain.indicator.isDynamicSetupsScreenerId(it.id) ||
+                                it.name.equals("Dynamic Setups", ignoreCase = true)
+                        } ?: cleanedSaved.firstOrNull {
+                            com.example.domain.indicator.isMasterQualityScreener(it)
+                        } ?: cleanedSaved.firstOrNull()
+                        if (fallback != null) {
+                            allScreenersSelectedFlow.value = false
+                            activeSavedIdFlow.value = fallback.id
+                            filterFlow.value = fallback.toCriteria(query = currentFilters.query)
+                            quoteHub?.updateActiveTimeframe(fallback.timeframe)
+                            fallback
+                        } else {
+                            activeSavedIdFlow.value = null
+                            allScreenersSelectedFlow.value = true
+                            null
+                        }
                     }
                 } else if (currentFilters.screenerTab in reconciledDeletedBuiltIns) {
-                    val nextTab = GrowwScreenerTab.entries.firstOrNull { it !in reconciledDeletedBuiltIns }
-                    if (nextTab != null) {
-                        val cfg = mergedBuiltIns[nextTab]
-                        val nextCriteria = cfg?.toCriteria(query = currentFilters.query)
-                            ?: defaultCriteriaForTab(nextTab, query = currentFilters.query)
-                        filterFlow.value = nextCriteria
-                        quoteHub?.updateActiveTimeframe(nextCriteria.timeframe)
-                        cfg
-                    } else if (cleanedSaved.isNotEmpty()) {
-                        val first = cleanedSaved.first()
-                        activeSavedIdFlow.value = first.id
-                        filterFlow.value = first.toCriteria(query = currentFilters.query)
-                        quoteHub?.updateActiveTimeframe(first.timeframe)
-                        first
-                    } else null
+                    val fallback = cleanedSaved.firstOrNull {
+                        com.example.domain.indicator.isDynamicSetupsScreenerId(it.id) ||
+                            it.name.equals("Dynamic Setups", ignoreCase = true)
+                    } ?: cleanedSaved.firstOrNull {
+                        com.example.domain.indicator.isMasterQualityScreener(it)
+                    } ?: cleanedSaved.firstOrNull()
+                    if (fallback != null) {
+                        allScreenersSelectedFlow.value = false
+                        activeSavedIdFlow.value = fallback.id
+                        filterFlow.value = fallback.toCriteria(query = currentFilters.query)
+                        quoteHub?.updateActiveTimeframe(fallback.timeframe)
+                        fallback
+                    } else {
+                        activeSavedIdFlow.value = null
+                        allScreenersSelectedFlow.value = true
+                        null
+                    }
                 } else {
                     val cfg = mergedBuiltIns[currentFilters.screenerTab]
                     val nextCriteria = cfg?.toCriteria(query = currentFilters.query)
@@ -2438,7 +2510,8 @@ class ScreenerViewModel(
                     userId = userId,
                     localWatchlist = localWatchlist,
                     localSaved = localSaved,
-                    localBuiltIns = localBuiltIns
+                    localBuiltIns = localBuiltIns,
+                    localTombstones = latestScreenerTombstones
                 )
             } catch (e: CancellationException) {
                 throw e
@@ -2542,17 +2615,54 @@ class ScreenerViewModel(
                         synchronized(pendingBuiltInDeletes) { pendingBuiltInDeletes.removeAll(bundle.deletedBuiltInTabs) }
                         synchronized(pendingBuiltInRestores) { pendingBuiltInRestores.removeAll { it !in bundle.deletedBuiltInTabs } }
 
+                        val mergedTombstones = LinkedHashMap<String, Long>()
+                        latestScreenerTombstones.forEach { (id, ts) ->
+                            if (ts > 0L) mergedTombstones[id] = maxOf(mergedTombstones[id] ?: 0L, ts)
+                        }
+                        pendingSavedDeleteTimestamps.forEach { (id, ts) ->
+                            if (ts > 0L) mergedTombstones[id] = maxOf(mergedTombstones[id] ?: 0L, ts)
+                        }
+                        bundle.deletedScreenerTimestamps.forEach { (id, ts) ->
+                            if (ts > 0L) mergedTombstones[id] = maxOf(mergedTombstones[id] ?: 0L, ts)
+                        }
+                        pendingSavedDeleteTimestamps.entries.removeIf { (id, pendingTs) ->
+                            val remoteTs = maxOf(
+                                bundle.deletedScreenerTimestamps[id] ?: 0L,
+                                bundle.deletedScreenerTimestamps[CloudSyncRepository.sanitizeDocId(id)] ?: 0L
+                            )
+                            remoteTs >= pendingTs
+                        }
+
+                        fun tombstoneFor(id: String): Long = maxOf(
+                            mergedTombstones[id] ?: 0L,
+                            mergedTombstones[CloudSyncRepository.sanitizeDocId(id)] ?: 0L
+                        )
+
+                        fun isBlockedByTombstone(screener: SavedScreener): Boolean {
+                            if (com.example.domain.indicator.isMasterQualityScreener(screener)) return false
+                            if (screener.isDeleted) return true
+                            val tombTs = tombstoneFor(screener.id)
+                            if (tombTs > 0L && screener.updatedAtMillis <= tombTs) return true
+                            if (tombTs == 0L && (screener.id in pendingSavedDeletesSnap || screener.id in bundle.deletedTabIds || CloudSyncRepository.sanitizeDocId(screener.id) in bundle.deletedTabIds)) {
+                                return true
+                            }
+                            return false
+                        }
+
                         val remoteSavedById = bundle.savedScreeners
-                            .filterNot { it.isDeleted || it.id in pendingSavedDeletesSnap || it.id in bundle.deletedTabIds }
+                            .filterNot(::isBlockedByTombstone)
                             .map { it.sanitizedForUi() }
                             .associateBy { it.id }
                         val localSavedById = latestSavedScreeners
-                            .filterNot { it.isDeleted || it.id in pendingSavedDeletesSnap || it.id in bundle.deletedTabIds }
+                            .filterNot(::isBlockedByTombstone)
                             .associateBy { it.id }
                             .toMutableMap()
                         pendingSavedUpserts.forEach { (id, localScreener) ->
-                            if (id !in pendingSavedDeletesSnap && id !in bundle.deletedTabIds) {
-                                val remote = remoteSavedById[id]
+                            val tombTs = tombstoneFor(id)
+                            val remote = remoteSavedById[id]
+                            if (tombTs > 0L && localScreener.updatedAtMillis <= tombTs) {
+                                pendingSavedUpserts.remove(id, localScreener)
+                            } else if (!isBlockedByTombstone(localScreener)) {
                                 if (remote != null && remote.updatedAtMillis >= localScreener.updatedAtMillis) {
                                     pendingSavedUpserts.remove(id, localScreener)
                                 } else {
@@ -2570,13 +2680,12 @@ class ScreenerViewModel(
                             val remote = remoteSavedById[id]
                             val local = localSavedById[id]
                             val winner = mergeScreenerLww(local, remote)?.sanitizedForUi() ?: continue
-                            mergedSavedMap[id] = winner
+                            if (!isBlockedByTombstone(winner)) {
+                                mergedSavedMap[id] = winner
+                            }
                         }
                         val cleanedSaved = com.example.domain.indicator.pinAndNormalizeMasterScreener(
-                            mergedSavedMap.values.filterNot {
-                                !com.example.domain.indicator.isMasterQualityScreener(it) &&
-                                    (it.isDeleted || it.id in pendingSavedDeletesSnap || it.id in bundle.deletedTabIds)
-                            }
+                            mergedSavedMap.values.filterNot(::isBlockedByTombstone)
                         )
 
                         val localBuiltInsByTab = LinkedHashMap<GrowwScreenerTab, SavedScreener>()
@@ -2613,15 +2722,18 @@ class ScreenerViewModel(
                         val prevBuiltInsSnap = latestBuiltInConfigs
                         val didScreenersChange = cleanedSaved != prevSavedSnap ||
                             cleanedBuiltIns != prevBuiltInsSnap ||
-                            reconciledDeletedBuiltIns != latestDeletedBuiltInTabs
+                            reconciledDeletedBuiltIns != latestDeletedBuiltInTabs ||
+                            mergedTombstones != latestScreenerTombstones
                         latestSavedScreeners = cleanedSaved
                         latestBuiltInConfigs = cleanedBuiltIns
                         latestDeletedBuiltInTabs = reconciledDeletedBuiltIns
+                        latestScreenerTombstones = mergedTombstones
                         runCatching {
                             prefsRepository.replaceScreenersAndDeletedTabsFromCloud(
                                 saved = cleanedSaved,
                                 builtIns = cleanedBuiltIns,
-                                deletedBuiltIns = reconciledDeletedBuiltIns
+                                deletedBuiltIns = reconciledDeletedBuiltIns,
+                                tombstones = mergedTombstones
                             )
                         }.onFailure { err ->
                             if (err is CancellationException) throw err
@@ -2667,40 +2779,41 @@ class ScreenerViewModel(
                                         runCatching { ChartTimeframe.valueOf(raw) }.getOrNull()
                                     }?.let { activeTableTsTimeframe = it }
                                 } else {
-                                    val fallbackTab = GrowwScreenerTab.entries.firstOrNull { it !in reconciledDeletedBuiltIns }
-                                    if (fallbackTab != null) {
-                                        activeSavedIdFlow.value = null
-                                        val nextCriteria = cleanedBuiltIns[fallbackTab]
-                                            ?.toCriteria(query = currentFilters.query)
-                                            ?: defaultCriteriaForTab(fallbackTab, query = currentFilters.query)
-                                        filterFlow.value = nextCriteria
-                                        quoteHub?.updateActiveTimeframe(nextCriteria.timeframe)
-                                    } else if (cleanedSaved.isNotEmpty()) {
-                                        val first = cleanedSaved.first()
-                                        activeSavedIdFlow.value = first.id
-                                        val nextCriteria = first.toCriteria(query = currentFilters.query)
+                                    val fallback = cleanedSaved.firstOrNull {
+                                        com.example.domain.indicator.isDynamicSetupsScreenerId(it.id) ||
+                                            it.name.equals("Dynamic Setups", ignoreCase = true)
+                                    } ?: cleanedSaved.firstOrNull {
+                                        com.example.domain.indicator.isMasterQualityScreener(it)
+                                    } ?: cleanedSaved.firstOrNull()
+                                    if (fallback != null) {
+                                        allScreenersSelectedFlow.value = false
+                                        activeSavedIdFlow.value = fallback.id
+                                        val nextCriteria = fallback.toCriteria(query = currentFilters.query)
                                         filterFlow.value = nextCriteria
                                         quoteHub?.updateActiveTimeframe(nextCriteria.timeframe)
                                     } else {
                                         activeSavedIdFlow.value = null
+                                        allScreenersSelectedFlow.value = true
                                     }
                                 }
                             } else {
                                 val tab = currentFilters.screenerTab
                                 if (tab in reconciledDeletedBuiltIns) {
-                                    val fallbackTab = GrowwScreenerTab.entries.firstOrNull { it !in reconciledDeletedBuiltIns }
-                                    if (fallbackTab != null) {
-                                        val nextCriteria = cleanedBuiltIns[fallbackTab]
-                                            ?.toCriteria(query = currentFilters.query)
-                                            ?: defaultCriteriaForTab(fallbackTab, query = currentFilters.query)
+                                    val fallback = cleanedSaved.firstOrNull {
+                                        com.example.domain.indicator.isDynamicSetupsScreenerId(it.id) ||
+                                            it.name.equals("Dynamic Setups", ignoreCase = true)
+                                    } ?: cleanedSaved.firstOrNull {
+                                        com.example.domain.indicator.isMasterQualityScreener(it)
+                                    } ?: cleanedSaved.firstOrNull()
+                                    if (fallback != null) {
+                                        allScreenersSelectedFlow.value = false
+                                        activeSavedIdFlow.value = fallback.id
+                                        val nextCriteria = fallback.toCriteria(query = currentFilters.query)
                                         filterFlow.value = nextCriteria
                                         quoteHub?.updateActiveTimeframe(nextCriteria.timeframe)
-                                    } else if (cleanedSaved.isNotEmpty()) {
-                                        val first = cleanedSaved.first()
-                                        activeSavedIdFlow.value = first.id
-                                        val nextCriteria = first.toCriteria(query = currentFilters.query)
-                                        filterFlow.value = nextCriteria
-                                        quoteHub?.updateActiveTimeframe(nextCriteria.timeframe)
+                                    } else {
+                                        activeSavedIdFlow.value = null
+                                        allScreenersSelectedFlow.value = true
                                     }
                                 } else {
                                     val updatedBuiltIn = cleanedBuiltIns[tab]
@@ -3106,24 +3219,7 @@ class ScreenerViewModel(
                 savedScreener = saved
             )
         }
-        // Active built-in screeners (e.g., Intraday, Volume Shockers)
-        for (tab in GrowwScreenerTab.entries) {
-            if (tab in deletedBuiltInTabs) continue
-            val savedCfg = builtInConfigs[tab]
-            val alertId = ScreenerNewStockAlertTracker.builtInAlertId(tab)
-            val criteria = savedCfg?.toCriteria() ?: defaultCriteriaForTab(tab)
-            val displayName = savedCfg?.name?.trim()?.takeIf { it.isNotEmpty() } ?: tab.label
-            evaluateEntry(
-                id = alertId,
-                name = displayName,
-                criteria = criteria,
-                basePoolMode = savedCfg?.basePoolMode ?: criteria.basePoolMode,
-                isAlertEnabled = alertId in screenerAlertIds,
-                isBuiltIn = true,
-                builtInTab = tab,
-                savedScreener = savedCfg
-            )
-        }
+        // Keep only Master Quality Screener, Dynamic Setups, and user-saved custom screeners in All Screeners.
         return summaries to symbolCounts
     }
 
@@ -3251,6 +3347,11 @@ class ScreenerViewModel(
                         ?: current.defaultSaveName()
                     val isMaster = com.example.domain.indicator.isMasterQualityScreenerId(activeId) ||
                         existing?.isSystemMaster == true
+                    val bumpedNow = maxOf(
+                        now,
+                        (existing?.updatedAtMillis ?: 0L) + 1L,
+                        (latestScreenerTombstones[activeId] ?: 0L) + 1L
+                    )
                     val updated = current.toSavedScreener(
                         id = activeId,
                         name = finalName,
@@ -3258,6 +3359,7 @@ class ScreenerViewModel(
                     ).copy(
                         sortOrder = if (isMaster) 9999 else (existing?.sortOrder ?: latestSavedScreeners.size).coerceIn(0, 9998),
                         isDeleted = false,
+                        deletedAtMillis = 0L,
                         isSystemMaster = isMaster,
                         canDelete = !isMaster,
                         basePoolMode = if (isMaster) {
@@ -3266,14 +3368,17 @@ class ScreenerViewModel(
                             com.example.domain.model.ScreenerBasePool.normalize(existing?.basePoolMode ?: current.basePoolMode)
                         },
                         alertEnabled = if (isMaster) false else (existing?.alertEnabled ?: true),
-                        updatedAtMillis = now,
+                        updatedAtMillis = bumpedNow,
                         tsTimeframe = activeTableTsTimeframe?.name ?: existing?.tsTimeframe
                     )
                     pendingSavedDeletes.remove(updated.id)
+                    pendingSavedDeleteTimestamps.remove(updated.id)
+                    latestScreenerTombstones = latestScreenerTombstones - updated.id
                     pendingSavedUpserts[updated.id] = updated
                     latestSavedScreeners = com.example.domain.indicator.pinAndNormalizeMasterScreener(
                         latestSavedScreeners.filterNot { it.id == updated.id } + updated
                     )
+                    prefsRepository.clearScreenerTombstone(updated.id)
                     prefsRepository.saveScreener(updated)
                     runCatching { prefsRepository.saveActiveScreenerSnapshot(updated) }
                     syncScreenerToCloud(updated, isBuiltIn = false)
@@ -3509,10 +3614,13 @@ class ScreenerViewModel(
         viewModelScope.launch {
             try {
                 pendingSavedDeletes.remove(saved.id)
+                pendingSavedDeleteTimestamps.remove(saved.id)
+                latestScreenerTombstones = latestScreenerTombstones - saved.id
                 pendingSavedUpserts[saved.id] = saved
                 latestSavedScreeners = com.example.domain.indicator.pinAndNormalizeMasterScreener(
                     latestSavedScreeners.filterNot { it.id == saved.id } + saved
                 )
+                prefsRepository.clearScreenerTombstone(saved.id)
                 prefsRepository.saveScreener(saved)
                 runCatching { prefsRepository.saveActiveScreenerSnapshot(saved) }
                 if (enableAlert) {
@@ -3713,25 +3821,30 @@ class ScreenerViewModel(
             return
         }
         val deletedName = target?.name
+        val deletedAt = System.currentTimeMillis()
+        pendingSavedUpserts.remove(id)
+        pendingSavedDeletes.add(id)
+        pendingSavedDeleteTimestamps[id] = deletedAt
+        latestScreenerTombstones = latestScreenerTombstones + (id to maxOf(latestScreenerTombstones[id] ?: 0L, deletedAt))
+        latestSavedScreeners = latestSavedScreeners.filterNot { it.id == id }
         if (activeSavedIdFlow.value == id) {
-            val nextBuiltIn = GrowwScreenerTab.entries.firstOrNull { it !in latestDeletedBuiltInTabs }
-            if (nextBuiltIn != null) {
-                selectScreenerTab(nextBuiltIn)
+            val fallback = latestSavedScreeners.firstOrNull {
+                com.example.domain.indicator.isDynamicSetupsScreenerId(it.id) ||
+                    it.name.equals("Dynamic Setups", ignoreCase = true)
+            } ?: latestSavedScreeners.firstOrNull {
+                com.example.domain.indicator.isMasterQualityScreener(it)
+            } ?: latestSavedScreeners.firstOrNull()
+            if (fallback != null) {
+                applySavedScreener(fallback)
             } else {
-                val otherSaved = latestSavedScreeners.firstOrNull { it.id != id }
-                if (otherSaved != null) {
-                    applySavedScreener(otherSaved)
-                } else {
-                    selectScreenerTab(GrowwScreenerTab.INTRADAY)
-                }
+                activeSavedIdFlow.value = null
+                selectAllScreenersTab()
             }
         }
         viewModelScope.launch {
             try {
-                pendingSavedUpserts.remove(id)
-                pendingSavedDeletes.add(id)
-                prefsRepository.deleteSavedScreener(id)
-                deleteScreenerFromCloud(id)
+                prefsRepository.deleteSavedScreener(id, deletedAt)
+                deleteScreenerFromCloud(id, deletedAt)
                 if (deletedName != null) {
                     syncMetaFlow.update { it.copy(actionFeedback = "Deleted \"$deletedName\"") }
                 }
@@ -3812,12 +3925,15 @@ class ScreenerViewModel(
         }
     }
 
-    private suspend fun deleteScreenerFromCloud(screenerId: String) {
+    private suspend fun deleteScreenerFromCloud(
+        screenerId: String,
+        deletedAtMillis: Long = System.currentTimeMillis()
+    ) {
         val syncRepo = cloudSyncRepository ?: return
         val uid = currentUserId ?: return
         val path = "users/$uid/screeners/${CloudSyncRepository.sanitizeDocId(screenerId)}"
         try {
-            syncRepo.deleteScreener(uid, screenerId)
+            syncRepo.deleteScreener(uid, screenerId, deletedAtMillis)
             pendingSavedDeletes.remove(screenerId)
             syncMetaFlow.update { it.copy(isCloudSynced = true, cloudSyncError = null) }
         } catch (e: CancellationException) {

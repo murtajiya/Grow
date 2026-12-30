@@ -811,7 +811,8 @@ enum class PriceMaComparisonOperator(val symbol: String, val label: String) {
     GT(">", ">"),
     GTE(">=", ">="),
     LT("<", "<"),
-    LTE("<=", "<=")
+    LTE("<=", "<="),
+    EQ("==", "==")
 }
 
 @Serializable
@@ -924,19 +925,71 @@ enum class PriceIndicatorSource(
     MIDDLE_BB("Middle BB", "Middle Bollinger Band (SMA 20)", isPriceOhlc = false),
     ICHIMOKU_TENKAN("Ichimoku Tenkan", "Tenkan-sen (9)", isPriceOhlc = false),
     SMA("SMA(N)", "Simple Moving Average (N)", isPriceOhlc = false),
-    EMA("EMA(N)", "Exponential Moving Average (N)", isPriceOhlc = false);
+    EMA("EMA(N)", "Exponential Moving Average (N)", isPriceOhlc = false),
+    VOLUME("Volume", "Candle Volume", isPriceOhlc = false),
+    RSI("RSI(14)", "Relative Strength Index (14)", isPriceOhlc = false),
+    SINGLE("Single", "Single numeric value / constant", isPriceOhlc = false),
+    SCORE_TS("TS", "Technical Score (UnifiedScoreEngine)", isPriceOhlc = false),
+    SCORE_FS("FS", "Fundamental Score (UnifiedScoreEngine)", isPriceOhlc = false),
+    SCORE_RS("RS", "Return Score (UnifiedScoreEngine)", isPriceOhlc = false),
+    SCORE_SS("SS", "Shareholding Score (UnifiedScoreEngine)", isPriceOhlc = false),
+    SCORE_MS("MS", "Margin Score (UnifiedScoreEngine)", isPriceOhlc = false),
+    SCORE_MAS("MAS", "Moving Avg Score (UnifiedScoreEngine)", isPriceOhlc = false),
+    SCORE_TOT("TOT", "Total Score (UnifiedScoreEngine)", isPriceOhlc = false),
+    VG_MTF("VG-MTF", "Unified Volume Gainer Score", isPriceOhlc = false),
+    MACD("MACD", "MACD Line (12,26,9)", isPriceOhlc = false),
+    F_PCT("F%", "Promoter+FII+DII QoQ (%)", isPriceOhlc = false),
+    CHANGE_PCT("% Change", "Day % Change", isPriceOhlc = false),
+    DOWN_52W_HIGH("↓52W High %", "Down from 52W High (%)", isPriceOhlc = false),
+    UP_52W_LOW("↑52W Low %", "Up from 52W Low (%)", isPriceOhlc = false),
+    RETURN_1D("RS 1D %", "1-Day Return (%)", isPriceOhlc = false),
+    RETURN_1W("RS 1W %", "1-Week Return (%)", isPriceOhlc = false),
+    RETURN_1M("RS 1M %", "1-Month Return (%)", isPriceOhlc = false),
+    RETURN_3M("RS 3M %", "3-Month Return (%)", isPriceOhlc = false),
+    RETURN_6M("RS 6M %", "6-Month Return (%)", isPriceOhlc = false),
+    RETURN_1Y("RS 1Y %", "1-Year Return (%)", isPriceOhlc = false),
+    RETURN_3Y("RS 3Y %", "3-Year Return (%)", isPriceOhlc = false),
+    RETURN_5Y("RS 5Y %", "5-Year Return (%)", isPriceOhlc = false),
+    MARKET_CAP("Mkt Cap", "Market Cap (₹ Cr)", isPriceOhlc = false),
+    PE_RATIO("P/E", "Price / Earnings Ratio", isPriceOhlc = false),
+    OPM_PCT("OPM%", "Operating Profit Margin (%)", isPriceOhlc = false),
+    NPM_PCT("NPM%", "Net Profit Margin (%)", isPriceOhlc = false),
+    EBITDA_PCT("EBITDA%", "EBITDA Margin (%)", isPriceOhlc = false);
 
     val usesPeriod: Boolean
         get() = this == SMA || this == EMA
 
+    val isScoreOrGlobal: Boolean
+        get() = this == SCORE_TS || this == SCORE_FS || this == SCORE_RS ||
+            this == SCORE_SS || this == SCORE_MS || this == SCORE_MAS ||
+            this == SCORE_TOT || this == VG_MTF || this == F_PCT ||
+            this == CHANGE_PCT || this == DOWN_52W_HIGH || this == UP_52W_LOW ||
+            this == RETURN_1D || this == RETURN_1W || this == RETURN_1M ||
+            this == RETURN_3M || this == RETURN_6M || this == RETURN_1Y ||
+            this == RETURN_3Y || this == RETURN_5Y || this == MARKET_CAP ||
+            this == PE_RATIO || this == OPM_PCT || this == NPM_PCT ||
+            this == EBITDA_PCT
+
     companion object {
-        val leftOperandSources: List<PriceIndicatorSource> = entries.filter { it.isPriceOhlc }
-        val rightOperandPriceSources: List<PriceIndicatorSource> = entries.filter { it.isPriceOhlc }
+        val leftOperandSources: List<PriceIndicatorSource> = listOf(
+            CLOSE, OPEN, HIGH, LOW, VOLUME, VWAP, EMA, SMA, SUPERTREND, RSI, MACD,
+            HL2, HLC3, OHLC4,
+            SCORE_TOT, SCORE_TS, SCORE_MAS, SCORE_FS, SCORE_MS, SCORE_RS, SCORE_SS,
+            F_PCT, VG_MTF,
+            RETURN_1D, RETURN_1W, RETURN_1M, RETURN_3M, RETURN_6M, RETURN_1Y, RETURN_3Y, RETURN_5Y,
+            CHANGE_PCT, DOWN_52W_HIGH, UP_52W_LOW,
+            MARKET_CAP, PE_RATIO, OPM_PCT, NPM_PCT, EBITDA_PCT
+        )
+        val rightOperandPriceSources: List<PriceIndicatorSource> = listOf(
+            CLOSE, OPEN, HIGH, LOW, VOLUME, HL2, HLC3, OHLC4
+        )
         val rightOperandIndicatorSources: List<PriceIndicatorSource> = listOf(
-            SMA,
-            EMA,
+            SINGLE,
             VWAP,
+            EMA,
+            SMA,
             SUPERTREND,
+            RSI,
             UPPER_BB,
             MIDDLE_BB,
             LOWER_BB,
@@ -945,7 +998,15 @@ enum class PriceIndicatorSource(
             ICHIMOKU_CLOUD_TOP,
             ICHIMOKU_CLOUD_BOTTOM,
             PIVOT_R1,
-            PIVOT_S1
+            PIVOT_S1,
+            SCORE_TS,
+            SCORE_FS,
+            SCORE_RS,
+            SCORE_SS,
+            SCORE_MS,
+            SCORE_MAS,
+            SCORE_TOT,
+            VG_MTF
         )
     }
 }
@@ -982,7 +1043,9 @@ enum class PriceComparisonOperator(val label: String, val symbol: String) {
     LESS_THAN_OR_EQUAL("Less or Equal", "<="),
     CROSSES_ABOVE("Crosses Above", "Crosses Above"),
     CROSSES_BELOW("Crosses Below", "Crosses Below"),
-    EQUAL_TO("Equal To", "=");
+    EQUAL_TO("Equal To", "=="),
+    MAX("Max", "Max"),
+    MIN("Min", "Min");
 
     companion object {
         val selectableOperators: List<PriceComparisonOperator> = listOf(
@@ -990,8 +1053,11 @@ enum class PriceComparisonOperator(val label: String, val symbol: String) {
             LESS_THAN,
             GREATER_THAN_OR_EQUAL,
             LESS_THAN_OR_EQUAL,
+            EQUAL_TO,
             CROSSES_ABOVE,
-            CROSSES_BELOW
+            CROSSES_BELOW,
+            MAX,
+            MIN
         )
     }
 }
@@ -1018,7 +1084,8 @@ data class PriceIndicatorOperand(
     val lookback: PriceIndicatorLookback = PriceIndicatorLookback.CURRENT,
     val candleOffset: Int? = null,
     val rangeMode: PriceIndicatorRangeMode = PriceIndicatorRangeMode.SINGLE,
-    val rangeLength: Int = 20
+    val rangeLength: Int = 20,
+    val constantValue: Double? = null
 ) {
     fun effectiveCandleOffset(): Int? = when {
         candleOffset != null -> candleOffset.coerceIn(0, 500)
@@ -1027,11 +1094,15 @@ data class PriceIndicatorOperand(
     }
 
     fun displayLabel(): String {
+        if (source == PriceIndicatorSource.SINGLE && constantValue != null && constantValue.isFinite()) {
+            val v = constantValue
+            return if (v % 1.0 == 0.0) v.toLong().toString() else String.format(java.util.Locale.US, "%.2f", v).trimEnd('0').trimEnd('.')
+        }
         val offset = candleOffset
-        val offsetPrefix = when {
-            offset != null && offset > 0 -> "${offset} ago "
-            offset == null && lookback != PriceIndicatorLookback.CURRENT -> "${lookback.shortLabel} "
-            else -> ""
+        val offsetToken = when {
+            offset != null && offset > 0 -> "(-$offset)"
+            offset == null && lookback != PriceIndicatorLookback.CURRENT -> "(${lookback.shortLabel})"
+            else -> "(0)"
         }
         val rangeOrPeriodPrefix = when {
             source.usesPeriod -> {
@@ -1048,7 +1119,7 @@ data class PriceIndicatorOperand(
             period > 1 -> "${period}p ${source.label}"
             else -> source.label
         }
-        return "${timeframe.shortLabel} $offsetPrefix$rangeOrPeriodPrefix"
+        return if (source.isScoreOrGlobal) rangeOrPeriodPrefix else "$offsetToken ${timeframe.shortLabel} $rangeOrPeriodPrefix"
     }
 }
 
@@ -1259,6 +1330,7 @@ data class ScreenerConditionInstance(
     val inlineScoreEnabled: Boolean = false,
     val inlineScoreOperator: PriceMaComparisonOperator = PriceMaComparisonOperator.GTE,
     val inlineScoreThreshold: Double = 60.0,
+    val inlineScoreMetricKey: String? = null,
     // Unified #9 (Price Indicators) & #10 (EMA/SMA Cross) fields — nullable/defaulted for zero-loss migration
     val maCrossIncludeIncomplete: Boolean = false,
     val downFrom52WHighRules: List<Week52ConditionRule>? = null,
@@ -1324,7 +1396,8 @@ data class ScreenerConditionInstance(
             fundamentalGrowthMinMatchCount = fundamentalGrowthMinMatchCount,
             inlineScoreEnabled = inlineScoreEnabled,
             inlineScoreOperator = inlineScoreOperator,
-            inlineScoreThreshold = inlineScoreThreshold
+            inlineScoreThreshold = inlineScoreThreshold,
+            inlineScoreMetricKey = inlineScoreMetricKey
         )
         ScreenerConditionType.DOWN_52W_HIGH -> ScreenerConditionConfig(
             isCustomized = true,
@@ -1351,7 +1424,8 @@ data class ScreenerConditionInstance(
             priceVsMaMinMatchCount = priceVsMaMinMatchCount,
             inlineScoreEnabled = inlineScoreEnabled,
             inlineScoreOperator = inlineScoreOperator,
-            inlineScoreThreshold = inlineScoreThreshold
+            inlineScoreThreshold = inlineScoreThreshold,
+            inlineScoreMetricKey = inlineScoreMetricKey
         )
         ScreenerConditionType.MA_CROSS -> ScreenerConditionConfig(
             isCustomized = true,
@@ -1388,7 +1462,8 @@ data class ScreenerConditionInstance(
             dynamicIndicatorsMinMatchCount = dynamicIndicatorsMinMatchCount,
             inlineScoreEnabled = inlineScoreEnabled,
             inlineScoreOperator = inlineScoreOperator,
-            inlineScoreThreshold = inlineScoreThreshold
+            inlineScoreThreshold = inlineScoreThreshold,
+            inlineScoreMetricKey = inlineScoreMetricKey
         )
         ScreenerConditionType.SHAREHOLDING_QOQ -> ScreenerConditionConfig(
             isCustomized = true,
@@ -1402,7 +1477,8 @@ data class ScreenerConditionInstance(
             shareholdingPdfThresholdPct = shareholdingPdfThresholdPct,
             inlineScoreEnabled = inlineScoreEnabled,
             inlineScoreOperator = inlineScoreOperator,
-            inlineScoreThreshold = inlineScoreThreshold
+            inlineScoreThreshold = inlineScoreThreshold,
+            inlineScoreMetricKey = inlineScoreMetricKey
         )
         ScreenerConditionType.RETURN_PERIODS -> ScreenerConditionConfig(
             isCustomized = true,
@@ -1413,7 +1489,8 @@ data class ScreenerConditionInstance(
             returnPeriodMinMatchCount = returnPeriodMinMatchCount,
             inlineScoreEnabled = inlineScoreEnabled,
             inlineScoreOperator = inlineScoreOperator,
-            inlineScoreThreshold = inlineScoreThreshold
+            inlineScoreThreshold = inlineScoreThreshold,
+            inlineScoreMetricKey = inlineScoreMetricKey
         )
         ScreenerConditionType.MARGIN_SCORE -> ScreenerConditionConfig(
             isCustomized = true,
@@ -1424,7 +1501,8 @@ data class ScreenerConditionInstance(
             marginScoreMinMatchCount = marginScoreMinMatchCount,
             inlineScoreEnabled = inlineScoreEnabled,
             inlineScoreOperator = inlineScoreOperator,
-            inlineScoreThreshold = inlineScoreThreshold
+            inlineScoreThreshold = inlineScoreThreshold,
+            inlineScoreMetricKey = inlineScoreMetricKey
         )
         ScreenerConditionType.UNIFIED_SCORE_GATE -> ScreenerConditionConfig(
             isCustomized = true,
@@ -1486,7 +1564,8 @@ data class ScreenerConditionInstance(
             fundamentalGrowthMinMatchCount = updated.fundamentalGrowthMinMatchCount,
             inlineScoreEnabled = updated.inlineScoreEnabled,
             inlineScoreOperator = updated.inlineScoreOperator,
-            inlineScoreThreshold = updated.inlineScoreThreshold
+            inlineScoreThreshold = updated.inlineScoreThreshold,
+            inlineScoreMetricKey = updated.inlineScoreMetricKey
         )
         ScreenerConditionType.DOWN_52W_HIGH -> copy(
             enabled = updated.downFrom52WHighEnabled,
@@ -1507,7 +1586,8 @@ data class ScreenerConditionInstance(
             priceVsMaMinMatchCount = updated.priceVsMaMinMatchCount,
             inlineScoreEnabled = updated.inlineScoreEnabled,
             inlineScoreOperator = updated.inlineScoreOperator,
-            inlineScoreThreshold = updated.inlineScoreThreshold
+            inlineScoreThreshold = updated.inlineScoreThreshold,
+            inlineScoreMetricKey = updated.inlineScoreMetricKey
         )
         ScreenerConditionType.MA_CROSS -> copy(
             enabled = updated.maCrossEnabled,
@@ -1536,7 +1616,8 @@ data class ScreenerConditionInstance(
             dynamicIndicatorsMinMatchCount = updated.dynamicIndicatorsMinMatchCount,
             inlineScoreEnabled = updated.inlineScoreEnabled,
             inlineScoreOperator = updated.inlineScoreOperator,
-            inlineScoreThreshold = updated.inlineScoreThreshold
+            inlineScoreThreshold = updated.inlineScoreThreshold,
+            inlineScoreMetricKey = updated.inlineScoreMetricKey
         )
         ScreenerConditionType.SHAREHOLDING_QOQ -> copy(
             enabled = updated.shareholdingPdfEnabled,
@@ -1547,7 +1628,8 @@ data class ScreenerConditionInstance(
             shareholdingPdfThresholdPct = updated.shareholdingPdfThresholdPct,
             inlineScoreEnabled = updated.inlineScoreEnabled,
             inlineScoreOperator = updated.inlineScoreOperator,
-            inlineScoreThreshold = updated.inlineScoreThreshold
+            inlineScoreThreshold = updated.inlineScoreThreshold,
+            inlineScoreMetricKey = updated.inlineScoreMetricKey
         )
         ScreenerConditionType.RETURN_PERIODS -> copy(
             enabled = updated.returnPeriodEnabled,
@@ -1556,7 +1638,8 @@ data class ScreenerConditionInstance(
             returnPeriodMinMatchCount = updated.returnPeriodMinMatchCount,
             inlineScoreEnabled = updated.inlineScoreEnabled,
             inlineScoreOperator = updated.inlineScoreOperator,
-            inlineScoreThreshold = updated.inlineScoreThreshold
+            inlineScoreThreshold = updated.inlineScoreThreshold,
+            inlineScoreMetricKey = updated.inlineScoreMetricKey
         )
         ScreenerConditionType.MARGIN_SCORE -> copy(
             enabled = updated.marginScoreEnabled,
@@ -1565,7 +1648,8 @@ data class ScreenerConditionInstance(
             marginScoreMinMatchCount = updated.marginScoreMinMatchCount,
             inlineScoreEnabled = updated.inlineScoreEnabled,
             inlineScoreOperator = updated.inlineScoreOperator,
-            inlineScoreThreshold = updated.inlineScoreThreshold
+            inlineScoreThreshold = updated.inlineScoreThreshold,
+            inlineScoreMetricKey = updated.inlineScoreMetricKey
         )
         ScreenerConditionType.UNIFIED_SCORE_GATE -> copy(
             enabled = updated.unifiedScoreGateEnabled,
@@ -2105,6 +2189,7 @@ data class ScreenerConditionConfig(
     val inlineScoreEnabled: Boolean = false,
     val inlineScoreOperator: PriceMaComparisonOperator = PriceMaComparisonOperator.GTE,
     val inlineScoreThreshold: Double = 60.0,
+    val inlineScoreMetricKey: String? = null,
     val filterGroups: List<ScreenerFilterGroup> = emptyList(),
     val groupJoinMode: ConditionLogic = ConditionLogic.AND,
     val rootNode: ScreenerNode.Group? = null
@@ -2370,7 +2455,8 @@ fun migrateLegacyFilterGroups(groups: List<ScreenerFilterGroup>): List<ScreenerF
                             priceVsMaMinMatchCount = inst.priceVsMaMinMatchCount,
                             inlineScoreEnabled = inst.inlineScoreEnabled,
                             inlineScoreOperator = inst.inlineScoreOperator,
-                            inlineScoreThreshold = inst.inlineScoreThreshold
+                            inlineScoreThreshold = inst.inlineScoreThreshold,
+                            inlineScoreMetricKey = inst.inlineScoreMetricKey
                         )
                     )
                 }
@@ -2790,8 +2876,11 @@ data class SavedScreener(
     val basePoolMode: String = ScreenerBasePool.MASTER_QUALITY,
     val alertEnabled: Boolean = true,
     val updatedAtMillis: Long = 0L,
-    val tsTimeframe: String? = null
+    val tsTimeframe: String? = null,
+    val deletedAtMillis: Long = 0L
 ) {
+    fun effectiveMutationTimestamp(): Long = maxOf(updatedAtMillis, deletedAtMillis)
+
     val usesMasterQualityPool: Boolean
         get() = !isSystemMaster && ScreenerBasePool.normalize(basePoolMode) == ScreenerBasePool.MASTER_QUALITY
 

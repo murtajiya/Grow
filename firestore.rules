@@ -233,7 +233,7 @@ service cloud.firestore {
                cfg.get('returnPeriodMatchMode', 'ALL'),
                cfg.get('marginScoreMatchMode', 'ALL'),
                cfg.get('volumeSmaMatchMode', 'ALL')
-             ].toSet().hasOnly(['ALL', 'ANY', 'AT_LEAST_N']) &&
+             ].toSet().hasOnly(['ALL', 'ANY', 'AT_LEAST_N', 'NONE']) &&
              [
                cfg.get('overallMinMatchCount', 1),
                cfg.get('priceVsMaMinMatchCount', 1),
@@ -305,10 +305,27 @@ service cloud.firestore {
              (!('basePool' in data) || data.basePool in ['MASTER_QUALITY', 'FULL_UNIVERSE']) &&
              (!('basePoolMode' in data) || data.basePoolMode in ['MASTER_QUALITY', 'FULL_UNIVERSE']) &&
              (!('conditionGroupsJson' in data) || (data.conditionGroupsJson is string && data.conditionGroupsJson.size() <= 200000)) &&
+             (!('rootNodeJson' in data) || (data.rootNodeJson is string && data.rootNodeJson.size() <= 200000)) &&
+             (!('groupJoinMode' in data) || data.groupJoinMode in ['AND', 'OR']) &&
              (!('groupCount' in data) || (data.groupCount is int && data.groupCount >= 0 && data.groupCount <= 50)) &&
              (!('activeRuleCount' in data) || (data.activeRuleCount is int && data.activeRuleCount >= 0 && data.activeRuleCount <= 500)) &&
              (!('tsTimeframe' in data) || (data.tsTimeframe is string && data.tsTimeframe.size() <= 16)) &&
+             (!('deletedAtMillis' in data) || (data.deletedAtMillis is int && data.deletedAtMillis >= 0)) &&
+             (!('deletedAt' in data) || (data.deletedAt is timestamp && data.deletedAt <= request.time)) &&
              (!('alertEnabled' in data) || data.alertEnabled is bool) &&
+             data.createdAt is timestamp &&
+             (!('updatedAt' in data) || (data.updatedAt is timestamp && data.updatedAt <= request.time));
+    }
+
+    function isValidScreenerTombstone(data, userId) {
+      return data.userId == userId &&
+             data.isDeleted == true &&
+             data.isBuiltIn is bool &&
+             data.screenerTab in ['INTRADAY', 'MOST_BOUGHT', 'MTF_MOST_TRADED', 'VOLUME_SHOCKERS'] &&
+             (!('id' in data) || (data.id is string && data.id.size() >= 1 && data.id.size() <= 96)) &&
+             (!('deletedAtMillis' in data) || (data.deletedAtMillis is int && data.deletedAtMillis >= 0)) &&
+             (!('deletedAt' in data) || (data.deletedAt is timestamp && data.deletedAt <= request.time)) &&
+             (!('updatedAtMillis' in data) || (data.updatedAtMillis is int && data.updatedAtMillis >= 0)) &&
              data.createdAt is timestamp &&
              (!('updatedAt' in data) || (data.updatedAt is timestamp && data.updatedAt <= request.time));
     }
@@ -506,7 +523,9 @@ service cloud.firestore {
         'selectedSectors', 'selectedPriceRanges', 'selectedRsiZones', 'selectedMacdFilters',
         'selectedChanges', 'selectedVolWeekAvgs', 'selected52WHighs',
         'selected52WLows', 'selectedTsRatings', 'selectedFsRatings',
-        'sortOption', 'conditionConfig', 'conditionGroupsJson', 'groupCount', 'activeRuleCount', 'tsTimeframe', 'sortOrder', 'isDeleted',
+        'sortOption', 'conditionConfig', 'conditionGroupsJson', 'rootNodeJson', 'groupJoinMode',
+        'groupCount', 'activeRuleCount', 'tsTimeframe', 'sortOrder', 'isDeleted',
+        'deletedAtMillis', 'deletedAt',
         'isSystemMaster', 'canDelete', 'basePool', 'basePoolMode', 'alertEnabled',
         'createdAtMillis', 'updatedAtMillis', 'createdAt', 'updatedAt'
       ]);
@@ -592,14 +611,14 @@ service cloud.firestore {
                        isValidId(screenerId) &&
                        hasOnlyScreenerKeys(incoming()) &&
                        incoming().createdAt <= request.time &&
-                       isValidScreener(incoming(), userId);
+                       (isValidScreener(incoming(), userId) || isValidScreenerTombstone(incoming(), userId));
 
       allow update: if isOwner(userId) &&
                        isValidId(screenerId) &&
                        incoming().userId == existing().userId &&
                        incoming().createdAt == existing().createdAt &&
                        hasOnlyScreenerKeys(incoming()) &&
-                       isValidScreener(incoming(), userId);
+                       (isValidScreener(incoming(), userId) || isValidScreenerTombstone(incoming(), userId));
 
       allow delete: if isOwner(userId) && isValidId(screenerId);
     }
@@ -612,14 +631,14 @@ service cloud.firestore {
                        isValidId(tabId) &&
                        hasOnlyScreenerKeys(incoming()) &&
                        incoming().createdAt <= request.time &&
-                       isValidScreener(incoming(), userId);
+                       (isValidScreener(incoming(), userId) || isValidScreenerTombstone(incoming(), userId));
 
       allow update: if isOwner(userId) &&
                        isValidId(tabId) &&
                        incoming().userId == existing().userId &&
                        incoming().createdAt == existing().createdAt &&
                        hasOnlyScreenerKeys(incoming()) &&
-                       isValidScreener(incoming(), userId);
+                       (isValidScreener(incoming(), userId) || isValidScreenerTombstone(incoming(), userId));
 
       allow delete: if isOwner(userId) && isValidId(tabId);
     }

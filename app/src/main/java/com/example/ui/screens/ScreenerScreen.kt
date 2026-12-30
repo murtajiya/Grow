@@ -385,7 +385,12 @@ fun ScreenerScreen(
             isQualityFundamental = com.example.domain.indicator.isMasterQualityScreener(activeCustom),
             isSystemMaster = com.example.domain.indicator.isMasterQualityScreener(activeCustom),
             autoAddSubScreenerOnOpen = autoAddSubScreenerOnOpen,
-            onConsumedAutoAddSubScreener = { autoAddSubScreenerOnOpen = false }
+            onConsumedAutoAddSubScreener = { autoAddSubScreenerOnOpen = false },
+            savedScreeners = uiState.savedScreeners.distinctBy { it.id },
+            onRunScan = {
+                showFilterSheet = false
+                autoAddSubScreenerOnOpen = false
+            }
         )
     }
 
@@ -700,8 +705,7 @@ fun ScreenerScreen(
                         color = marketColors.subtleText
                     )
 
-                    val dialogBuiltInTabs = GrowwScreenerTab.entries.filterNot { it in uiState.deletedBuiltInTabs }
-                    if (dialogBuiltInTabs.isEmpty() && savedList.isEmpty()) {
+                    if (savedList.isEmpty()) {
                         Surface(
                             shape = RoundedCornerShape(10.dp),
                             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
@@ -716,85 +720,6 @@ fun ScreenerScreen(
                         }
                     } else {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            dialogBuiltInTabs.forEach { tab ->
-                                val builtInId = ScreenerNewStockAlertTracker.builtInAlertId(tab)
-                                val alertOn = builtInId in uiState.screenerAlertIds
-                                val displayName = uiState.displayNameForTab(tab)
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = if (alertOn) {
-                                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-                                    } else {
-                                        MaterialTheme.colorScheme.surface
-                                    },
-                                    border = BorderStroke(
-                                        1.dp,
-                                        if (alertOn) MaterialTheme.colorScheme.primary else marketColors.cardBorder
-                                    ),
-                                    onClick = {
-                                        onSelectScreenerTab(tab)
-                                        showScreenerAlertsDialog = false
-                                    },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("screener_alert_row_$builtInId")
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.weight(1f),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = if (alertOn) {
-                                                    Icons.Rounded.NotificationsActive
-                                                } else {
-                                                    Icons.Rounded.NotificationsOff
-                                                },
-                                                contentDescription = null,
-                                                tint = if (alertOn) {
-                                                    marketColors.signalAmber
-                                                } else {
-                                                    marketColors.subtleText
-                                                },
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                            Column {
-                                                Text(
-                                                    text = displayName,
-                                                    style = MaterialTheme.typography.bodyMedium,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                                Text(
-                                                    text = "Prebuilt • Sound alarm & push notification",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = marketColors.subtleText,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                            }
-                                        }
-                                        Switch(
-                                            checked = alertOn,
-                                            onCheckedChange = { enabled ->
-                                                if (enabled && !ScreenerAlertNotifier.hasNotificationPermission(context)) {
-                                                    requestNotificationPermissionOrOpenSettings()
-                                                }
-                                                onSetSavedScreenerAlert(builtInId, enabled)
-                                            },
-                                            modifier = Modifier.testTag("screener_alert_switch_$builtInId")
-                                        )
-                                    }
-                                }
-                            }
                             savedList.forEach { saved ->
                                 val alertOn = saved.id in uiState.screenerAlertIds
                                 Surface(
@@ -1423,16 +1348,17 @@ fun ScreenerScreen(
             Spacer(modifier = Modifier.height(2.dp))
         }
 
-        // Unified Single-Row Navigation: Built-in Tabs | Custom Screeners | + New | Preset Scanners (All Active, Top Gainers, Top Losers, Breakouts, Near Day High, Strong Buy (TS), High FS)
+        // Unified Single-Row Navigation: All Screeners | Master Quality Screener | Dynamic Setups | Custom Screeners | Atlas Live | + New
         val orderedSavedScreeners = remember(uiState.savedScreeners) {
             val deduped = uiState.savedScreeners.distinctBy { it.id }
-            val (masters, customs) = deduped.partition {
+            val (masters, nonMasters) = deduped.partition {
                 com.example.domain.indicator.isMasterQualityScreener(it)
             }
-            customs + masters
-        }
-        val visibleBuiltInTabs = remember(uiState.deletedBuiltInTabs) {
-            GrowwScreenerTab.entries.filterNot { it in uiState.deletedBuiltInTabs }
+            val (dynamicSetups, customs) = nonMasters.partition {
+                it.id == com.example.domain.indicator.DYNAMIC_SETUPS_SCREENER_ID ||
+                    it.name.equals("Dynamic Setups", ignoreCase = true)
+            }
+            masters + dynamicSetups + customs
         }
         LazyRow(
             contentPadding = PaddingValues(horizontal = 10.dp),
@@ -1474,199 +1400,6 @@ fun ScreenerScreen(
                             style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp),
                             fontWeight = if (allSelected) FontWeight.Bold else FontWeight.Medium,
                             color = if (allSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1
-                        )
-                    }
-                }
-            }
-
-            items(visibleBuiltInTabs, key = { it.name }) { tab ->
-                val selected = !uiState.isAllScreenersSelected && !uiState.isAtlasLiveSelected && uiState.activeSavedScreenerId == null && uiState.filters.screenerTab == tab
-                val tabDisplayName = uiState.displayNameForTab(tab)
-                val builtInAlertId = ScreenerNewStockAlertTracker.builtInAlertId(tab)
-                val alertActive = builtInAlertId in uiState.screenerAlertIds
-                val tabIcon = when (tab) {
-                    GrowwScreenerTab.INTRADAY -> Icons.Rounded.Bolt
-                    GrowwScreenerTab.MOST_BOUGHT -> Icons.Rounded.TrendingUp
-                    GrowwScreenerTab.MTF_MOST_TRADED -> Icons.Rounded.ShowChart
-                    GrowwScreenerTab.VOLUME_SHOCKERS -> Icons.Rounded.LocalFireDepartment
-                }
-                val isCustomized = uiState.builtInConfigs.containsKey(tab) || (selected && uiState.hasUnsavedChanges)
-                Box {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = if (selected) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.surface
-                        },
-                        border = BorderStroke(
-                            1.dp,
-                            if (selected) MaterialTheme.colorScheme.primary else marketColors.cardBorder
-                        ),
-                        onClick = { onSelectScreenerTab(tab) },
-                        modifier = Modifier
-                            .height(26.dp)
-                            .testTag("screener_tab_${tab.name.lowercase()}")
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp),
-                            modifier = Modifier.padding(
-                                start = 7.dp,
-                                end = if (selected) 2.dp else 7.dp
-                            )
-                        ) {
-                            Icon(
-                                imageVector = tabIcon,
-                                contentDescription = null,
-                                tint = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(12.dp)
-                            )
-                            Text(
-                                text = if (selected && uiState.hasUnsavedChanges) "$tabDisplayName*" else tabDisplayName,
-                                style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp),
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1
-                            )
-                            if (isCustomized && !selected) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(5.dp)
-                                        .clip(CircleShape)
-                                        .background(MaterialTheme.colorScheme.primary)
-                                )
-                            }
-                            if (selected) {
-                                IconButton(
-                                    onClick = { showFilterSheet = true },
-                                    modifier = Modifier
-                                        .size(20.dp)
-                                        .testTag("edit_tab_${tab.name.lowercase()}")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Edit,
-                                        contentDescription = "Edit $tabDisplayName screener",
-                                        tint = MaterialTheme.colorScheme.onPrimary,
-                                        modifier = Modifier.size(11.dp)
-                                    )
-                                }
-                                IconButton(
-                                    onClick = { expandedBuiltInMenuTab = tab },
-                                    modifier = Modifier
-                                        .size(20.dp)
-                                        .testTag("manage_tab_${tab.name.lowercase()}")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.MoreVert,
-                                        contentDescription = "Manage $tabDisplayName screener",
-                                        tint = MaterialTheme.colorScheme.onPrimary,
-                                        modifier = Modifier.size(12.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    DropdownMenu(
-                        expanded = expandedBuiltInMenuTab == tab,
-                        onDismissRequest = { expandedBuiltInMenuTab = null }
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text("Edit Conditions") },
-                            leadingIcon = {
-                                Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
-                            },
-                            onClick = {
-                                expandedBuiltInMenuTab = null
-                                showFilterSheet = true
-                            },
-                            modifier = Modifier.testTag("menu_edit_tab_${tab.name.lowercase()}")
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Rename") },
-                            leadingIcon = {
-                                Icon(Icons.Rounded.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
-                            },
-                            onClick = {
-                                expandedBuiltInMenuTab = null
-                                renameBuiltInInput = tabDisplayName
-                                renameBuiltInTab = tab
-                            },
-                            modifier = Modifier.testTag("menu_rename_tab_${tab.name.lowercase()}")
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
-                            leadingIcon = {
-                                Icon(
-                                    Icons.Rounded.DeleteOutline,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.error,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            },
-                            onClick = {
-                                expandedBuiltInMenuTab = null
-                                pendingDeleteBuiltInTab = tab
-                            },
-                            modifier = Modifier.testTag("menu_delete_tab_${tab.name.lowercase()}")
-                        )
-                        if (uiState.deletedBuiltInTabs.isNotEmpty()) {
-                            HorizontalDivider()
-                            DropdownMenuItem(
-                                text = { Text("Restore Prebuilt") },
-                                leadingIcon = {
-                                    Icon(Icons.Rounded.Restore, contentDescription = null, modifier = Modifier.size(16.dp))
-                                },
-                                onClick = {
-                                    expandedBuiltInMenuTab = null
-                                    onRestoreBuiltInScreeners()
-                                },
-                                modifier = Modifier.testTag("menu_restore_prebuilt_tabs")
-                            )
-                        }
-                    }
-                }
-            }
-
-            item(key = "atlas_live_tab") {
-                val atlasSelected = !uiState.isAllScreenersSelected && uiState.isAtlasLiveSelected
-                val atlasCount = uiState.atlasLiveSymbols.size
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = if (atlasSelected) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.surface
-                    },
-                    border = BorderStroke(
-                        1.dp,
-                        if (atlasSelected) MaterialTheme.colorScheme.primary else marketColors.cardBorder
-                    ),
-                    onClick = onSelectAtlasLive,
-                    modifier = Modifier
-                        .height(26.dp)
-                        .testTag("screener_tab_atlas_live")
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        modifier = Modifier.padding(horizontal = 8.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    if (atlasCount > 0) marketColors.gain else marketColors.subtleText.copy(alpha = 0.5f)
-                                )
-                        )
-                        Text(
-                            text = if (atlasCount > 0) "Atlas Live ($atlasCount)" else "Atlas Live",
-                            style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp),
-                            fontWeight = if (atlasSelected) FontWeight.Bold else FontWeight.Medium,
-                            color = if (atlasSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
                             maxLines = 1
                         )
                     }
@@ -1733,6 +1466,49 @@ fun ScreenerScreen(
                 }
             }
 
+            item(key = "atlas_live_tab") {
+                val atlasSelected = !uiState.isAllScreenersSelected && uiState.isAtlasLiveSelected
+                val atlasCount = uiState.atlasLiveSymbols.size
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (atlasSelected) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.surface
+                    },
+                    border = BorderStroke(
+                        1.dp,
+                        if (atlasSelected) MaterialTheme.colorScheme.primary else marketColors.cardBorder
+                    ),
+                    onClick = onSelectAtlasLive,
+                    modifier = Modifier
+                        .height(26.dp)
+                        .testTag("screener_tab_atlas_live")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.padding(horizontal = 8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (atlasCount > 0) marketColors.gain else marketColors.subtleText.copy(alpha = 0.5f)
+                                )
+                        )
+                        Text(
+                            text = if (atlasCount > 0) "Atlas Live ($atlasCount)" else "Atlas Live",
+                            style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp),
+                            fontWeight = if (atlasSelected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (atlasSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+
             item {
                 Surface(
                     shape = RoundedCornerShape(7.dp),
@@ -1769,38 +1545,6 @@ fun ScreenerScreen(
                 }
             }
 
-            if (uiState.deletedBuiltInTabs.isNotEmpty()) {
-                item(key = "restore_prebuilt_chip") {
-                    Surface(
-                        shape = RoundedCornerShape(7.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, marketColors.cardBorder),
-                        onClick = onRestoreBuiltInScreeners,
-                        modifier = Modifier
-                            .height(26.dp)
-                            .testTag("restore_prebuilt_screeners_button")
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp),
-                            modifier = Modifier.padding(horizontal = 7.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Restore,
-                                contentDescription = "Restore deleted prebuilt screeners",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(12.dp)
-                            )
-                            Text(
-                                text = "Restore",
-                                style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp),
-                                fontWeight = FontWeight.Medium,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-                    }
-                }
-            }
         }
 
         Spacer(modifier = Modifier.height(2.dp))
