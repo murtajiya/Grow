@@ -34,17 +34,21 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.domain.indicator.ExchangeDeduplicator
 import com.example.domain.model.IntradayStock
+import com.example.notifications.BackgroundAlertMonitorStore
 import com.example.notifications.NewStockAlertNotificationItem
 import com.example.notifications.ScreenerNewStockAlertTracker
+import com.example.service.LiveMarketServiceController
 import com.example.ui.theme.LocalMarketColors
 import com.example.ui.theme.TabularPriceStyle
 import java.util.Locale
@@ -151,53 +155,24 @@ fun NewStockNotificationHistoryDialog(
             }
         },
         text = {
+            val dialogContext = LocalContext.current
+            val monitorSnapshot = BackgroundAlertMonitorStore.state.collectAsStateWithLifecycle().value
             Column(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                if (!hasNotificationPermission) {
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = marketColors.signalAmberContainer,
-                        border = BorderStroke(1.dp, marketColors.signalAmber.copy(alpha = 0.45f)),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("notification_permission_banner")
-                    ) {
-                        Column(
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.padding(10.dp)
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.NotificationsOff,
-                                    contentDescription = null,
-                                    tint = marketColors.signalAmber,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Text(
-                                    text = stringResource(R.string.screener_alert_permission_needed),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-                            Button(
-                                onClick = onRequestNotificationPermission,
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                                modifier = Modifier.testTag("request_notification_permission_button")
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.screener_alert_grant_permission),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        }
-                    }
-                }
+                AlertMonitorStatusBanner(
+                    snapshot = monitorSnapshot,
+                    hasNotificationPermission = hasNotificationPermission,
+                    onTogglePause = { paused ->
+                        BackgroundAlertMonitorStore.setUserPaused(dialogContext, paused)
+                        LiveMarketServiceController.syncServiceState(
+                            context = dialogContext.applicationContext,
+                            fromBackgroundReceiver = false
+                        )
+                    },
+                    onRequestPermission = onRequestNotificationPermission
+                )
 
                 if (sortedHistory.isEmpty()) {
                     Surface(

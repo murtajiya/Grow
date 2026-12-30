@@ -37,12 +37,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.local.FastLocalStateStore
 import com.example.data.repository.UnifiedVolumeGainerEngine
 import com.example.data.repository.UnifiedVolumeGainerSnapshot
 import com.example.data.repository.VgTimeframe
@@ -194,12 +197,12 @@ fun VgMtfDetailCard(
     var expanded by rememberSaveable("vg_mtf_detail_expanded_$symbol") {
         mutableStateOf(initiallyExpanded)
     }
-    val initialTf = remember(activeTimeframeLabel) {
-        VgTimeframe.fromLabel(activeTimeframeLabel) ?: VgTimeframe.D1
+    val context = LocalContext.current
+    val store = remember(context) { FastLocalStateStore(context.applicationContext) }
+    androidx.compose.runtime.LaunchedEffect(store) {
+        UnifiedVolumeGainerEngine.attachPreferencesStore(store)
     }
-    var selectedTf by rememberSaveable("vg_mtf_detail_tf_$symbol") {
-        mutableStateOf(initialTf)
-    }
+    val selectedTf by UnifiedVolumeGainerEngine.globalTimeframe.collectAsStateWithLifecycle()
     val activeSnap = remember(snapshot, selectedTf) {
         snapshot?.forTimeframe(selectedTf)
     }
@@ -322,7 +325,7 @@ fun VgMtfDetailCard(
                                         .weight(1f)
                                         .clip(RoundedCornerShape(7.dp))
                                         .clickable {
-                                            selectedTf = tf
+                                            UnifiedVolumeGainerEngine.setGlobalTimeframe(tf, store)
                                             onSelectTimeframe?.invoke(tf)
                                         }
                                         .testTag("vg_detail_grid_${tf.key.lowercase(Locale.US)}")

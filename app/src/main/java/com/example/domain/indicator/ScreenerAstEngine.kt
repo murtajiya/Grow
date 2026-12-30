@@ -170,6 +170,8 @@ object ScreenerAstEngine {
             timeframe = operand.timeframe,
             offset = (operand.offset + extraOffset).coerceAtLeast(0),
             params = operand.params,
+            rangeMode = operand.rangeMode,
+            rangeLength = operand.rangeLength,
             snapshot = snapshot,
             liveCandleMode = liveCandleMode,
             scoresSnapshot = scoresSnapshot
@@ -196,7 +198,8 @@ object ScreenerAstEngine {
 
     private fun resolveCandles(
         snapshot: IntradayStock,
-        timeframe: AstTimeframe
+        timeframe: AstTimeframe,
+        liveCandleMode: Boolean = true
     ): List<OhlcCandle> {
         if (timeframe == AstTimeframe.LATEST) return snapshot.candles
         val chartTf = timeframe.toChartTimeframe()
@@ -207,7 +210,7 @@ object ScreenerAstEngine {
         val resampled = PriceIndicatorCalculator.candlesForTimeframe(
             stock = snapshot,
             timeframe = piTf,
-            useIncompleteCandle = true
+            useIncompleteCandle = liveCandleMode
         )
         if (resampled.isNotEmpty()) return resampled
         if (chartTf == ChartTimeframe.M15 && snapshot.candles.isNotEmpty()) return snapshot.candles
@@ -232,14 +235,50 @@ object ScreenerAstEngine {
         params: List<Double>,
         snapshot: IntradayStock,
         liveCandleMode: Boolean,
-        scoresSnapshot: Map<String, StockScores>?
+        scoresSnapshot: Map<String, StockScores>?,
+        rangeMode: com.example.domain.model.PriceIndicatorRangeMode = com.example.domain.model.PriceIndicatorRangeMode.SINGLE,
+        rangeLength: Int = 20
     ): Double? {
         val k = key.trim().lowercase(Locale.US)
         val effectiveScoresMap = scoresSnapshot ?: UnifiedScoreEngine.scores.value
         val unified = UnifiedScoreEngine.resolve(effectiveScoresMap, snapshot.metadata.symbol)
-        val candles = resolveCandles(snapshot, timeframe)
+        val candles = resolveCandles(snapshot, timeframe, liveCandleMode)
         val candle = candleAtOffset(candles, offset, liveCandleMode)
         val period = (params.firstOrNull()?.toInt() ?: defaultPeriodFor(k)).coerceIn(1, 500)
+
+        // Resolve legacy VG timeframe keys (e.g. `vg_15m`) onto canonical `vg_mtf` with exact TF preserved
+        val legacyVgTf = com.example.domain.model.UnifiedIndicatorRegistry.resolveLegacyVgAstTimeframe(k)
+        val effectiveKey = if (legacyVgTf != null || k == "vg") {
+            com.example.domain.model.UnifiedIndicatorRegistry.CANONICAL_VG_KEY
+        } else k
+        val effectiveTimeframe = when {
+            legacyVgTf != null -> legacyVgTf
+            effectiveKey == com.example.domain.model.UnifiedIndicatorRegistry.CANONICAL_VG_KEY && timeframe == AstTimeframe.LATEST ->
+                com.example.data.repository.UnifiedVolumeGainerEngine.globalTimeframe.value.toChartTimeframe().toAstTimeframeSafe()
+            else -> timeframe
+        }
+
+        // Delegate unified calculation paths (VG-MTF, MAs, RSI, MACD, OHLC derived, bands, Ichimoku, etc.)
+        // directly to the single cached PriceIndicatorCalculator engine (0 duplicate calculations).
+        val mappedSource = mapAstKeyToPriceSource(effectiveKey)
+        if (mappedSource != null && (rangeMode != com.example.domain.model.PriceIndicatorRangeMode.SINGLE ||
+                effectiveKey in delegatedToCalculatorKeys)
+        ) {
+            val calcCandles = if (effectiveTimeframe == timeframe) candles else resolveCandles(snapshot, effectiveTimeframe, liveCandleMode)
+            return PriceIndicatorCalculator.computeReading(
+                stock = snapshot,
+                operand = com.example.domain.model.PriceIndicatorOperand(
+                    source = mappedSource,
+                    timeframe = effectiveTimeframe.toPriceIndicatorTimeframe(),
+                    period = if (mappedSource.usesPeriod) period else 1,
+                    candleOffset = offset,
+                    rangeMode = rangeMode,
+                    rangeLength = rangeLength.coerceIn(1, 500)
+                ),
+                useIncompleteCandle = liveCandleMode,
+                precomputedCandles = calcCandles.takeIf { it.isNotEmpty() }
+            )?.current?.takeIf { it.isFinite() }
+        }
 
         return when (k) {
             "market_cap", "mcap" -> snapshot.metadata.marketCapCr.toDouble().takeIf { it > 0.0 }
@@ -272,40 +311,10 @@ object ScreenerAstEngine {
                 offset == 1 && snapshot.oneDayAgoVolume > 0L -> snapshot.oneDayAgoVolume.toDouble()
                 else -> null
             }
-            "vwap" -> snapshot.technicals.vwapSeries.lastOrNull()?.takeIf { it.isFinite() && it > 0.0 }
-            "ema" -> computeEmaAtOffset(candles, period, offset, liveCandleMode)
-                ?: if (period == 20 && offset == 0) snapshot.technicals.ema20Series.lastOrNull() else null
-                ?: if (period == 50 && offset == 0) snapshot.technicals.ema50Series.lastOrNull() else null
-            "sma" -> computeSmaAtOffset(candles, period, offset, liveCandleMode)
             "vol_sma" -> computeVolumeSmaAtOffset(candles, period, offset, liveCandleMode)
                 ?: if (offset == 0 && snapshot.dailyWeekAvgVolume > 0L && timeframe == AstTimeframe.DAILY) {
                     snapshot.dailyWeekAvgVolume.toDouble()
                 } else null
-            "rsi" -> computeRsiAtOffset(candles, period, offset, liveCandleMode)
-                ?: if (offset == 0 && period == 14) {
-                    snapshot.technicals.rsi14.takeIf { it.isFinite() }
-                } else null
-            "macd" -> {
-                if (candles.size < 26) null else {
-                    val baseShift = if (liveCandleMode || candles.size < 2) 0 else 1
-                    val idx = candles.lastIndex - baseShift - offset
-                    if (idx !in candles.indices) null else {
-                        TechnicalIndicators.computeMacdSeries(candles.map { it.close }).macdLine.getOrNull(idx)?.takeIf { it.isFinite() }
-                    }
-                }
-            }
-            "supertrend" -> {
-                PriceIndicatorCalculator.computeReading(
-                    stock = snapshot,
-                    operand = com.example.domain.model.PriceIndicatorOperand(
-                        source = com.example.domain.model.PriceIndicatorSource.SUPERTREND,
-                        timeframe = timeframe.toPriceIndicatorTimeframe(),
-                        candleOffset = offset
-                    ),
-                    useIncompleteCandle = liveCandleMode,
-                    precomputedCandles = candles
-                )?.current?.takeIf { it.isFinite() }
-            }
             "ts" -> (unified?.tsScore ?: snapshot.technicals.technicalScore).toDouble()
             "fs" -> (unified?.fsScore ?: snapshot.fundamentalSummary.fundamentalScore).toDouble()
             "rs" -> unified?.rsScore?.toDouble()
@@ -314,14 +323,6 @@ object ScreenerAstEngine {
             "mas" -> unified?.masScore?.toDouble()
             "tot" -> unified?.totalScore?.toDouble()
             "f_pct" -> (unified?.ssSummary?.pdfQoqPct ?: snapshot.shareholdingPdf?.qoqChangePct)?.takeIf { it.isFinite() }
-            "vg_1m" -> com.example.data.repository.UnifiedVolumeGainerEngine.getScore(snapshot.metadata.symbol, com.example.data.repository.VgTimeframe.M1)?.toDouble()
-            "vg_5m" -> com.example.data.repository.UnifiedVolumeGainerEngine.getScore(snapshot.metadata.symbol, com.example.data.repository.VgTimeframe.M5)?.toDouble()
-            "vg_10m" -> com.example.data.repository.UnifiedVolumeGainerEngine.getScore(snapshot.metadata.symbol, com.example.data.repository.VgTimeframe.M10)?.toDouble()
-            "vg_15m" -> com.example.data.repository.UnifiedVolumeGainerEngine.getScore(snapshot.metadata.symbol, com.example.data.repository.VgTimeframe.M15)?.toDouble()
-            "vg_30m" -> com.example.data.repository.UnifiedVolumeGainerEngine.getScore(snapshot.metadata.symbol, com.example.data.repository.VgTimeframe.M30)?.toDouble()
-            "vg_1h" -> com.example.data.repository.UnifiedVolumeGainerEngine.getScore(snapshot.metadata.symbol, com.example.data.repository.VgTimeframe.H1)?.toDouble()
-            "vg_1d" -> com.example.data.repository.UnifiedVolumeGainerEngine.getScore(snapshot.metadata.symbol, com.example.data.repository.VgTimeframe.D1)?.toDouble()
-            "vg_1w" -> com.example.data.repository.UnifiedVolumeGainerEngine.getScore(snapshot.metadata.symbol, com.example.data.repository.VgTimeframe.W1)?.toDouble()
             "down_52w_high" -> abs(snapshot.downFrom52WHighPercent).takeIf { it.isFinite() }
             "up_52w_low" -> snapshot.upFrom52WLowPercent.takeIf { it.isFinite() }
             "high_52w", "high52" -> snapshot.week52High.takeIf { it.isFinite() && it > 0.0 }
@@ -343,28 +344,85 @@ object ScreenerAstEngine {
         }
     }
 
-    private fun defaultPeriodFor(key: String): Int = when (key) {
-        "rsi" -> 14
-        else -> 20
+    private val delegatedToCalculatorKeys: Set<String> = setOf(
+        "hl2", "hlc3", "ohlc4", "weighted_close", "hlcc4", "wclose",
+        "sma", "ema", "wma", "vwma", "vwap",
+        "vg_mtf",
+        "supertrend", "supertrend_dir",
+        "upper_bb", "middle_bb", "lower_bb", "bb_width",
+        "ichimoku_tenkan", "ichimoku_kijun", "ichimoku_base_line",
+        "ichimoku_senkou_a", "ichimoku_senkou_b",
+        "ichimoku_cloud_top", "ichimoku_cloud_bottom", "ichimoku_chikou",
+        "pivot_r1", "pivot_s1",
+        "rsi", "macd", "macd_signal", "macd_hist",
+        "atr", "adx", "plus_di", "minus_di", "cci",
+        "stoch_k", "stoch_d", "williams_r", "obv", "mfi", "roc"
+    )
+
+    private fun mapAstKeyToPriceSource(key: String): com.example.domain.model.PriceIndicatorSource? = when (key) {
+        "close" -> com.example.domain.model.PriceIndicatorSource.CLOSE
+        "open" -> com.example.domain.model.PriceIndicatorSource.OPEN
+        "high" -> com.example.domain.model.PriceIndicatorSource.HIGH
+        "low" -> com.example.domain.model.PriceIndicatorSource.LOW
+        "volume", "vol" -> com.example.domain.model.PriceIndicatorSource.VOLUME
+        "hl2" -> com.example.domain.model.PriceIndicatorSource.HL2
+        "hlc3" -> com.example.domain.model.PriceIndicatorSource.HLC3
+        "ohlc4" -> com.example.domain.model.PriceIndicatorSource.OHLC4
+        "weighted_close", "hlcc4", "wclose" -> com.example.domain.model.PriceIndicatorSource.WEIGHTED_CLOSE
+        "vwap" -> com.example.domain.model.PriceIndicatorSource.VWAP
+        "sma" -> com.example.domain.model.PriceIndicatorSource.SMA
+        "ema" -> com.example.domain.model.PriceIndicatorSource.EMA
+        "wma" -> com.example.domain.model.PriceIndicatorSource.WMA
+        "vwma" -> com.example.domain.model.PriceIndicatorSource.VWMA
+        "supertrend" -> com.example.domain.model.PriceIndicatorSource.SUPERTREND
+        "supertrend_dir" -> com.example.domain.model.PriceIndicatorSource.SUPERTREND_DIR
+        "upper_bb" -> com.example.domain.model.PriceIndicatorSource.UPPER_BB
+        "middle_bb" -> com.example.domain.model.PriceIndicatorSource.MIDDLE_BB
+        "lower_bb" -> com.example.domain.model.PriceIndicatorSource.LOWER_BB
+        "bb_width" -> com.example.domain.model.PriceIndicatorSource.BB_WIDTH
+        "ichimoku_tenkan" -> com.example.domain.model.PriceIndicatorSource.ICHIMOKU_TENKAN
+        "ichimoku_kijun", "ichimoku_base_line" -> com.example.domain.model.PriceIndicatorSource.ICHIMOKU_BASE_LINE
+        "ichimoku_senkou_a" -> com.example.domain.model.PriceIndicatorSource.ICHIMOKU_SENKOU_A
+        "ichimoku_senkou_b" -> com.example.domain.model.PriceIndicatorSource.ICHIMOKU_SENKOU_B
+        "ichimoku_cloud_top" -> com.example.domain.model.PriceIndicatorSource.ICHIMOKU_CLOUD_TOP
+        "ichimoku_cloud_bottom" -> com.example.domain.model.PriceIndicatorSource.ICHIMOKU_CLOUD_BOTTOM
+        "ichimoku_chikou" -> com.example.domain.model.PriceIndicatorSource.ICHIMOKU_CHIKOU
+        "pivot_r1" -> com.example.domain.model.PriceIndicatorSource.PIVOT_R1
+        "pivot_s1" -> com.example.domain.model.PriceIndicatorSource.PIVOT_S1
+        "rsi" -> com.example.domain.model.PriceIndicatorSource.RSI
+        "macd" -> com.example.domain.model.PriceIndicatorSource.MACD
+        "macd_signal" -> com.example.domain.model.PriceIndicatorSource.MACD_SIGNAL
+        "macd_hist" -> com.example.domain.model.PriceIndicatorSource.MACD_HIST
+        "atr" -> com.example.domain.model.PriceIndicatorSource.ATR
+        "adx" -> com.example.domain.model.PriceIndicatorSource.ADX
+        "plus_di" -> com.example.domain.model.PriceIndicatorSource.PLUS_DI
+        "minus_di" -> com.example.domain.model.PriceIndicatorSource.MINUS_DI
+        "cci" -> com.example.domain.model.PriceIndicatorSource.CCI
+        "stoch_k" -> com.example.domain.model.PriceIndicatorSource.STOCH_K
+        "stoch_d" -> com.example.domain.model.PriceIndicatorSource.STOCH_D
+        "williams_r" -> com.example.domain.model.PriceIndicatorSource.WILLIAMS_R
+        "obv" -> com.example.domain.model.PriceIndicatorSource.OBV
+        "mfi" -> com.example.domain.model.PriceIndicatorSource.MFI
+        "roc" -> com.example.domain.model.PriceIndicatorSource.ROC
+        "vg_mtf", "vg" -> com.example.domain.model.PriceIndicatorSource.VG_MTF
+        else -> null
     }
 
-    private fun computeSmaAtOffset(
-        candles: List<OhlcCandle>,
-        period: Int,
-        offset: Int,
-        liveCandleMode: Boolean
-    ): Double? {
-        val baseShift = if (liveCandleMode || candles.size < 2) 0 else 1
-        val endIdx = candles.lastIndex - baseShift - offset
-        val startIdx = endIdx - period + 1
-        if (startIdx < 0 || endIdx >= candles.size) return null
-        var sum = 0.0
-        for (i in startIdx..endIdx) {
-            val c = candles[i].close
-            if (!c.isFinite()) return null
-            sum += c
-        }
-        return (sum / period.toDouble()).takeIf { it.isFinite() }
+    private fun ChartTimeframe.toAstTimeframeSafe(): AstTimeframe = when (this) {
+        ChartTimeframe.M1 -> AstTimeframe.M1
+        ChartTimeframe.M5 -> AstTimeframe.M5
+        ChartTimeframe.M10 -> AstTimeframe.M10
+        ChartTimeframe.M15 -> AstTimeframe.M15
+        ChartTimeframe.M30 -> AstTimeframe.M30
+        ChartTimeframe.H1 -> AstTimeframe.H1
+        ChartTimeframe.D1 -> AstTimeframe.DAILY
+        ChartTimeframe.W1 -> AstTimeframe.WEEKLY
+    }
+
+    private fun defaultPeriodFor(key: String): Int = when (key) {
+        "rsi", "atr", "adx", "plus_di", "minus_di", "mfi" -> 14
+        "roc" -> 12
+        else -> 20
     }
 
     private fun computeVolumeSmaAtOffset(
@@ -382,60 +440,6 @@ object ScreenerAstEngine {
             sum += candles[i].volume.toDouble()
         }
         return (sum / period.toDouble()).takeIf { it.isFinite() }
-    }
-
-    private fun computeEmaAtOffset(
-        candles: List<OhlcCandle>,
-        period: Int,
-        offset: Int,
-        liveCandleMode: Boolean
-    ): Double? {
-        val baseShift = if (liveCandleMode || candles.size < 2) 0 else 1
-        val endIdx = candles.lastIndex - baseShift - offset
-        if (endIdx + 1 < period || endIdx >= candles.size) return null
-        var sum = 0.0
-        for (i in 0 until period) {
-            val c = candles[i].close
-            if (!c.isFinite()) return null
-            sum += c
-        }
-        var ema = sum / period.toDouble()
-        val k = 2.0 / (period + 1).toDouble()
-        for (i in period..endIdx) {
-            val c = candles[i].close
-            if (!c.isFinite()) return null
-            ema = (c - ema) * k + ema
-        }
-        return ema.takeIf { it.isFinite() }
-    }
-
-    private fun computeRsiAtOffset(
-        candles: List<OhlcCandle>,
-        period: Int,
-        offset: Int,
-        liveCandleMode: Boolean
-    ): Double? {
-        val baseShift = if (liveCandleMode || candles.size < 2) 0 else 1
-        val endIdx = candles.lastIndex - baseShift - offset
-        if (endIdx < period || endIdx >= candles.size) return null
-        var gainSum = 0.0
-        var lossSum = 0.0
-        for (i in 1..period) {
-            val delta = candles[i].close - candles[i - 1].close
-            if (delta >= 0) gainSum += delta else lossSum -= delta
-        }
-        var avgGain = gainSum / period
-        var avgLoss = lossSum / period
-        for (i in (period + 1)..endIdx) {
-            val delta = candles[i].close - candles[i - 1].close
-            val g = if (delta >= 0) delta else 0.0
-            val l = if (delta < 0) -delta else 0.0
-            avgGain = ((avgGain * (period - 1)) + g) / period
-            avgLoss = ((avgLoss * (period - 1)) + l) / period
-        }
-        if (avgLoss == 0.0) return 100.0
-        val rs = avgGain / avgLoss
-        return (100.0 - (100.0 / (1.0 + rs))).takeIf { it.isFinite() }
     }
 
     /**

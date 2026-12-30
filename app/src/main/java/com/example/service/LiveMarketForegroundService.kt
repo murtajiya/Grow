@@ -1,6 +1,7 @@
 package com.example.service
 
 import android.Manifest
+import android.app.ForegroundServiceStartNotAllowedException
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -12,7 +13,9 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.BatteryManager
 import android.os.Build
 import android.os.IBinder
@@ -35,12 +38,16 @@ import com.example.domain.indicator.defaultCriteriaForTab
 import com.example.domain.indicator.toCriteria
 import com.example.domain.model.GrowwScreenerTab
 import com.example.domain.model.IntradayStock
+import com.example.notifications.AlertMonitorSnapshot
+import com.example.notifications.AlertMonitorStatus
+import com.example.notifications.BackgroundAlertMonitorStore
 import com.example.notifications.NewDetectedStockEntry
 import com.example.notifications.NewStockAlertNotificationItem
 import com.example.notifications.PriceAlertNotifier
 import com.example.notifications.ScreenerAlertNotifier
 import com.example.notifications.ScreenerAlertScheduler
 import com.example.notifications.ScreenerNewStockAlertTracker
+import com.example.notifications.TechnicalLevelAlertEngine
 import com.example.util.MarketHoursUtil
 import com.example.widget.PortfolioHoldingsWidgetProvider
 import com.example.widget.PortfolioWidgetDataStore
@@ -55,116 +62,225 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import java.text.SimpleDateFormat
-import java.util.Date
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Opt-in Android ForegroundService (`foregroundServiceType="dataSync"`) controlled by the user
- * setting "Live background sync (uses more battery)" (default OFF). Runs exclusively during active
- * IST market hours (09:00–15:30 IST, Mon–Fri) with a silent, low-priority persistent notification.
+ * Android 13+ compatible ForegroundService (`foregroundServiceType="dataSync"`) that auto-starts
+ * during NSE/BSE market hours whenever at least one Stock Screener has Alert mode ON (unless the
+ * user explicitly tapped Pause).
  *
- * Adaptive polling cadence on Dispatchers.IO:
- * - Screen ON (normal battery): every 30 seconds.
- * - Screen OFF: every 120 seconds, polling ONLY symbols needed for active price alerts & armed
- *   screeners (universe sweep at most once every 5 minutes if screener alerts are armed).
- * - Power Save mode or battery < 15% (not charging): every 300 seconds.
- * - No active network or Device Idle (Doze): skips network cycle cleanly.
- * - Persistent notification text updates at most once every 5 minutes and only if changed.
- * - Automatically stops itself after market close (15:30 IST), on holidays/weekends, or on
- *   Android 15 `onTimeout`.
+ * Tuned for Android 13 (Realme Narzo 50A / Realme UI) and Android 14 (Nothing Phone / Nothing OS),
+ * with API 35+ forward-safe `onTimeout()` handling:
+ * - Silent, low-importance ongoing notification (`setOnlyAlertOnce(true)`, no sound/lights/vibration).
+ * - Delegates all quote polling & alert evaluation to the single shared [QuoteHub] so there are
+ *   zero duplicate network calls.
+ * - Live `ConnectivityManager.NetworkCallback` detects disconnects immediately and triggers an
+ *   instant recovery poll when connectivity returns.
+ * - Monitors ONLY stocks matching screeners with Alert mode ON.
+ * - Automatically pauses outside market hours (09:00–15:30 IST, Mon–Fri, skipping holidays).
  */
 class LiveMarketForegroundService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private var pollingJob: Job? = null
+    private var monitorLoopJob: Job? = null
     private val oneShotRequested = AtomicBoolean(false)
+    private var networkCallbackRegistered = false
+    private var lastRuntimeTickMillis: Long = 0L
+
     @Volatile
-    private var lastUniverseScanMillis: Long = 0L
-    @Volatile
-    private var lastNotifiedSubtitle: String = ""
+    private var lastNotifiedKey: String = ""
     @Volatile
     private var lastNotificationUpdateMillis: Long = 0L
     private val lastWidgetPushMillis = AtomicLong(0L)
     @Volatile
     private var lastWidgetPriceSignature: String = ""
-    private val alertCooldownMap = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            val hub = GrowApplication.from(applicationContext)?.marketDataHub
+            hub?.updateBackgroundConditions(
+                isOffline = false,
+                isPowerConstrained = isPowerSaveOrLowBattery()
+            )
+            hub?.triggerImmediateRecoveryPoll()
+            refreshPersistentNotification(force = true)
+        }
+
+        override fun onLost(network: Network) {
+            if (!isNetworkConnected()) {
+                GrowApplication.from(applicationContext)?.marketDataHub?.updateBackgroundConditions(
+                    isOffline = true,
+                    isPowerConstrained = isPowerSaveOrLowBattery()
+                )
+                refreshPersistentNotification(force = true)
+            }
+        }
+    }
 
     override fun onCreate() {
         MarketHoursUtil.ensureIstDefaultTimeZone()
         super.onCreate()
         ensureChannel(applicationContext)
+        BackgroundAlertMonitorStore.hydrateIfNeeded(applicationContext)
+        registerNetworkCallback()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action ?: ACTION_START
         ensureChannel(applicationContext)
+        BackgroundAlertMonitorStore.hydrateIfNeeded(applicationContext)
+
+        if (action == ACTION_PAUSE) {
+            BackgroundAlertMonitorStore.setUserPaused(applicationContext, true)
+            stopServiceCleanly()
+            return START_NOT_STICKY
+        }
 
         if (action == ACTION_STOP) {
             stopServiceCleanly()
             return START_NOT_STICKY
         }
 
-        // Enforce strict opt-in gate: if user has NOT enabled Live background sync, stop immediately.
         val prefs = GrowApplication.from(applicationContext)?.prefsRepository
             ?: UserPreferencesRepository(applicationContext)
-        if (!prefs.getCachedLiveBackgroundSyncEnabledSync()) {
-            stopServiceCleanly()
-            return START_NOT_STICKY
-        }
-
-        // Android 13+/14+ notification permission check: fall back gracefully to WorkManager if denied.
-        if (!hasNotificationPermission(applicationContext)) {
-            Log.i(TAG, "Notification permission not granted; falling back to WorkManager")
-            PortfolioWidgetWorkScheduler.schedulePeriodic(applicationContext)
-            ScreenerAlertScheduler.enqueueExpeditedCheckIfMarketOpen(applicationContext)
-            stopServiceCleanly()
-            return START_NOT_STICKY
-        }
-
-        // Android 14+ mandates calling startForeground immediately in onStartCommand with explicit type.
-        val initialSubtitle = "Adaptive market sync active"
-        lastNotifiedSubtitle = initialSubtitle
-        lastNotificationUpdateMillis = System.currentTimeMillis()
-        startForegroundSafely(buildNotification(subtitle = initialSubtitle))
 
         val isOneShot = action == ACTION_SYNC_NOW
         if (isOneShot) {
             oneShotRequested.set(true)
         }
 
-        val marketOpen = MarketHoursUtil.isIndianMarketOpen()
-        if (!marketOpen && !isOneShot) {
-            // Outside 09:00–15:30 IST (or weekend/holiday): do not keep service alive
+        // Respect explicit user Pause (unless this is a manual one-shot sync)
+        if (!isOneShot && BackgroundAlertMonitorStore.isUserPaused(applicationContext)) {
+            BackgroundAlertMonitorStore.updateState {
+                it.copy(
+                    status = AlertMonitorStatus.PAUSED_BY_USER,
+                    isPausedByUser = true,
+                    isServiceRunning = false,
+                    limitationReason = "Paused by you. Resume anytime during market hours."
+                )
+            }
             stopServiceCleanly()
             return START_NOT_STICKY
         }
 
-        ensurePollingLoopRunning()
+        // Android 15+ (API 35+): do not loop if today's 6h dataSync quota already timed out.
+        if (!isOneShot && Build.VERSION.SDK_INT >= 35 && BackgroundAlertMonitorStore.hasFgsTimedOutToday(applicationContext)) {
+            ScreenerAlertScheduler.syncSchedule(applicationContext, hasActiveAlerts = true)
+            stopServiceCleanly()
+            return START_NOT_STICKY
+        }
+
+        // Android 13+ (API 33+) runtime POST_NOTIFICATIONS check: gracefully degrade to WorkManager.
+        if (!hasNotificationPermission(applicationContext)) {
+            Log.i(TAG, "Notification permission not granted; falling back to WorkManager")
+            BackgroundAlertMonitorStore.updateState {
+                it.copy(
+                    status = AlertMonitorStatus.LIMITED_PERMISSION_DENIED,
+                    isUsingFallbackWorker = true,
+                    isServiceRunning = false,
+                    limitationReason = "Grant notification permission for instant background alerts."
+                )
+            }
+            PortfolioWidgetWorkScheduler.schedulePeriodic(applicationContext)
+            ScreenerAlertScheduler.enqueueExpeditedCheckIfMarketOpen(applicationContext)
+            stopServiceCleanly()
+            return START_NOT_STICKY
+        }
+
+        val marketOpen = MarketHoursUtil.isIndianMarketOpen()
+        val initialSnapshot = BackgroundAlertMonitorStore.state.value.copy(
+            status = when {
+                !marketOpen -> AlertMonitorStatus.PAUSED_MARKET_CLOSED
+                !isNetworkConnected() -> AlertMonitorStatus.OFFLINE_WAITING
+                isPowerSaveOrLowBattery() -> AlertMonitorStatus.DEGRADED_BATTERY_SAVER
+                else -> AlertMonitorStatus.ACTIVE
+            },
+            isBatteryOptimized = BackgroundAlertMonitorStore.isBatteryOptimizationActive(applicationContext)
+        )
+        startForegroundSafely(buildNotification(initialSnapshot))
+
+        if (!marketOpen && !isOneShot) {
+            BackgroundAlertMonitorStore.updateState {
+                it.copy(
+                    status = AlertMonitorStatus.PAUSED_MARKET_CLOSED,
+                    isServiceRunning = false,
+                    limitationReason = "Market closed. Auto-resumes during NSE/BSE session (${MarketHoursUtil.evaluateMarketSession().nextOpenDescription})."
+                )
+            }
+            stopServiceCleanly()
+            return START_NOT_STICKY
+        }
+
+        // Check armed alert-mode screeners quickly without blocking onStartCommand
+        serviceScope.launch {
+            val alertIds = runCatching { prefs.screenerAlertIds.first() }.getOrDefault(emptySet())
+            if (!isOneShot && alertIds.isEmpty()) {
+                BackgroundAlertMonitorStore.updateState {
+                    it.copy(
+                        status = AlertMonitorStatus.PAUSED_NO_ALERT_SCREENERS,
+                        armedScreenerCount = 0,
+                        eligibleSymbolCount = 0,
+                        isServiceRunning = false,
+                        limitationReason = "Turn Alert mode ON for any Stock Screener to monitor its stocks."
+                    )
+                }
+                stopServiceCleanly()
+                return@launch
+            }
+            ensureMonitorLoopRunning()
+        }
+
         return if (marketOpen) START_STICKY else START_NOT_STICKY
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     /**
-     * Android 15 (API 35+) enforces a rolling timeout on `dataSync` foreground services.
-     * Handle gracefully so the OS never throws RemoteServiceException.
+     * Android 15 (API 35+) enforces a rolling ~6-hour timeout on `dataSync` foreground services.
+     * Guarded to API 35+ behavior so Android 13 (Realme Narzo 50A) and Android 14 (Nothing Phone)
+     * never show irrelevant quota warnings.
      */
     override fun onTimeout(startId: Int, fgsType: Int) {
         Log.i(TAG, "dataSync FGS timeout reached; stopping cleanly and handing off to WorkManager")
+        BackgroundAlertMonitorStore.markFgsTimedOutToday(applicationContext)
         PortfolioWidgetWorkScheduler.schedulePeriodic(applicationContext)
+        ScreenerAlertScheduler.syncSchedule(applicationContext, hasActiveAlerts = true)
         stopServiceCleanly()
     }
 
     override fun onDestroy() {
+        flushFgsRuntimeIfApi35()
+        unregisterNetworkCallback()
         isRunningFlag.set(false)
         GrowApplication.from(applicationContext)?.marketDataHub?.setBackgroundServiceActive(false)
-        pollingJob?.cancel()
-        pollingJob = null
+        BackgroundAlertMonitorStore.updateState { it.copy(isServiceRunning = false) }
+        monitorLoopJob?.cancel()
+        monitorLoopJob = null
         serviceScope.cancel()
         super.onDestroy()
+    }
+
+    private fun registerNetworkCallback() {
+        if (networkCallbackRegistered) return
+        runCatching {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+            val req = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build()
+            cm.registerNetworkCallback(req, networkCallback)
+            networkCallbackRegistered = true
+        }
+    }
+
+    private fun unregisterNetworkCallback() {
+        if (!networkCallbackRegistered) return
+        runCatching {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            cm?.unregisterNetworkCallback(networkCallback)
+        }
+        networkCallbackRegistered = false
     }
 
     private fun startForegroundSafely(notification: Notification) {
@@ -176,94 +292,296 @@ class LiveMarketForegroundService : Service() {
             }
             ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, fgsType)
             isRunningFlag.set(true)
+            lastRuntimeTickMillis = System.currentTimeMillis()
             GrowApplication.from(applicationContext)?.marketDataHub?.setBackgroundServiceActive(true)
+            BackgroundAlertMonitorStore.updateState {
+                it.copy(
+                    isServiceRunning = true,
+                    isUsingFallbackWorker = false
+                )
+            }
         } catch (t: Throwable) {
             Log.w(TAG, "Unable to enter foreground state: ${t.message}")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && t is ForegroundServiceStartNotAllowedException) {
+                BackgroundAlertMonitorStore.updateState {
+                    it.copy(
+                        status = AlertMonitorStatus.LIMITED_BACKGROUND_START,
+                        isUsingFallbackWorker = true,
+                        isServiceRunning = false,
+                        limitationReason = "Android blocked background start. Open Grow to resume live 10s/30s monitoring."
+                    )
+                }
+                ScreenerAlertScheduler.syncSchedule(applicationContext, hasActiveAlerts = true)
+            }
             stopSelf()
         }
     }
 
+    private fun flushFgsRuntimeIfApi35() {
+        if (Build.VERSION.SDK_INT < 35) return
+        val start = lastRuntimeTickMillis
+        if (start > 0L) {
+            val now = System.currentTimeMillis()
+            val delta = (now - start).coerceAtLeast(0L)
+            lastRuntimeTickMillis = now
+            if (delta > 0L) {
+                BackgroundAlertMonitorStore.addFgsRuntimeMillisIfApi35(applicationContext, delta)
+            }
+        }
+    }
+
     private fun stopServiceCleanly() {
+        flushFgsRuntimeIfApi35()
+        unregisterNetworkCallback()
         isRunningFlag.set(false)
         GrowApplication.from(applicationContext)?.marketDataHub?.setBackgroundServiceActive(false)
-        pollingJob?.cancel()
-        pollingJob = null
+        BackgroundAlertMonitorStore.updateState { it.copy(isServiceRunning = false) }
+        monitorLoopJob?.cancel()
+        monitorLoopJob = null
         runCatching {
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         }
         stopSelf()
     }
 
-    private fun ensurePollingLoopRunning() {
-        val current = pollingJob
+    private fun ensureMonitorLoopRunning() {
+        val current = monitorLoopJob
         if (current != null && current.isActive) return
 
-        pollingJob = serviceScope.launch {
+        monitorLoopJob = serviceScope.launch {
             try {
                 while (isActive) {
-                    val prefs = GrowApplication.from(applicationContext)?.prefsRepository
-                        ?: UserPreferencesRepository(applicationContext)
-                    if (!prefs.getCachedLiveBackgroundSyncEnabledSync()) {
+                    val now = System.currentTimeMillis()
+                    flushFgsRuntimeIfApi35()
+
+                    val app = GrowApplication.from(applicationContext)
+                    val prefs = app?.prefsRepository ?: UserPreferencesRepository(applicationContext)
+                    val alertIds = runCatching { prefs.screenerAlertIds.first() }.getOrDefault(emptySet())
+                    val consumeOneShot = oneShotRequested.getAndSet(false)
+                    val marketOpen = MarketHoursUtil.isIndianMarketOpen(now)
+
+                    if (!consumeOneShot && (alertIds.isEmpty() || BackgroundAlertMonitorStore.isUserPaused(applicationContext))) {
                         stopServiceCleanly()
                         break
                     }
-
-                    val now = System.currentTimeMillis()
-                    val marketOpen = MarketHoursUtil.isIndianMarketOpen(now)
-                    val consumeOneShot = oneShotRequested.getAndSet(false)
 
                     if (!marketOpen && !consumeOneShot) {
-                        // Market closed after 15:30 IST — push one final snapshot & stop to save battery
-                        if (isNetworkConnected() && !isInDozeMode()) {
-                            runCatching {
-                                executeSyncCycle(
-                                    nowMillis = now,
-                                    evaluateAlerts = false,
-                                    isOneShot = false,
-                                    screenInteractive = isScreenInteractive()
-                                )
-                            }
+                        BackgroundAlertMonitorStore.updateState {
+                            it.copy(
+                                status = AlertMonitorStatus.PAUSED_MARKET_CLOSED,
+                                isServiceRunning = false,
+                                limitationReason = "Market closed. Auto-resumes during NSE/BSE session (${MarketHoursUtil.evaluateMarketSession(now).nextOpenDescription})."
+                            )
                         }
                         stopServiceCleanly()
                         break
                     }
 
-                    val screenInteractive = isScreenInteractive()
-                    val powerConstrained = isPowerSaveOrLowBattery()
+                    val offline = !isNetworkConnected()
+                    val powerConstrained = isPowerSaveOrLowBattery() || isInDozeMode()
+                    BackgroundAlertMonitorStore.refreshBatteryOptimizationState(applicationContext)
 
-                    // Skip network cycle cleanly if offline or device is in Doze idle mode
-                    if (isNetworkConnected() && !isInDozeMode()) {
+                    val hub = app?.marketDataHub
+                    if (hub != null) {
+                        hub.updateBackgroundConditions(
+                            isOffline = offline,
+                            isPowerConstrained = powerConstrained
+                        )
+                        // Push updated widget prices from cache while screen is interactive (zero extra HTTP)
+                        if (isScreenInteractive() || consumeOneShot) {
+                            runCatching {
+                                val holdings = prefs.portfolioHoldings.first()
+                                if (holdings.isNotEmpty()) {
+                                    val repo = app.marketRepository
+                                    val syms = holdings.mapTo(HashSet(holdings.size * 2)) { it.symbol.uppercase(Locale.US) }
+                                    val cached = repo.getCachedStocksForSymbols(syms)
+                                    if (cached.isNotEmpty()) {
+                                        pushWidgetIfChanged(holdings, cached, now, force = consumeOneShot)
+                                    }
+                                }
+                            }
+                        }
+                    } else if (!offline && !isInDozeMode()) {
+                        // Standalone fallback only when QuoteHub isn't instantiated in-process
                         runCatching {
-                            executeSyncCycle(
-                                nowMillis = now,
-                                evaluateAlerts = marketOpen,
-                                isOneShot = consumeOneShot,
-                                screenInteractive = screenInteractive
-                            )
+                            executeStandaloneScreenerGatedCycle(now, alertIds, prefs, app?.marketRepository ?: MarketRepository.getSharedInstance(applicationContext))
                         }.onFailure { err ->
                             if (err is CancellationException) throw err
-                            Log.w(TAG, "Live background poll cycle error: ${err.message}")
+                            Log.w(TAG, "Standalone alert cycle failed: ${err.message}")
                         }
                     }
+
+                    refreshPersistentNotification(force = consumeOneShot)
 
                     if (!marketOpen) {
                         stopServiceCleanly()
                         break
                     }
 
-                    val nextDelayMs = when {
-                        powerConstrained -> POWER_SAVE_POLL_INTERVAL_MS
-                        !screenInteractive -> SCREEN_OFF_POLL_INTERVAL_MS
-                        else -> POLL_INTERVAL_MS
+                    val delayMs = when {
+                        offline -> 15_000L
+                        powerConstrained -> 30_000L
+                        !isScreenInteractive() -> 30_000L
+                        else -> 15_000L
                     }
-                    delay(nextDelayMs)
+                    delay(delayMs)
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
-                Log.w(TAG, "Polling loop terminated unexpectedly: ${t.message}")
+                Log.w(TAG, "Monitor loop terminated unexpectedly: ${t.message}")
                 stopServiceCleanly()
             }
+        }
+    }
+
+    private suspend fun executeStandaloneScreenerGatedCycle(
+        nowMillis: Long,
+        alertIds: Set<String>,
+        prefs: UserPreferencesRepository,
+        marketRepository: MarketRepository
+    ) {
+        if (alertIds.isEmpty()) return
+        val savedScreeners = prefs.savedScreeners.first()
+        val builtInConfigs = prefs.builtInScreenerConfigs.first()
+        val deletedBuiltIns = prefs.deletedBuiltInTabs.first()
+        val activePriceAlerts = prefs.priceAlerts.first().filter { it.isEnabled && !it.isTriggered }
+
+        data class MonitoredTarget(val id: String, val name: String, val criteria: ScreenerCriteria)
+
+        val monitoredTargets = buildList {
+            for (tab in GrowwScreenerTab.entries) {
+                if (tab in deletedBuiltIns) continue
+                val builtInId = ScreenerNewStockAlertTracker.builtInAlertId(tab)
+                if (builtInId in alertIds) {
+                    val cfg = builtInConfigs[tab]
+                    add(MonitoredTarget(builtInId, cfg?.name?.trim()?.takeIf { it.isNotEmpty() } ?: tab.label, cfg?.toCriteria() ?: defaultCriteriaForTab(tab)))
+                }
+            }
+            for (saved in savedScreeners) {
+                if (!saved.isDeleted && !com.example.domain.indicator.isMasterQualityScreener(saved) && saved.id in alertIds) {
+                    add(MonitoredTarget(saved.id, saved.name, saved.toCriteria()))
+                }
+            }
+        }
+        if (monitoredTargets.isEmpty()) return
+
+        marketRepository.refreshMarket(timeframe = monitoredTargets.first().criteria.timeframe, liveQuoteOnly = true)
+        val universeStocks = marketRepository.observeStocks().first()
+        val hasFreshLive = universeStocks.any { !it.isFromCache && (nowMillis - it.lastUpdatedMillis) < 15L * 60L * 1000L }
+        if (!hasFreshLive) return
+        BackgroundAlertMonitorStore.recordSuccessfulFetch(applicationContext, nowMillis)
+
+        val deduped = ExchangeDeduplicator.deduplicateDomainStocks(universeStocks)
+        val eligibleSymbols = LinkedHashSet<String>()
+        val screenerNamesBySym = HashMap<String, MutableList<String>>()
+        val historyAdditions = ArrayList<NewStockAlertNotificationItem>()
+        val watchlistAdditions = ArrayList<NewDetectedStockEntry>()
+        val seenBaselines = prefs.screenerAlertSeenBaselines.first().toMutableMap()
+        var baselinesChanged = false
+
+        for (target in monitoredTargets) {
+            val matches = runCatching {
+                ScreenerEvaluator.filterAndSort(deduped, target.criteria, alreadyDeduplicated = true)
+            }.getOrElse { emptyList() }
+            for (m in matches) {
+                val symUpper = m.metadata.symbol.trim().uppercase(Locale.US)
+                eligibleSymbols.add(symUpper)
+                val list = screenerNamesBySym.getOrPut(symUpper) { ArrayList(2) }
+                if (target.name !in list) list.add(target.name)
+            }
+            val diff = ScreenerNewStockAlertTracker.diffNewStocks(
+                currentMatches = matches,
+                previousBaseline = seenBaselines[target.id],
+                nowMillis = nowMillis,
+                criteriaHash = ScreenerNewStockAlertTracker.stableCriteriaHash(target.criteria)
+            )
+            seenBaselines[target.id] = diff.updatedBaseline
+            baselinesChanged = true
+            if (diff.newMatches.isNotEmpty()) {
+                val fresh = diff.newMatches.filter {
+                    BackgroundAlertMonitorStore.canFireAndMark(
+                        context = applicationContext,
+                        alertKey = "scr_new|${target.id}|${it.metadata.symbol.uppercase(Locale.US)}",
+                        cooldownMs = ScreenerAlertNotifier.SYMBOL_SCREENER_COOLDOWN_MS,
+                        oncePerIstDay = false,
+                        nowMillis = nowMillis
+                    )
+                }
+                if (fresh.isNotEmpty()) {
+                    watchlistAdditions.addAll(ScreenerNewStockAlertTracker.toDetectedWatchlistEntries(target.id, target.name, fresh, nowMillis))
+                    historyAdditions.addAll(ScreenerNewStockAlertTracker.toNotificationHistoryItems(target.id, target.name, fresh, nowMillis))
+                    if (ScreenerAlertNotifier.hasNotificationPermission(applicationContext)) {
+                        ScreenerAlertNotifier.showNewStockAlerts(applicationContext, target.id, target.name, fresh, nowMillis)
+                    }
+                }
+            }
+        }
+
+        if (baselinesChanged) {
+            seenBaselines.keys.retainAll(monitoredTargets.mapTo(HashSet()) { it.id })
+            prefs.saveScreenerAlertSeenBaselines(seenBaselines)
+        }
+
+        // Strict gate: price, volume breakout, and technical alerts ONLY for stocks in eligibleSymbols
+        if (eligibleSymbols.isNotEmpty()) {
+            val gatedPriceAlerts = activePriceAlerts.filter { it.symbol.trim().uppercase(Locale.US) in eligibleSymbols }
+            if (gatedPriceAlerts.isNotEmpty()) {
+                val bySym = deduped.filter { !it.isFromCache && it.metadata.symbol.trim().uppercase(Locale.US) in eligibleSymbols }
+                    .associateBy { it.metadata.symbol }
+                val triggered = FinancialAnalysisCalculator.evaluateTriggeredAlerts(gatedPriceAlerts, bySym)
+                    .filter { (alert, _) ->
+                        BackgroundAlertMonitorStore.canFireAndMark(
+                            context = applicationContext,
+                            alertKey = "price_tgt|${alert.id}",
+                            cooldownMs = BackgroundAlertMonitorStore.PRICE_ALERT_COOLDOWN_MS,
+                            oncePerIstDay = false,
+                            nowMillis = nowMillis
+                        )
+                    }
+                if (triggered.isNotEmpty()) {
+                    prefs.markAlertsTriggered(triggered, nowMillis)
+                    triggered.forEach { (alert, price) ->
+                        PriceAlertNotifier.showAlertTriggeredNotification(applicationContext, alert, price)
+                    }
+                }
+            }
+
+            val volEvents = BackgroundAlertMonitorStore.evaluateVolumeBreakouts(applicationContext, deduped, screenerNamesBySym, nowMillis)
+            if (volEvents.isNotEmpty()) {
+                historyAdditions.addAll(BackgroundAlertMonitorStore.volumeEventsToHistoryItems(volEvents))
+                BackgroundAlertMonitorStore.dispatchVolumeBreakoutNotifications(applicationContext, volEvents)
+            }
+
+            val techStocks = deduped.filter { !it.isFromCache && it.metadata.symbol.trim().uppercase(Locale.US) in eligibleSymbols }
+            val techEvents = TechnicalLevelAlertEngine.evaluateLiveCrossovers(applicationContext, techStocks, nowMillis)
+            if (techEvents.isNotEmpty()) {
+                historyAdditions.addAll(TechnicalLevelAlertEngine.toHistoryItems(techEvents))
+                TechnicalLevelAlertEngine.dispatchNotifications(applicationContext, techEvents)
+            }
+        }
+
+        if (watchlistAdditions.isNotEmpty()) prefs.addNewDetectedStocks(watchlistAdditions)
+        if (historyAdditions.isNotEmpty()) prefs.recordNewStockAlertNotifications(historyAdditions)
+    }
+
+    private fun refreshPersistentNotification(force: Boolean = false) {
+        if (!hasNotificationPermission(applicationContext)) return
+        val snapshot = BackgroundAlertMonitorStore.state.value
+        val title = BackgroundAlertMonitorStore.notificationTitle(snapshot)
+        val subtitle = BackgroundAlertMonitorStore.notificationSubtitle(snapshot)
+        val key = "${snapshot.status.name}|$title|$subtitle"
+        val now = System.currentTimeMillis()
+        val elapsed = now - lastNotificationUpdateMillis
+        val statusChanged = !lastNotifiedKey.startsWith("${snapshot.status.name}|")
+        if (!force && key == lastNotifiedKey) return
+        if (!force && !statusChanged && elapsed < NOTIFICATION_MIN_UPDATE_INTERVAL_MS) return
+
+        lastNotifiedKey = key
+        lastNotificationUpdateMillis = now
+        runCatching {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            nm?.notify(NOTIFICATION_ID, buildNotification(snapshot))
         }
     }
 
@@ -305,346 +623,6 @@ class LiveMarketForegroundService : Service() {
         caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
     }.getOrDefault(true)
 
-    private suspend fun executeSyncCycle(
-        nowMillis: Long,
-        evaluateAlerts: Boolean,
-        isOneShot: Boolean = false,
-        screenInteractive: Boolean = true
-    ) {
-        val app = GrowApplication.from(applicationContext)
-        val prefs = app?.prefsRepository ?: UserPreferencesRepository(applicationContext)
-        val marketRepository = app?.marketRepository ?: MarketRepository.getSharedInstance(applicationContext)
-
-        val holdings = prefs.portfolioHoldings.first()
-        val portfolioSymbols = holdings.mapTo(LinkedHashSet(holdings.size * 2)) { it.symbol.uppercase(Locale.US) }
-
-        // When MarketDataHub is running in-process (kept alive by this foreground service),
-        // MarketDataHub already executes both the Fast Lane and Universe Sweep Lane plus instant
-        // screener/price alert evaluation. Avoid duplicate HTTP calls and only sync Widget + silent notification.
-        val hub = app?.marketDataHub
-        if ((GrowApplication.isAppInForeground() || hub != null) && !isOneShot) {
-            val cachedPortfolioQuotes = if (holdings.isNotEmpty()) {
-                marketRepository.getCachedStocksForSymbols(portfolioSymbols)
-            } else emptyList()
-            if (holdings.isNotEmpty() && cachedPortfolioQuotes.isNotEmpty()) {
-                pushWidgetIfChanged(
-                    holdings = holdings,
-                    stocks = cachedPortfolioQuotes,
-                    nowMillis = nowMillis,
-                    force = false
-                )
-            }
-            if (hub != null) {
-                val activeAlertIds = prefs.screenerAlertIds.first()
-                val timeFmt = SimpleDateFormat("HH:mm", Locale.US).apply {
-                    timeZone = MarketHoursUtil.IST_TIME_ZONE
-                }
-                val subtitle = "Updated ${timeFmt.format(Date(nowMillis))} IST • ${holdings.size} holdings • ${activeAlertIds.size} alerts"
-                val elapsedSinceNotify = nowMillis - lastNotificationUpdateMillis
-                if (subtitle != lastNotifiedSubtitle && elapsedSinceNotify >= NOTIFICATION_MIN_UPDATE_INTERVAL_MS) {
-                    lastNotifiedSubtitle = subtitle
-                    lastNotificationUpdateMillis = nowMillis
-                    runCatching {
-                        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-                        nm?.notify(NOTIFICATION_ID, buildNotification(subtitle))
-                    }
-                }
-            }
-            return
-        }
-
-        val watchlist = prefs.watchlistSymbols.first()
-        val newStocksWatchlist = prefs.newStocksWatchlist.first()
-        val notificationHistory = prefs.newStockAlertHistory.first()
-        val activePriceAlerts = prefs.priceAlerts.first().filter { it.isEnabled && !it.isTriggered }
-        val alertIds = prefs.screenerAlertIds.first()
-        val savedScreeners = prefs.savedScreeners.first()
-        val builtInConfigs = prefs.builtInScreenerConfigs.first()
-        val deletedBuiltIns = prefs.deletedBuiltInTabs.first()
-
-        data class MonitoredTarget(
-            val id: String,
-            val name: String,
-            val criteria: ScreenerCriteria
-        )
-
-        val monitoredTargets = buildList {
-            for (tab in GrowwScreenerTab.entries) {
-                if (tab in deletedBuiltIns) continue
-                val builtInId = ScreenerNewStockAlertTracker.builtInAlertId(tab)
-                if (builtInId in alertIds) {
-                    val customConfig = builtInConfigs[tab]
-                    val name = customConfig?.name?.trim()?.takeIf { it.isNotEmpty() } ?: tab.label
-                    val criteria = customConfig?.toCriteria() ?: defaultCriteriaForTab(tab)
-                    add(MonitoredTarget(builtInId, name, criteria))
-                }
-            }
-            for (saved in savedScreeners) {
-                if (!saved.isDeleted &&
-                    !com.example.domain.indicator.isMasterQualityScreener(saved) &&
-                    saved.id in alertIds
-                ) {
-                    add(MonitoredTarget(saved.id, saved.name, saved.toCriteria()))
-                }
-            }
-        }
-
-        // Data saver / background guard: no background network work when no alerts are armed
-        // unless this is an explicit user one-shot sync.
-        if (!isOneShot && monitoredTargets.isEmpty() && activePriceAlerts.isEmpty()) {
-            return
-        }
-
-        val watchlistUpper = watchlist.mapTo(LinkedHashSet(watchlist.size * 2)) { it.uppercase(Locale.US) }
-        val priceAlertSymbols = activePriceAlerts.mapTo(LinkedHashSet(activePriceAlerts.size * 2)) { it.symbol.uppercase(Locale.US) }
-
-        // Background battery & data saving: poll ONLY symbols required for price alerts & armed screeners
-        val trackedSymbols = if (!screenInteractive && !isOneShot) {
-            LinkedHashSet<String>(priceAlertSymbols.size + 4).apply {
-                addAll(priceAlertSymbols)
-            }
-        } else {
-            LinkedHashSet<String>(
-                portfolioSymbols.size + watchlistUpper.size + priceAlertSymbols.size + 28
-            ).apply {
-                addAll(portfolioSymbols)
-                addAll(priceAlertSymbols)
-                addAll(watchlistUpper.take(15))
-                newStocksWatchlist.take(15).forEach { add(it.symbol.uppercase(Locale.US)) }
-                notificationHistory.take(10).forEach { add(it.symbol.uppercase(Locale.US)) }
-            }
-        }
-
-        // 1. Adaptive universe sweep when screener alerts are armed:
-        //    every 60s while screen is on, or every 5 min (300s) when screen is off.
-        var universeStocks: List<IntradayStock> = emptyList()
-        val minUniverseIntervalMs = if (screenInteractive) {
-            UNIVERSE_SCAN_MIN_INTERVAL_MS
-        } else {
-            SCREEN_OFF_UNIVERSE_SCAN_INTERVAL_MS
-        }
-        val shouldRunUniverseSweep = monitoredTargets.isNotEmpty() &&
-            (isOneShot || (nowMillis - lastUniverseScanMillis) >= minUniverseIntervalMs)
-        if (shouldRunUniverseSweep) {
-            lastUniverseScanMillis = nowMillis
-            marketRepository.refreshMarket(
-                timeframe = monitoredTargets.first().criteria.timeframe,
-                liveQuoteOnly = true,
-                priorityQuoteOnly = false,
-                prioritySymbols = trackedSymbols
-            )
-            universeStocks = marketRepository.observeStocks().first()
-        }
-
-        // Batched Fast Lane quote refresh routed through the single MarketDataHub pipeline
-        var fastTrackedStocks: List<IntradayStock> = emptyList()
-        if (trackedSymbols.isNotEmpty()) {
-            val pollUpdated = runCatching {
-                val hub = app?.marketDataHub
-                if (hub != null) {
-                    hub.pollDeduplicated(
-                        symbols = trackedSymbols,
-                        forceRefresh = isOneShot
-                    )
-                } else {
-                    marketRepository.pollFastLaneQuotes(
-                        visibleSymbols = trackedSymbols,
-                        forceRefresh = isOneShot
-                    )
-                }
-            }.getOrDefault(0)
-            if (pollUpdated > 0) {
-                app?.marketDataHub?.notifyExternalPollResult(
-                    updatedCount = pollUpdated,
-                    exchangeTimestampMillis = marketRepository.getLatestExchangeTimestampMillis(),
-                    fetchedAtMillis = nowMillis
-                )
-            }
-            fastTrackedStocks = marketRepository.getCachedStocksForSymbols(trackedSymbols)
-            val cachedUpper = fastTrackedStocks.mapTo(HashSet(fastTrackedStocks.size * 2)) {
-                it.metadata.symbol.uppercase(Locale.US)
-            }
-            val missingCritical = LinkedHashSet<String>().apply {
-                if (screenInteractive || isOneShot) {
-                    portfolioSymbols.filterTo(this) { it !in cachedUpper }
-                }
-                priceAlertSymbols.filterTo(this) { it !in cachedUpper }
-            }
-            if (missingCritical.isNotEmpty()) {
-                val fetchedMissing = runCatching {
-                    marketRepository.refreshSymbolsFast(
-                        symbols = missingCritical,
-                        forceRefresh = true
-                    )
-                }.getOrElse { emptyList() }
-                if (fetchedMissing.isNotEmpty()) {
-                    fastTrackedStocks = (fastTrackedStocks + fetchedMissing)
-                        .distinctBy { it.metadata.symbol.uppercase(Locale.US) }
-                }
-            }
-        }
-
-        // 2. Push updated 4-column Portfolio rows to Homescreen Widget ONLY while screen is interactive (or one-shot)
-        if (screenInteractive || isOneShot) {
-            if (holdings.isNotEmpty()) {
-                val combinedPortfolioQuotes = if (fastTrackedStocks.isNotEmpty()) {
-                    fastTrackedStocks
-                } else if (universeStocks.isNotEmpty()) {
-                    universeStocks
-                } else {
-                    marketRepository.getCachedStocksForSymbols(portfolioSymbols)
-                }
-                if (combinedPortfolioQuotes.isNotEmpty()) {
-                    pushWidgetIfChanged(
-                        holdings = holdings,
-                        stocks = combinedPortfolioQuotes,
-                        nowMillis = nowMillis,
-                        force = isOneShot
-                    )
-                }
-            } else {
-                PortfolioWidgetDataStore.saveSnapshot(
-                    applicationContext,
-                    PortfolioWidgetSnapshotEmpty(nowMillis)
-                )
-                PortfolioHoldingsWidgetProvider.updateAllWidgets(applicationContext)
-            }
-        }
-
-        // 3. Evaluate armed Screeners & Price Alerts during live market hours
-        if (evaluateAlerts) {
-            if (monitoredTargets.isNotEmpty() && universeStocks.isNotEmpty()) {
-                val hasFreshLive = universeStocks.any {
-                    !it.isFromCache && (nowMillis - it.lastUpdatedMillis) < 15L * 60L * 1000L
-                }
-                if (hasFreshLive) {
-                    val dedupedStocks = ExchangeDeduplicator.deduplicateDomainStocks(universeStocks)
-                    val seenBaselines = prefs.screenerAlertSeenBaselines.first().toMutableMap()
-                    var baselinesChanged = false
-                    val allWatchlistAdditions = ArrayList<NewDetectedStockEntry>()
-                    val allHistoryAdditions = ArrayList<NewStockAlertNotificationItem>()
-                    val canNotify = ScreenerAlertNotifier.hasNotificationPermission(applicationContext)
-
-                    for (target in monitoredTargets) {
-                        val matches = runCatching {
-                            ScreenerEvaluator.filterAndSort(dedupedStocks, target.criteria, alreadyDeduplicated = true)
-                        }.getOrElse { emptyList() }
-                        val diff = ScreenerNewStockAlertTracker.diffNewStocks(
-                            currentMatches = matches,
-                            previousBaseline = seenBaselines[target.id],
-                            nowMillis = nowMillis,
-                            criteriaHash = ScreenerNewStockAlertTracker.stableCriteriaHash(target.criteria)
-                        )
-                        seenBaselines[target.id] = diff.updatedBaseline
-                        baselinesChanged = true
-
-                        if (diff.newMatches.isNotEmpty()) {
-                            val matchedGroupsBySym = ScreenerEvaluator.computeMatchedGroupsBySymbol(
-                                stocks = diff.newMatches,
-                                cfg = target.criteria.conditionConfig
-                            )
-                            allWatchlistAdditions.addAll(
-                                ScreenerNewStockAlertTracker.toDetectedWatchlistEntries(
-                                    screenerId = target.id,
-                                    screenerName = target.name,
-                                    newStocks = diff.newMatches,
-                                    detectedAtMillis = nowMillis,
-                                    matchedGroupsBySymbol = matchedGroupsBySym
-                                )
-                            )
-                            allHistoryAdditions.addAll(
-                                ScreenerNewStockAlertTracker.toNotificationHistoryItems(
-                                    screenerId = target.id,
-                                    screenerName = target.name,
-                                    newStocks = diff.newMatches,
-                                    detectedAtMillis = nowMillis,
-                                    matchedGroupsBySymbol = matchedGroupsBySym
-                                )
-                            )
-                            if (canNotify) {
-                                ScreenerAlertNotifier.showNewStockAlerts(
-                                    context = applicationContext,
-                                    screenerId = target.id,
-                                    screenerName = target.name,
-                                    newStocks = diff.newMatches,
-                                    detectedAtMillis = nowMillis
-                                )
-                            }
-                        }
-                    }
-
-                    if (allWatchlistAdditions.isNotEmpty()) {
-                        prefs.addNewDetectedStocks(allWatchlistAdditions)
-                    }
-                    if (allHistoryAdditions.isNotEmpty()) {
-                        val updatedHistory = prefs.recordNewStockAlertNotifications(allHistoryAdditions)
-                        val uid = com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid
-                        val syncRepo = com.example.GrowApplication.from(applicationContext)?.cloudSyncRepository
-                        if (uid != null && syncRepo != null && updatedHistory.isNotEmpty()) {
-                            runCatching { syncRepo.upsertAlertHistoryEntries(uid, updatedHistory) }
-                        }
-                    }
-                    if (baselinesChanged) {
-                        val validIds = monitoredTargets.mapTo(HashSet()) { it.id }
-                        seenBaselines.keys.retainAll(validIds)
-                        prefs.saveScreenerAlertSeenBaselines(seenBaselines)
-                    }
-                }
-            }
-
-            if (activePriceAlerts.isNotEmpty()) {
-                val alertStocksBySymbol = HashMap<String, IntradayStock>(priceAlertSymbols.size * 2)
-                for (stock in universeStocks) {
-                    if (!stock.isFromCache && stock.metadata.symbol.uppercase(Locale.US) in priceAlertSymbols) {
-                        alertStocksBySymbol[stock.metadata.symbol] = stock
-                    }
-                }
-                for (stock in fastTrackedStocks) {
-                    if (!stock.isFromCache && stock.metadata.symbol.uppercase(Locale.US) in priceAlertSymbols) {
-                        alertStocksBySymbol[stock.metadata.symbol] = stock
-                    }
-                }
-                if (alertStocksBySymbol.isNotEmpty()) {
-                    val triggered = FinancialAnalysisCalculator.evaluateTriggeredAlerts(
-                        alerts = activePriceAlerts,
-                        stocksBySymbol = alertStocksBySymbol
-                    ).filter { (alert, _) ->
-                        val lastSent = alertCooldownMap[alert.id] ?: 0L
-                        (nowMillis - lastSent) >= ALERT_COOLDOWN_MS
-                    }
-                    if (triggered.isNotEmpty()) {
-                        triggered.forEach { (alert, _) -> alertCooldownMap[alert.id] = nowMillis }
-                        prefs.markAlertsTriggered(triggered = triggered, triggeredAtMillis = nowMillis)
-                        if (PriceAlertNotifier.hasNotificationPermission(applicationContext)) {
-                            triggered.forEach { (alert, livePrice) ->
-                                PriceAlertNotifier.showAlertTriggeredNotification(
-                                    context = applicationContext,
-                                    alert = alert,
-                                    livePrice = livePrice
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // 4. Silently update persistent notification ONLY if text changed AND at most once every 5 minutes
-        val timeFmt = SimpleDateFormat("HH:mm", Locale.US).apply {
-            timeZone = MarketHoursUtil.IST_TIME_ZONE
-        }
-        val subtitle = "Updated ${timeFmt.format(Date(nowMillis))} IST • ${holdings.size} holdings • ${monitoredTargets.size} alerts"
-        val elapsedSinceNotify = nowMillis - lastNotificationUpdateMillis
-        if (subtitle != lastNotifiedSubtitle && elapsedSinceNotify >= NOTIFICATION_MIN_UPDATE_INTERVAL_MS) {
-            lastNotifiedSubtitle = subtitle
-            lastNotificationUpdateMillis = nowMillis
-            runCatching {
-                val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-                nm?.notify(NOTIFICATION_ID, buildNotification(subtitle))
-            }
-        }
-    }
-
     private fun pushWidgetIfChanged(
         holdings: List<com.example.domain.model.PortfolioHolding>,
         stocks: List<IntradayStock>,
@@ -659,12 +637,7 @@ class LiveMarketForegroundService : Service() {
         )
         val priceSig = buildString(snapshot.holdings.size * 18) {
             for (h in snapshot.holdings) {
-                append(h.symbol)
-                append(':')
-                append(Math.round(h.ltp * 100.0))
-                append(':')
-                append(Math.round(h.dayChangePct * 100.0))
-                append(';')
+                append(h.symbol).append(':').append(Math.round(h.ltp * 100.0)).append(':').append(Math.round(h.dayChangePct * 100.0)).append(';')
             }
         }
         val lastPush = lastWidgetPushMillis.get()
@@ -679,10 +652,7 @@ class LiveMarketForegroundService : Service() {
         PortfolioHoldingsWidgetProvider.updateAllWidgets(applicationContext)
     }
 
-    private fun PortfolioWidgetSnapshotEmpty(nowMillis: Long) =
-        com.example.widget.PortfolioWidgetSnapshot(updatedAtMillis = nowMillis)
-
-    private fun buildNotification(subtitle: String): Notification {
+    private fun buildNotification(snapshot: AlertMonitorSnapshot): Notification {
         val openIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
@@ -693,10 +663,20 @@ class LiveMarketForegroundService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val pauseIntent = Intent(this, LiveMarketForegroundService::class.java).apply {
+            action = ACTION_PAUSE
+        }
+        val pausePendingIntent = PendingIntent.getService(
+            this,
+            NOTIFICATION_ID + 1,
+            pauseIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("Live Market Sync Active")
-            .setContentText(subtitle)
+            .setContentTitle(BackgroundAlertMonitorStore.notificationTitle(snapshot))
+            .setContentText(BackgroundAlertMonitorStore.notificationSubtitle(snapshot))
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setOngoing(true)
@@ -704,6 +684,7 @@ class LiveMarketForegroundService : Service() {
             .setOnlyAlertOnce(true)
             .setShowWhen(false)
             .setContentIntent(contentPendingIntent)
+            .addAction(0, "Pause", pausePendingIntent)
             .build()
     }
 
@@ -714,15 +695,10 @@ class LiveMarketForegroundService : Service() {
         const val ACTION_START = "com.example.service.ACTION_START_LIVE_MARKET_SYNC"
         const val ACTION_SYNC_NOW = "com.example.service.ACTION_SYNC_NOW"
         const val ACTION_STOP = "com.example.service.ACTION_STOP_LIVE_MARKET_SYNC"
-        private const val POLL_INTERVAL_MS = 300_000L // <= 1 req / 5 min when backgrounded with armed alerts
-        private const val SCREEN_OFF_POLL_INTERVAL_MS = 300_000L
-        private const val POWER_SAVE_POLL_INTERVAL_MS = 300_000L
-        private const val UNIVERSE_SCAN_MIN_INTERVAL_MS = 300_000L
-        private const val SCREEN_OFF_UNIVERSE_SCAN_INTERVAL_MS = 300_000L
-        private const val NOTIFICATION_MIN_UPDATE_INTERVAL_MS = 5L * 60L * 1000L
+        const val ACTION_PAUSE = "com.example.service.ACTION_PAUSE_LIVE_MARKET_SYNC"
+        private const val NOTIFICATION_MIN_UPDATE_INTERVAL_MS = 60_000L
         private const val WIDGET_PUSH_MIN_INTERVAL_MS = 20_000L
         private const val WIDGET_UNCHANGED_SKIP_MS = 60_000L
-        private const val ALERT_COOLDOWN_MS = 60_000L
 
         private val isRunningFlag = AtomicBoolean(false)
 
@@ -750,10 +726,10 @@ class LiveMarketForegroundService : Service() {
             if (nm.getNotificationChannel(CHANNEL_ID) != null) return
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "Live Market Sync",
+                "Background Alert Monitoring",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Silent opt-in background sync for Portfolio, Watchlist, Screeners, and Widget during IST market hours (09:00–15:30 IST)."
+                description = "Silent ongoing status for alert-enabled screener monitoring during IST market hours (09:00–15:30 IST). Never flashes Glyph or plays sound."
                 setSound(null, null)
                 enableVibration(false)
                 enableLights(false)
@@ -765,48 +741,111 @@ class LiveMarketForegroundService : Service() {
 }
 
 /**
- * Safe controller for opt-in [LiveMarketForegroundService] in accordance with user battery
- * preferences (default OFF), IST market hours (09:00–15:30 IST, Mon–Fri), and Android 14+/15
- * `dataSync` foreground-service restrictions.
+ * Android 13+/14+/15+ safe controller for [LiveMarketForegroundService].
+ * Auto-starts whenever ≥1 Stock Screener has Alert mode ON during IST market hours
+ * (unless the user explicitly paused monitoring).
  */
 object LiveMarketServiceController {
     private const val TAG = "LiveMarketServiceCtrl"
 
     fun syncServiceState(
         context: Context,
-        fromBackgroundReceiver: Boolean = false
+        fromBackgroundReceiver: Boolean = false,
+        hasArmedScreenersOverride: Boolean? = null
     ) {
         val appContext = context.applicationContext
+        BackgroundAlertMonitorStore.hydrateIfNeeded(appContext)
+        BackgroundAlertMonitorStore.refreshBatteryOptimizationState(appContext)
+
+        val hub = GrowApplication.from(appContext)?.marketDataHub
+        val armedCount = when {
+            hasArmedScreenersOverride == true -> maxOf(1, hub?.getArmedScreenerCount() ?: 1)
+            hasArmedScreenersOverride == false -> 0
+            else -> hub?.getArmedScreenerCount() ?: 0
+        }
+
         val prefs = GrowApplication.from(appContext)?.prefsRepository
             ?: UserPreferencesRepository(appContext)
+        val userPaused = BackgroundAlertMonitorStore.isUserPaused(appContext)
+        val legacyOptIn = prefs.getCachedLiveBackgroundSyncEnabledSync()
 
-        // Strictly opt-in: default OFF. Never run FGS when user hasn't explicitly enabled it.
-        if (!prefs.getCachedLiveBackgroundSyncEnabledSync()) {
-            if (LiveMarketForegroundService.isRunning()) {
-                stop(appContext)
+        // If user explicitly paused monitoring, stay stopped cleanly.
+        if (userPaused) {
+            BackgroundAlertMonitorStore.updateState {
+                it.copy(
+                    status = AlertMonitorStatus.PAUSED_BY_USER,
+                    isPausedByUser = true,
+                    isServiceRunning = false,
+                    armedScreenerCount = armedCount,
+                    limitationReason = "Paused by you. Resume anytime during market hours."
+                )
             }
+            if (LiveMarketForegroundService.isRunning()) stop(appContext)
             return
         }
 
-        // Android 14+/15 prohibits starting dataSync FGS from background receivers / BOOT_COMPLETED.
-        if (fromBackgroundReceiver) {
+        // Auto-start gate: require at least one screener with Alert mode ON
+        // (unless the caller explicitly opted into legacy continuous background sync).
+        if (armedCount == 0 && !legacyOptIn) {
+            BackgroundAlertMonitorStore.updateState {
+                it.copy(
+                    status = AlertMonitorStatus.PAUSED_NO_ALERT_SCREENERS,
+                    armedScreenerCount = 0,
+                    eligibleSymbolCount = 0,
+                    isServiceRunning = false,
+                    limitationReason = "Turn Alert mode ON for any Stock Screener to monitor its stocks."
+                )
+            }
+            if (LiveMarketForegroundService.isRunning()) stop(appContext)
             return
         }
 
         if (!MarketHoursUtil.isIndianMarketOpen()) {
-            if (LiveMarketForegroundService.isRunning()) {
-                stop(appContext)
+            BackgroundAlertMonitorStore.updateState {
+                it.copy(
+                    status = AlertMonitorStatus.PAUSED_MARKET_CLOSED,
+                    armedScreenerCount = armedCount,
+                    isServiceRunning = false,
+                    limitationReason = "Market closed. Auto-resumes during NSE/BSE session (${MarketHoursUtil.evaluateMarketSession().nextOpenDescription})."
+                )
+            }
+            if (LiveMarketForegroundService.isRunning()) stop(appContext)
+            return
+        }
+
+        // Android 14+/15 forbids starting dataSync FGS from background receivers / BOOT_COMPLETED.
+        if (fromBackgroundReceiver) {
+            BackgroundAlertMonitorStore.updateState {
+                it.copy(
+                    status = AlertMonitorStatus.LIMITED_BACKGROUND_START,
+                    isUsingFallbackWorker = true,
+                    limitationReason = "Open Grow to resume live 10s/30s monitoring (Android background-start rule)."
+                )
             }
             return
         }
 
-        // Android 13+/14+ compliance: if notifications are denied, fall back to WorkManager cleanly.
+        // Android 13+ notification permission check -> fall back to WorkManager cleanly.
         if (!LiveMarketForegroundService.hasNotificationPermission(appContext)) {
-            if (LiveMarketForegroundService.isRunning()) {
-                stop(appContext)
+            BackgroundAlertMonitorStore.updateState {
+                it.copy(
+                    status = AlertMonitorStatus.LIMITED_PERMISSION_DENIED,
+                    isUsingFallbackWorker = true,
+                    isServiceRunning = false,
+                    armedScreenerCount = armedCount,
+                    limitationReason = "Grant notification permission for instant background alerts."
+                )
             }
+            if (LiveMarketForegroundService.isRunning()) stop(appContext)
             PortfolioWidgetWorkScheduler.schedulePeriodic(appContext)
             ScreenerAlertScheduler.enqueueExpeditedCheckIfMarketOpen(appContext)
+            return
+        }
+
+        // Android 15+ (API 35+) 6-hour rolling timeout already reached today -> keep WorkManager fallback active.
+        if (Build.VERSION.SDK_INT >= 35 && BackgroundAlertMonitorStore.hasFgsTimedOutToday(appContext)) {
+            ScreenerAlertScheduler.syncSchedule(appContext, hasActiveAlerts = true)
+            if (LiveMarketForegroundService.isRunning()) stop(appContext)
             return
         }
 
@@ -819,6 +858,14 @@ object LiveMarketServiceController {
             ContextCompat.startForegroundService(appContext, intent)
         } catch (t: Throwable) {
             Log.w(TAG, "Foreground service start deferred: ${t.message}")
+            BackgroundAlertMonitorStore.updateState {
+                it.copy(
+                    status = AlertMonitorStatus.LIMITED_BACKGROUND_START,
+                    isUsingFallbackWorker = true,
+                    isServiceRunning = false,
+                    limitationReason = "Android deferred live monitoring start. Using 15m battery-safe fallback until you reopen Grow."
+                )
+            }
             PortfolioWidgetWorkScheduler.schedulePeriodic(appContext)
             ScreenerAlertScheduler.enqueueExpeditedCheckIfMarketOpen(appContext)
         }
@@ -826,9 +873,7 @@ object LiveMarketServiceController {
 
     fun triggerImmediateSync(context: Context) {
         val appContext = context.applicationContext
-        val prefs = GrowApplication.from(appContext)?.prefsRepository
-            ?: UserPreferencesRepository(appContext)
-        if (!prefs.getCachedLiveBackgroundSyncEnabledSync() ||
+        if (BackgroundAlertMonitorStore.isUserPaused(appContext) ||
             !LiveMarketForegroundService.hasNotificationPermission(appContext)
         ) {
             PortfolioWidgetWorkScheduler.enqueueImmediateRefresh(appContext, forceRefresh = true)

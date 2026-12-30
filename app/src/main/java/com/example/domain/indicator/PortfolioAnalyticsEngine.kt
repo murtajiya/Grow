@@ -86,7 +86,13 @@ data class StockValuationRow(
     val return3MPct: Double?,
     val return1YPct: Double?,
     val status: ValuationDivergenceStatus,
-    val localSwot: StockLocalSwotBullets
+    val localSwot: StockLocalSwotBullets,
+    val masScore: Int? = null,
+    val totalScore: Int? = null,
+    val valuationIntelligence: ValuationIntelligence? = null,
+    val sectorIntelligence: SectorIntelligence? = null,
+    val stockRiskMetrics: StockRiskMetrics? = null,
+    val peerIntelligence: PeerIntelligenceSummary? = null
 ) {
     fun toCompactAiSummaryJson(): String {
         val obj = JSONObject()
@@ -180,7 +186,9 @@ data class PortfolioAnalyticsSnapshot(
     val rowsBySymbol: Map<String, StockValuationRow> = emptyMap(),
     val localSummaryLine1: String = "",
     val localSummaryLine2: String = "",
-    val computedAtMillis: Long = 0L
+    val computedAtMillis: Long = 0L,
+    val advancedRisk: PortfolioAdvancedRiskMetrics? = null,
+    val riskFreeRatePct: Double = DEFAULT_RISK_FREE_RATE_PCT
 )
 
 object PortfolioAnalyticsEngine {
@@ -379,7 +387,8 @@ object PortfolioAnalyticsEngine {
         benchmarkCandlesBySymbol: Map<String, List<OhlcCandle>>,
         deepDataBySymbol: Map<String, StockDeepFinancialData>,
         selectedBenchmark: PortfolioBenchmarkOption,
-        nowMillis: Long = System.currentTimeMillis()
+        nowMillis: Long = System.currentTimeMillis(),
+        riskFreeRatePct: Double = DEFAULT_RISK_FREE_RATE_PCT
     ): PortfolioAnalyticsSnapshot {
         val positive = holdings.filter { it.currentValue.isFinite() && it.currentValue > 0.0 }
         if (positive.isEmpty()) {
@@ -512,6 +521,7 @@ object PortfolioAnalyticsEngine {
         var roceValSum = 0.0
 
         val bucketWeights = HashMap<String, Double>()
+        val unifiedScoresSnapshot = UnifiedScoreEngine.scores.value
         val rows = ArrayList<StockValuationRow>(positive.size)
         val relRows = ArrayList<RelativePerformanceRow>(positive.size)
         val rowsBySymbol = LinkedHashMap<String, StockValuationRow>(positive.size * 2)
@@ -702,6 +712,39 @@ object PortfolioAnalyticsEngine {
                 roceValSum += item.currentValue
             }
 
+            val stockRisk = PortfolioRiskAndValuationMath.computeStockRiskMetrics(
+                stockCandles = stockCandles,
+                benchmarkReturns = niftyDailyReturns,
+                fallbackBeta = stockBeta,
+                riskFreeRatePct = riskFreeRatePct,
+                nowMillis = nowMillis
+            )
+            val valuationIntel = PortfolioRiskAndValuationMath.buildValuationIntelligence(
+                peRatio = pe,
+                industryPe = indPe,
+                peGapPct = peGapPct,
+                peg = peg,
+                stock = stock,
+                deep = deep
+            )
+            val sectorIntel = PortfolioRiskAndValuationMath.buildSectorIntelligence(
+                broadBucket = mapping.bucketKey.lowercase(Locale.US).replaceFirstChar { it.uppercase(Locale.US) },
+                exactIndustry = sectorRaw,
+                mappedIndexName = mapping.indexName,
+                resolvedBenchmarkLabel = resolvedSecLabel,
+                secIdx3MPct = secIdx3M,
+                nifty3MPct = nifty3M,
+                stockTsScore = ts
+            )
+            val peerIntel = stock?.let {
+                PortfolioRiskAndValuationMath.buildPeerIntelligence(
+                    targetStock = it,
+                    universeStocks = universeStocks,
+                    unifiedScores = unifiedScoresSnapshot,
+                    deepDataBySymbol = deepDataBySymbol
+                )
+            }
+
             val row = StockValuationRow(
                 symbol = item.holding.symbol,
                 ticker = ticker,
@@ -725,7 +768,7 @@ object PortfolioAnalyticsEngine {
                 msScore = ms,
                 rsScore = rs,
                 ssScore = ss,
-                stockBeta = stockBeta,
+                stockBeta = stockRisk.beta ?: stockBeta,
                 return1MPct = ret1M,
                 return3MPct = ret3M,
                 return1YPct = ret1Y,
@@ -748,7 +791,13 @@ object PortfolioAnalyticsEngine {
                     vsSectorPct = vsSectorPct,
                     vsNiftyPct = vsNiftyPct,
                     status = status
-                )
+                ),
+                masScore = unified?.masScore,
+                totalScore = unified?.totalScore,
+                valuationIntelligence = valuationIntel,
+                sectorIntelligence = sectorIntel,
+                stockRiskMetrics = stockRisk,
+                peerIntelligence = peerIntel
             )
             rows.add(row)
             rowsBySymbol[sym] = row
@@ -885,6 +934,16 @@ object PortfolioAnalyticsEngine {
             "$driftPart • No divergence flags"
         }
 
+        val advancedRisk = PortfolioRiskAndValuationMath.computePortfolioAdvancedRisk(
+            holdings = positive,
+            totalValue = totalValue,
+            candlesBySymbol = candlesBySymbol,
+            niftyDailyReturns = niftyDailyReturns,
+            weightedBeta = weightedBeta,
+            riskFreeRatePct = riskFreeRatePct,
+            nowMillis = nowMillis
+        )
+
         return PortfolioAnalyticsSnapshot(
             selectedBenchmark = selectedBenchmark,
             benchmarkDisplayName = benchLabel,
@@ -909,7 +968,9 @@ object PortfolioAnalyticsEngine {
             rowsBySymbol = rowsBySymbol,
             localSummaryLine1 = line1,
             localSummaryLine2 = line2,
-            computedAtMillis = nowMillis
+            computedAtMillis = nowMillis,
+            advancedRisk = advancedRisk,
+            riskFreeRatePct = riskFreeRatePct
         )
     }
 

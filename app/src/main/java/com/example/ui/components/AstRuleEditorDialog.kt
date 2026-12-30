@@ -218,9 +218,9 @@ fun AstRuleEditorDialog(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        AstIndicatorCatalog.items.take(16).forEach { meta ->
+                        AstIndicatorCatalog.items.distinctBy { it.key }.forEach { meta ->
                             FilterChip(
-                                selected = leftIndicatorKey == meta.key,
+                                selected = com.example.domain.model.UnifiedIndicatorRegistry.normalizeKey(leftIndicatorKey) == meta.key,
                                 onClick = {
                                     leftIndicatorKey = meta.key
                                     leftTf = meta.defaultTimeframe
@@ -233,7 +233,7 @@ fun AstRuleEditorDialog(
                         }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        if (leftIndicatorKey in setOf("ema", "sma", "rsi", "vol_sma")) {
+                        if (leftIndicatorKey in AstIndicatorCatalog.parameterizedKeys) {
                             OutlinedTextField(
                                 value = leftIndicatorParam,
                                 onValueChange = { leftIndicatorParam = it.filter { c -> c.isDigit() } },
@@ -314,9 +314,9 @@ fun AstRuleEditorDialog(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        AstIndicatorCatalog.items.take(16).forEach { meta ->
+                        AstIndicatorCatalog.items.distinctBy { it.key }.forEach { meta ->
                             FilterChip(
-                                selected = rightIndicatorKey == meta.key,
+                                selected = com.example.domain.model.UnifiedIndicatorRegistry.normalizeKey(rightIndicatorKey) == meta.key,
                                 onClick = {
                                     rightIndicatorKey = meta.key
                                     if (meta.defaultParams.isNotEmpty()) {
@@ -327,7 +327,7 @@ fun AstRuleEditorDialog(
                             )
                         }
                     }
-                    if (rightIndicatorKey in setOf("ema", "sma", "rsi", "vol_sma")) {
+                    if (rightIndicatorKey in AstIndicatorCatalog.parameterizedKeys) {
                         OutlinedTextField(
                             value = rightIndicatorParam,
                             onValueChange = { rightIndicatorParam = it.filter { c -> c.isDigit() } },
@@ -351,7 +351,7 @@ fun AstRuleEditorDialog(
                             expression = formulaExpr.trim().ifBlank { "(close * volume) / 10000000" }
                         )
                     } else {
-                        val params = if (leftIndicatorKey in setOf("ema", "sma", "rsi", "vol_sma")) {
+                        val params = if (leftIndicatorKey in AstIndicatorCatalog.parameterizedKeys) {
                             listOf((leftIndicatorParam.toDoubleOrNull() ?: 20.0).coerceIn(1.0, 500.0))
                         } else emptyList()
                         Operand.Indicator(
@@ -364,7 +364,7 @@ fun AstRuleEditorDialog(
                     val rightOperand: Operand = if (rightKind == "CONSTANT") {
                         Operand.Constant(rightConstText.toDoubleOrNull() ?: 0.0)
                     } else {
-                        val params = if (rightIndicatorKey in setOf("ema", "sma", "rsi", "vol_sma")) {
+                        val params = if (rightIndicatorKey in AstIndicatorCatalog.parameterizedKeys) {
                             listOf((rightIndicatorParam.toDoubleOrNull() ?: 20.0).coerceIn(1.0, 500.0))
                         } else emptyList()
                         Operand.Indicator(

@@ -64,9 +64,11 @@ internal val CHARTINK_OFFSET_OPTIONS: List<Pair<Int, String>> = listOf(
     1 to "-1 (Previous)",
     2 to "-2",
     3 to "-3",
+    4 to "-4",
     5 to "-5",
     10 to "-10",
-    20 to "-20"
+    20 to "-20",
+    26 to "-26"
 )
 
 internal val CHARTINK_ARITHMETIC_OPS: List<Pair<String, String>> = listOf(
@@ -117,19 +119,30 @@ fun ChartinkIndicatorPickerDialog(
         mutableStateOf(
             if (initialOperand is Operand.Indicator && initialOperand.params.isNotEmpty()) {
                 formatAstNumber(initialOperand.params.first())
+            } else ""
+        )
+    }
+    var selectedRangeMode by remember(initialOperand) {
+        mutableStateOf(
+            if (initialOperand is Operand.Indicator) {
+                initialOperand.rangeMode
+            } else {
+                com.example.domain.model.PriceIndicatorRangeMode.SINGLE
+            }
+        )
+    }
+    var rangeLengthInput by remember(initialOperand) {
+        mutableStateOf(
+            if (initialOperand is Operand.Indicator) {
+                initialOperand.rangeLength.coerceIn(1, 500).toString()
             } else "20"
         )
     }
 
     val allItems = remember { AstIndicatorCatalog.items.distinctBy { it.key } }
     val filteredItems = remember(allItems, searchQuery) {
-        val q = searchQuery.trim().lowercase(Locale.US)
-        if (q.isEmpty()) allItems
-        else allItems.filter { meta ->
-            meta.label.lowercase(Locale.US).contains(q) ||
-                meta.key.lowercase(Locale.US).contains(q) ||
-                meta.category.lowercase(Locale.US).contains(q)
-        }
+        if (searchQuery.isBlank()) allItems
+        else allItems.filter { meta -> AstIndicatorCatalog.matchesQuery(meta, searchQuery) }
     }
 
     AlertDialog(
@@ -159,7 +172,7 @@ fun ChartinkIndicatorPickerDialog(
                     },
                     placeholder = {
                         Text(
-                            text = "Search indicator, score, or number...",
+                            text = "Search (BB, Ichimoku, WMA, ATR, HL2, -1...)",
                             style = MaterialTheme.typography.labelSmall
                         )
                     },
@@ -320,6 +333,79 @@ fun ChartinkIndicatorPickerDialog(
                             }
                         }
                     }
+
+                    // Compact Rolling Range (Single / Max N / Min N) + Optional Period N
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        com.example.domain.model.PriceIndicatorRangeMode.entries.forEach { mode ->
+                            val isSelected = selectedRangeMode == mode
+                            Surface(
+                                shape = RoundedCornerShape(7.dp),
+                                color = if (isSelected) {
+                                    MaterialTheme.colorScheme.secondaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                                },
+                                border = BorderStroke(
+                                    0.75.dp,
+                                    if (isSelected) MaterialTheme.colorScheme.primary else marketColors.cardBorder
+                                ),
+                                onClick = { selectedRangeMode = mode },
+                                modifier = Modifier
+                                    .height(28.dp)
+                                    .testTag("chartink_picker_range_${mode.name.lowercase(Locale.US)}")
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.padding(horizontal = 7.dp)
+                                ) {
+                                    Text(
+                                        text = mode.shortLabel,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 10.sp,
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                                        ),
+                                        color = if (isSelected) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                        if (selectedRangeMode != com.example.domain.model.PriceIndicatorRangeMode.SINGLE) {
+                            OutlinedTextField(
+                                value = rangeLengthInput,
+                                onValueChange = { raw -> rangeLengthInput = raw.filter { it.isDigit() }.take(3) },
+                                singleLine = true,
+                                placeholder = { Text("N=20", fontSize = 10.sp) },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                textStyle = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                shape = RoundedCornerShape(7.dp),
+                                modifier = Modifier
+                                    .width(62.dp)
+                                    .testTag("chartink_picker_range_len")
+                            )
+                        }
+                        Spacer(modifier = Modifier.weight(1f))
+                        OutlinedTextField(
+                            value = periodInput,
+                            onValueChange = { raw -> periodInput = raw.filter { it.isDigit() }.take(3) },
+                            singleLine = true,
+                            placeholder = { Text("Len", fontSize = 10.sp) },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            textStyle = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                            shape = RoundedCornerShape(7.dp),
+                            modifier = Modifier
+                                .width(60.dp)
+                                .testTag("chartink_picker_period_input")
+                        )
+                    }
                 }
 
                 // Searchable list of canonical deduplicated indicators / scores
@@ -370,20 +456,45 @@ fun ChartinkIndicatorPickerDialog(
                         IndicatorPickerRow(
                             meta = meta,
                             onClick = {
-                                val effectiveTf = if (!meta.supportsOffset) AstTimeframe.LATEST else selectedTf
+                                val isVg = meta.key == com.example.domain.model.UnifiedIndicatorRegistry.CANONICAL_VG_KEY
+                                val effectiveTf = when {
+                                    !meta.supportsOffset -> AstTimeframe.LATEST
+                                    isVg && selectedTf == AstTimeframe.LATEST -> {
+                                        when (com.example.data.repository.UnifiedVolumeGainerEngine.globalTimeframe.value) {
+                                            com.example.data.repository.VgTimeframe.M1 -> AstTimeframe.M1
+                                            com.example.data.repository.VgTimeframe.M5 -> AstTimeframe.M5
+                                            com.example.data.repository.VgTimeframe.M10 -> AstTimeframe.M10
+                                            com.example.data.repository.VgTimeframe.M15 -> AstTimeframe.M15
+                                            com.example.data.repository.VgTimeframe.M30 -> AstTimeframe.M30
+                                            com.example.data.repository.VgTimeframe.H1 -> AstTimeframe.H1
+                                            com.example.data.repository.VgTimeframe.D1 -> AstTimeframe.DAILY
+                                            com.example.data.repository.VgTimeframe.W1 -> AstTimeframe.WEEKLY
+                                        }
+                                    }
+                                    else -> selectedTf
+                                }
                                 val effectiveOff = if (!meta.supportsOffset || effectiveTf == AstTimeframe.LATEST) 0 else selectedOffset
                                 val params = if (meta.defaultParams.isNotEmpty()) {
-                                    val p = periodInput.toDoubleOrNull()?.takeIf { it > 0.0 } ?: meta.defaultParams.first()
+                                    val p = periodInput.toDoubleOrNull()?.takeIf { it > 0.0 }?.coerceIn(1.0, 500.0)
+                                        ?: meta.defaultParams.first()
                                     listOf(p)
                                 } else {
                                     emptyList()
                                 }
+                                val effRangeMode = if (!meta.supportsOffset || isVg || effectiveTf == AstTimeframe.LATEST) {
+                                    com.example.domain.model.PriceIndicatorRangeMode.SINGLE
+                                } else {
+                                    selectedRangeMode
+                                }
+                                val effRangeLen = (rangeLengthInput.toIntOrNull() ?: 20).coerceIn(2, 500)
                                 onSelectOperand(
                                     Operand.Indicator(
                                         timeframe = effectiveTf,
                                         offset = effectiveOff,
                                         key = meta.key,
-                                        params = params
+                                        params = params,
+                                        rangeMode = effRangeMode,
+                                        rangeLength = effRangeLen
                                     )
                                 )
                             }

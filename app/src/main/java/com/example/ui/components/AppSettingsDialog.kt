@@ -340,9 +340,9 @@ fun AppSettingsDialog(
                                         )
                                         Text(
                                             text = if (liveBackgroundSyncEnabled) {
-                                                "Adaptive foreground service active during market hours"
+                                                "Always-on adaptive sync active during market hours (10s/30s)"
                                             } else {
-                                                "Off by default • Alerts run via 15m battery-safe checks"
+                                                "Auto-runs during market hours when any screener Alert mode is ON (10s screen-on, 30s screen-off)"
                                             },
                                             style = MaterialTheme.typography.labelSmall,
                                             color = marketColors.subtleText

@@ -89,60 +89,76 @@ class ScreenerAlertWorker(
                 }
             }
 
-            if (monitoredTargets.isEmpty() && activePriceAlerts.isEmpty()) {
+            if (monitoredTargets.isEmpty()) {
                 ScreenerAlertScheduler.cancel(applicationContext)
                 return Result.success()
             }
 
             val marketRepository = MarketRepository.getSharedInstance(applicationContext)
 
-            val priceAlertSymbols = activePriceAlerts.mapTo(HashSet(activePriceAlerts.size)) { it.symbol }
+            // 1. Evaluate monitored screeners whose Alert mode is ON — strict single allow-list gate
+            val eligibleSymbols = LinkedHashSet<String>()
+            val screenerNamesBySym = HashMap<String, MutableList<String>>()
+            var dedupedStocks: List<IntradayStock> = emptyList()
 
-            // 1. Evaluate monitored screeners when any screener alert is enabled
-            var liveUniverseStocks: List<IntradayStock> = emptyList()
-            if (monitoredTargets.isNotEmpty()) {
-                // Fetch genuine market data; do not fire alerts on cached/stale fallback data.
-                marketRepository.refreshMarket(
-                    timeframe = monitoredTargets.first().criteria.timeframe,
-                    liveQuoteOnly = true,
-                    prioritySymbols = priceAlertSymbols
-                )
-                val rawStocks = marketRepository.observeStocks().first()
-                val hasFreshLiveQuotes = rawStocks.any {
-                    !it.isFromCache && (nowMillis - it.lastUpdatedMillis) < 15L * 60L * 1000L
-                }
-                if (rawStocks.isNotEmpty() && hasFreshLiveQuotes) {
-                    liveUniverseStocks = rawStocks
-                    val dedupedStocks = ExchangeDeduplicator.deduplicateDomainStocks(rawStocks)
-                    val seenBaselines = prefs.screenerAlertSeenBaselines.first().toMutableMap()
-                    var baselinesChanged = false
-                    val allWatchlistAdditions = ArrayList<NewDetectedStockEntry>()
-                    val allHistoryAdditions = ArrayList<NewStockAlertNotificationItem>()
-                    val canNotify = ScreenerAlertNotifier.hasNotificationPermission(applicationContext)
+            marketRepository.refreshMarket(
+                timeframe = monitoredTargets.first().criteria.timeframe,
+                liveQuoteOnly = true
+            )
+            val rawStocks = marketRepository.observeStocks().first()
+            val hasFreshLiveQuotes = rawStocks.any {
+                !it.isFromCache && (nowMillis - it.lastUpdatedMillis) < 15L * 60L * 1000L
+            }
+            if (rawStocks.isNotEmpty() && hasFreshLiveQuotes) {
+                BackgroundAlertMonitorStore.recordSuccessfulFetch(applicationContext, nowMillis)
+                dedupedStocks = ExchangeDeduplicator.deduplicateDomainStocks(rawStocks)
+                val seenBaselines = prefs.screenerAlertSeenBaselines.first().toMutableMap()
+                var baselinesChanged = false
+                val allWatchlistAdditions = ArrayList<NewDetectedStockEntry>()
+                val allHistoryAdditions = ArrayList<NewStockAlertNotificationItem>()
+                val canNotify = ScreenerAlertNotifier.hasNotificationPermission(applicationContext)
 
-                    for (target in monitoredTargets) {
-                        val matches = runCatching {
-                            ScreenerEvaluator.filterAndSort(dedupedStocks, target.criteria, alreadyDeduplicated = true)
-                        }.getOrElse { emptyList() }
-                        val diff = ScreenerNewStockAlertTracker.diffNewStocks(
-                            currentMatches = matches,
-                            previousBaseline = seenBaselines[target.id],
-                            nowMillis = nowMillis,
-                            criteriaHash = ScreenerNewStockAlertTracker.stableCriteriaHash(target.criteria)
-                        )
-                        seenBaselines[target.id] = diff.updatedBaseline
-                        baselinesChanged = true
+                for (target in monitoredTargets) {
+                    val matches = runCatching {
+                        ScreenerEvaluator.filterAndSort(dedupedStocks, target.criteria, alreadyDeduplicated = true)
+                    }.getOrElse { emptyList() }
+                    for (m in matches) {
+                        val symUpper = m.metadata.symbol.trim().uppercase(java.util.Locale.US)
+                        if (symUpper.isNotEmpty()) {
+                            eligibleSymbols.add(symUpper)
+                            val list = screenerNamesBySym.getOrPut(symUpper) { ArrayList(2) }
+                            if (target.name !in list) list.add(target.name)
+                        }
+                    }
+                    val diff = ScreenerNewStockAlertTracker.diffNewStocks(
+                        currentMatches = matches,
+                        previousBaseline = seenBaselines[target.id],
+                        nowMillis = nowMillis,
+                        criteriaHash = ScreenerNewStockAlertTracker.stableCriteriaHash(target.criteria)
+                    )
+                    seenBaselines[target.id] = diff.updatedBaseline
+                    baselinesChanged = true
 
-                        if (diff.newMatches.isNotEmpty()) {
+                    if (diff.newMatches.isNotEmpty()) {
+                        val freshMatches = diff.newMatches.filter { stock ->
+                            BackgroundAlertMonitorStore.canFireAndMark(
+                                context = applicationContext,
+                                alertKey = "scr_new|${target.id}|${stock.metadata.symbol.trim().uppercase(java.util.Locale.US)}",
+                                cooldownMs = ScreenerAlertNotifier.SYMBOL_SCREENER_COOLDOWN_MS,
+                                oncePerIstDay = false,
+                                nowMillis = nowMillis
+                            )
+                        }
+                        if (freshMatches.isNotEmpty()) {
                             val matchedGroupsBySym = ScreenerEvaluator.computeMatchedGroupsBySymbol(
-                                stocks = diff.newMatches,
+                                stocks = freshMatches,
                                 cfg = target.criteria.conditionConfig
                             )
                             allWatchlistAdditions.addAll(
                                 ScreenerNewStockAlertTracker.toDetectedWatchlistEntries(
                                     screenerId = target.id,
                                     screenerName = target.name,
-                                    newStocks = diff.newMatches,
+                                    newStocks = freshMatches,
                                     detectedAtMillis = nowMillis,
                                     matchedGroupsBySymbol = matchedGroupsBySym
                                 )
@@ -151,7 +167,7 @@ class ScreenerAlertWorker(
                                 ScreenerNewStockAlertTracker.toNotificationHistoryItems(
                                     screenerId = target.id,
                                     screenerName = target.name,
-                                    newStocks = diff.newMatches,
+                                    newStocks = freshMatches,
                                     detectedAtMillis = nowMillis,
                                     matchedGroupsBySymbol = matchedGroupsBySym
                                 )
@@ -161,81 +177,91 @@ class ScreenerAlertWorker(
                                     context = applicationContext,
                                     screenerId = target.id,
                                     screenerName = target.name,
-                                    newStocks = diff.newMatches,
+                                    newStocks = freshMatches,
                                     detectedAtMillis = nowMillis
                                 )
                             }
                         }
                     }
-
-                    if (allWatchlistAdditions.isNotEmpty()) {
-                        prefs.addNewDetectedStocks(allWatchlistAdditions)
-                    }
-                    if (allHistoryAdditions.isNotEmpty()) {
-                        val updatedHistory = prefs.recordNewStockAlertNotifications(allHistoryAdditions)
-                        val uid = com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid
-                        val syncRepo = com.example.GrowApplication.from(applicationContext)?.cloudSyncRepository
-                        if (uid != null && syncRepo != null && updatedHistory.isNotEmpty()) {
-                            runCatching { syncRepo.upsertAlertHistoryEntries(uid, updatedHistory) }
-                        }
-                    }
-                    if (baselinesChanged) {
-                        val validIds = monitoredTargets.mapTo(HashSet()) { it.id }
-                        seenBaselines.keys.retainAll(validIds)
-                        prefs.saveScreenerAlertSeenBaselines(seenBaselines)
-                    }
-                }
-            }
-
-            // 2. Evaluate custom price threshold alerts (BUY <= target, SELL >= target) on live quotes
-            if (activePriceAlerts.isNotEmpty()) {
-                val alertStocksBySymbol = HashMap<String, IntradayStock>(priceAlertSymbols.size * 2)
-                if (liveUniverseStocks.isNotEmpty()) {
-                    val neededUpper = priceAlertSymbols.mapTo(HashSet(priceAlertSymbols.size * 2)) { it.uppercase() }
-                    for (stock in liveUniverseStocks) {
-                        if (!stock.isFromCache && stock.metadata.symbol.uppercase() in neededUpper) {
-                            alertStocksBySymbol[stock.metadata.symbol] = stock
-                        }
-                    }
-                }
-                val missingSymbols = priceAlertSymbols.filter { sym ->
-                    alertStocksBySymbol.keys.none { it.equals(sym, ignoreCase = true) }
-                }.toSet()
-                if (missingSymbols.isNotEmpty()) {
-                    val fastFetched = runCatching {
-                        marketRepository.refreshSymbolsFast(
-                            symbols = missingSymbols,
-                            forceRefresh = true
-                        )
-                    }.getOrElse { emptyList() }
-                    for (stock in fastFetched) {
-                        if (!stock.isFromCache) {
-                            alertStocksBySymbol[stock.metadata.symbol] = stock
-                        }
-                    }
                 }
 
-                if (alertStocksBySymbol.isNotEmpty()) {
-                    val triggered = FinancialAnalysisCalculator.evaluateTriggeredAlerts(
-                        alerts = activePriceAlerts,
-                        stocksBySymbol = alertStocksBySymbol
-                    )
-                    if (triggered.isNotEmpty()) {
-                        // Persist triggered state immediately to prevent duplicate notification spam.
-                        prefs.markAlertsTriggered(
-                            triggered = triggered,
-                            triggeredAtMillis = nowMillis
-                        )
-                        if (PriceAlertNotifier.hasNotificationPermission(applicationContext)) {
-                            triggered.forEach { (alert, livePrice) ->
-                                PriceAlertNotifier.showAlertTriggeredNotification(
+                // 2. Price, Volume Breakout & Technical alerts ONLY for stocks in eligibleSymbols
+                if (eligibleSymbols.isNotEmpty()) {
+                    val gatedPriceAlerts = activePriceAlerts.filter {
+                        it.symbol.trim().uppercase(java.util.Locale.US) in eligibleSymbols
+                    }
+                    if (gatedPriceAlerts.isNotEmpty()) {
+                        val alertStocksBySymbol = dedupedStocks
+                            .filter { !it.isFromCache && it.metadata.symbol.trim().uppercase(java.util.Locale.US) in eligibleSymbols }
+                            .associateBy { it.metadata.symbol }
+                        if (alertStocksBySymbol.isNotEmpty()) {
+                            val triggered = FinancialAnalysisCalculator.evaluateTriggeredAlerts(
+                                alerts = gatedPriceAlerts,
+                                stocksBySymbol = alertStocksBySymbol
+                            ).filter { (alert, _) ->
+                                BackgroundAlertMonitorStore.canFireAndMark(
                                     context = applicationContext,
-                                    alert = alert,
-                                    livePrice = livePrice
+                                    alertKey = "price_tgt|${alert.id}",
+                                    cooldownMs = BackgroundAlertMonitorStore.PRICE_ALERT_COOLDOWN_MS,
+                                    oncePerIstDay = false,
+                                    nowMillis = nowMillis
                                 )
+                            }
+                            if (triggered.isNotEmpty()) {
+                                prefs.markAlertsTriggered(triggered = triggered, triggeredAtMillis = nowMillis)
+                                if (PriceAlertNotifier.hasNotificationPermission(applicationContext)) {
+                                    triggered.forEach { (alert, livePrice) ->
+                                        PriceAlertNotifier.showAlertTriggeredNotification(
+                                            context = applicationContext,
+                                            alert = alert,
+                                            livePrice = livePrice
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
+
+                    val volEvents = BackgroundAlertMonitorStore.evaluateVolumeBreakouts(
+                        context = applicationContext,
+                        stocks = dedupedStocks,
+                        eligibleScreenerNamesBySymbol = screenerNamesBySym,
+                        nowMillis = nowMillis
+                    )
+                    if (volEvents.isNotEmpty()) {
+                        allHistoryAdditions.addAll(BackgroundAlertMonitorStore.volumeEventsToHistoryItems(volEvents))
+                        BackgroundAlertMonitorStore.dispatchVolumeBreakoutNotifications(applicationContext, volEvents)
+                    }
+
+                    val eligibleLive = dedupedStocks.filter {
+                        !it.isFromCache && it.metadata.symbol.trim().uppercase(java.util.Locale.US) in eligibleSymbols
+                    }
+                    val techEvents = TechnicalLevelAlertEngine.evaluateLiveCrossovers(
+                        context = applicationContext,
+                        monitoredStocks = eligibleLive,
+                        nowMillis = nowMillis
+                    )
+                    if (techEvents.isNotEmpty()) {
+                        allHistoryAdditions.addAll(TechnicalLevelAlertEngine.toHistoryItems(techEvents))
+                        TechnicalLevelAlertEngine.dispatchNotifications(applicationContext, techEvents)
+                    }
+                }
+
+                if (allWatchlistAdditions.isNotEmpty()) {
+                    prefs.addNewDetectedStocks(allWatchlistAdditions)
+                }
+                if (allHistoryAdditions.isNotEmpty()) {
+                    val updatedHistory = prefs.recordNewStockAlertNotifications(allHistoryAdditions)
+                    val uid = com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid
+                    val syncRepo = com.example.GrowApplication.from(applicationContext)?.cloudSyncRepository
+                    if (uid != null && syncRepo != null && updatedHistory.isNotEmpty()) {
+                        runCatching { syncRepo.upsertAlertHistoryEntries(uid, updatedHistory) }
+                    }
+                }
+                if (baselinesChanged) {
+                    val validIds = monitoredTargets.mapTo(HashSet()) { it.id }
+                    seenBaselines.keys.retainAll(validIds)
+                    prefs.saveScreenerAlertSeenBaselines(seenBaselines)
                 }
             }
 

@@ -104,7 +104,9 @@ sealed class Operand {
         val timeframe: AstTimeframe = AstTimeframe.DAILY,
         val offset: Int = 0,
         val key: String,
-        val params: List<Double> = emptyList()
+        val params: List<Double> = emptyList(),
+        val rangeMode: PriceIndicatorRangeMode = PriceIndicatorRangeMode.SINGLE,
+        val rangeLength: Int = 20
     ) : Operand()
 
     @Immutable
@@ -126,7 +128,12 @@ sealed class Operand {
         is Constant -> formatAstNumber(value)
         is TextValue -> value.ifBlank { "Value" }
         is Indicator -> {
-            val baseLabel = AstIndicatorCatalog.labelForKey(key, params)
+            val rawBase = AstIndicatorCatalog.labelForKey(key, params)
+            val baseLabel = when (rangeMode) {
+                PriceIndicatorRangeMode.MAX_N -> "Max(${rangeLength.coerceIn(1, 500)}) $rawBase"
+                PriceIndicatorRangeMode.MIN_N -> "Min(${rangeLength.coerceIn(1, 500)}) $rawBase"
+                PriceIndicatorRangeMode.SINGLE -> rawBase
+            }
             if (!includeTimeframe) {
                 baseLabel
             } else {
@@ -186,83 +193,142 @@ data class AstIndicatorMeta(
     val defaultTimeframe: AstTimeframe = AstTimeframe.DAILY,
     val supportsOffset: Boolean = true,
     val defaultThreshold: Double = 60.0,
-    val isText: Boolean = false
+    val isText: Boolean = false,
+    val aliases: List<String> = emptyList()
 )
 
 object AstIndicatorCatalog {
+    val parameterizedKeys: Set<String> = setOf(
+        "ema", "sma", "wma", "vwma", "rsi", "vol_sma", "atr", "adx", "plus_di", "minus_di", "cci", "mfi", "roc"
+    )
+
     val items: List<AstIndicatorMeta> = listOf(
         // ── Unified Scores & Metrics ────────────────────────────────────────────────
-        AstIndicatorMeta("tot", "TOT (Total Score)", category = "Scores", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 70.0),
-        AstIndicatorMeta("ts", "TS (Technical Score)", category = "Scores", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 60.0),
-        AstIndicatorMeta("mas", "MAS (Moving Avg Score)", category = "Scores", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 60.0),
-        AstIndicatorMeta("fs", "FS (Fundamental Score)", category = "Scores", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 60.0),
-        AstIndicatorMeta("ms", "MS (Margin Score)", category = "Scores", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 60.0),
-        AstIndicatorMeta("rs", "RS (Relative Strength)", category = "Scores", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 60.0),
-        AstIndicatorMeta("ss", "SS (Shareholding Score)", category = "Scores", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 60.0),
-        AstIndicatorMeta("f_pct", "F% (P+F+D QoQ %)", category = "Scores", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 0.0),
+        AstIndicatorMeta("tot", "TOT (Total Score)", category = "Scores", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 70.0, aliases = listOf("total", "composite", "overall")),
+        AstIndicatorMeta("ts", "TS (Technical Score)", category = "Scores", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 60.0, aliases = listOf("technical", "tech score")),
+        AstIndicatorMeta("mas", "MAS (Moving Avg Score)", category = "Scores", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 60.0, aliases = listOf("moving average score", "ma score")),
+        AstIndicatorMeta("fs", "FS (Fundamental Score)", category = "Scores", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 60.0, aliases = listOf("fundamental", "quality")),
+        AstIndicatorMeta("ms", "MS (Margin Score)", category = "Scores", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 60.0, aliases = listOf("margin score", "profitability")),
+        AstIndicatorMeta("rs", "RS (Relative Strength)", category = "Scores", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 60.0, aliases = listOf("return score", "relative strength")),
+        AstIndicatorMeta("ss", "SS (Shareholding Score)", category = "Scores", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 60.0, aliases = listOf("shareholding", "promoter", "fii", "dii")),
+        AstIndicatorMeta("f_pct", "F% (P+F+D QoQ %)", category = "Scores", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 0.0, aliases = listOf("pfd", "institutional", "qoq")),
 
         // ── Multi-Period Returns (RS) ───────────────────────────────────────────────
-        AstIndicatorMeta("return_1d", "RS 1D (%)", category = "Returns", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 0.0),
-        AstIndicatorMeta("return_1w", "RS 1W (%)", category = "Returns", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 0.0),
-        AstIndicatorMeta("return_1m", "RS 1M (%)", category = "Returns", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 0.0),
-        AstIndicatorMeta("return_3m", "RS 3M (%)", category = "Returns", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 0.0),
-        AstIndicatorMeta("return_6m", "RS 6M (%)", category = "Returns", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 0.0),
-        AstIndicatorMeta("return_1y", "RS 1Y (%)", category = "Returns", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 10.0),
-        AstIndicatorMeta("return_3y", "RS 3Y (%)", category = "Returns", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 20.0),
-        AstIndicatorMeta("return_5y", "RS 5Y (%)", category = "Returns", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 30.0),
+        AstIndicatorMeta("return_1d", "RS 1D (%)", category = "Returns", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 0.0, aliases = listOf("1 day return", "daily return")),
+        AstIndicatorMeta("return_1w", "RS 1W (%)", category = "Returns", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 0.0, aliases = listOf("1 week return", "weekly return")),
+        AstIndicatorMeta("return_1m", "RS 1M (%)", category = "Returns", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 0.0, aliases = listOf("1 month return", "monthly return")),
+        AstIndicatorMeta("return_3m", "RS 3M (%)", category = "Returns", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 0.0, aliases = listOf("3 month return", "quarterly return")),
+        AstIndicatorMeta("return_6m", "RS 6M (%)", category = "Returns", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 0.0, aliases = listOf("6 month return")),
+        AstIndicatorMeta("return_1y", "RS 1Y (%)", category = "Returns", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 10.0, aliases = listOf("1 year return", "annual return")),
+        AstIndicatorMeta("return_3y", "RS 3Y (%)", category = "Returns", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 20.0, aliases = listOf("3 year return")),
+        AstIndicatorMeta("return_5y", "RS 5Y (%)", category = "Returns", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 30.0, aliases = listOf("5 year return")),
 
-        // ── Volume Gainer Scores (8 Timeframes) ─────────────────────────────────────
-        AstIndicatorMeta("vg_1m", "VG Score (1m)", category = "Volume Gainer", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 60.0),
-        AstIndicatorMeta("vg_5m", "VG Score (5m)", category = "Volume Gainer", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 60.0),
-        AstIndicatorMeta("vg_10m", "VG Score (10m)", category = "Volume Gainer", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 60.0),
-        AstIndicatorMeta("vg_15m", "VG Score (15m)", category = "Volume Gainer", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 60.0),
-        AstIndicatorMeta("vg_30m", "VG Score (30m)", category = "Volume Gainer", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 60.0),
-        AstIndicatorMeta("vg_1h", "VG Score (1h)", category = "Volume Gainer", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 60.0),
-        AstIndicatorMeta("vg_1d", "VG Score (1D)", category = "Volume Gainer", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 60.0),
-        AstIndicatorMeta("vg_1w", "VG Score (1W)", category = "Volume Gainer", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 60.0),
+        // ── Volume Gainer MTF (Single Configurable Indicator) ───────────────────────
+        AstIndicatorMeta(
+            key = UnifiedIndicatorRegistry.CANONICAL_VG_KEY,
+            label = UnifiedIndicatorRegistry.CANONICAL_VG_LABEL,
+            category = UnifiedIndicatorRegistry.CANONICAL_VG_CATEGORY,
+            defaultTimeframe = AstTimeframe.M15,
+            supportsOffset = true,
+            defaultThreshold = 60.0,
+            aliases = UnifiedIndicatorRegistry.VG_ALIASES
+        ),
 
-        // ── Price, Volume & Technicals ──────────────────────────────────────────────
-        AstIndicatorMeta("open", "Open", category = "Price", defaultTimeframe = AstTimeframe.DAILY, defaultThreshold = 100.0),
-        AstIndicatorMeta("high", "High", category = "Price", defaultTimeframe = AstTimeframe.DAILY, defaultThreshold = 100.0),
-        AstIndicatorMeta("low", "Low", category = "Price", defaultTimeframe = AstTimeframe.DAILY, defaultThreshold = 100.0),
-        AstIndicatorMeta("close", "Close", category = "Price", defaultTimeframe = AstTimeframe.DAILY, defaultThreshold = 100.0),
-        AstIndicatorMeta("ltp", "LTP", category = "Price", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 100.0),
-        AstIndicatorMeta("volume", "Volume", category = "Volume", defaultTimeframe = AstTimeframe.DAILY, defaultThreshold = 100000.0),
-        AstIndicatorMeta("vol_sma", "Vol SMA", category = "Volume", defaultParams = listOf(20.0), defaultTimeframe = AstTimeframe.DAILY, defaultThreshold = 100000.0),
-        AstIndicatorMeta("change_pct", "% Change", category = "Price", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 0.0),
-        AstIndicatorMeta("down_52w_high", "Down from 52W High (%)", category = "Price", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 10.0),
-        AstIndicatorMeta("up_52w_low", "Up from 52W Low (%)", category = "Price", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 20.0),
-        AstIndicatorMeta("rsi", "RSI", category = "Technicals", defaultParams = listOf(14.0), defaultTimeframe = AstTimeframe.DAILY, defaultThreshold = 55.0),
-        AstIndicatorMeta("macd", "MACD", category = "Technicals", defaultTimeframe = AstTimeframe.DAILY, defaultThreshold = 0.0),
-        AstIndicatorMeta("ema", "EMA", category = "Technicals", defaultParams = listOf(20.0), defaultTimeframe = AstTimeframe.DAILY, defaultThreshold = 100.0),
-        AstIndicatorMeta("sma", "SMA", category = "Technicals", defaultParams = listOf(20.0), defaultTimeframe = AstTimeframe.DAILY, defaultThreshold = 100.0),
-        AstIndicatorMeta("supertrend", "Supertrend", category = "Technicals", defaultTimeframe = AstTimeframe.DAILY, defaultThreshold = 100.0),
-        AstIndicatorMeta("vwap", "VWAP", category = "Technicals", defaultTimeframe = AstTimeframe.M15, supportsOffset = false, defaultThreshold = 100.0),
+        // ── Price Sources (OHLC & Derived) ──────────────────────────────────────────
+        AstIndicatorMeta("open", "Open", category = "Price", defaultTimeframe = AstTimeframe.DAILY, defaultThreshold = 100.0, aliases = listOf("ohlc", "o")),
+        AstIndicatorMeta("high", "High", category = "Price", defaultTimeframe = AstTimeframe.DAILY, defaultThreshold = 100.0, aliases = listOf("ohlc", "h", "highest")),
+        AstIndicatorMeta("low", "Low", category = "Price", defaultTimeframe = AstTimeframe.DAILY, defaultThreshold = 100.0, aliases = listOf("ohlc", "l", "lowest")),
+        AstIndicatorMeta("close", "Close", category = "Price", defaultTimeframe = AstTimeframe.DAILY, defaultThreshold = 100.0, aliases = listOf("ohlc", "c", "price")),
+        AstIndicatorMeta("hl2", "HL2 (H+L)/2", category = "Price", defaultTimeframe = AstTimeframe.DAILY, defaultThreshold = 100.0, aliases = listOf("median price", "mid", "midpoint", "derived")),
+        AstIndicatorMeta("hlc3", "HLC3 (H+L+C)/3", category = "Price", defaultTimeframe = AstTimeframe.DAILY, defaultThreshold = 100.0, aliases = listOf("typical price", "tp", "derived")),
+        AstIndicatorMeta("ohlc4", "OHLC4 (O+H+L+C)/4", category = "Price", defaultTimeframe = AstTimeframe.DAILY, defaultThreshold = 100.0, aliases = listOf("average price", "avg price", "derived")),
+        AstIndicatorMeta("weighted_close", "Weighted Close (H+L+2C)/4", category = "Price", defaultTimeframe = AstTimeframe.DAILY, defaultThreshold = 100.0, aliases = listOf("hlcc4", "wclose", "wc", "weighted", "derived")),
+        AstIndicatorMeta("ltp", "LTP", category = "Price", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 100.0, aliases = listOf("last traded price", "cmp", "live price")),
+        AstIndicatorMeta("volume", "Volume", category = "Volume", defaultTimeframe = AstTimeframe.DAILY, defaultThreshold = 100000.0, aliases = listOf("vol", "shares")),
+        AstIndicatorMeta("vol_sma", "Vol SMA", category = "Volume", defaultParams = listOf(20.0), defaultTimeframe = AstTimeframe.DAILY, defaultThreshold = 100000.0, aliases = listOf("volume sma", "avg volume", "average volume")),
+        AstIndicatorMeta("obv", "OBV (On-Balance Volume)", category = "Volume", defaultTimeframe = AstTimeframe.DAILY, defaultThreshold = 0.0, aliases = listOf("on balance volume", "volume flow")),
+        AstIndicatorMeta("mfi", "MFI (Money Flow Index)", category = "Volume", defaultParams = listOf(14.0), defaultTimeframe = AstTimeframe.DAILY, defaultThreshold = 50.0, aliases = listOf("money flow", "volume rsi")),
+        AstIndicatorMeta("change_pct", "% Change", category = "Price", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 0.0, aliases = listOf("chg", "percent change", "gain")),
+        AstIndicatorMeta("down_52w_high", "Down from 52W High (%)", category = "Price", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 10.0, aliases = listOf("52w high", "drawdown", "ath")),
+        AstIndicatorMeta("up_52w_low", "Up from 52W Low (%)", category = "Price", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 20.0, aliases = listOf("52w low")),
+
+        // ── Moving Averages ─────────────────────────────────────────────────────────
+        AstIndicatorMeta("ema", "EMA", category = "Moving Averages", defaultParams = listOf(20.0), defaultTimeframe = AstTimeframe.DAILY, defaultThreshold = 100.0, aliases = listOf("exponential moving average", "ma")),
+        AstIndicatorMeta("sma", "SMA", category = "Moving Averages", defaultParams = listOf(20.0), defaultTimeframe = AstTimeframe.DAILY, defaultThreshold = 100.0, aliases = listOf("simple moving average", "ma")),
+        AstIndicatorMeta("wma", "WMA", category = "Moving Averages", defaultParams = listOf(20.0), defaultTimeframe = AstTimeframe.DAILY, defaultThreshold = 100.0, aliases = listOf("weighted moving average", "ma")),
+        AstIndicatorMeta("vwma", "VWMA", category = "Moving Averages", defaultParams = listOf(20.0), defaultTimeframe = AstTimeframe.DAILY, defaultThreshold = 100.0, aliases = listOf("volume weighted moving average", "vol ma", "ma")),
+        AstIndicatorMeta("vwap", "VWAP", category = "Volume", defaultTimeframe = AstTimeframe.M15, defaultThreshold = 100.0, aliases = listOf("volume weighted average price", "session vwap")),
+
+        // ── Trend, Bands, Ichimoku & Pivots ─────────────────────────────────────────
+        AstIndicatorMeta("supertrend", "Supertrend (10,3)", category = "Trend", defaultTimeframe = AstTimeframe.DAILY, defaultThreshold = 100.0, aliases = listOf("st", "super trend")),
+        AstIndicatorMeta("supertrend_dir", "Supertrend Dir (+1/-1)", category = "Trend", defaultTimeframe = AstTimeframe.DAILY, defaultThreshold = 1.0, aliases = listOf("st dir", "supertrend signal", "supertrend trend", "super trend")),
+        AstIndicatorMeta("upper_bb", "Bollinger Upper Band", category = "Volatility", defaultTimeframe = AstTimeframe.DAILY, defaultThreshold = 100.0, aliases = listOf("bb upper", "ubb", "bollinger", "bands", "bb")),
+        AstIndicatorMeta("middle_bb", "Bollinger Middle Band", category = "Volatility", defaultTimeframe = AstTimeframe.DAILY, defaultThreshold = 100.0, aliases = listOf("bb middle", "mbb", "bollinger", "bb mid", "bands", "bb")),
+        AstIndicatorMeta("lower_bb", "Bollinger Lower Band", category = "Volatility", defaultTimeframe = AstTimeframe.DAILY, defaultThreshold = 100.0, aliases = listOf("bb lower", "lbb", "bollinger", "bands", "bb")),
+        AstIndicatorMeta("bb_width", "Bollinger Band Width (%)", category = "Volatility", defaultTimeframe = AstTimeframe.DAILY, defaultThreshold = 5.0, aliases = listOf("bbw", "squeeze", "bollinger width", "bb")),
+        AstIndicatorMeta("ichimoku_tenkan", "Ichimoku Tenkan (9)", category = "Ichimoku", defaultTimeframe = AstTimeframe.DAILY, defaultThreshold = 100.0, aliases = listOf("tenkan-sen", "conversion line", "ichi")),
+        AstIndicatorMeta("ichimoku_kijun", "Ichimoku Kijun (26)", category = "Ichimoku", defaultTimeframe = AstTimeframe.DAILY, defaultThreshold = 100.0, aliases = listOf("kijun-sen", "base line", "ichi")),
+        AstIndicatorMeta("ichimoku_senkou_a", "Ichimoku Senkou A", category = "Ichimoku", defaultTimeframe = AstTimeframe.DAILY, defaultThreshold = 100.0, aliases = listOf("span a", "leading span a", "senkou span a", "cloud", "ichi")),
+        AstIndicatorMeta("ichimoku_senkou_b", "Ichimoku Senkou B", category = "Ichimoku", defaultTimeframe = AstTimeframe.DAILY, defaultThreshold = 100.0, aliases = listOf("span b", "leading span b", "senkou span b", "cloud", "ichi")),
+        AstIndicatorMeta("ichimoku_cloud_top", "Ichimoku Cloud Top", category = "Ichimoku", defaultTimeframe = AstTimeframe.DAILY, defaultThreshold = 100.0, aliases = listOf("kumo top", "cloud upper", "span max", "ichi")),
+        AstIndicatorMeta("ichimoku_cloud_bottom", "Ichimoku Cloud Bottom", category = "Ichimoku", defaultTimeframe = AstTimeframe.DAILY, defaultThreshold = 100.0, aliases = listOf("kumo bottom", "cloud lower", "span min", "ichi")),
+        AstIndicatorMeta("ichimoku_chikou", "Ichimoku Chikou (Ref -26)", category = "Ichimoku", defaultTimeframe = AstTimeframe.DAILY, defaultThreshold = 100.0, aliases = listOf("chikou span", "lagging span", "ichi")),
+        AstIndicatorMeta("pivot_r1", "Pivot R1", category = "Pivots", defaultTimeframe = AstTimeframe.DAILY, defaultThreshold = 100.0, aliases = listOf("resistance 1", "classic pivot", "r1")),
+        AstIndicatorMeta("pivot_s1", "Pivot S1", category = "Pivots", defaultTimeframe = AstTimeframe.DAILY, defaultThreshold = 100.0, aliases = listOf("support 1", "classic pivot", "s1")),
+
+        // ── Momentum, Trend Strength & Volatility ───────────────────────────────────
+        AstIndicatorMeta("rsi", "RSI", category = "Momentum", defaultParams = listOf(14.0), defaultTimeframe = AstTimeframe.DAILY, defaultThreshold = 55.0, aliases = listOf("relative strength index", "overbought", "oversold")),
+        AstIndicatorMeta("macd", "MACD Line (12,26,9)", category = "Momentum", defaultTimeframe = AstTimeframe.DAILY, defaultThreshold = 0.0, aliases = listOf("moving average convergence divergence")),
+        AstIndicatorMeta("macd_signal", "MACD Signal (9)", category = "Momentum", defaultTimeframe = AstTimeframe.DAILY, defaultThreshold = 0.0, aliases = listOf("macd sig", "signal line")),
+        AstIndicatorMeta("macd_hist", "MACD Histogram", category = "Momentum", defaultTimeframe = AstTimeframe.DAILY, defaultThreshold = 0.0, aliases = listOf("macd diff", "histogram", "macdh")),
+        AstIndicatorMeta("atr", "ATR", category = "Volatility", defaultParams = listOf(14.0), defaultTimeframe = AstTimeframe.DAILY, defaultThreshold = 10.0, aliases = listOf("average true range", "volatility")),
+        AstIndicatorMeta("adx", "ADX", category = "Trend", defaultParams = listOf(14.0), defaultTimeframe = AstTimeframe.DAILY, defaultThreshold = 25.0, aliases = listOf("average directional index", "trend strength", "dmi")),
+        AstIndicatorMeta("plus_di", "+DI", category = "Trend", defaultParams = listOf(14.0), defaultTimeframe = AstTimeframe.DAILY, defaultThreshold = 20.0, aliases = listOf("pdi", "dmi+", "positive directional", "di+")),
+        AstIndicatorMeta("minus_di", "-DI", category = "Trend", defaultParams = listOf(14.0), defaultTimeframe = AstTimeframe.DAILY, defaultThreshold = 20.0, aliases = listOf("mdi", "dmi-", "negative directional", "di-")),
+        AstIndicatorMeta("cci", "CCI", category = "Momentum", defaultParams = listOf(20.0), defaultTimeframe = AstTimeframe.DAILY, defaultThreshold = 100.0, aliases = listOf("commodity channel index")),
+        AstIndicatorMeta("stoch_k", "Stochastic %K (14,3,3)", category = "Momentum", defaultTimeframe = AstTimeframe.DAILY, defaultThreshold = 50.0, aliases = listOf("stoch", "fast stoch", "%k")),
+        AstIndicatorMeta("stoch_d", "Stochastic %D (14,3,3)", category = "Momentum", defaultTimeframe = AstTimeframe.DAILY, defaultThreshold = 50.0, aliases = listOf("stoch", "slow stoch", "%d")),
+        AstIndicatorMeta("williams_r", "Williams %R (14)", category = "Momentum", defaultTimeframe = AstTimeframe.DAILY, defaultThreshold = -20.0, aliases = listOf("willr", "w%r", "percent r")),
+        AstIndicatorMeta("roc", "ROC (%)", category = "Momentum", defaultParams = listOf(12.0), defaultTimeframe = AstTimeframe.DAILY, defaultThreshold = 0.0, aliases = listOf("rate of change", "momentum")),
 
         // ── Fundamentals & Metadata ─────────────────────────────────────────────────
-        AstIndicatorMeta("market_cap", "MarketCap", category = "Fundamentals", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 1000.0),
-        AstIndicatorMeta("symbol", "Symbol", category = "Metadata", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, isText = true),
-        AstIndicatorMeta("sector", "Sector", category = "Metadata", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, isText = true),
-        AstIndicatorMeta("pe", "P/E", category = "Fundamentals", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 30.0),
-        AstIndicatorMeta("roe", "ROE %", category = "Fundamentals", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 15.0),
-        AstIndicatorMeta("opm", "OPM %", category = "Fundamentals", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 15.0),
-        AstIndicatorMeta("npm", "NPM %", category = "Fundamentals", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 10.0),
-        AstIndicatorMeta("ebitda", "EBITDA %", category = "Fundamentals", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 15.0)
+        AstIndicatorMeta("market_cap", "MarketCap", category = "Fundamentals", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 1000.0, aliases = listOf("mcap", "market cap")),
+        AstIndicatorMeta("symbol", "Symbol", category = "Metadata", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, isText = true, aliases = listOf("ticker", "name")),
+        AstIndicatorMeta("sector", "Sector", category = "Metadata", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, isText = true, aliases = listOf("industry")),
+        AstIndicatorMeta("pe", "P/E", category = "Fundamentals", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 30.0, aliases = listOf("pe ratio", "price earnings")),
+        AstIndicatorMeta("roe", "ROE %", category = "Fundamentals", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 15.0, aliases = listOf("return on equity")),
+        AstIndicatorMeta("opm", "OPM %", category = "Fundamentals", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 15.0, aliases = listOf("operating profit margin")),
+        AstIndicatorMeta("npm", "NPM %", category = "Fundamentals", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 10.0, aliases = listOf("net profit margin")),
+        AstIndicatorMeta("ebitda", "EBITDA %", category = "Fundamentals", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 15.0, aliases = listOf("ebitda margin"))
     ).distinctBy { it.key }
 
-    fun metaForKey(key: String): AstIndicatorMeta? =
-        items.firstOrNull { it.key.equals(key.trim(), ignoreCase = true) }
+    fun metaForKey(key: String): AstIndicatorMeta? {
+        val norm = UnifiedIndicatorRegistry.normalizeKey(key)
+        return items.firstOrNull { it.key.equals(norm, ignoreCase = true) }
+    }
 
     fun labelForKey(key: String, params: List<Double> = emptyList()): String {
-        val norm = key.trim().lowercase()
+        val norm = UnifiedIndicatorRegistry.normalizeKey(key)
+        if (norm == UnifiedIndicatorRegistry.CANONICAL_VG_KEY) {
+            return UnifiedIndicatorRegistry.CANONICAL_VG_SHORT_LABEL
+        }
         val raw = items.firstOrNull { it.key == norm }?.label ?: key
         val short = raw.substringBefore(" (")
-        return if (params.isNotEmpty() && norm in setOf("ema", "sma", "rsi", "vol_sma")) {
+        return if (params.isNotEmpty() && norm in parameterizedKeys) {
             "$short(${formatAstNumber(params.first())})"
         } else {
             short
         }
     }
+
+    fun matchesQuery(meta: AstIndicatorMeta, rawQuery: String): Boolean =
+        UnifiedIndicatorRegistry.matchesSearchTokens(
+            rawQuery,
+            meta.label,
+            meta.key,
+            meta.category,
+            meta.aliases.joinToString(" ")
+        )
 }
 
 object AstCustomFormulaPresets {
@@ -310,7 +376,8 @@ object ScreenerAstJson {
 
     fun decodeNodeOrNull(raw: String?): ScreenerNode? {
         if (raw.isNullOrBlank()) return null
-        return runCatching { codec.decodeFromString(ScreenerNode.serializer(), raw) }.getOrNull()
+        val decoded = runCatching { codec.decodeFromString(ScreenerNode.serializer(), raw) }.getOrNull() ?: return null
+        return UnifiedIndicatorRegistry.migrateLegacyNode(decoded)
     }
 
     fun encodeGroup(group: ScreenerNode.Group): String =
@@ -318,7 +385,8 @@ object ScreenerAstJson {
 
     fun decodeGroupOrNull(raw: String?): ScreenerNode.Group? {
         if (raw.isNullOrBlank()) return null
-        return runCatching { codec.decodeFromString(ScreenerNode.Group.serializer(), raw) }.getOrNull()
+        val decoded = runCatching { codec.decodeFromString(ScreenerNode.Group.serializer(), raw) }.getOrNull() ?: return null
+        return UnifiedIndicatorRegistry.migrateLegacyNode(decoded) as? ScreenerNode.Group ?: decoded
     }
 }
 
@@ -633,7 +701,10 @@ object ScreenerAstMigration {
      * into a recursive [ScreenerNode.Group] tree with zero loss of conditions or thresholds.
      */
     fun fromConditionConfig(config: ScreenerConditionConfig): ScreenerNode.Group {
-        config.rootNode?.let { return ensureUniqueIds(it) }
+        config.rootNode?.let {
+            val migrated = UnifiedIndicatorRegistry.migrateLegacyNode(it) as? ScreenerNode.Group ?: it
+            return ensureUniqueIds(migrated)
+        }
         val effectiveGroups = config.toEffectiveFilterGroups()
         val rootMatch = if (config.groupJoinMode == ConditionLogic.OR) AstMatchMode.ANY else AstMatchMode.ALL
 

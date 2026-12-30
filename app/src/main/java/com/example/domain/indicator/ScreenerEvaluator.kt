@@ -876,11 +876,13 @@ object ScreenerEvaluator {
         if (instance.inlineScoreEnabled && (instance.inlineScoreMetricKey != null || inlineMetric != null)) {
             val selectedEntry = com.example.domain.model.ScreenerMetricCatalog.findByKey(instance.inlineScoreMetricKey)
             val passed = if (selectedEntry != null) {
+                val resolvedTf = com.example.domain.model.ScreenerMetricCatalog
+                    .resolveLegacyTimeframe(instance.inlineScoreMetricKey) ?: selectedEntry.timeframe
                 val reading = PriceIndicatorCalculator.computeReading(
                     stock = stock,
                     operand = com.example.domain.model.PriceIndicatorOperand(
                         source = selectedEntry.source,
-                        timeframe = selectedEntry.timeframe,
+                        timeframe = resolvedTf,
                         period = selectedEntry.period,
                         candleOffset = 0
                     ),

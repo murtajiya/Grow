@@ -172,6 +172,9 @@ class GrowApplication : Application(), ViewModelStoreOwner {
             runCatching { com.example.data.remote.DataFreshnessPolicy.hydrateFromRoom() }
             runCatching { PriceAlertNotifier.ensureChannel(applicationContext) }
             runCatching { ScreenerAlertNotifier.ensureChannel(applicationContext) }
+            runCatching { com.example.notifications.BackgroundAlertMonitorStore.ensureVolumeBreakoutChannel(applicationContext) }
+            runCatching { com.example.notifications.TechnicalLevelAlertEngine.ensureChannel(applicationContext) }
+            runCatching { com.example.notifications.BackgroundAlertMonitorStore.hydrateIfNeeded(applicationContext) }
             runCatching { LiveMarketForegroundService.ensureChannel(applicationContext) }
             runCatching { AtlasLiveAlertStore.initIfNeeded(applicationContext) }
             runCatching { AiStockCacheStore.initIfNeeded(applicationContext) }

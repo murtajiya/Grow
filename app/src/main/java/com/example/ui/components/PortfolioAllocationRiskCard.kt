@@ -242,6 +242,7 @@ fun PortfolioAllocationRiskCard(
     onSelectBenchmark: (PortfolioBenchmarkOption) -> Unit = {},
     onReviewPortfolioAi: () -> Unit = {},
     onAnalyzeSymbol: (String) -> Unit = {},
+    onRiskFreeRateChanged: (Double) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     if (holdings.isEmpty()) return
@@ -740,6 +741,14 @@ fun PortfolioAllocationRiskCard(
                     }
 
                     if (analytics != null) {
+                        analytics.advancedRisk?.let { advRisk ->
+                            PortfolioAdvancedRiskSection(
+                                risk = advRisk,
+                                onRiskFreeRateChanged = onRiskFreeRateChanged,
+                                onAnalyzeSymbol = onAnalyzeSymbol
+                            )
+                        }
+
                         ValuationDivergenceTableCard(
                             rows = analytics.valuationRows,
                             onRowClick = onAnalyzeSymbol

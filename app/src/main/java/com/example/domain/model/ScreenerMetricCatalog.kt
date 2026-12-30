@@ -16,7 +16,8 @@ data class ScreenerMetricEntry(
     val allowNegative: Boolean = false,
     val minValue: Double = -1_000_000_000.0,
     val maxValue: Double = 1_000_000_000.0,
-    val hint: String = ""
+    val hint: String = "",
+    val aliases: List<String> = emptyList()
 ) {
     fun buildThresholdRule(
         id: String,
@@ -245,102 +246,19 @@ object ScreenerMetricCatalog {
             hint = "5-year return (%)"
         ),
 
-        // ── Volume Gainer Scores (8 Timeframes) ─────────────────────────────────────
+        // ── Volume Gainer MTF (Single Configurable Indicator) ───────────────────────
         ScreenerMetricEntry(
-            key = "vg_1m",
-            label = "VG Score (1m)",
-            shortLabel = "VG 1m",
-            category = "Volume Gainer",
-            source = PriceIndicatorSource.VG_MTF,
-            timeframe = PriceIndicatorTimeframe.M1,
-            defaultThreshold = 60.0,
-            minValue = 0.0,
-            maxValue = 100.0,
-            hint = "1-min Volume Gainer score"
-        ),
-        ScreenerMetricEntry(
-            key = "vg_5m",
-            label = "VG Score (5m)",
-            shortLabel = "VG 5m",
-            category = "Volume Gainer",
-            source = PriceIndicatorSource.VG_MTF,
-            timeframe = PriceIndicatorTimeframe.M5,
-            defaultThreshold = 60.0,
-            minValue = 0.0,
-            maxValue = 100.0,
-            hint = "5-min Volume Gainer score"
-        ),
-        ScreenerMetricEntry(
-            key = "vg_10m",
-            label = "VG Score (10m)",
-            shortLabel = "VG 10m",
-            category = "Volume Gainer",
-            source = PriceIndicatorSource.VG_MTF,
-            timeframe = PriceIndicatorTimeframe.M10,
-            defaultThreshold = 60.0,
-            minValue = 0.0,
-            maxValue = 100.0,
-            hint = "10-min Volume Gainer score"
-        ),
-        ScreenerMetricEntry(
-            key = "vg_15m",
-            label = "VG Score (15m)",
-            shortLabel = "VG 15m",
-            category = "Volume Gainer",
+            key = UnifiedIndicatorRegistry.CANONICAL_VG_KEY,
+            label = UnifiedIndicatorRegistry.CANONICAL_VG_LABEL,
+            shortLabel = UnifiedIndicatorRegistry.CANONICAL_VG_SHORT_LABEL,
+            category = UnifiedIndicatorRegistry.CANONICAL_VG_CATEGORY,
             source = PriceIndicatorSource.VG_MTF,
             timeframe = PriceIndicatorTimeframe.M15,
             defaultThreshold = 60.0,
             minValue = 0.0,
             maxValue = 100.0,
-            hint = "15-min Volume Gainer score"
-        ),
-        ScreenerMetricEntry(
-            key = "vg_30m",
-            label = "VG Score (30m)",
-            shortLabel = "VG 30m",
-            category = "Volume Gainer",
-            source = PriceIndicatorSource.VG_MTF,
-            timeframe = PriceIndicatorTimeframe.M30,
-            defaultThreshold = 60.0,
-            minValue = 0.0,
-            maxValue = 100.0,
-            hint = "30-min Volume Gainer score"
-        ),
-        ScreenerMetricEntry(
-            key = "vg_1h",
-            label = "VG Score (1h)",
-            shortLabel = "VG 1h",
-            category = "Volume Gainer",
-            source = PriceIndicatorSource.VG_MTF,
-            timeframe = PriceIndicatorTimeframe.H1,
-            defaultThreshold = 60.0,
-            minValue = 0.0,
-            maxValue = 100.0,
-            hint = "1-hour Volume Gainer score"
-        ),
-        ScreenerMetricEntry(
-            key = "vg_1d",
-            label = "VG Score (1D)",
-            shortLabel = "VG 1D",
-            category = "Volume Gainer",
-            source = PriceIndicatorSource.VG_MTF,
-            timeframe = PriceIndicatorTimeframe.D1,
-            defaultThreshold = 60.0,
-            minValue = 0.0,
-            maxValue = 100.0,
-            hint = "Daily Volume Gainer score"
-        ),
-        ScreenerMetricEntry(
-            key = "vg_1w",
-            label = "VG Score (1W)",
-            shortLabel = "VG 1W",
-            category = "Volume Gainer",
-            source = PriceIndicatorSource.VG_MTF,
-            timeframe = PriceIndicatorTimeframe.W1,
-            defaultThreshold = 60.0,
-            minValue = 0.0,
-            maxValue = 100.0,
-            hint = "Weekly Volume Gainer score"
+            hint = "Volume Gainer score (0–100) across 1m/5m/10m/15m/30m/1H/1D/1W with candle offset",
+            aliases = UnifiedIndicatorRegistry.VG_ALIASES
         ),
 
         // ── Indicators & Price Metrics ──────────────────────────────────────────────
@@ -351,10 +269,12 @@ object ScreenerMetricCatalog {
             category = "Indicators",
             source = PriceIndicatorSource.RSI,
             timeframe = PriceIndicatorTimeframe.D1,
+            period = 14,
             defaultThreshold = 55.0,
             minValue = 0.0,
             maxValue = 100.0,
-            hint = "Relative Strength Index (14, Daily)"
+            hint = "Relative Strength Index (14, Daily)",
+            aliases = listOf("relative strength index", "overbought", "oversold", "momentum")
         ),
         ScreenerMetricEntry(
             key = "macd",
@@ -365,7 +285,32 @@ object ScreenerMetricCatalog {
             timeframe = PriceIndicatorTimeframe.D1,
             defaultThreshold = 0.0,
             allowNegative = true,
-            hint = "MACD line value (12, 26, 9, Daily)"
+            hint = "MACD line value (12, 26, 9, Daily)",
+            aliases = listOf("moving average convergence divergence", "momentum")
+        ),
+        ScreenerMetricEntry(
+            key = "macd_signal",
+            label = "MACD Signal (9)",
+            shortLabel = "MACD Sig",
+            category = "Indicators",
+            source = PriceIndicatorSource.MACD_SIGNAL,
+            timeframe = PriceIndicatorTimeframe.D1,
+            defaultThreshold = 0.0,
+            allowNegative = true,
+            hint = "MACD signal line (12, 26, 9, Daily)",
+            aliases = listOf("macd sig", "signal line", "momentum")
+        ),
+        ScreenerMetricEntry(
+            key = "macd_hist",
+            label = "MACD Histogram",
+            shortLabel = "MACD Hist",
+            category = "Indicators",
+            source = PriceIndicatorSource.MACD_HIST,
+            timeframe = PriceIndicatorTimeframe.D1,
+            defaultThreshold = 0.0,
+            allowNegative = true,
+            hint = "MACD histogram (MACD - Signal, Daily)",
+            aliases = listOf("macdh", "histogram", "momentum")
         ),
         ScreenerMetricEntry(
             key = "change_pct",
@@ -377,7 +322,8 @@ object ScreenerMetricCatalog {
             allowNegative = true,
             minValue = -100.0,
             maxValue = 1000.0,
-            hint = "Today's percentage price change"
+            hint = "Today's percentage price change",
+            aliases = listOf("percent change", "chg", "gain")
         ),
         ScreenerMetricEntry(
             key = "down_52w_high",
@@ -389,7 +335,8 @@ object ScreenerMetricCatalog {
             defaultOperator = PriceComparisonOperator.LESS_THAN_OR_EQUAL,
             minValue = 0.0,
             maxValue = 100.0,
-            hint = "Distance below 52-week high (%)"
+            hint = "Distance below 52-week high (%)",
+            aliases = listOf("52w high", "drawdown", "ath")
         ),
         ScreenerMetricEntry(
             key = "up_52w_low",
@@ -400,7 +347,8 @@ object ScreenerMetricCatalog {
             defaultThreshold = 20.0,
             minValue = 0.0,
             maxValue = 10000.0,
-            hint = "Distance above 52-week low (%)"
+            hint = "Distance above 52-week low (%)",
+            aliases = listOf("52w low")
         ),
         ScreenerMetricEntry(
             key = "close",
@@ -411,7 +359,8 @@ object ScreenerMetricCatalog {
             timeframe = PriceIndicatorTimeframe.D1,
             defaultThreshold = 100.0,
             minValue = 0.0,
-            hint = "Latest close price (₹)"
+            hint = "Latest close price (₹)",
+            aliases = listOf("ohlc", "ltp", "price", "c")
         ),
         ScreenerMetricEntry(
             key = "open",
@@ -422,7 +371,8 @@ object ScreenerMetricCatalog {
             timeframe = PriceIndicatorTimeframe.D1,
             defaultThreshold = 100.0,
             minValue = 0.0,
-            hint = "Session open price (₹)"
+            hint = "Session open price (₹)",
+            aliases = listOf("ohlc", "o")
         ),
         ScreenerMetricEntry(
             key = "high",
@@ -433,7 +383,8 @@ object ScreenerMetricCatalog {
             timeframe = PriceIndicatorTimeframe.D1,
             defaultThreshold = 100.0,
             minValue = 0.0,
-            hint = "Session high price (₹)"
+            hint = "Session high price (₹)",
+            aliases = listOf("ohlc", "h", "highest")
         ),
         ScreenerMetricEntry(
             key = "low",
@@ -444,64 +395,461 @@ object ScreenerMetricCatalog {
             timeframe = PriceIndicatorTimeframe.D1,
             defaultThreshold = 100.0,
             minValue = 0.0,
-            hint = "Session low price (₹)"
+            hint = "Session low price (₹)",
+            aliases = listOf("ohlc", "l", "lowest")
+        ),
+        ScreenerMetricEntry(
+            key = "hl2",
+            label = "HL2 (H+L)/2",
+            shortLabel = "HL2",
+            category = "Price",
+            source = PriceIndicatorSource.HL2,
+            timeframe = PriceIndicatorTimeframe.D1,
+            defaultThreshold = 100.0,
+            minValue = 0.0,
+            hint = "Median price (High + Low) / 2",
+            aliases = listOf("median price", "midpoint", "mid", "derived")
+        ),
+        ScreenerMetricEntry(
+            key = "hlc3",
+            label = "HLC3 (H+L+C)/3",
+            shortLabel = "HLC3",
+            category = "Price",
+            source = PriceIndicatorSource.HLC3,
+            timeframe = PriceIndicatorTimeframe.D1,
+            defaultThreshold = 100.0,
+            minValue = 0.0,
+            hint = "Typical price (High + Low + Close) / 3",
+            aliases = listOf("typical price", "tp", "derived")
+        ),
+        ScreenerMetricEntry(
+            key = "ohlc4",
+            label = "OHLC4 (O+H+L+C)/4",
+            shortLabel = "OHLC4",
+            category = "Price",
+            source = PriceIndicatorSource.OHLC4,
+            timeframe = PriceIndicatorTimeframe.D1,
+            defaultThreshold = 100.0,
+            minValue = 0.0,
+            hint = "Average price (Open + High + Low + Close) / 4",
+            aliases = listOf("average price", "avg price", "derived")
+        ),
+        ScreenerMetricEntry(
+            key = "weighted_close",
+            label = "Weighted Close (H+L+2C)/4",
+            shortLabel = "WClose",
+            category = "Price",
+            source = PriceIndicatorSource.WEIGHTED_CLOSE,
+            timeframe = PriceIndicatorTimeframe.D1,
+            defaultThreshold = 100.0,
+            minValue = 0.0,
+            hint = "Weighted close (High + Low + 2×Close) / 4",
+            aliases = listOf("hlcc4", "wclose", "wc", "weighted", "derived")
         ),
         ScreenerMetricEntry(
             key = "volume",
             label = "Volume",
             shortLabel = "Volume",
-            category = "Price",
+            category = "Volume",
             source = PriceIndicatorSource.VOLUME,
             timeframe = PriceIndicatorTimeframe.D1,
             defaultThreshold = 100_000.0,
             minValue = 0.0,
-            hint = "Latest daily traded volume"
+            hint = "Latest daily traded volume",
+            aliases = listOf("vol", "shares")
+        ),
+        ScreenerMetricEntry(
+            key = "obv",
+            label = "OBV (On-Balance Volume)",
+            shortLabel = "OBV",
+            category = "Volume",
+            source = PriceIndicatorSource.OBV,
+            timeframe = PriceIndicatorTimeframe.D1,
+            defaultThreshold = 0.0,
+            allowNegative = true,
+            hint = "Cumulative volume flow (On-Balance Volume)",
+            aliases = listOf("on balance volume", "volume flow")
+        ),
+        ScreenerMetricEntry(
+            key = "mfi_14",
+            label = "MFI (14)",
+            shortLabel = "MFI",
+            category = "Volume",
+            source = PriceIndicatorSource.MFI,
+            timeframe = PriceIndicatorTimeframe.D1,
+            period = 14,
+            defaultThreshold = 50.0,
+            minValue = 0.0,
+            maxValue = 100.0,
+            hint = "Money Flow Index (14, Daily)",
+            aliases = listOf("money flow index", "volume rsi")
         ),
         ScreenerMetricEntry(
             key = "vwap",
             label = "VWAP (₹)",
             shortLabel = "VWAP",
-            category = "Indicators",
+            category = "Volume",
             source = PriceIndicatorSource.VWAP,
             timeframe = PriceIndicatorTimeframe.D1,
             defaultThreshold = 100.0,
             minValue = 0.0,
-            hint = "Session VWAP level (₹)"
+            hint = "Session Volume-Weighted Average Price (₹)",
+            aliases = listOf("volume weighted average price", "session vwap")
         ),
         ScreenerMetricEntry(
             key = "supertrend",
-            label = "Supertrend (₹)",
+            label = "Supertrend (10,3)",
             shortLabel = "Supertrend",
-            category = "Indicators",
+            category = "Trend",
             source = PriceIndicatorSource.SUPERTREND,
             timeframe = PriceIndicatorTimeframe.D1,
             defaultThreshold = 100.0,
             minValue = 0.0,
-            hint = "Supertrend (10,3) value (₹)"
+            hint = "Supertrend (10,3) level (₹)",
+            aliases = listOf("st", "super trend")
+        ),
+        ScreenerMetricEntry(
+            key = "supertrend_dir",
+            label = "Supertrend Dir (+1/-1)",
+            shortLabel = "ST Dir",
+            category = "Trend",
+            source = PriceIndicatorSource.SUPERTREND_DIR,
+            timeframe = PriceIndicatorTimeframe.D1,
+            defaultThreshold = 1.0,
+            allowNegative = true,
+            minValue = -1.0,
+            maxValue = 1.0,
+            hint = "Supertrend direction (+1 Bullish, -1 Bearish)",
+            aliases = listOf("st dir", "supertrend signal", "super trend", "trend direction")
         ),
         ScreenerMetricEntry(
             key = "ema_20",
             label = "EMA (20)",
             shortLabel = "EMA(20)",
-            category = "Indicators",
+            category = "Moving Averages",
             source = PriceIndicatorSource.EMA,
             timeframe = PriceIndicatorTimeframe.D1,
             period = 20,
             defaultThreshold = 100.0,
             minValue = 0.0,
-            hint = "20-period Exponential Moving Average"
+            hint = "20-period Exponential Moving Average",
+            aliases = listOf("exponential moving average", "ma")
         ),
         ScreenerMetricEntry(
             key = "sma_20",
             label = "SMA (20)",
             shortLabel = "SMA(20)",
-            category = "Indicators",
+            category = "Moving Averages",
             source = PriceIndicatorSource.SMA,
             timeframe = PriceIndicatorTimeframe.D1,
             period = 20,
             defaultThreshold = 100.0,
             minValue = 0.0,
-            hint = "20-period Simple Moving Average"
+            hint = "20-period Simple Moving Average",
+            aliases = listOf("simple moving average", "ma")
+        ),
+        ScreenerMetricEntry(
+            key = "wma_20",
+            label = "WMA (20)",
+            shortLabel = "WMA(20)",
+            category = "Moving Averages",
+            source = PriceIndicatorSource.WMA,
+            timeframe = PriceIndicatorTimeframe.D1,
+            period = 20,
+            defaultThreshold = 100.0,
+            minValue = 0.0,
+            hint = "20-period Weighted Moving Average",
+            aliases = listOf("weighted moving average", "ma")
+        ),
+        ScreenerMetricEntry(
+            key = "vwma_20",
+            label = "VWMA (20)",
+            shortLabel = "VWMA(20)",
+            category = "Moving Averages",
+            source = PriceIndicatorSource.VWMA,
+            timeframe = PriceIndicatorTimeframe.D1,
+            period = 20,
+            defaultThreshold = 100.0,
+            minValue = 0.0,
+            hint = "20-period Volume-Weighted Moving Average",
+            aliases = listOf("volume weighted moving average", "vol ma", "ma")
+        ),
+        ScreenerMetricEntry(
+            key = "upper_bb",
+            label = "Bollinger Upper Band (20,2)",
+            shortLabel = "Upper BB",
+            category = "Volatility",
+            source = PriceIndicatorSource.UPPER_BB,
+            timeframe = PriceIndicatorTimeframe.D1,
+            defaultThreshold = 100.0,
+            minValue = 0.0,
+            hint = "Upper Bollinger Band (SMA 20 + 2σ)",
+            aliases = listOf("bb upper", "ubb", "bollinger", "bands", "bb")
+        ),
+        ScreenerMetricEntry(
+            key = "middle_bb",
+            label = "Bollinger Middle Band (20)",
+            shortLabel = "Middle BB",
+            category = "Volatility",
+            source = PriceIndicatorSource.MIDDLE_BB,
+            timeframe = PriceIndicatorTimeframe.D1,
+            defaultThreshold = 100.0,
+            minValue = 0.0,
+            hint = "Middle Bollinger Band (SMA 20)",
+            aliases = listOf("bb middle", "mbb", "bb mid", "bollinger", "bands", "bb")
+        ),
+        ScreenerMetricEntry(
+            key = "lower_bb",
+            label = "Bollinger Lower Band (20,2)",
+            shortLabel = "Lower BB",
+            category = "Volatility",
+            source = PriceIndicatorSource.LOWER_BB,
+            timeframe = PriceIndicatorTimeframe.D1,
+            defaultThreshold = 100.0,
+            minValue = 0.0,
+            hint = "Lower Bollinger Band (SMA 20 - 2σ)",
+            aliases = listOf("bb lower", "lbb", "bollinger", "bands", "bb")
+        ),
+        ScreenerMetricEntry(
+            key = "bb_width",
+            label = "Bollinger Band Width (%)",
+            shortLabel = "BB Width%",
+            category = "Volatility",
+            source = PriceIndicatorSource.BB_WIDTH,
+            timeframe = PriceIndicatorTimeframe.D1,
+            defaultThreshold = 5.0,
+            minValue = 0.0,
+            hint = "BB width ((Upper - Lower) / Middle) %",
+            aliases = listOf("bbw", "squeeze", "bollinger width", "bb")
+        ),
+        ScreenerMetricEntry(
+            key = "ichimoku_tenkan",
+            label = "Ichimoku Tenkan (9)",
+            shortLabel = "Tenkan",
+            category = "Ichimoku",
+            source = PriceIndicatorSource.ICHIMOKU_TENKAN,
+            timeframe = PriceIndicatorTimeframe.D1,
+            defaultThreshold = 100.0,
+            minValue = 0.0,
+            hint = "Conversion line (9-period midpoint)",
+            aliases = listOf("tenkan-sen", "conversion line", "ichi", "cloud")
+        ),
+        ScreenerMetricEntry(
+            key = "ichimoku_kijun",
+            label = "Ichimoku Kijun (26)",
+            shortLabel = "Kijun",
+            category = "Ichimoku",
+            source = PriceIndicatorSource.ICHIMOKU_BASE_LINE,
+            timeframe = PriceIndicatorTimeframe.D1,
+            defaultThreshold = 100.0,
+            minValue = 0.0,
+            hint = "Base line (26-period midpoint)",
+            aliases = listOf("kijun-sen", "base line", "ichi", "cloud")
+        ),
+        ScreenerMetricEntry(
+            key = "ichimoku_senkou_a",
+            label = "Ichimoku Senkou A",
+            shortLabel = "Senkou A",
+            category = "Ichimoku",
+            source = PriceIndicatorSource.ICHIMOKU_SENKOU_A,
+            timeframe = PriceIndicatorTimeframe.D1,
+            defaultThreshold = 100.0,
+            minValue = 0.0,
+            hint = "Leading Span A displaced 26 bars (no look-ahead)",
+            aliases = listOf("span a", "senkou span a", "leading span a", "ichi", "cloud")
+        ),
+        ScreenerMetricEntry(
+            key = "ichimoku_senkou_b",
+            label = "Ichimoku Senkou B",
+            shortLabel = "Senkou B",
+            category = "Ichimoku",
+            source = PriceIndicatorSource.ICHIMOKU_SENKOU_B,
+            timeframe = PriceIndicatorTimeframe.D1,
+            defaultThreshold = 100.0,
+            minValue = 0.0,
+            hint = "Leading Span B displaced 26 bars (no look-ahead)",
+            aliases = listOf("span b", "senkou span b", "leading span b", "ichi", "cloud")
+        ),
+        ScreenerMetricEntry(
+            key = "ichimoku_cloud_top",
+            label = "Ichimoku Cloud Top",
+            shortLabel = "Cloud Top",
+            category = "Ichimoku",
+            source = PriceIndicatorSource.ICHIMOKU_CLOUD_TOP,
+            timeframe = PriceIndicatorTimeframe.D1,
+            defaultThreshold = 100.0,
+            minValue = 0.0,
+            hint = "Max(Senkou A, Senkou B) displaced 26 bars",
+            aliases = listOf("kumo top", "cloud upper", "span max", "ichi")
+        ),
+        ScreenerMetricEntry(
+            key = "ichimoku_cloud_bottom",
+            label = "Ichimoku Cloud Bottom",
+            shortLabel = "Cloud Bot",
+            category = "Ichimoku",
+            source = PriceIndicatorSource.ICHIMOKU_CLOUD_BOTTOM,
+            timeframe = PriceIndicatorTimeframe.D1,
+            defaultThreshold = 100.0,
+            minValue = 0.0,
+            hint = "Min(Senkou A, Senkou B) displaced 26 bars",
+            aliases = listOf("kumo bottom", "cloud lower", "span min", "ichi")
+        ),
+        ScreenerMetricEntry(
+            key = "ichimoku_chikou",
+            label = "Ichimoku Chikou (Ref -26)",
+            shortLabel = "Chikou",
+            category = "Ichimoku",
+            source = PriceIndicatorSource.ICHIMOKU_CHIKOU,
+            timeframe = PriceIndicatorTimeframe.D1,
+            defaultThreshold = 100.0,
+            minValue = 0.0,
+            hint = "Close[-26] reference (no look-ahead)",
+            aliases = listOf("chikou span", "lagging span", "ichi")
+        ),
+        ScreenerMetricEntry(
+            key = "pivot_r1",
+            label = "Pivot R1",
+            shortLabel = "Pivot R1",
+            category = "Pivots",
+            source = PriceIndicatorSource.PIVOT_R1,
+            timeframe = PriceIndicatorTimeframe.D1,
+            defaultThreshold = 100.0,
+            minValue = 0.0,
+            hint = "Classic Pivot Resistance 1",
+            aliases = listOf("resistance 1", "r1", "classic pivot")
+        ),
+        ScreenerMetricEntry(
+            key = "pivot_s1",
+            label = "Pivot S1",
+            shortLabel = "Pivot S1",
+            category = "Pivots",
+            source = PriceIndicatorSource.PIVOT_S1,
+            timeframe = PriceIndicatorTimeframe.D1,
+            defaultThreshold = 100.0,
+            minValue = 0.0,
+            hint = "Classic Pivot Support 1",
+            aliases = listOf("support 1", "s1", "classic pivot")
+        ),
+        ScreenerMetricEntry(
+            key = "atr_14",
+            label = "ATR (14)",
+            shortLabel = "ATR(14)",
+            category = "Volatility",
+            source = PriceIndicatorSource.ATR,
+            timeframe = PriceIndicatorTimeframe.D1,
+            period = 14,
+            defaultThreshold = 10.0,
+            minValue = 0.0,
+            hint = "Average True Range (14, Wilder)",
+            aliases = listOf("average true range", "volatility")
+        ),
+        ScreenerMetricEntry(
+            key = "adx_14",
+            label = "ADX (14)",
+            shortLabel = "ADX(14)",
+            category = "Trend",
+            source = PriceIndicatorSource.ADX,
+            timeframe = PriceIndicatorTimeframe.D1,
+            period = 14,
+            defaultThreshold = 25.0,
+            minValue = 0.0,
+            maxValue = 100.0,
+            hint = "Average Directional Index (14)",
+            aliases = listOf("average directional index", "trend strength", "dmi")
+        ),
+        ScreenerMetricEntry(
+            key = "plus_di_14",
+            label = "+DI (14)",
+            shortLabel = "+DI(14)",
+            category = "Trend",
+            source = PriceIndicatorSource.PLUS_DI,
+            timeframe = PriceIndicatorTimeframe.D1,
+            period = 14,
+            defaultThreshold = 20.0,
+            minValue = 0.0,
+            maxValue = 100.0,
+            hint = "Positive Directional Indicator (14)",
+            aliases = listOf("pdi", "dmi+", "di+")
+        ),
+        ScreenerMetricEntry(
+            key = "minus_di_14",
+            label = "-DI (14)",
+            shortLabel = "-DI(14)",
+            category = "Trend",
+            source = PriceIndicatorSource.MINUS_DI,
+            timeframe = PriceIndicatorTimeframe.D1,
+            period = 14,
+            defaultThreshold = 20.0,
+            minValue = 0.0,
+            maxValue = 100.0,
+            hint = "Negative Directional Indicator (14)",
+            aliases = listOf("mdi", "dmi-", "di-")
+        ),
+        ScreenerMetricEntry(
+            key = "cci_20",
+            label = "CCI (20)",
+            shortLabel = "CCI(20)",
+            category = "Momentum",
+            source = PriceIndicatorSource.CCI,
+            timeframe = PriceIndicatorTimeframe.D1,
+            period = 20,
+            defaultThreshold = 100.0,
+            allowNegative = true,
+            hint = "Commodity Channel Index (20)",
+            aliases = listOf("commodity channel index")
+        ),
+        ScreenerMetricEntry(
+            key = "stoch_k",
+            label = "Stochastic %K (14,3,3)",
+            shortLabel = "Stoch %K",
+            category = "Momentum",
+            source = PriceIndicatorSource.STOCH_K,
+            timeframe = PriceIndicatorTimeframe.D1,
+            defaultThreshold = 50.0,
+            minValue = 0.0,
+            maxValue = 100.0,
+            hint = "Smoothed Stochastic %K (14,3,3)",
+            aliases = listOf("stoch", "fast stoch", "%k")
+        ),
+        ScreenerMetricEntry(
+            key = "stoch_d",
+            label = "Stochastic %D (14,3,3)",
+            shortLabel = "Stoch %D",
+            category = "Momentum",
+            source = PriceIndicatorSource.STOCH_D,
+            timeframe = PriceIndicatorTimeframe.D1,
+            defaultThreshold = 50.0,
+            minValue = 0.0,
+            maxValue = 100.0,
+            hint = "Smoothed Stochastic %D (14,3,3)",
+            aliases = listOf("stoch", "slow stoch", "%d")
+        ),
+        ScreenerMetricEntry(
+            key = "williams_r",
+            label = "Williams %R (14)",
+            shortLabel = "Will %R",
+            category = "Momentum",
+            source = PriceIndicatorSource.WILLIAMS_R,
+            timeframe = PriceIndicatorTimeframe.D1,
+            defaultThreshold = -20.0,
+            allowNegative = true,
+            minValue = -100.0,
+            maxValue = 0.0,
+            hint = "Williams %R oscillator (14)",
+            aliases = listOf("willr", "w%r", "percent r")
+        ),
+        ScreenerMetricEntry(
+            key = "roc_12",
+            label = "ROC (12) %",
+            shortLabel = "ROC(12)",
+            category = "Momentum",
+            source = PriceIndicatorSource.ROC,
+            timeframe = PriceIndicatorTimeframe.D1,
+            period = 12,
+            defaultThreshold = 0.0,
+            allowNegative = true,
+            hint = "Rate of Change % (12)",
+            aliases = listOf("rate of change", "momentum")
         ),
 
         // ── Fundamentals ────────────────────────────────────────────────────────────
@@ -567,8 +915,14 @@ object ScreenerMetricCatalog {
     private val byKey: Map<String, ScreenerMetricEntry> =
         canonicalMetrics.associateBy { it.key }
 
-    fun findByKey(key: String?): ScreenerMetricEntry? =
-        key?.let { byKey[it] }
+    fun findByKey(key: String?): ScreenerMetricEntry? {
+        if (key.isNullOrBlank()) return null
+        return byKey[key] ?: byKey[UnifiedIndicatorRegistry.normalizeKey(key)]
+    }
+
+    /** Preserves exact original timeframe for legacy saved keys such as `vg_1m..vg_1w`. */
+    fun resolveLegacyTimeframe(key: String?): PriceIndicatorTimeframe? =
+        UnifiedIndicatorRegistry.resolveLegacyVgTimeframe(key)
 
     fun findByUnifiedScoreMetric(metric: UnifiedScoreMetric): ScreenerMetricEntry = when (metric) {
         UnifiedScoreMetric.TOT -> byKey.getValue("score_tot")
@@ -583,12 +937,25 @@ object ScreenerMetricCatalog {
     fun findForOperand(operand: PriceIndicatorOperand): ScreenerMetricEntry? =
         canonicalMetrics.firstOrNull { entry ->
             entry.source == operand.source &&
-                (!entry.source.usesPeriod || entry.period == operand.period) &&
-                (entry.source != PriceIndicatorSource.VG_MTF || entry.timeframe == operand.timeframe)
+                (!entry.source.usesPeriod || entry.source.effectivePeriod(entry.period) == operand.source.effectivePeriod(operand.period))
         }
+
+    fun matchesQuery(entry: ScreenerMetricEntry, rawQuery: String): Boolean =
+        UnifiedIndicatorRegistry.matchesSearchTokens(
+            rawQuery,
+            entry.label,
+            entry.shortLabel,
+            entry.category,
+            entry.hint,
+            entry.key,
+            entry.aliases.joinToString(" ")
+        )
 
     fun resolveDisplayLabel(operand: PriceIndicatorOperand): String {
         if (operand.source == PriceIndicatorSource.SINGLE) return operand.displayLabel()
+        if (operand.source == PriceIndicatorSource.VG_MTF) {
+            return "${UnifiedIndicatorRegistry.CANONICAL_VG_SHORT_LABEL} (${operand.timeframe.shortLabel})"
+        }
         return findForOperand(operand)?.shortLabel ?: operand.displayLabel()
     }
 }

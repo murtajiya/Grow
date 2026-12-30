@@ -24,11 +24,14 @@ import com.example.domain.model.ScoreRating
 import com.example.domain.model.StockPriceAlert
 import com.example.domain.indicator.TechnicalIndicators
 import com.example.domain.indicator.UnifiedScoreEngine
+import com.example.notifications.AlertMonitorStatus
+import com.example.notifications.BackgroundAlertMonitorStore
 import com.example.notifications.NewDetectedStockEntry
 import com.example.notifications.NewStockAlertNotificationItem
 import com.example.notifications.PriceAlertNotifier
 import com.example.notifications.ScreenerAlertNotifier
 import com.example.notifications.ScreenerNewStockAlertTracker
+import com.example.notifications.TechnicalLevelAlertEngine
 import com.example.util.MarketHoursUtil
 import com.example.widget.PortfolioHoldingsWidgetProvider
 import com.example.widget.PortfolioWidgetDataStore
@@ -179,11 +182,132 @@ class QuoteHub(
     private var latestDeletedBuiltInTabs: Set<GrowwScreenerTab> = emptySet()
     @Volatile
     private var latestActivePriceAlerts: List<StockPriceAlert> = emptyList()
+    @Volatile
+    private var latestEligibleScreenerSymbols: Set<String> = emptySet()
+    @Volatile
+    private var latestScreenerMatchNamesBySymbol: Map<String, List<String>> = emptyMap()
+    @Volatile
+    private var lastTechnicalAlertEvalMillis: Long = 0L
+    @Volatile
+    private var lastBgDiscoverySweepMillis: Long = 0L
+    @Volatile
+    private var consecutivePollFailures: Int = 0
+    @Volatile
+    private var isPowerConstrainedBg: Boolean = false
+    @Volatile
+    private var isOfflineBg: Boolean = false
 
     fun setBackgroundServiceActive(active: Boolean) {
         if (_isBackgroundServiceActive.value != active) {
             _isBackgroundServiceActive.value = active
             if (active) wakeSignal.trySend(Unit)
+        }
+        publishMonitorStatus()
+    }
+
+    fun updateBackgroundConditions(
+        isOffline: Boolean,
+        isPowerConstrained: Boolean
+    ) {
+        val recovered = isOfflineBg && !isOffline
+        isOfflineBg = isOffline
+        isPowerConstrainedBg = isPowerConstrained
+        if (recovered) {
+            consecutivePollFailures = 0
+            wakeSignal.trySend(Unit)
+        }
+        publishMonitorStatus()
+    }
+
+    fun triggerImmediateRecoveryPoll() {
+        isOfflineBg = false
+        consecutivePollFailures = 0
+        lastBackgroundAlertPollMillis = 0L
+        wakeSignal.trySend(Unit)
+        publishMonitorStatus()
+    }
+
+    fun getArmedScreenerCount(): Int = latestScreenerAlertIds.size
+
+    fun getEligibleScreenerSymbolCount(): Int = latestEligibleScreenerSymbols.size
+
+    private fun computeActiveBackoffSeconds(
+        screenInteractive: Boolean,
+        powerConstrained: Boolean,
+        failures: Int
+    ): Int {
+        val baseSec = when {
+            powerConstrained -> (BACKGROUND_POWER_SAVE_POLL_MS / 1000L).toInt()
+            !screenInteractive -> (BACKGROUND_SCREEN_OFF_POLL_MS / 1000L).toInt()
+            else -> (BACKGROUND_SCREEN_ON_POLL_MS / 1000L).toInt()
+        }
+        if (failures <= 0) return baseSec
+        val backoff = when (failures) {
+            1 -> maxOf(baseSec, 10)
+            2 -> maxOf(baseSec, 20)
+            3 -> maxOf(baseSec, 40)
+            else -> 60
+        }
+        return backoff.coerceAtMost(60)
+    }
+
+    private fun publishMonitorStatus(nowMillis: Long = System.currentTimeMillis()) {
+        val screenOn = GrowApplication.isScreenInteractive()
+        val armedCount = latestScreenerAlertIds.size
+        val eligibleCount = latestEligibleScreenerSymbols.size
+        val marketOpen = MarketHoursUtil.isIndianMarketOpen(nowMillis)
+        val pausedByUser = BackgroundAlertMonitorStore.isUserPaused(appContext)
+        val cadenceSec = computeActiveBackoffSeconds(
+            screenInteractive = screenOn,
+            powerConstrained = isPowerConstrainedBg,
+            failures = consecutivePollFailures
+        )
+        val techSec = if (screenOn && !isPowerConstrainedBg) {
+            (TECHNICAL_ALERT_SCREEN_ON_MS / 1000L).toInt()
+        } else {
+            (TECHNICAL_ALERT_SCREEN_OFF_MS / 1000L).toInt()
+        }
+        val prev = BackgroundAlertMonitorStore.state.value
+        val resolvedStatus = when {
+            armedCount == 0 -> AlertMonitorStatus.PAUSED_NO_ALERT_SCREENERS
+            pausedByUser -> AlertMonitorStatus.PAUSED_BY_USER
+            !marketOpen -> AlertMonitorStatus.PAUSED_MARKET_CLOSED
+            offlineFlag || isOfflineBg -> AlertMonitorStatus.OFFLINE_WAITING
+            prev.status == AlertMonitorStatus.LIMITED_OS_TIMEOUT &&
+                BackgroundAlertMonitorStore.hasFgsTimedOutToday(appContext) ->
+                AlertMonitorStatus.LIMITED_OS_TIMEOUT
+            consecutivePollFailures > 0 -> AlertMonitorStatus.RECONNECTING_BACKOFF
+            isPowerConstrainedBg -> AlertMonitorStatus.DEGRADED_BATTERY_SAVER
+            else -> AlertMonitorStatus.ACTIVE
+        }
+        val limitation = when (resolvedStatus) {
+            AlertMonitorStatus.PAUSED_NO_ALERT_SCREENERS ->
+                "Turn Alert mode ON for any Stock Screener to monitor its stocks."
+            AlertMonitorStatus.PAUSED_BY_USER ->
+                "Paused by you. Resume anytime during market hours."
+            AlertMonitorStatus.PAUSED_MARKET_CLOSED ->
+                "Market closed. Auto-resumes during NSE/BSE session (${MarketHoursUtil.evaluateMarketSession(nowMillis).nextOpenDescription})."
+            AlertMonitorStatus.OFFLINE_WAITING ->
+                "No internet connection. Waiting to auto-resume."
+            AlertMonitorStatus.RECONNECTING_BACKOFF ->
+                "Connection issue. Retrying every ${cadenceSec}s (attempt ${consecutivePollFailures})."
+            AlertMonitorStatus.DEGRADED_BATTERY_SAVER ->
+                "Battery Saver or low battery active. Slowed to ${cadenceSec}s checks."
+            AlertMonitorStatus.LIMITED_OS_TIMEOUT -> prev.limitationReason
+            else -> null
+        }
+        BackgroundAlertMonitorStore.updateState { current ->
+            current.copy(
+                status = resolvedStatus,
+                armedScreenerCount = armedCount,
+                eligibleSymbolCount = eligibleCount,
+                currentCadenceSeconds = cadenceSec,
+                technicalCadenceSeconds = techSec,
+                isPausedByUser = pausedByUser,
+                isScreenInteractive = screenOn,
+                isServiceRunning = _isBackgroundServiceActive.value,
+                limitationReason = limitation
+            )
         }
     }
 
@@ -311,6 +435,7 @@ class QuoteHub(
     fun start() {
         if (!started.compareAndSet(false, true)) return
         sharedInstance = this
+        BackgroundAlertMonitorStore.hydrateIfNeeded(appContext)
         dataSaverEnabled = prefsRepository.getCachedDataSaverEnabledSync()
         _dataSaverState.value = dataSaverEnabled
         VolumeGainerEngine.initIfNeeded(appContext)
@@ -396,7 +521,14 @@ class QuoteHub(
         scope.launch {
             prefsRepository.screenerAlertIds
                 .catch { err -> if (err is CancellationException) throw err }
-                .collect { latestScreenerAlertIds = it }
+                .collect { ids ->
+                    latestScreenerAlertIds = ids
+                    if (ids.isEmpty()) {
+                        latestEligibleScreenerSymbols = emptySet()
+                        latestScreenerMatchNamesBySymbol = emptyMap()
+                    }
+                    publishMonitorStatus()
+                }
         }
         scope.launch {
             prefsRepository.savedScreeners
@@ -539,37 +671,84 @@ class QuoteHub(
                         val now = System.currentTimeMillis()
                         val marketOpen = MarketHoursUtil.isIndianMarketOpen(now)
                         val isBgOnly = !GrowApplication.isActivePollingAllowed()
-                        val hasArmedAlerts = latestScreenerAlertIds.isNotEmpty() || latestActivePriceAlerts.isNotEmpty()
+                        val hasArmedScreeners = latestScreenerAlertIds.isNotEmpty()
+                        val userPaused = BackgroundAlertMonitorStore.isUserPaused(appContext)
+                        val eligibleSymbols = latestEligibleScreenerSymbols
                         val unionSymbols = if (isBgOnly) {
-                            latestPriceAlertSymbols.take(MAX_TRACKED_UNION_SYMBOLS).toSet()
+                            eligibleSymbols.take(MAX_TRACKED_UNION_SYMBOLS).toSet()
                         } else {
                             buildTrackedSymbolUnion()
                         }
 
+                        val screenOnNow = GrowApplication.isScreenInteractive()
+                        val bgMinIntervalMs = computeActiveBackoffSeconds(
+                            screenInteractive = screenOnNow,
+                            powerConstrained = isPowerConstrainedBg,
+                            failures = consecutivePollFailures
+                        ) * 1000L
+
                         val bgElapsedOk = !isBgOnly ||
                             lastBackgroundAlertPollMillis == 0L ||
-                            (now - lastBackgroundAlertPollMillis) >= BACKGROUND_ALERTS_MIN_INTERVAL_MS
+                            (now - lastBackgroundAlertPollMillis) >= bgMinIntervalMs
+
+                        // Lightweight screener-discovery sweep in background when screeners are ON
+                        // so newly qualifying stocks enter the strict allow-list without full 10s sweeps.
+                        val discoveryIntervalMs = if (screenOnNow && !isPowerConstrainedBg) {
+                            BG_DISCOVERY_SWEEP_SCREEN_ON_MS
+                        } else {
+                            BG_DISCOVERY_SWEEP_SCREEN_OFF_MS
+                        }
+                        val shouldDiscoverBg = isBgOnly &&
+                            marketOpen &&
+                            !userPaused &&
+                            !offlineFlag &&
+                            !isOfflineBg &&
+                            hasArmedScreeners &&
+                            (lastBgDiscoverySweepMillis == 0L || (now - lastBgDiscoverySweepMillis) >= discoveryIntervalMs)
+                        if (shouldDiscoverBg) {
+                            lastBgDiscoverySweepMillis = now
+                            runCatching {
+                                marketRepository.refreshMarket(
+                                    timeframe = activeTimeframe,
+                                    liveQuoteOnly = true,
+                                    priorityQuoteOnly = false,
+                                    prioritySymbols = eligibleSymbols
+                                )
+                            }.onFailure { err ->
+                                if (err is CancellationException) throw err
+                                Log.w(TAG, "BG discovery sweep error: ${err.message}")
+                            }
+                        }
 
                         val shouldPollNow = autoLiveEnabled &&
                             !offlineFlag &&
+                            !isOfflineBg &&
                             unionSymbols.isNotEmpty() &&
                             (marketOpen || afterHoursAutoEnabled || _lastPollMillis.value == 0L) &&
-                            (!isBgOnly || (hasArmedAlerts && bgElapsedOk))
+                            (!isBgOnly || (hasArmedScreeners && !userPaused && bgElapsedOk))
 
                         if (shouldPollNow) {
                             if (isBgOnly) {
                                 lastBackgroundAlertPollMillis = now
                             }
                             runCatching {
-                                pollDeduplicated(
+                                val updated = pollDeduplicated(
                                     symbols = unionSymbols,
                                     timeframe = activeTimeframe,
                                     forceRefresh = false
                                 )
+                                if (updated > 0) {
+                                    consecutivePollFailures = 0
+                                } else if (marketOpen) {
+                                    consecutivePollFailures = (consecutivePollFailures + 1).coerceAtMost(6)
+                                }
+                                publishMonitorStatus(System.currentTimeMillis())
                             }.onFailure { err ->
                                 if (err is CancellationException) throw err
+                                consecutivePollFailures = (consecutivePollFailures + 1).coerceAtMost(6)
                                 _lastFetchFailed.value = true
                                 refreshFeedStatus()
+                                publishMonitorStatus(System.currentTimeMillis())
                                 Log.w(TAG, "MarketDataHub fast-lane poll error: ${err.message}")
                             }
                         }
@@ -607,7 +786,9 @@ class QuoteHub(
                                 afterHoursEnabled = afterHoursAutoEnabled,
                                 isBackgroundOnly = isBgOnly,
                                 screenInteractive = GrowApplication.isScreenInteractive(),
-                                dataSaverEnabled = dataSaverEnabled
+                                dataSaverEnabled = dataSaverEnabled,
+                                powerConstrained = isPowerConstrainedBg,
+                                consecutiveFailures = consecutivePollFailures
                             )
                         }
                         withTimeoutOrNull(nextDelayMs) {
@@ -683,187 +864,277 @@ class QuoteHub(
         if (!hasFreshLiveQuotes) return
 
         val alertIds = latestScreenerAlertIds
+        if (alertIds.isEmpty()) {
+            latestEligibleScreenerSymbols = emptySet()
+            latestScreenerMatchNamesBySymbol = emptyMap()
+            publishMonitorStatus(nowMillis)
+            return
+        }
         val activePriceAlerts = latestActivePriceAlerts
-        if (alertIds.isEmpty() && activePriceAlerts.isEmpty()) return
 
         evalMutex.withLock {
-            // 1. Evaluate armed built-in & custom screeners across the shared ₹1,000 Cr – ₹2.5L Cr universe
-            if (alertIds.isNotEmpty()) {
-                val deletedBuiltIns = latestDeletedBuiltInTabs
-                val builtInConfigs = latestBuiltInConfigs
-                val savedScreeners = latestSavedScreeners
-                val monitoredTargets = buildList<Pair<String, Pair<String, ScreenerCriteria>>> {
-                    for (tab in GrowwScreenerTab.entries) {
-                        if (tab in deletedBuiltIns) continue
-                        val builtInId = ScreenerNewStockAlertTracker.builtInAlertId(tab)
-                        if (builtInId in alertIds) {
-                            val cfg = builtInConfigs[tab]
-                            val name = cfg?.name?.trim()?.takeIf { it.isNotEmpty() } ?: tab.label
-                            val criteria = cfg?.toCriteria() ?: defaultCriteriaForTab(tab)
-                            add(builtInId to (name to criteria))
-                        }
-                    }
-                    for (saved in savedScreeners) {
-                        if (!saved.isDeleted &&
-                            !com.example.domain.indicator.isMasterQualityScreener(saved) &&
-                            saved.id in alertIds
-                        ) {
-                            add(saved.id to (saved.name to saved.toCriteria()))
-                        }
+            // 1. Evaluate armed built-in & custom screeners — strict single allow-list gate
+            val deletedBuiltIns = latestDeletedBuiltInTabs
+            val builtInConfigs = latestBuiltInConfigs
+            val savedScreeners = latestSavedScreeners
+            val monitoredTargets = buildList<Pair<String, Pair<String, ScreenerCriteria>>> {
+                for (tab in GrowwScreenerTab.entries) {
+                    if (tab in deletedBuiltIns) continue
+                    val builtInId = ScreenerNewStockAlertTracker.builtInAlertId(tab)
+                    if (builtInId in alertIds) {
+                        val cfg = builtInConfigs[tab]
+                        val name = cfg?.name?.trim()?.takeIf { it.isNotEmpty() } ?: tab.label
+                        val criteria = cfg?.toCriteria() ?: defaultCriteriaForTab(tab)
+                        add(builtInId to (name to criteria))
                     }
                 }
+                for (saved in savedScreeners) {
+                    if (!saved.isDeleted &&
+                        !com.example.domain.indicator.isMasterQualityScreener(saved) &&
+                        saved.id in alertIds
+                    ) {
+                        add(saved.id to (saved.name to saved.toCriteria()))
+                    }
+                }
+            }
 
-                if (monitoredTargets.isNotEmpty()) {
-                    val universeStocks = stocks.filter { MarketRepository.isInScreenerUniverse(it) }
-                    val seenBaselines = runCatching {
-                        prefsRepository.screenerAlertSeenBaselines.first()
-                    }.getOrElse { emptyMap() }.toMutableMap()
-                    var baselinesChanged = false
-                    val watchlistAdditions = ArrayList<NewDetectedStockEntry>()
-                    val historyAdditions = ArrayList<NewStockAlertNotificationItem>()
-                    val eventsToEmit = ArrayList<HubScreenerAlertEvent>()
+            if (monitoredTargets.isEmpty()) {
+                latestEligibleScreenerSymbols = emptySet()
+                latestScreenerMatchNamesBySymbol = emptyMap()
+                publishMonitorStatus(nowMillis)
+                return@withLock
+            }
 
-                    val needsMasterPool = monitoredTargets.any { (id, nameAndCriteria) ->
-                        id != com.example.domain.indicator.MASTER_QUALITY_SCREENER_ID &&
-                            nameAndCriteria.second.basePoolMode == com.example.domain.model.ScreenerBasePool.MASTER_QUALITY
+            val universeStocks = stocks.filter { MarketRepository.isInScreenerUniverse(it) }
+            val seenBaselines = runCatching {
+                prefsRepository.screenerAlertSeenBaselines.first()
+            }.getOrElse { emptyMap() }.toMutableMap()
+            var baselinesChanged = false
+            val watchlistAdditions = ArrayList<NewDetectedStockEntry>()
+            val historyAdditions = ArrayList<NewStockAlertNotificationItem>()
+            val eventsToEmit = ArrayList<HubScreenerAlertEvent>()
+            val eligibleSymbolsBuilder = LinkedHashSet<String>()
+            val screenerNamesBySymBuilder = HashMap<String, MutableList<String>>()
+
+            val needsMasterPool = monitoredTargets.any { (id, nameAndCriteria) ->
+                id != com.example.domain.indicator.MASTER_QUALITY_SCREENER_ID &&
+                    nameAndCriteria.second.basePoolMode == com.example.domain.model.ScreenerBasePool.MASTER_QUALITY
+            }
+            val masterQualityMap = if (needsMasterPool) {
+                runCatching {
+                    GrowApplication.from(appContext)
+                        ?.masterQualityRepository
+                        ?.getActiveBySymbolMap()
+                }.getOrNull().orEmpty()
+            } else {
+                emptyMap()
+            }
+            val masterQualityEvalPool = if (needsMasterPool && masterQualityMap.isNotEmpty()) {
+                MasterQualityRepository.filterAndOverlayCachedFundamentals(stocks, masterQualityMap)
+            } else {
+                emptyList()
+            }
+            for ((screenerId, nameAndCriteria) in monitoredTargets) {
+                val (screenerName, criteria) = nameAndCriteria
+                val evalPool = when {
+                    screenerId != com.example.domain.indicator.MASTER_QUALITY_SCREENER_ID &&
+                        criteria.basePoolMode == com.example.domain.model.ScreenerBasePool.MASTER_QUALITY -> {
+                        masterQualityEvalPool
                     }
-                    val masterQualityMap = if (needsMasterPool) {
-                        runCatching {
-                            GrowApplication.from(appContext)
-                                ?.masterQualityRepository
-                                ?.getActiveBySymbolMap()
-                        }.getOrNull().orEmpty()
-                    } else {
-                        emptyMap()
+                    criteria.marketCapMin == MarketCapMinFilter.ALL -> stocks
+                    else -> universeStocks
+                }
+                val matches = runCatching {
+                    ScreenerEvaluator.filterAndSort(evalPool, criteria, alreadyDeduplicated = true)
+                }.getOrElse { emptyList() }
+                for (m in matches) {
+                    val symUpper = m.metadata.symbol.trim().uppercase(Locale.US)
+                    if (symUpper.isNotEmpty()) {
+                        eligibleSymbolsBuilder.add(symUpper)
+                        val list = screenerNamesBySymBuilder.getOrPut(symUpper) { ArrayList(2) }
+                        if (screenerName !in list) list.add(screenerName)
                     }
-                    val masterQualityEvalPool = if (needsMasterPool && masterQualityMap.isNotEmpty()) {
-                        MasterQualityRepository.filterAndOverlayCachedFundamentals(stocks, masterQualityMap)
-                    } else {
-                        emptyList()
+                }
+                val diff = ScreenerNewStockAlertTracker.diffNewStocks(
+                    currentMatches = matches,
+                    previousBaseline = seenBaselines[screenerId],
+                    nowMillis = nowMillis,
+                    criteriaHash = ScreenerNewStockAlertTracker.stableCriteriaHash(criteria)
+                )
+                if (seenBaselines[screenerId] != diff.updatedBaseline) {
+                    seenBaselines[screenerId] = diff.updatedBaseline
+                    baselinesChanged = true
+                }
+                if (diff.newMatches.isNotEmpty()) {
+                    val freshNotifiable = diff.newMatches.filter { stock ->
+                        val symUpper = stock.metadata.symbol.trim().uppercase(Locale.US)
+                        val dedupKey = "scr_new|$screenerId|$symUpper"
+                        ScreenerAlertNotifier.canNotifySymbolForScreener(screenerId, stock.metadata.symbol, nowMillis) &&
+                            BackgroundAlertMonitorStore.canFireAndMark(
+                                context = appContext,
+                                alertKey = dedupKey,
+                                cooldownMs = ScreenerAlertNotifier.SYMBOL_SCREENER_COOLDOWN_MS,
+                                oncePerIstDay = false,
+                                nowMillis = nowMillis
+                            )
                     }
-                    for ((screenerId, nameAndCriteria) in monitoredTargets) {
-                        val (screenerName, criteria) = nameAndCriteria
-                        val evalPool = when {
-                            screenerId != com.example.domain.indicator.MASTER_QUALITY_SCREENER_ID &&
-                                criteria.basePoolMode == com.example.domain.model.ScreenerBasePool.MASTER_QUALITY -> {
-                                masterQualityEvalPool
-                            }
-                            criteria.marketCapMin == MarketCapMinFilter.ALL -> stocks
-                            else -> universeStocks
-                        }
-                        val matches = runCatching {
-                            ScreenerEvaluator.filterAndSort(evalPool, criteria, alreadyDeduplicated = true)
-                        }.getOrElse { emptyList() }
-                        val diff = ScreenerNewStockAlertTracker.diffNewStocks(
-                            currentMatches = matches,
-                            previousBaseline = seenBaselines[screenerId],
-                            nowMillis = nowMillis,
-                            criteriaHash = ScreenerNewStockAlertTracker.stableCriteriaHash(criteria)
+                    if (freshNotifiable.isNotEmpty()) {
+                        watchlistAdditions.addAll(
+                            ScreenerNewStockAlertTracker.toDetectedWatchlistEntries(
+                                screenerId = screenerId,
+                                screenerName = screenerName,
+                                newStocks = freshNotifiable,
+                                detectedAtMillis = nowMillis
+                            )
                         )
-                        if (seenBaselines[screenerId] != diff.updatedBaseline) {
-                            seenBaselines[screenerId] = diff.updatedBaseline
-                            baselinesChanged = true
-                        }
-                        if (diff.newMatches.isNotEmpty()) {
-                            val freshNotifiable = diff.newMatches.filter { stock ->
-                                ScreenerAlertNotifier.canNotifySymbolForScreener(screenerId, stock.metadata.symbol, nowMillis)
-                            }
-                            if (freshNotifiable.isNotEmpty()) {
-                                watchlistAdditions.addAll(
-                                    ScreenerNewStockAlertTracker.toDetectedWatchlistEntries(
-                                        screenerId = screenerId,
-                                        screenerName = screenerName,
-                                        newStocks = freshNotifiable,
-                                        detectedAtMillis = nowMillis
-                                    )
-                                )
-                                historyAdditions.addAll(
-                                    ScreenerNewStockAlertTracker.toNotificationHistoryItems(
-                                        screenerId = screenerId,
-                                        screenerName = screenerName,
-                                        newStocks = freshNotifiable,
-                                        detectedAtMillis = nowMillis
-                                    )
-                                )
-                                eventsToEmit.add(
-                                    HubScreenerAlertEvent(
-                                        screenerId = screenerId,
-                                        screenerName = screenerName,
-                                        newStocks = freshNotifiable,
-                                        detectedAtMillis = nowMillis
-                                    )
-                                )
-                                ScreenerAlertNotifier.showNewStockAlerts(
-                                    context = appContext,
-                                    screenerId = screenerId,
-                                    screenerName = screenerName,
-                                    newStocks = freshNotifiable,
-                                    detectedAtMillis = nowMillis
-                                )
-                            }
-                        }
+                        historyAdditions.addAll(
+                            ScreenerNewStockAlertTracker.toNotificationHistoryItems(
+                                screenerId = screenerId,
+                                screenerName = screenerName,
+                                newStocks = freshNotifiable,
+                                detectedAtMillis = nowMillis
+                            )
+                        )
+                        eventsToEmit.add(
+                            HubScreenerAlertEvent(
+                                screenerId = screenerId,
+                                screenerName = screenerName,
+                                newStocks = freshNotifiable,
+                                detectedAtMillis = nowMillis
+                            )
+                        )
+                        ScreenerAlertNotifier.showNewStockAlerts(
+                            context = appContext,
+                            screenerId = screenerId,
+                            screenerName = screenerName,
+                            newStocks = freshNotifiable,
+                            detectedAtMillis = nowMillis
+                        )
                     }
-
-                    val validIds = monitoredTargets.mapTo(HashSet()) { it.first }
-                    if (seenBaselines.keys.retainAll(validIds)) {
-                        baselinesChanged = true
-                    }
-                    if (baselinesChanged) {
-                        runCatching { prefsRepository.saveScreenerAlertSeenBaselines(seenBaselines) }
-                    }
-                    if (watchlistAdditions.isNotEmpty()) {
-                        runCatching { prefsRepository.addNewDetectedStocks(watchlistAdditions) }
-                    }
-                    if (historyAdditions.isNotEmpty()) {
-                        val updatedHistory = runCatching {
-                            prefsRepository.recordNewStockAlertNotifications(historyAdditions)
-                        }.getOrDefault(emptyList())
-                        val uid = com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid
-                        val syncRepo = GrowApplication.from(appContext)?.cloudSyncRepository
-                        if (uid != null && syncRepo != null && updatedHistory.isNotEmpty()) {
-                            runCatching { syncRepo.upsertAlertHistoryEntries(uid, updatedHistory) }
-                        }
-                    }
-                    eventsToEmit.forEach { _newStockAlertEvents.tryEmit(it) }
                 }
             }
 
-            // 2. Evaluate active Price Alerts on every fresh tick with 12-min cooldown
-            if (activePriceAlerts.isNotEmpty()) {
-                val targetSymbols = activePriceAlerts.mapTo(HashSet(activePriceAlerts.size * 2)) {
-                    it.symbol.uppercase(Locale.US)
+            // Update the strict allow-list immediately
+            latestEligibleScreenerSymbols = eligibleSymbolsBuilder
+            latestScreenerMatchNamesBySymbol = screenerNamesBySymBuilder
+
+            val validIds = monitoredTargets.mapTo(HashSet()) { it.first }
+            if (seenBaselines.keys.retainAll(validIds)) {
+                baselinesChanged = true
+            }
+            if (baselinesChanged) {
+                runCatching { prefsRepository.saveScreenerAlertSeenBaselines(seenBaselines) }
+            }
+
+            // 2. Price Alerts — STRICTLY gated to stocks matching alert-enabled screeners
+            if (activePriceAlerts.isNotEmpty() && eligibleSymbolsBuilder.isNotEmpty()) {
+                val gatedAlerts = activePriceAlerts.filter {
+                    it.symbol.trim().uppercase(Locale.US) in eligibleSymbolsBuilder
                 }
-                val bySymbol = HashMap<String, IntradayStock>(targetSymbols.size * 2)
-                for (stock in stocks) {
-                    if (!stock.isFromCache && stock.metadata.symbol.uppercase(Locale.US) in targetSymbols) {
-                        bySymbol[stock.metadata.symbol] = stock
+                if (gatedAlerts.isNotEmpty()) {
+                    val targetSymbols = gatedAlerts.mapTo(HashSet(gatedAlerts.size * 2)) {
+                        it.symbol.trim().uppercase(Locale.US)
                     }
-                }
-                if (bySymbol.isNotEmpty()) {
-                    val triggered = FinancialAnalysisCalculator.evaluateTriggeredAlerts(
-                        alerts = activePriceAlerts,
-                        stocksBySymbol = bySymbol
-                    ).filter { (alert, _) ->
-                        val lastSent = priceAlertCooldownMap[alert.id] ?: 0L
-                        (nowMillis - lastSent) >= ScreenerAlertNotifier.SYMBOL_SCREENER_COOLDOWN_MS
-                    }
-                    if (triggered.isNotEmpty()) {
-                        triggered.forEach { (alert, _) -> priceAlertCooldownMap[alert.id] = nowMillis }
-                        runCatching {
-                            prefsRepository.markAlertsTriggered(triggered = triggered, triggeredAtMillis = nowMillis)
+                    val bySymbol = HashMap<String, IntradayStock>(targetSymbols.size * 2)
+                    for (stock in stocks) {
+                        if (!stock.isFromCache && stock.metadata.symbol.uppercase(Locale.US) in targetSymbols) {
+                            bySymbol[stock.metadata.symbol] = stock
                         }
-                        if (PriceAlertNotifier.hasNotificationPermission(appContext)) {
-                            triggered.forEach { (alert, livePrice) ->
-                                PriceAlertNotifier.showAlertTriggeredNotification(
+                    }
+                    if (bySymbol.isNotEmpty()) {
+                        val triggered = FinancialAnalysisCalculator.evaluateTriggeredAlerts(
+                            alerts = gatedAlerts,
+                            stocksBySymbol = bySymbol
+                        ).filter { (alert, _) ->
+                            val lastSent = priceAlertCooldownMap[alert.id] ?: 0L
+                            (nowMillis - lastSent) >= ScreenerAlertNotifier.SYMBOL_SCREENER_COOLDOWN_MS &&
+                                BackgroundAlertMonitorStore.canFireAndMark(
                                     context = appContext,
-                                    alert = alert,
-                                    livePrice = livePrice
+                                    alertKey = "price_tgt|${alert.id}",
+                                    cooldownMs = BackgroundAlertMonitorStore.PRICE_ALERT_COOLDOWN_MS,
+                                    oncePerIstDay = false,
+                                    nowMillis = nowMillis
                                 )
+                        }
+                        if (triggered.isNotEmpty()) {
+                            triggered.forEach { (alert, _) -> priceAlertCooldownMap[alert.id] = nowMillis }
+                            runCatching {
+                                prefsRepository.markAlertsTriggered(triggered = triggered, triggeredAtMillis = nowMillis)
+                            }
+                            if (PriceAlertNotifier.hasNotificationPermission(appContext)) {
+                                triggered.forEach { (alert, livePrice) ->
+                                    PriceAlertNotifier.showAlertTriggeredNotification(
+                                        context = appContext,
+                                        alert = alert,
+                                        livePrice = livePrice
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
+
+            // 3. Volume Breakout Alerts — STRICTLY gated to stocks matching alert-enabled screeners (10s/30s lane)
+            if (eligibleSymbolsBuilder.isNotEmpty()) {
+                val volEvents = BackgroundAlertMonitorStore.evaluateVolumeBreakouts(
+                    context = appContext,
+                    stocks = stocks,
+                    eligibleScreenerNamesBySymbol = screenerNamesBySymBuilder,
+                    nowMillis = nowMillis
+                )
+                if (volEvents.isNotEmpty()) {
+                    historyAdditions.addAll(BackgroundAlertMonitorStore.volumeEventsToHistoryItems(volEvents))
+                    BackgroundAlertMonitorStore.dispatchVolumeBreakoutNotifications(appContext, volEvents)
+                }
+            }
+
+            // 4. Technical Level Alerts (VWAP & Daily Pivots) — STRICTLY gated to alert-enabled screeners (15s/30s lane)
+            val techMinInterval = if (GrowApplication.isScreenInteractive() && !isPowerConstrainedBg) {
+                TECHNICAL_ALERT_SCREEN_ON_MS
+            } else {
+                TECHNICAL_ALERT_SCREEN_OFF_MS
+            }
+            if (eligibleSymbolsBuilder.isNotEmpty() &&
+                (lastTechnicalAlertEvalMillis == 0L || (nowMillis - lastTechnicalAlertEvalMillis) >= techMinInterval)
+            ) {
+                lastTechnicalAlertEvalMillis = nowMillis
+                val eligibleLiveStocks = stocks.filter {
+                    !it.isFromCache && it.metadata.symbol.trim().uppercase(Locale.US) in eligibleSymbolsBuilder
+                }
+                if (eligibleLiveStocks.isNotEmpty()) {
+                    val techEvents = TechnicalLevelAlertEngine.evaluateLiveCrossovers(
+                        context = appContext,
+                        monitoredStocks = eligibleLiveStocks,
+                        nowMillis = nowMillis
+                    )
+                    if (techEvents.isNotEmpty()) {
+                        historyAdditions.addAll(
+                            TechnicalLevelAlertEngine.toHistoryItems(techEvents).map { item ->
+                                val matched = screenerNamesBySymBuilder[item.symbol.uppercase(Locale.US)].orEmpty()
+                                item.copy(matchedScreenerNames = matched)
+                            }
+                        )
+                        TechnicalLevelAlertEngine.dispatchNotifications(appContext, techEvents)
+                    }
+                }
+            }
+
+            if (watchlistAdditions.isNotEmpty()) {
+                runCatching { prefsRepository.addNewDetectedStocks(watchlistAdditions) }
+            }
+            if (historyAdditions.isNotEmpty()) {
+                val updatedHistory = runCatching {
+                    prefsRepository.recordNewStockAlertNotifications(historyAdditions)
+                }.getOrDefault(emptyList())
+                val uid = com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid
+                val syncRepo = GrowApplication.from(appContext)?.cloudSyncRepository
+                if (uid != null && syncRepo != null && updatedHistory.isNotEmpty()) {
+                    runCatching { syncRepo.upsertAlertHistoryEntries(uid, updatedHistory) }
+                }
+            }
+            eventsToEmit.forEach { _newStockAlertEvents.tryEmit(it) }
+            publishMonitorStatus(nowMillis)
         }
     }
 
@@ -1067,6 +1338,7 @@ class QuoteHub(
                 _lastPollMillis.value = now
                 _lastFetchedAtMillis.value = now
                 _lastFetchFailed.value = false
+                BackgroundAlertMonitorStore.recordSuccessfulFetch(appContext, now)
                 val latestExchangeTs = maxOf(
                     marketRepository.getLatestExchangeTimestampMillis(),
                     freshBatch.maxOfOrNull { it.exchangeTimestampMillis } ?: 0L
@@ -1147,12 +1419,14 @@ class QuoteHub(
         val tsUpdates = runCatching {
             TechnicalScoreHub.recomputeBatchImmediate(freshBatch, forceRecompute = true)
         }.getOrDefault(emptyMap())
-        val vgUpdates = runCatching {
+        runCatching {
             VolumeGainerEngine.recomputeBatchImmediate(freshBatch, forceRecompute = true)
-        }.getOrDefault(emptyMap())
+        }
         runCatching {
             UnifiedVolumeGainerEngine.updateFromStocks(freshBatch)
         }
+        val activeGlobalVgTf = UnifiedVolumeGainerEngine.globalTimeframe.value
+        val uvgSnapshotMap = UnifiedVolumeGainerEngine.snapshots.value
 
         val prevSnapshots = _sharedLiveQuotes.value
         val nextSnapshots = LinkedHashMap<String, LiveQuoteSnapshot>(prevSnapshots.size + freshBatch.size * 2)
@@ -1195,11 +1469,14 @@ class QuoteHub(
             val tsResult = TechnicalScoreHub.resolve(tsUpdates, fullSym, timeframe)
                 ?: TechnicalScoreHub.resolve(tsUpdates, fullSym, ChartTimeframe.M15)
                 ?: TechnicalScoreHub.getScore(fullSym, timeframe)
-            val vgResult = vgUpdates[baseTicker] ?: VolumeGainerEngine.get(fullSym)
+            val uvgEntry = UnifiedVolumeGainerEngine.resolve(uvgSnapshotMap, fullSym)
+                ?.forTimeframe(activeGlobalVgTf)
+                ?.takeIf { it.hasData }
 
             val resolvedTsScore = tsResult?.score ?: stock.technicals.technicalScore
             val resolvedTsRating = tsResult?.scoreRating ?: TechnicalIndicators.ratingForScore(resolvedTsScore)
-            val resolvedVgPct = vgResult?.prevChangePct ?: stock.volumeVsWeekAvgPercent
+            val resolvedVgPct = uvgEntry?.prevChangePct
+            val resolvedVgScore = uvgEntry?.score
 
             val snap = LiveQuoteSnapshot(
                 symbol = fullSym,
@@ -1214,7 +1491,7 @@ class QuoteHub(
                 tsScore = resolvedTsScore,
                 tsRating = resolvedTsRating,
                 vgPct = resolvedVgPct,
-                vgScore = vgResult?.vgScore,
+                vgScore = resolvedVgScore,
                 latestIntradayCandle = patchedCandle
             )
             nextSnapshots[fullSym] = snap
@@ -1224,7 +1501,7 @@ class QuoteHub(
                 technicals = stock.technicals.copy(
                     technicalScore = resolvedTsScore
                 ),
-                volumeVsWeekAvgPercent = resolvedVgPct
+                volumeVsWeekAvgPercent = resolvedVgPct ?: stock.volumeVsWeekAvgPercent
             )
             nextQuotes[fullSym] = updatedStock
             if (stock.week52High > 0.0 && stock.week52Low > 0.0) {
@@ -1393,14 +1670,19 @@ class QuoteHub(
 
         const val FOREGROUND_OPEN_POLL_MS = 5_000L // 5s live market polling (bypasses stale TTLs)
         const val DATA_SAVER_OPEN_POLL_MS = 8_000L // 8s Data Saver live market polling (5–10s window)
-        const val BACKGROUND_ALERTS_MIN_INTERVAL_MS = 5L * 60L * 1000L // <= 1 req / 5 min when backgrounded with armed alerts
-        const val BACKGROUND_SCREEN_ON_POLL_MS = BACKGROUND_ALERTS_MIN_INTERVAL_MS
-        const val BACKGROUND_SCREEN_OFF_POLL_MS = BACKGROUND_ALERTS_MIN_INTERVAL_MS
+        const val BACKGROUND_SCREEN_ON_POLL_MS = 10_000L // 10s adaptive BG poll (screen on, alert-eligible symbols only)
+        const val BACKGROUND_SCREEN_OFF_POLL_MS = 30_000L // 30s adaptive BG poll (screen off, alert-eligible symbols only)
+        const val BACKGROUND_POWER_SAVE_POLL_MS = 60_000L // 60s reduced cadence on Battery Saver / <15% battery
+        const val BACKGROUND_ALERTS_MIN_INTERVAL_MS = BACKGROUND_SCREEN_ON_POLL_MS
+        const val TECHNICAL_ALERT_SCREEN_ON_MS = 15_000L // 15s technical crossover lane (screen on)
+        const val TECHNICAL_ALERT_SCREEN_OFF_MS = 30_000L // 30s technical crossover lane (screen off)
+        const val BG_DISCOVERY_SWEEP_SCREEN_ON_MS = 120_000L // Lightweight screener discovery refresh (screen on)
+        const val BG_DISCOVERY_SWEEP_SCREEN_OFF_MS = 300_000L // Lightweight screener discovery refresh (screen off)
         const val UNIVERSE_SWEEP_OPEN_MS = 90_000L // Screener visible + foreground + market open + Live mode only
         const val UNIVERSE_SWEEP_CHECK_MS = 15_000L
         const val UNIVERSE_SWEEP_FRESH_SKIP_MS = 30_000L
-        const val UNIVERSE_SWEEP_BACKGROUND_MS = BACKGROUND_ALERTS_MIN_INTERVAL_MS
-        const val UNIVERSE_SWEEP_SCREEN_OFF_MS = BACKGROUND_ALERTS_MIN_INTERVAL_MS
+        const val UNIVERSE_SWEEP_BACKGROUND_MS = BG_DISCOVERY_SWEEP_SCREEN_OFF_MS
+        const val UNIVERSE_SWEEP_SCREEN_OFF_MS = BG_DISCOVERY_SWEEP_SCREEN_OFF_MS
         const val CLOSED_MARKET_POLL_MS = 60_000L
         const val CLOSED_MARKET_FRESHNESS_TICK_MS = 5 * 60_000L
         const val INDICES_OPEN_POLL_MS = 10_000L
@@ -1418,10 +1700,25 @@ class QuoteHub(
             afterHoursEnabled: Boolean,
             isBackgroundOnly: Boolean = false,
             screenInteractive: Boolean = true,
-            dataSaverEnabled: Boolean = true
+            dataSaverEnabled: Boolean = true,
+            powerConstrained: Boolean = false,
+            consecutiveFailures: Int = 0
         ): Long = when {
             !marketOpen && !afterHoursEnabled -> CLOSED_MARKET_POLL_MS
-            isBackgroundOnly -> BACKGROUND_ALERTS_MIN_INTERVAL_MS
+            isBackgroundOnly -> {
+                val baseMs = when {
+                    powerConstrained -> BACKGROUND_POWER_SAVE_POLL_MS
+                    !screenInteractive -> BACKGROUND_SCREEN_OFF_POLL_MS
+                    else -> BACKGROUND_SCREEN_ON_POLL_MS
+                }
+                when (consecutiveFailures) {
+                    0 -> baseMs
+                    1 -> maxOf(baseMs, 10_000L)
+                    2 -> maxOf(baseMs, 20_000L)
+                    3 -> maxOf(baseMs, 40_000L)
+                    else -> 60_000L
+                }
+            }
             dataSaverEnabled -> DATA_SAVER_OPEN_POLL_MS
             else -> FOREGROUND_OPEN_POLL_MS
         }

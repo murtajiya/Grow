@@ -1611,15 +1611,8 @@ private fun AddConditionPickerDialog(
         }
     }
     val filteredMetrics = remember(metrics, query) {
-        val q = query.trim().lowercase(Locale.US)
-        if (q.isEmpty()) metrics
-        else metrics.filter {
-            it.label.lowercase(Locale.US).contains(q) ||
-                it.shortLabel.lowercase(Locale.US).contains(q) ||
-                it.category.lowercase(Locale.US).contains(q) ||
-                it.hint.lowercase(Locale.US).contains(q) ||
-                it.key.lowercase(Locale.US).contains(q)
-        }
+        if (query.isBlank()) metrics
+        else metrics.filter { ScreenerMetricCatalog.matchesQuery(it, query) }
     }
 
     AlertDialog(
@@ -1640,7 +1633,7 @@ private fun AddConditionPickerDialog(
                     value = query,
                     onValueChange = { query = it },
                     singleLine = true,
-                    placeholder = { Text("Search metrics (MAS, TS, FS, RSI, F%, VG…)", style = MaterialTheme.typography.labelSmall) },
+                    placeholder = { Text("Search (RSI, BB, Ichimoku, WMA, ATR, HL2, MAS…)", style = MaterialTheme.typography.labelSmall) },
                     shape = RoundedCornerShape(9.dp),
                     modifier = Modifier
                         .fillMaxWidth()

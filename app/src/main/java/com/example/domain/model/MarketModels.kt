@@ -954,10 +954,48 @@ enum class PriceIndicatorSource(
     PE_RATIO("P/E", "Price / Earnings Ratio", isPriceOhlc = false),
     OPM_PCT("OPM%", "Operating Profit Margin (%)", isPriceOhlc = false),
     NPM_PCT("NPM%", "Net Profit Margin (%)", isPriceOhlc = false),
-    EBITDA_PCT("EBITDA%", "EBITDA Margin (%)", isPriceOhlc = false);
+    EBITDA_PCT("EBITDA%", "EBITDA Margin (%)", isPriceOhlc = false),
+    // Append-only additions to preserve serialization compatibility of saved screeners
+    WEIGHTED_CLOSE("Weighted Close", "(H+L+2*C)/4", isPriceOhlc = true),
+    WMA("WMA(N)", "Weighted Moving Average (N)", isPriceOhlc = false),
+    VWMA("VWMA(N)", "Volume-Weighted Moving Average (N)", isPriceOhlc = false),
+    ICHIMOKU_SENKOU_A("Ichimoku Senkou A", "Leading Span A (Tenkan+Kijun)/2, displaced 26", isPriceOhlc = false),
+    ICHIMOKU_SENKOU_B("Ichimoku Senkou B", "Leading Span B (52-bar midpoint), displaced 26", isPriceOhlc = false),
+    ICHIMOKU_CHIKOU("Ichimoku Chikou", "Lagging Close Ref (Close[-26], no look-ahead)", isPriceOhlc = false),
+    SUPERTREND_DIR("Supertrend Dir", "Supertrend Direction (+1 Bull, -1 Bear)", isPriceOhlc = false),
+    MACD_SIGNAL("MACD Signal", "MACD Signal Line (12,26,9)", isPriceOhlc = false),
+    MACD_HIST("MACD Hist", "MACD Histogram (MACD - Signal)", isPriceOhlc = false),
+    ATR("ATR(N)", "Average True Range (N)", isPriceOhlc = false),
+    ADX("ADX(N)", "Average Directional Index (N)", isPriceOhlc = false),
+    PLUS_DI("+DI(N)", "Positive Directional Indicator (N)", isPriceOhlc = false),
+    MINUS_DI("-DI(N)", "Negative Directional Indicator (N)", isPriceOhlc = false),
+    CCI("CCI(N)", "Commodity Channel Index (N)", isPriceOhlc = false),
+    STOCH_K("Stoch %K", "Stochastic %K (14,3,3)", isPriceOhlc = false),
+    STOCH_D("Stoch %D", "Stochastic %D (14,3,3)", isPriceOhlc = false),
+    WILLIAMS_R("Williams %R", "Williams %R (14)", isPriceOhlc = false),
+    OBV("OBV", "On-Balance Volume", isPriceOhlc = false),
+    MFI("MFI(N)", "Money Flow Index (N)", isPriceOhlc = false),
+    ROC("ROC(N)", "Rate of Change % (N)", isPriceOhlc = false),
+    BB_WIDTH("BB Width %", "Bollinger Band Width % (20,2)", isPriceOhlc = false);
+
+    val defaultPeriod: Int
+        get() = when (this) {
+            SMA, EMA, WMA, VWMA, CCI -> 20
+            RSI, ATR, ADX, PLUS_DI, MINUS_DI, MFI -> 14
+            ROC -> 12
+            else -> 1
+        }
 
     val usesPeriod: Boolean
-        get() = this == SMA || this == EMA
+        get() = this == SMA || this == EMA || this == WMA || this == VWMA ||
+            this == RSI || this == ATR || this == ADX || this == PLUS_DI ||
+            this == MINUS_DI || this == CCI || this == MFI || this == ROC
+
+    fun effectivePeriod(rawPeriod: Int): Int =
+        if (usesPeriod && rawPeriod <= 1) defaultPeriod else rawPeriod.coerceIn(1, 500)
+
+    val shortBaseName: String
+        get() = label.substringBefore("(")
 
     val isScoreOrGlobal: Boolean
         get() = this == SCORE_TS || this == SCORE_FS || this == SCORE_RS ||
@@ -972,33 +1010,63 @@ enum class PriceIndicatorSource(
 
     companion object {
         val leftOperandSources: List<PriceIndicatorSource> = listOf(
-            CLOSE, OPEN, HIGH, LOW, VOLUME, VWAP, EMA, SMA, SUPERTREND, RSI, MACD,
-            HL2, HLC3, OHLC4,
+            CLOSE, OPEN, HIGH, LOW, VOLUME,
+            HL2, HLC3, OHLC4, WEIGHTED_CLOSE,
+            VWAP, EMA, SMA, WMA, VWMA,
+            SUPERTREND, SUPERTREND_DIR,
+            UPPER_BB, MIDDLE_BB, LOWER_BB, BB_WIDTH,
+            ICHIMOKU_TENKAN, ICHIMOKU_BASE_LINE, ICHIMOKU_SENKOU_A, ICHIMOKU_SENKOU_B,
+            ICHIMOKU_CLOUD_TOP, ICHIMOKU_CLOUD_BOTTOM, ICHIMOKU_CHIKOU,
+            PIVOT_R1, PIVOT_S1,
+            RSI, MACD, MACD_SIGNAL, MACD_HIST,
+            ATR, ADX, PLUS_DI, MINUS_DI, CCI,
+            STOCH_K, STOCH_D, WILLIAMS_R, OBV, MFI, ROC,
             SCORE_TOT, SCORE_TS, SCORE_MAS, SCORE_FS, SCORE_MS, SCORE_RS, SCORE_SS,
             F_PCT, VG_MTF,
             RETURN_1D, RETURN_1W, RETURN_1M, RETURN_3M, RETURN_6M, RETURN_1Y, RETURN_3Y, RETURN_5Y,
             CHANGE_PCT, DOWN_52W_HIGH, UP_52W_LOW,
             MARKET_CAP, PE_RATIO, OPM_PCT, NPM_PCT, EBITDA_PCT
-        )
+        ).distinct()
         val rightOperandPriceSources: List<PriceIndicatorSource> = listOf(
-            CLOSE, OPEN, HIGH, LOW, VOLUME, HL2, HLC3, OHLC4
-        )
+            CLOSE, OPEN, HIGH, LOW, VOLUME, HL2, HLC3, OHLC4, WEIGHTED_CLOSE
+        ).distinct()
         val rightOperandIndicatorSources: List<PriceIndicatorSource> = listOf(
             SINGLE,
             VWAP,
             EMA,
             SMA,
+            WMA,
+            VWMA,
             SUPERTREND,
-            RSI,
+            SUPERTREND_DIR,
             UPPER_BB,
             MIDDLE_BB,
             LOWER_BB,
+            BB_WIDTH,
             ICHIMOKU_TENKAN,
             ICHIMOKU_BASE_LINE,
+            ICHIMOKU_SENKOU_A,
+            ICHIMOKU_SENKOU_B,
             ICHIMOKU_CLOUD_TOP,
             ICHIMOKU_CLOUD_BOTTOM,
+            ICHIMOKU_CHIKOU,
             PIVOT_R1,
             PIVOT_S1,
+            RSI,
+            MACD,
+            MACD_SIGNAL,
+            MACD_HIST,
+            ATR,
+            ADX,
+            PLUS_DI,
+            MINUS_DI,
+            CCI,
+            STOCH_K,
+            STOCH_D,
+            WILLIAMS_R,
+            OBV,
+            MFI,
+            ROC,
             SCORE_TS,
             SCORE_FS,
             SCORE_RS,
@@ -1007,7 +1075,7 @@ enum class PriceIndicatorSource(
             SCORE_MAS,
             SCORE_TOT,
             VG_MTF
-        )
+        ).distinct()
     }
 }
 
@@ -1106,8 +1174,8 @@ data class PriceIndicatorOperand(
         }
         val rangeOrPeriodPrefix = when {
             source.usesPeriod -> {
-                val p = period.coerceIn(1, 500)
-                val base = "${source.name}($p)"
+                val p = source.effectivePeriod(period)
+                val base = "${source.shortBaseName}($p)"
                 when (rangeMode) {
                     PriceIndicatorRangeMode.MAX_N -> "Max(${rangeLength.coerceIn(1, 500)}) $base"
                     PriceIndicatorRangeMode.MIN_N -> "Min(${rangeLength.coerceIn(1, 500)}) $base"

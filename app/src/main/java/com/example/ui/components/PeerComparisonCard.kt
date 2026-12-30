@@ -108,13 +108,11 @@ fun PeerComparisonCard(
     val unifiedScores = atomicSnapshot.unifiedScores
     val uvgMap = atomicSnapshot.unifiedVgResults
     val store = remember(context) { com.example.data.local.FastLocalStateStore(context.applicationContext) }
-    var selectedVgTimeframe by remember(tableKey) {
-        val savedName = store.getTableVgTimeframe(tableKey)
-        val resolved = savedName?.let {
-            runCatching { com.example.data.repository.VgTimeframe.valueOf(it) }.getOrNull()
-        } ?: com.example.data.repository.VgTimeframe.M15
-        mutableStateOf(resolved)
+    androidx.compose.runtime.LaunchedEffect(store) {
+        com.example.data.repository.UnifiedVolumeGainerEngine.attachPreferencesStore(store)
     }
+    val selectedVgTimeframe by com.example.data.repository.UnifiedVolumeGainerEngine.globalTimeframe
+        .collectAsStateWithLifecycle()
     var showVgTimeframeMenu by remember { mutableStateOf(false) }
     var sortPeersByVg by rememberSaveable("peer_sort_by_vg_$symbol") { mutableStateOf(false) }
     var sortPeersVgAsc by rememberSaveable("peer_sort_vg_asc_$symbol") { mutableStateOf(false) }
@@ -450,7 +448,7 @@ fun PeerComparisonCard(
                                                                         }
                                                                     } else null,
                                                                     onClick = {
-                                                                        selectedVgTimeframe = tf
+                                                                        com.example.data.repository.UnifiedVolumeGainerEngine.setGlobalTimeframe(tf, store)
                                                                         store.saveTableVgTimeframe(tableKey, tf.name)
                                                                         sortPeersByVg = true
                                                                         sortPeersVgAsc = false

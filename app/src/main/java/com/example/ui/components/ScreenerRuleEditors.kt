@@ -3966,6 +3966,25 @@ private fun SimpleMetricThresholdRow(
             }
         }
 
+        // Reusable [TF▾] dropdown pill when VG (Volume Gainer MTF) is selected
+        if (selectedEntry.source == PriceIndicatorSource.VG_MTF) {
+            CompactDropdownPill(
+                selectedLabel = rule.left.timeframe.compactLabel(),
+                options = com.example.domain.model.UnifiedIndicatorRegistry.VG_SELECTABLE_TIMEFRAMES
+                    .map { it to it.compactLabel() },
+                onSelect = { tf ->
+                    onUpdateRule(
+                        rule.copy(
+                            left = rule.left.copy(timeframe = tf),
+                            right = rule.right.copy(timeframe = tf)
+                        )
+                    )
+                },
+                accent = true,
+                testTag = "${testTagPrefix}_vg_tf"
+            )
+        }
+
         // [Op▾]
         val opLabel = if (rule.operator in simpleThresholdOperators) rule.operator.symbol else ">="
         Box {
@@ -4073,7 +4092,8 @@ private val compactCandleOffsetOptions: List<Pair<Int, String>> = listOf(
     4 to "-4",
     5 to "-5",
     10 to "-10",
-    20 to "-20"
+    20 to "-20",
+    26 to "-26"
 )
 
 @Composable
@@ -4110,7 +4130,9 @@ private fun CompactOperandTokenGroup(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(3.dp)
     ) {
-        if (!operand.source.isScoreOrGlobal) {
+        val supportsTfAndOffset = com.example.domain.model.UnifiedIndicatorRegistry.supportsTimeframeAndOffset(operand.source)
+        val isVg = operand.source == PriceIndicatorSource.VG_MTF
+        if (supportsTfAndOffset) {
             // 1. [(n)▾] compact numeric candle offset: (0), (-1), (-2), (-3)...
             CompactDropdownPill(
                 selectedLabel = offsetLabel,
@@ -4122,20 +4144,70 @@ private fun CompactOperandTokenGroup(
             )
 
             // 2. [TF▾]
+            val tfList = if (isVg) {
+                com.example.domain.model.UnifiedIndicatorRegistry.VG_SELECTABLE_TIMEFRAMES
+            } else {
+                PriceIndicatorTimeframe.selectableTimeframes
+            }
             CompactDropdownPill(
                 selectedLabel = operand.timeframe.compactLabel(),
-                options = PriceIndicatorTimeframe.selectableTimeframes.map { it to it.compactLabel() },
+                options = tfList.map { it to it.compactLabel() },
                 onSelect = { tf -> onUpdateOperand(operand.copy(timeframe = tf)) },
                 accent = true,
                 testTag = "${testTagPrefix}_tf"
             )
+
+            // Optional Rolling Highest/Lowest selector (Single / Max N / Min N) — OHLC & technical series only
+            if (!isVg) {
+                if (operand.rangeMode != PriceIndicatorRangeMode.SINGLE) {
+                    CompactDropdownPill(
+                        selectedLabel = operand.rangeMode.shortLabel,
+                        options = PriceIndicatorRangeMode.entries.map { it to it.label },
+                        onSelect = { mode ->
+                            onUpdateOperand(
+                                operand.copy(
+                                    rangeMode = mode,
+                                    rangeLength = operand.rangeLength.coerceIn(2, 500)
+                                )
+                            )
+                        },
+                        accent = true,
+                        testTag = "${testTagPrefix}_range_mode"
+                    )
+                    CompactIntBox(
+                        value = operand.rangeLength.coerceIn(2, 500),
+                        minValue = 2,
+                        maxValue = 500,
+                        minWidth = 34.dp,
+                        onValueChanged = { n -> onUpdateOperand(operand.copy(rangeLength = n)) },
+                        testTag = "${testTagPrefix}_range_n"
+                    )
+                } else {
+                    CompactDropdownPill(
+                        selectedLabel = "1x",
+                        options = listOf(
+                            PriceIndicatorRangeMode.SINGLE to "Single Candle",
+                            PriceIndicatorRangeMode.MAX_N to "Highest (Max N)",
+                            PriceIndicatorRangeMode.MIN_N to "Lowest (Min N)"
+                        ),
+                        onSelect = { mode ->
+                            onUpdateOperand(
+                                operand.copy(
+                                    rangeMode = mode,
+                                    rangeLength = operand.rangeLength.coerceIn(2, 500)
+                                )
+                            )
+                        },
+                        testTag = "${testTagPrefix}_range_mode"
+                    )
+                }
+            }
         }
 
         // 3. [Attr▾]
         val attrLabel = when {
             operand.source.usesPeriod -> {
-                val baseName = if (operand.source == PriceIndicatorSource.SMA) "SMA" else "EMA"
-                "$baseName(${operand.period.coerceIn(1, 500)})"
+                "${operand.source.shortBaseName}(${operand.source.effectivePeriod(operand.period)})"
             }
             else -> operand.source.label
         }
@@ -4144,7 +4216,7 @@ private fun CompactOperandTokenGroup(
             options = sourceOptions,
             onSelect = { src ->
                 val nextPeriod = when {
-                    src.usesPeriod && operand.period <= 1 -> 20
+                    src.usesPeriod && operand.period <= 1 -> src.defaultPeriod
                     !src.usesPeriod -> 1
                     else -> operand.period
                 }
@@ -4153,7 +4225,11 @@ private fun CompactOperandTokenGroup(
                     operand.copy(
                         source = src,
                         period = nextPeriod,
-                        rangeMode = if (src == PriceIndicatorSource.SINGLE) PriceIndicatorRangeMode.SINGLE else operand.rangeMode,
+                        rangeMode = if (src == PriceIndicatorSource.SINGLE || src.isScoreOrGlobal) {
+                            PriceIndicatorRangeMode.SINGLE
+                        } else {
+                            operand.rangeMode
+                        },
                         constantValue = nextConst
                     )
                 )
@@ -4161,10 +4237,10 @@ private fun CompactOperandTokenGroup(
             testTag = "${testTagPrefix}_src"
         )
 
-        // Compact inline period box when EMA/SMA is selected
+        // Compact inline period box for any parameterized indicator (SMA, EMA, WMA, VWMA, RSI, ATR, ADX, etc.)
         if (operand.source.usesPeriod) {
             CompactIntBox(
-                value = operand.period.coerceIn(1, 500),
+                value = operand.source.effectivePeriod(operand.period),
                 minValue = 1,
                 maxValue = 500,
                 minWidth = 34.dp,
@@ -4183,18 +4259,6 @@ private fun CompactOperandTokenGroup(
                 maxWidth = 68.dp,
                 onValueChanged = { v -> onUpdateOperand(operand.copy(constantValue = v)) },
                 testTag = "${testTagPrefix}_val"
-            )
-        }
-
-        // Compact inline range length box for Max/Min N
-        if (isRightOperand && operand.rangeMode != PriceIndicatorRangeMode.SINGLE && operand.source != PriceIndicatorSource.SINGLE) {
-            CompactIntBox(
-                value = operand.rangeLength.coerceIn(2, 500),
-                minValue = 2,
-                maxValue = 500,
-                minWidth = 34.dp,
-                onValueChanged = { n -> onUpdateOperand(operand.copy(rangeLength = n)) },
-                testTag = "${testTagPrefix}_range_n"
             )
         }
     }

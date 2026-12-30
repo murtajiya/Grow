@@ -54,6 +54,33 @@ object PriceIndicatorCalculator {
         val seedPrevDayClose: Double
     ) {
         private val computed = AtomicReferenceArray<DoubleArray?>(PriceIndicatorSource.entries.size)
+        private val parameterizedCache = ConcurrentHashMap<String, DoubleArray>()
+
+        fun parameterizedSeriesFor(source: PriceIndicatorSource, rawPeriod: Int): DoubleArray {
+            val p = source.effectivePeriod(rawPeriod)
+            val key = "${source.ordinal}|$p"
+            parameterizedCache[key]?.let { return it }
+            val result = when (source) {
+                PriceIndicatorSource.SMA -> computeSmaSeries(closes, p)
+                PriceIndicatorSource.EMA -> computeEmaSeries(closes, p)
+                PriceIndicatorSource.WMA -> computeWmaSeries(closes, p)
+                PriceIndicatorSource.VWMA -> computeVwmaSeries(closes, volumes, p)
+                PriceIndicatorSource.RSI -> {
+                    val rsi = TechnicalIndicators.computeRsiSeries(closes.toList(), period = p)
+                    DoubleArray(n) { i -> rsi.getOrNull(i) ?: Double.NaN }
+                }
+                PriceIndicatorSource.ATR -> computeAtrSeries(highs, lows, closes, p)
+                PriceIndicatorSource.ADX -> computeAdxSeries(highs, lows, closes, p, component = 0)
+                PriceIndicatorSource.PLUS_DI -> computeAdxSeries(highs, lows, closes, p, component = 1)
+                PriceIndicatorSource.MINUS_DI -> computeAdxSeries(highs, lows, closes, p, component = 2)
+                PriceIndicatorSource.CCI -> computeCciSeries(highs, lows, closes, p)
+                PriceIndicatorSource.MFI -> computeMfiSeries(highs, lows, closes, volumes, p)
+                PriceIndicatorSource.ROC -> computeRocSeries(closes, p)
+                else -> seriesFor(source)
+            }
+            parameterizedCache.putIfAbsent(key, result)
+            return parameterizedCache[key] ?: result
+        }
 
         fun seriesFor(source: PriceIndicatorSource): DoubleArray {
             val idx = source.ordinal
@@ -66,12 +93,18 @@ object PriceIndicatorCalculator {
                 PriceIndicatorSource.HL2 -> DoubleArray(n) { i -> (highs[i] + lows[i]) * 0.5 }
                 PriceIndicatorSource.HLC3 -> DoubleArray(n) { i -> (highs[i] + lows[i] + closes[i]) / 3.0 }
                 PriceIndicatorSource.OHLC4 -> DoubleArray(n) { i -> (opens[i] + highs[i] + lows[i] + closes[i]) * 0.25 }
+                PriceIndicatorSource.WEIGHTED_CLOSE -> DoubleArray(n) { i -> (highs[i] + lows[i] + 2.0 * closes[i]) * 0.25 }
                 PriceIndicatorSource.UPPER_BB -> computeBollingerBandSeries(closes, period = 20, multiplier = 2.0, upper = true)
                 PriceIndicatorSource.LOWER_BB -> computeBollingerBandSeries(closes, period = 20, multiplier = 2.0, upper = false)
-                PriceIndicatorSource.SUPERTREND -> computeSupertrendSeries(highs, lows, closes, period = 10, multiplier = 3.0)
-                PriceIndicatorSource.ICHIMOKU_CLOUD_TOP -> computeIchimokuCloudSeries(highs, lows, top = true)
-                PriceIndicatorSource.ICHIMOKU_CLOUD_BOTTOM -> computeIchimokuCloudSeries(highs, lows, top = false)
+                PriceIndicatorSource.BB_WIDTH -> computeBollingerWidthPctSeries(closes, period = 20, multiplier = 2.0)
+                PriceIndicatorSource.SUPERTREND -> computeSupertrendSeries(highs, lows, closes, period = 10, multiplier = 3.0, returnDirection = false)
+                PriceIndicatorSource.SUPERTREND_DIR -> computeSupertrendSeries(highs, lows, closes, period = 10, multiplier = 3.0, returnDirection = true)
+                PriceIndicatorSource.ICHIMOKU_CLOUD_TOP -> computeIchimokuSeries(highs, lows, mode = 0)
+                PriceIndicatorSource.ICHIMOKU_CLOUD_BOTTOM -> computeIchimokuSeries(highs, lows, mode = 1)
+                PriceIndicatorSource.ICHIMOKU_SENKOU_A -> computeIchimokuSeries(highs, lows, mode = 2)
+                PriceIndicatorSource.ICHIMOKU_SENKOU_B -> computeIchimokuSeries(highs, lows, mode = 3)
                 PriceIndicatorSource.ICHIMOKU_BASE_LINE -> computeKijunSeries(highs, lows, period = 26)
+                PriceIndicatorSource.ICHIMOKU_CHIKOU -> computeChikouRefSeries(closes, displacement = 26)
                 PriceIndicatorSource.VWAP -> computeVwapSeriesPrimitive(highs, lows, closes, volumes, timestamps)
                 PriceIndicatorSource.PIVOT_R1 -> computePivotSeriesPrimitive(
                     highs, lows, closes, timestamps, timeframe, isR1 = true,
@@ -84,18 +117,35 @@ object PriceIndicatorCalculator {
                 PriceIndicatorSource.MIDDLE_BB -> computeSmaSeries(closes, period = 20)
                 PriceIndicatorSource.ICHIMOKU_TENKAN -> computeKijunSeries(highs, lows, period = 9)
                 PriceIndicatorSource.VOLUME -> DoubleArray(n) { i -> volumes[i].toDouble() }
-                PriceIndicatorSource.RSI -> {
-                    val rsi = TechnicalIndicators.computeRsiSeries(closes.toList(), period = 14)
-                    DoubleArray(n) { i -> rsi.getOrNull(i) ?: Double.NaN }
-                }
                 PriceIndicatorSource.MACD -> {
                     val macd = TechnicalIndicators.computeMacdSeries(closes.toList())
                     DoubleArray(n) { i -> macd.macdLine.getOrNull(i) ?: Double.NaN }
                 }
-                // SMA/EMA are parameterized by operand.period and resolved in computeReading();
-                // SINGLE and score/VG-MTF/global fields are resolved directly before series lookup.
+                PriceIndicatorSource.MACD_SIGNAL -> {
+                    val macd = TechnicalIndicators.computeMacdSeries(closes.toList())
+                    DoubleArray(n) { i -> macd.signalLine.getOrNull(i) ?: Double.NaN }
+                }
+                PriceIndicatorSource.MACD_HIST -> {
+                    val macd = TechnicalIndicators.computeMacdSeries(closes.toList())
+                    DoubleArray(n) { i -> macd.histogram.getOrNull(i) ?: Double.NaN }
+                }
+                PriceIndicatorSource.STOCH_K -> computeStochSeries(highs, lows, closes, kPeriod = 14, kSmooth = 3, dSmooth = 3, returnD = false)
+                PriceIndicatorSource.STOCH_D -> computeStochSeries(highs, lows, closes, kPeriod = 14, kSmooth = 3, dSmooth = 3, returnD = true)
+                PriceIndicatorSource.WILLIAMS_R -> computeWilliamsRSeries(highs, lows, closes, period = 14)
+                PriceIndicatorSource.OBV -> computeObvSeries(closes, volumes)
+                // Parameterized indicators resolve via parameterizedSeriesFor(); SINGLE & globals resolve before lookup
                 PriceIndicatorSource.SMA,
                 PriceIndicatorSource.EMA,
+                PriceIndicatorSource.WMA,
+                PriceIndicatorSource.VWMA,
+                PriceIndicatorSource.RSI,
+                PriceIndicatorSource.ATR,
+                PriceIndicatorSource.ADX,
+                PriceIndicatorSource.PLUS_DI,
+                PriceIndicatorSource.MINUS_DI,
+                PriceIndicatorSource.CCI,
+                PriceIndicatorSource.MFI,
+                PriceIndicatorSource.ROC -> return parameterizedSeriesFor(source, source.defaultPeriod)
                 PriceIndicatorSource.SINGLE,
                 PriceIndicatorSource.SCORE_TS,
                 PriceIndicatorSource.SCORE_FS,
@@ -137,6 +187,7 @@ object PriceIndicatorCalculator {
         PriceIndicatorSource.HL2 -> (candle.high + candle.low) / 2.0
         PriceIndicatorSource.HLC3 -> (candle.high + candle.low + candle.close) / 3.0
         PriceIndicatorSource.OHLC4 -> (candle.open + candle.high + candle.low + candle.close) / 4.0
+        PriceIndicatorSource.WEIGHTED_CLOSE -> (candle.high + candle.low + 2.0 * candle.close) / 4.0
         else -> Double.NaN
     }
 
@@ -298,7 +349,30 @@ object PriceIndicatorCalculator {
                         PriceIndicatorTimeframe.W1, PriceIndicatorTimeframe.MO1 -> com.example.data.repository.VgTimeframe.W1
                         PriceIndicatorTimeframe.D1 -> com.example.data.repository.VgTimeframe.D1
                     }
-                    com.example.data.repository.UnifiedVolumeGainerEngine.getScore(stock.metadata.symbol, vgTf)?.toDouble()
+                    val effOffset = (operand.effectiveCandleOffset() ?: 0).coerceAtLeast(0)
+                    val vgCandles = precomputedCandles ?: if (effOffset > 0 || vgTf.isIntraday) {
+                        candlesForTimeframe(
+                            stock = stock,
+                            timeframe = operand.timeframe,
+                            useIncompleteCandle = useIncompleteCandle,
+                            referenceTimeSec = referenceTimeSec
+                        )
+                    } else emptyList()
+                    val currentScore = com.example.data.repository.UnifiedVolumeGainerEngine.getScoreAtOffset(
+                        symbol = stock.metadata.symbol,
+                        timeframe = vgTf,
+                        offset = effOffset,
+                        candles = vgCandles,
+                        referenceTimeMillis = referenceTimeSec * 1000L
+                    )?.toDouble() ?: return null
+                    val prevScore = com.example.data.repository.UnifiedVolumeGainerEngine.getScoreAtOffset(
+                        symbol = stock.metadata.symbol,
+                        timeframe = vgTf,
+                        offset = effOffset + 1,
+                        candles = vgCandles,
+                        referenceTimeMillis = referenceTimeSec * 1000L
+                    )?.toDouble()
+                    return IndicatorPairReading(previous = prevScore, current = currentScore)
                 }
                 PriceIndicatorSource.CHANGE_PCT -> stock.changePercent.takeIf { it.isFinite() }
                 PriceIndicatorSource.DOWN_52W_HIGH -> {
@@ -351,7 +425,11 @@ object PriceIndicatorCalculator {
             useIncompleteCandle = useIncompleteCandle,
             referenceTimeSec = referenceTimeSec
         )
-        val period = operand.period.coerceAtLeast(1)
+        val period = if (operand.source.usesPeriod) {
+            operand.source.effectivePeriod(operand.period)
+        } else {
+            operand.period.coerceAtLeast(1)
+        }
         val minRequired = when (operand.rangeMode) {
             PriceIndicatorRangeMode.SINGLE -> period
             PriceIndicatorRangeMode.MAX_N, PriceIndicatorRangeMode.MIN_N -> operand.rangeLength.coerceIn(1, 500)
@@ -397,10 +475,10 @@ object PriceIndicatorCalculator {
         }
 
         val bundle = getOrComputeBundle(stock, operand.timeframe, candles)
-        val series = when (operand.source) {
-            PriceIndicatorSource.SMA -> computeSmaSeries(bundle.closes, period.coerceIn(1, 500))
-            PriceIndicatorSource.EMA -> computeEmaSeries(bundle.closes, period.coerceIn(1, 500))
-            else -> bundle.seriesFor(operand.source)
+        val series = if (operand.source.usesPeriod) {
+            bundle.parameterizedSeriesFor(operand.source, period)
+        } else {
+            bundle.seriesFor(operand.source)
         }
         val evalOperand = if (operand.source.usesPeriod) operand.copy(period = 1) else operand
 
@@ -817,12 +895,82 @@ object PriceIndicatorCalculator {
         return out
     }
 
+    private fun computeBollingerWidthPctSeries(
+        closes: DoubleArray,
+        period: Int = 20,
+        multiplier: Double = 2.0
+    ): DoubleArray {
+        val n = closes.size
+        val out = DoubleArray(n) { Double.NaN }
+        if (n < period || period <= 0) return out
+        val pDouble = period.toDouble()
+        for (i in (period - 1) until n) {
+            var sum = 0.0
+            val start = i - period + 1
+            for (j in start..i) sum += closes[j]
+            val mean = sum / pDouble
+            if (mean <= 0.0 || !mean.isFinite()) continue
+            var sqDiff = 0.0
+            for (j in start..i) {
+                val d = closes[j] - mean
+                sqDiff += d * d
+            }
+            val stdDev = sqrt(sqDiff / pDouble)
+            out[i] = ((2.0 * multiplier * stdDev) / mean) * 100.0
+        }
+        return out
+    }
+
+    private fun computeWmaSeries(values: DoubleArray, period: Int): DoubleArray {
+        val n = values.size
+        val out = DoubleArray(n) { Double.NaN }
+        if (period <= 0 || n < period) return out
+        val weightSum = period * (period + 1) * 0.5
+        for (i in (period - 1) until n) {
+            var acc = 0.0
+            var valid = true
+            for (k in 0 until period) {
+                val v = values[i - period + 1 + k]
+                if (!v.isFinite()) {
+                    valid = false
+                    break
+                }
+                acc += v * (k + 1)
+            }
+            if (valid) out[i] = acc / weightSum
+        }
+        return out
+    }
+
+    private fun computeVwmaSeries(closes: DoubleArray, volumes: LongArray, period: Int): DoubleArray {
+        val n = closes.size
+        val out = DoubleArray(n) { Double.NaN }
+        if (period <= 0 || n < period) return out
+        var pvSum = 0.0
+        var vSum = 0.0
+        for (i in 0 until n) {
+            val v = volumes[i].coerceAtLeast(0L).toDouble()
+            pvSum += closes[i] * v
+            vSum += v
+            if (i >= period) {
+                val ov = volumes[i - period].coerceAtLeast(0L).toDouble()
+                pvSum -= closes[i - period] * ov
+                vSum -= ov
+            }
+            if (i >= period - 1 && vSum > 0.0) {
+                out[i] = pvSum / vSum
+            }
+        }
+        return out
+    }
+
     private fun computeSupertrendSeries(
         highs: DoubleArray,
         lows: DoubleArray,
         closes: DoubleArray,
         period: Int = 10,
-        multiplier: Double = 3.0
+        multiplier: Double = 3.0,
+        returnDirection: Boolean = false
     ): DoubleArray {
         val n = closes.size
         val out = DoubleArray(n) { Double.NaN }
@@ -841,7 +989,7 @@ object PriceIndicatorCalculator {
         var finalUpper = hl2Init + multiplier * atr
         var finalLower = hl2Init - multiplier * atr
         var trendDir = if (closes[period] >= hl2Init) 1 else -1
-        out[period] = if (trendDir > 0) finalLower else finalUpper
+        out[period] = if (returnDirection) trendDir.toDouble() else if (trendDir > 0) finalLower else finalUpper
 
         for (i in (period + 1) until n) {
             val tr = max(
@@ -863,7 +1011,7 @@ object PriceIndicatorCalculator {
                 trendDir > 0 && close < finalLower -> -1
                 else -> trendDir
             }
-            out[i] = if (trendDir > 0) finalLower else finalUpper
+            out[i] = if (returnDirection) trendDir.toDouble() else if (trendDir > 0) finalLower else finalUpper
         }
         return out
     }
@@ -889,20 +1037,38 @@ object PriceIndicatorCalculator {
     }
 
     /**
-     * Standard Ichimoku Cloud (Tenkan=9, Kijun=26, Senkou Span B=52, Displacement=26):
-     * Cloud Top[i] = max(Senkou Span A[i - 26], Senkou Span B[i - 26])
-     * Cloud Bottom[i] = min(Senkou Span A[i - 26], Senkou Span B[i - 26])
+     * Non-look-ahead lagging reference for Chikou Span: returns `closes[i - 26]` so comparing
+     * `Close > Ichimoku Chikou` evaluates whether the current close is above the price 26 bars ago.
      */
-    private fun computeIchimokuCloudSeries(
+    private fun computeChikouRefSeries(
+        closes: DoubleArray,
+        displacement: Int = 26
+    ): DoubleArray {
+        val n = closes.size
+        val out = DoubleArray(n) { Double.NaN }
+        if (n <= displacement || displacement <= 0) return out
+        for (i in displacement until n) {
+            out[i] = closes[i - displacement]
+        }
+        return out
+    }
+
+    /**
+     * Standard Ichimoku Cloud (Tenkan=9, Kijun=26, Senkou Span B=52, Displacement=26):
+     * Strictly causal (no look-ahead): bar `i` reads spans formed at `i - 26`.
+     * mode: 0 = Cloud Top, 1 = Cloud Bottom, 2 = Senkou Span A, 3 = Senkou Span B.
+     */
+    private fun computeIchimokuSeries(
         highs: DoubleArray,
         lows: DoubleArray,
-        top: Boolean
+        mode: Int
     ): DoubleArray {
         val n = highs.size
         val out = DoubleArray(n) { Double.NaN }
         val displacement = 26
         val spanBPeriod = 52
-        if (n <= displacement + spanBPeriod - 1) return out
+        val minStart = if (mode == 2) (displacement + 25) else (displacement + spanBPeriod - 1)
+        if (n <= minStart) return out
 
         val rawSpanA = DoubleArray(n) { Double.NaN }
         val rawSpanB = DoubleArray(n) { Double.NaN }
@@ -936,12 +1102,266 @@ object PriceIndicatorCalculator {
             }
         }
 
-        for (i in (displacement + spanBPeriod - 1) until n) {
+        for (i in minStart until n) {
             val srcIdx = i - displacement
             val a = rawSpanA[srcIdx]
             val b = rawSpanB[srcIdx]
-            if (a.isFinite() && b.isFinite()) {
-                out[i] = if (top) max(a, b) else min(a, b)
+            out[i] = when (mode) {
+                2 -> a
+                3 -> b
+                0 -> if (a.isFinite() && b.isFinite()) max(a, b) else Double.NaN
+                else -> if (a.isFinite() && b.isFinite()) min(a, b) else Double.NaN
+            }
+        }
+        return out
+    }
+
+    private fun computeAtrSeries(
+        highs: DoubleArray,
+        lows: DoubleArray,
+        closes: DoubleArray,
+        period: Int = 14
+    ): DoubleArray {
+        val n = closes.size
+        val out = DoubleArray(n) { Double.NaN }
+        if (period <= 0 || n <= period) return out
+        var trSum = 0.0
+        for (i in 1..period) {
+            val tr = max(highs[i] - lows[i], max(abs(highs[i] - closes[i - 1]), abs(lows[i] - closes[i - 1])))
+            trSum += tr
+        }
+        var atr = trSum / period.toDouble()
+        out[period] = atr
+        for (i in (period + 1) until n) {
+            val tr = max(highs[i] - lows[i], max(abs(highs[i] - closes[i - 1]), abs(lows[i] - closes[i - 1])))
+            atr = ((atr * (period - 1)) + tr) / period.toDouble()
+            out[i] = atr
+        }
+        return out
+    }
+
+    /**
+     * Wilder-smoothed ADX / +DI / -DI series (strictly causal, zero look-ahead).
+     * component: 0 = ADX, 1 = +DI, 2 = -DI.
+     */
+    private fun computeAdxSeries(
+        highs: DoubleArray,
+        lows: DoubleArray,
+        closes: DoubleArray,
+        period: Int = 14,
+        component: Int
+    ): DoubleArray {
+        val n = closes.size
+        val out = DoubleArray(n) { Double.NaN }
+        if (period <= 0 || n <= period) return out
+
+        var trSmooth = 0.0
+        var plusDmSmooth = 0.0
+        var minusDmSmooth = 0.0
+        var dxSum = 0.0
+        var dxCount = 0
+        var adx = Double.NaN
+
+        for (i in 1 until n) {
+            val tr = max(highs[i] - lows[i], max(abs(highs[i] - closes[i - 1]), abs(lows[i] - closes[i - 1])))
+            val upMove = highs[i] - highs[i - 1]
+            val downMove = lows[i - 1] - lows[i]
+            val plusDm = if (upMove > downMove && upMove > 0.0) upMove else 0.0
+            val minusDm = if (downMove > upMove && downMove > 0.0) downMove else 0.0
+
+            if (i <= period) {
+                trSmooth += tr
+                plusDmSmooth += plusDm
+                minusDmSmooth += minusDm
+                if (i < period) continue
+            } else {
+                trSmooth = trSmooth - (trSmooth / period.toDouble()) + tr
+                plusDmSmooth = plusDmSmooth - (plusDmSmooth / period.toDouble()) + plusDm
+                minusDmSmooth = minusDmSmooth - (minusDmSmooth / period.toDouble()) + minusDm
+            }
+
+            if (trSmooth > 0.0) {
+                val pDi = 100.0 * (plusDmSmooth / trSmooth)
+                val mDi = 100.0 * (minusDmSmooth / trSmooth)
+                val diSum = pDi + mDi
+                val dx = if (diSum > 0.0) 100.0 * abs(pDi - mDi) / diSum else 0.0
+                if (dxCount < period) {
+                    dxSum += dx
+                    dxCount++
+                    if (dxCount == period) adx = dxSum / period.toDouble()
+                } else if (adx.isFinite()) {
+                    adx = ((adx * (period - 1)) + dx) / period.toDouble()
+                }
+                out[i] = when (component) {
+                    1 -> pDi
+                    2 -> mDi
+                    else -> adx
+                }
+            }
+        }
+        return out
+    }
+
+    private fun computeCciSeries(
+        highs: DoubleArray,
+        lows: DoubleArray,
+        closes: DoubleArray,
+        period: Int = 20
+    ): DoubleArray {
+        val n = closes.size
+        val out = DoubleArray(n) { Double.NaN }
+        if (period <= 0 || n < period) return out
+        val tp = DoubleArray(n) { i -> (highs[i] + lows[i] + closes[i]) / 3.0 }
+        for (i in (period - 1) until n) {
+            var sum = 0.0
+            val start = i - period + 1
+            for (j in start..i) sum += tp[j]
+            val sma = sum / period.toDouble()
+            var devSum = 0.0
+            for (j in start..i) devSum += abs(tp[j] - sma)
+            val meanDev = devSum / period.toDouble()
+            out[i] = if (meanDev > 0.0) (tp[i] - sma) / (0.015 * meanDev) else 0.0
+        }
+        return out
+    }
+
+    private fun computeStochSeries(
+        highs: DoubleArray,
+        lows: DoubleArray,
+        closes: DoubleArray,
+        kPeriod: Int = 14,
+        kSmooth: Int = 3,
+        dSmooth: Int = 3,
+        returnD: Boolean
+    ): DoubleArray {
+        val n = closes.size
+        val out = DoubleArray(n) { Double.NaN }
+        if (n < kPeriod + kSmooth) return out
+        val rawK = DoubleArray(n) { Double.NaN }
+        for (i in (kPeriod - 1) until n) {
+            var hi = Double.NEGATIVE_INFINITY
+            var lo = Double.POSITIVE_INFINITY
+            for (j in (i - kPeriod + 1)..i) {
+                if (highs[j] > hi) hi = highs[j]
+                if (lows[j] < lo) lo = lows[j]
+            }
+            val span = hi - lo
+            rawK[i] = if (span > 0.0) ((closes[i] - lo) / span) * 100.0 else 50.0
+        }
+        val smoothK = computeSmaNanAware(rawK, kSmooth)
+        return if (returnD) computeSmaNanAware(smoothK, dSmooth) else smoothK
+    }
+
+    private fun computeSmaNanAware(values: DoubleArray, period: Int): DoubleArray {
+        val n = values.size
+        val out = DoubleArray(n) { Double.NaN }
+        if (period <= 0 || n < period) return out
+        for (i in (period - 1) until n) {
+            var sum = 0.0
+            var valid = true
+            for (j in (i - period + 1)..i) {
+                val v = values[j]
+                if (!v.isFinite()) {
+                    valid = false
+                    break
+                }
+                sum += v
+            }
+            if (valid) out[i] = sum / period.toDouble()
+        }
+        return out
+    }
+
+    private fun computeWilliamsRSeries(
+        highs: DoubleArray,
+        lows: DoubleArray,
+        closes: DoubleArray,
+        period: Int = 14
+    ): DoubleArray {
+        val n = closes.size
+        val out = DoubleArray(n) { Double.NaN }
+        if (period <= 0 || n < period) return out
+        for (i in (period - 1) until n) {
+            var hi = Double.NEGATIVE_INFINITY
+            var lo = Double.POSITIVE_INFINITY
+            for (j in (i - period + 1)..i) {
+                if (highs[j] > hi) hi = highs[j]
+                if (lows[j] < lo) lo = lows[j]
+            }
+            val span = hi - lo
+            out[i] = if (span > 0.0) ((hi - closes[i]) / span) * -100.0 else -50.0
+        }
+        return out
+    }
+
+    private fun computeObvSeries(closes: DoubleArray, volumes: LongArray): DoubleArray {
+        val n = closes.size
+        val out = DoubleArray(n) { Double.NaN }
+        if (n == 0) return out
+        var obv = 0.0
+        out[0] = 0.0
+        for (i in 1 until n) {
+            val v = volumes[i].coerceAtLeast(0L).toDouble()
+            when {
+                closes[i] > closes[i - 1] -> obv += v
+                closes[i] < closes[i - 1] -> obv -= v
+            }
+            out[i] = obv
+        }
+        return out
+    }
+
+    private fun computeMfiSeries(
+        highs: DoubleArray,
+        lows: DoubleArray,
+        closes: DoubleArray,
+        volumes: LongArray,
+        period: Int = 14
+    ): DoubleArray {
+        val n = closes.size
+        val out = DoubleArray(n) { Double.NaN }
+        if (period <= 0 || n <= period) return out
+        val tp = DoubleArray(n) { i -> (highs[i] + lows[i] + closes[i]) / 3.0 }
+        val pos = DoubleArray(n)
+        val neg = DoubleArray(n)
+        for (i in 1 until n) {
+            val flow = tp[i] * volumes[i].coerceAtLeast(0L).toDouble()
+            when {
+                tp[i] > tp[i - 1] -> pos[i] = flow
+                tp[i] < tp[i - 1] -> neg[i] = flow
+            }
+        }
+        var posSum = 0.0
+        var negSum = 0.0
+        for (i in 1..period) {
+            posSum += pos[i]
+            negSum += neg[i]
+        }
+        out[period] = when {
+            negSum == 0.0 && posSum == 0.0 -> 50.0
+            negSum == 0.0 -> 100.0
+            else -> 100.0 - (100.0 / (1.0 + (posSum / negSum)))
+        }
+        for (i in (period + 1) until n) {
+            posSum += pos[i] - pos[i - period]
+            negSum += neg[i] - neg[i - period]
+            out[i] = when {
+                negSum <= 0.0 && posSum <= 0.0 -> 50.0
+                negSum <= 0.0 -> 100.0
+                else -> 100.0 - (100.0 / (1.0 + (posSum / negSum)))
+            }
+        }
+        return out
+    }
+
+    private fun computeRocSeries(closes: DoubleArray, period: Int = 12): DoubleArray {
+        val n = closes.size
+        val out = DoubleArray(n) { Double.NaN }
+        if (period <= 0 || n <= period) return out
+        for (i in period until n) {
+            val prev = closes[i - period]
+            if (prev > 0.0 && prev.isFinite() && closes[i].isFinite()) {
+                out[i] = ((closes[i] - prev) / prev) * 100.0
             }
         }
         return out

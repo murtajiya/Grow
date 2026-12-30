@@ -520,20 +520,18 @@ private fun rememberPersistedTableVgTimeframe(
 ): Pair<VgTimeframe, (VgTimeframe) -> Unit> {
     val context = LocalContext.current
     val store = remember(context) { FastLocalStateStore(context.applicationContext) }
-    var timeframe by remember(tabKey) {
-        val savedName = store.getTableVgTimeframe(tabKey)
-        val resolved = savedName?.let {
-            runCatching { VgTimeframe.valueOf(it) }.getOrNull()
-        } ?: defaultTimeframe
-        mutableStateOf(resolved)
+    androidx.compose.runtime.LaunchedEffect(store) {
+        com.example.data.repository.UnifiedVolumeGainerEngine.attachPreferencesStore(store)
     }
+    val globalTf by com.example.data.repository.UnifiedVolumeGainerEngine.globalTimeframe
+        .collectAsStateWithLifecycle()
     val onSelect: (VgTimeframe) -> Unit = remember(tabKey, store) {
         { next ->
-            timeframe = next
+            com.example.data.repository.UnifiedVolumeGainerEngine.setGlobalTimeframe(next, store)
             store.saveTableVgTimeframe(tabKey, next.name)
         }
     }
-    return timeframe to onSelect
+    return globalTf to onSelect
 }
 
 @Composable

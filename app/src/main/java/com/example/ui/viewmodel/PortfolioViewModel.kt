@@ -210,6 +210,7 @@ class PortfolioViewModel(
     private val remoteSearchResultsFlow = MutableStateFlow<List<IntradayStock>>(emptyList())
     private val isSearchingRemoteFlow = MutableStateFlow(false)
     private val selectedBenchmarkFlow = MutableStateFlow(PortfolioBenchmarkOption.NIFTY_50)
+    private val riskFreeRatePctFlow = MutableStateFlow(com.example.domain.indicator.DEFAULT_RISK_FREE_RATE_PCT)
     private val benchmarkCandlesFlow = MutableStateFlow<Map<String, List<OhlcCandle>>>(emptyMap())
     private val quickAiStatesFlow = MutableStateFlow<Map<String, QuickAiUiState>>(emptyMap())
     private val requestedBenchmarkSymbols = ConcurrentHashMap.newKeySet<String>()
@@ -395,6 +396,12 @@ class PortfolioViewModel(
      * candles, or selected benchmark changes — completely isolated from live QuoteHub ticks so
      * scrolling & live ticking stay lag-free.
      */
+    fun setRiskFreeRatePct(ratePct: Double) {
+        val clamped = ratePct.coerceIn(0.0, 25.0)
+        if (!clamped.isFinite()) return
+        riskFreeRatePctFlow.value = clamped
+    }
+
     val portfolioAnalytics: StateFlow<PortfolioAnalyticsSnapshot> = combine(
         baseDataFlow.map { it.stocks to it.holdings }.distinctUntilChanged { old, new ->
             old.second == new.second && old.first.size == new.first.size &&
@@ -402,8 +409,9 @@ class PortfolioViewModel(
         },
         pnlHistoryStateFlow.map { it.candlesBySymbol },
         benchmarkCandlesFlow,
-        selectedBenchmarkFlow
-    ) { (stocks, holdings), stockCandles, benchCandles, benchmark ->
+        selectedBenchmarkFlow,
+        riskFreeRatePctFlow
+    ) { (stocks, holdings), stockCandles, benchCandles, benchmark, rfPct ->
         val matched = indexStocksForHoldings(holdings, stocks, emptyMap())
         val holdingUiList = holdings.map { h ->
             val ticker = ExchangeDeduplicator.normalizeTicker(h.symbol, h.symbol)
@@ -416,7 +424,8 @@ class PortfolioViewModel(
             candlesBySymbol = stockCandles,
             benchmarkCandlesBySymbol = benchCandles,
             deepDataBySymbol = enrichmentRepository.getAllCachedDeepFinancialData(),
-            selectedBenchmark = benchmark
+            selectedBenchmark = benchmark,
+            riskFreeRatePct = rfPct
         )
     }.flowOn(Dispatchers.Default)
         .catch { e ->

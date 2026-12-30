@@ -210,6 +210,23 @@ class FastLocalStateStore(context: Context) {
         themePrefs.edit().putString("${KEY_TABLE_VG_METRIC_PREFIX}$tabKey", metricName).apply()
     }
 
+    fun getGlobalVgTimeframe(): String? =
+        themePrefs.getString(KEY_GLOBAL_VG_TIMEFRAME, null)
+
+    fun saveGlobalVgTimeframe(timeframeName: String) {
+        themePrefs.edit().putString(KEY_GLOBAL_VG_TIMEFRAME, timeframeName).apply()
+    }
+
+    fun getRiskFreeRatePct(defaultValue: Double = 6.5): Double {
+        val raw = themePrefs.getFloat(KEY_RISK_FREE_RATE_PCT, defaultValue.toFloat()).toDouble()
+        return if (raw.isFinite() && raw in 0.0..25.0) raw else defaultValue
+    }
+
+    fun saveRiskFreeRatePct(ratePct: Double) {
+        val clamped = ratePct.coerceIn(0.0, 25.0)
+        themePrefs.edit().putFloat(KEY_RISK_FREE_RATE_PCT, clamped.toFloat()).apply()
+    }
+
     fun getTableHiddenColumns(): Set<String> {
         val raw = themePrefs.getString(KEY_TABLE_HIDDEN_COLUMNS, null) ?: return emptySet()
         return runCatching { json.decodeFromString<List<String>>(raw).toSet() }
@@ -300,6 +317,8 @@ class FastLocalStateStore(context: Context) {
         private const val KEY_TABLE_TS_TIMEFRAME_PREFIX = "table_ts_timeframe_"
         private const val KEY_TABLE_VG_TIMEFRAME_PREFIX = "table_vg_timeframe_"
         private const val KEY_TABLE_VG_METRIC_PREFIX = "table_vg_metric_"
+        private const val KEY_GLOBAL_VG_TIMEFRAME = "global_vg_timeframe"
+        private const val KEY_RISK_FREE_RATE_PCT = "portfolio_risk_free_rate_pct"
         private const val KEY_TABLE_HIDDEN_COLUMNS = "table_hidden_columns_json"
         private const val KEY_TABLE_COLUMN_ORDER = "table_column_order_json"
         private const val KEY_TABLE_HIDDEN_COLUMNS_PREFIX = "table_hidden_columns_"

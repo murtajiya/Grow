@@ -40,6 +40,14 @@ class MarketBootAndUpdateReceiver : BroadcastReceiver() {
                 forceRefresh = false
             )
             ScreenerAlertScheduler.enqueueExpeditedCheckIfMarketOpen(appContext)
+            com.example.notifications.BackgroundAlertMonitorStore.updateState {
+                it.copy(
+                    status = com.example.notifications.AlertMonitorStatus.LIMITED_BACKGROUND_START,
+                    isUsingFallbackWorker = true,
+                    isServiceRunning = false,
+                    limitationReason = "Device restarted or app updated. Open Grow to resume live 10s/30s monitoring."
+                )
+            }
         }
     }
 

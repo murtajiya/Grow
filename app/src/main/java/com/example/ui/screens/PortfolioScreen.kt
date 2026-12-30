@@ -179,6 +179,7 @@ fun PortfolioScreen(
     quickAiStates: Map<String, QuickAiUiState> = emptyMap(),
     onSelectBenchmark: (PortfolioBenchmarkOption) -> Unit = {},
     onRunQuickAi: (String) -> Unit = {},
+    onRiskFreeRateChanged: (Double) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val marketColors = LocalMarketColors.current
@@ -812,13 +813,24 @@ fun PortfolioScreen(
                         }
 
                         item(key = "portfolio_allocation_risk_card", contentType = "portfolio_allocation_risk") {
+                            val localStore = remember(context) { com.example.data.local.FastLocalStateStore(context.applicationContext) }
+                            LaunchedEffect(localStore) {
+                                val savedRf = localStore.getRiskFreeRatePct()
+                                if (kotlin.math.abs(savedRf - (portfolioAnalytics?.riskFreeRatePct ?: 6.5)) > 0.01) {
+                                    onRiskFreeRateChanged(savedRf)
+                                }
+                            }
                             PortfolioAllocationRiskCard(
                                 holdings = uiState.holdings,
                                 analytics = portfolioAnalytics,
                                 portfolioAiState = uiState.portfolioAiState,
                                 onSelectBenchmark = onSelectBenchmark,
                                 onReviewPortfolioAi = onReviewPortfolioAi,
-                                onAnalyzeSymbol = { sym -> analyzeSymbol = sym }
+                                onAnalyzeSymbol = { sym -> analyzeSymbol = sym },
+                                onRiskFreeRateChanged = { nextRf ->
+                                    localStore.saveRiskFreeRatePct(nextRf)
+                                    onRiskFreeRateChanged(nextRf)
+                                }
                             )
                         }
 
@@ -954,6 +966,9 @@ fun PortfolioScreen(
                 com.example.data.local.AiStockCacheStore.normalizeKey(it.symbol) == normKey
             }
         if (row != null) {
+            val relRow = portfolioAnalytics?.relativePerformanceRows?.firstOrNull {
+                com.example.data.local.AiStockCacheStore.normalizeKey(it.symbol) == normKey
+            }
             UnifiedStockAnalyzeSheet(
                 row = row,
                 ltp = holdingUi?.stock?.lastPrice,
@@ -962,7 +977,11 @@ fun PortfolioScreen(
                 quickAiState = quickAiStates[normKey] ?: QuickAiUiState.Idle(),
                 onRunQuickAi = { onRunQuickAi(sym) },
                 onOpenChart = onOpenStockChart,
-                onDismiss = { analyzeSymbol = null }
+                onDismiss = { analyzeSymbol = null },
+                relativeRow = relRow,
+                lastUpdatedMillis = holdingUi?.stock?.lastUpdatedMillis ?: 0L,
+                isFromCache = holdingUi?.stock?.isFromCache ?: true,
+                exchangeTimestampMillis = holdingUi?.stock?.exchangeTimestampMillis ?: 0L
             )
         } else {
             analyzeSymbol = null

@@ -108,6 +108,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -622,86 +623,31 @@ fun ScreenerScreen(
                 }
             },
             text = {
+                val monitorSnapshot = com.example.notifications.BackgroundAlertMonitorStore.state
+                    .collectAsStateWithLifecycle().value
                 Column(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .verticalScroll(rememberScrollState())
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = if (uiState.isMarketOpen) {
-                            marketColors.gainContainer
-                        } else {
-                            MaterialTheme.colorScheme.surfaceVariant
-                        }
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        if (uiState.isMarketOpen) marketColors.gain else marketColors.signalAmber
-                                    )
+                    com.example.ui.components.AlertMonitorStatusBanner(
+                        snapshot = monitorSnapshot,
+                        hasNotificationPermission = hasNotificationPermission,
+                        onTogglePause = { paused ->
+                            com.example.notifications.BackgroundAlertMonitorStore.setUserPaused(context, paused)
+                            com.example.service.LiveMarketServiceController.syncServiceState(
+                                context = context.applicationContext,
+                                fromBackgroundReceiver = false,
+                                hasArmedScreenersOverride = uiState.activeScreenerAlertCount > 0
                             )
-                            Text(
-                                text = if (uiState.isMarketOpen) {
-                                    "Live Market Hours • Alerts Active"
-                                } else {
-                                    "Market Closed • Armed for 9:15 AM – 3:30 PM IST"
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (uiState.isMarketOpen) marketColors.gain else marketColors.subtleText
-                            )
-                        }
-                    }
+                        },
+                        onRequestPermission = ::requestNotificationPermissionOrOpenSettings
+                    )
 
                     Text(
                         text = stringResource(R.string.screener_alerts_subtitle),
                         style = MaterialTheme.typography.bodySmall,
-                        color = marketColors.subtleText
-                    )
-
-                    if (!hasNotificationPermission) {
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = marketColors.signalAmberContainer,
-                            border = BorderStroke(1.dp, marketColors.signalAmber.copy(alpha = 0.45f)),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier.padding(10.dp)
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.screener_alert_permission_needed),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Button(
-                                    onClick = ::requestNotificationPermissionOrOpenSettings,
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                                    modifier = Modifier.testTag("alerts_dialog_grant_permission_button")
-                                ) {
-                                    Text(
-                                        text = stringResource(R.string.screener_alert_grant_permission),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    Text(
-                        text = stringResource(R.string.screener_alert_bg_note),
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                         color = marketColors.subtleText
                     )
 

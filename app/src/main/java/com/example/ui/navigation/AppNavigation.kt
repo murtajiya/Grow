@@ -464,18 +464,18 @@ fun IntradayPulseApp(
         }
     }
 
-    val hasActivePriceAlerts = allPriceAlerts.any { it.isEnabled && !it.isTriggered }
-    val hasActiveBackgroundAlerts = screenerState.activeScreenerAlertCount > 0 || hasActivePriceAlerts
-    LaunchedEffect(hasActiveBackgroundAlerts, context) {
+    val hasArmedScreenerAlerts = screenerState.activeScreenerAlertCount > 0
+    LaunchedEffect(hasArmedScreenerAlerts, context) {
         withContext(Dispatchers.IO) {
             ScreenerAlertScheduler.syncSchedule(
                 context = context.applicationContext,
-                hasActiveAlerts = hasActiveBackgroundAlerts,
-                triggerExpeditedIfMarketOpen = true
+                hasActiveAlerts = hasArmedScreenerAlerts,
+                triggerExpeditedIfMarketOpen = hasArmedScreenerAlerts
             )
             com.example.service.LiveMarketServiceController.syncServiceState(
                 context = context.applicationContext,
-                fromBackgroundReceiver = false
+                fromBackgroundReceiver = false,
+                hasArmedScreenersOverride = hasArmedScreenerAlerts
             )
         }
     }
@@ -870,7 +870,8 @@ fun IntradayPulseApp(
                             portfolioAnalytics = portfolioAnalytics,
                             quickAiStates = quickAiStates,
                             onSelectBenchmark = portfolioViewModel::setSelectedBenchmark,
-                            onRunQuickAi = portfolioViewModel::runQuickAiForStock
+                            onRunQuickAi = portfolioViewModel::runQuickAiForStock,
+                            onRiskFreeRateChanged = portfolioViewModel::setRiskFreeRatePct
                         )
                     }
 

@@ -228,6 +228,13 @@ object UnifiedVolumeGainerEngine {
     private val _snapshots = MutableStateFlow<Map<String, UnifiedVolumeGainerSnapshot>>(emptyMap())
     val snapshots: StateFlow<Map<String, UnifiedVolumeGainerSnapshot>> = _snapshots.asStateFlow()
 
+    private val _globalTimeframe = MutableStateFlow(VgTimeframe.M15)
+    val globalTimeframe: StateFlow<VgTimeframe> = _globalTimeframe.asStateFlow()
+
+    @Volatile
+    private var prefsStore: com.example.data.local.FastLocalStateStore? = null
+    private val globalTfHydrated = AtomicBoolean(false)
+
     private val dirtyForRoom = ConcurrentHashMap<String, UnifiedVolumeGainerSnapshot>(128)
     private val persistScheduled = AtomicBoolean(false)
     private val dailyBindingStarted = AtomicBoolean(false)
@@ -235,6 +242,26 @@ object UnifiedVolumeGainerEngine {
 
     @Volatile
     private var roomDao: UnifiedVolumeGainerDao? = null
+
+    fun attachPreferencesStore(store: com.example.data.local.FastLocalStateStore) {
+        prefsStore = store
+        if (globalTfHydrated.compareAndSet(false, true)) {
+            val savedName = store.getGlobalVgTimeframe()
+            val resolved = savedName?.let {
+                runCatching { VgTimeframe.valueOf(it) }.getOrNull()
+                    ?: VgTimeframe.fromLabel(it)
+            }
+            if (resolved != null) {
+                _globalTimeframe.value = resolved
+            }
+        }
+    }
+
+    fun setGlobalTimeframe(timeframe: VgTimeframe, store: com.example.data.local.FastLocalStateStore? = null) {
+        if (store != null) prefsStore = store
+        _globalTimeframe.value = timeframe
+        (store ?: prefsStore)?.saveGlobalVgTimeframe(timeframe.name)
+    }
 
     fun normalizeSymbol(rawSymbol: String): String = VolumeGainerEngine.normalizeSymbol(rawSymbol)
 
@@ -250,6 +277,74 @@ object UnifiedVolumeGainerEngine {
     fun get(symbol: String): UnifiedVolumeGainerSnapshot? = resolve(_snapshots.value, symbol)
 
     fun getScore(symbol: String, timeframe: VgTimeframe): Int? = get(symbol)?.scoreFor(timeframe)
+
+    fun getTimeframeSnapshot(symbol: String, timeframe: VgTimeframe = _globalTimeframe.value): VgTimeframeSnapshot? =
+        get(symbol)?.forTimeframe(timeframe)
+
+    /**
+     * Returns the normalized `0..100` VG score for [timeframe] at historical candle [offset]
+     * (`0` = current/live snapshot identical to Table/Portfolio/Detail; `1` = previous candle, etc.).
+     *
+     * Strictly zero extra network calls and zero look-ahead bias: historical offsets only examine
+     * bars strictly prior to `targetIdx` and return `null` when insufficient cached history exists.
+     */
+    fun getScoreAtOffset(
+        symbol: String,
+        timeframe: VgTimeframe,
+        offset: Int,
+        candles: List<OhlcCandle> = emptyList(),
+        referenceTimeMillis: Long = System.currentTimeMillis()
+    ): Int? {
+        val safeOffset = offset.coerceAtLeast(0)
+        if (safeOffset == 0) {
+            return getScore(symbol, timeframe)
+        }
+        val norm = normalizeSymbol(symbol)
+        if (norm.isEmpty()) return null
+
+        val volumes: List<Long> = when {
+            candles.size > safeOffset + 1 -> {
+                val sorted = if (candles.size >= 2 && candles.first().timestampSec > candles.last().timestampSec) {
+                    candles.sortedBy { it.timestampSec }
+                } else candles
+                sorted.map { it.volume }
+            }
+            timeframe == VgTimeframe.D1 -> {
+                val dailyBars = VolumeGainerEngine.getCachedDailyBars(norm)
+                if (dailyBars.size <= safeOffset + 1) return null
+                dailyBars.map { it.volume }
+            }
+            timeframe == VgTimeframe.W1 -> {
+                val dailyBars = VolumeGainerEngine.getCachedDailyBars(norm)
+                if (dailyBars.size < 6) return null
+                val byWeek = LinkedHashMap<Long, Long>()
+                for (b in dailyBars) {
+                    if (b.timestampSec <= 0L || b.volume <= 0L) continue
+                    val wk = isoWeekKey(b.timestampSec)
+                    byWeek[wk] = (byWeek[wk] ?: 0L) + b.volume
+                }
+                if (byWeek.size <= safeOffset + 1) return null
+                byWeek.entries.sortedBy { it.key }.map { it.value }
+            }
+            else -> return null
+        }
+
+        val targetIdx = volumes.lastIndex - safeOffset
+        if (targetIdx < 1) return null
+        val targetVol = volumes[targetIdx]
+        if (targetVol <= 0L) return null
+        val priorBenchmarks = volumes.subList(0, targetIdx).filter { it > 0L }
+        if (priorBenchmarks.isEmpty()) return null
+
+        return buildSnapshotFromBenchmarks(
+            tf = timeframe,
+            currentVolume = targetVol,
+            completedBenchmarks = priorBenchmarks,
+            isElapsedAligned = false,
+            isDelayed = false,
+            referenceTimeMillis = referenceTimeMillis
+        )?.score
+    }
 
     /**
      * Attaches the Room DAO once during app init, hydrates cached UVGE snapshots immediately,
