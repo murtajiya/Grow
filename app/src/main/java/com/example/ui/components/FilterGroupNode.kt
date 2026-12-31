@@ -3,6 +3,7 @@ package com.example.ui.components
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -40,10 +41,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,13 +57,23 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import com.example.domain.model.AstMatchMode
 import com.example.domain.model.AstTimeframe
 import com.example.domain.model.CompareOp
@@ -67,6 +82,127 @@ import com.example.domain.model.ScreenerConditionConfig
 import com.example.domain.model.ScreenerConditionInstance
 import com.example.domain.model.ScreenerNode
 import com.example.ui.theme.LocalMarketColors
+
+@Stable
+class AstDragState {
+    private data class GroupBoundsInfo(val depth: Int, val rect: Rect)
+    private data class ChildBoundsInfo(val parentGroupId: String, val index: Int, val rect: Rect)
+
+    private val groupBounds = HashMap<String, GroupBoundsInfo>()
+    private val childBounds = HashMap<String, ChildBoundsInfo>()
+
+    var draggingNodeId by mutableStateOf<String?>(null)
+        private set
+    var dragDeltaY by mutableFloatStateOf(0f)
+        private set
+    var hoveredGroupId by mutableStateOf<String?>(null)
+        private set
+    var hoveredInsertIndex by mutableIntStateOf(0)
+        private set
+    private var forbiddenGroupIds: Set<String> = emptySet()
+    private var dragStartPointerRootY: Float = 0f
+
+    fun registerGroupBounds(groupId: String, depth: Int, rect: Rect) {
+        groupBounds[groupId] = GroupBoundsInfo(depth, rect)
+    }
+
+    fun registerChildBounds(nodeId: String, parentGroupId: String, index: Int, rect: Rect) {
+        childBounds[nodeId] = ChildBoundsInfo(parentGroupId, index, rect)
+    }
+
+    fun startDrag(node: ScreenerNode) {
+        draggingNodeId = node.id
+        dragDeltaY = 0f
+        forbiddenGroupIds = if (node is ScreenerNode.Group) {
+            collectGroupSubtreeIds(node)
+        } else {
+            emptySet()
+        }
+        val initialRect = childBounds[node.id]?.rect
+        dragStartPointerRootY = initialRect?.center?.y ?: 0f
+        updateHoverTarget(dragStartPointerRootY)
+    }
+
+    fun updateDragBy(dy: Float) {
+        if (draggingNodeId == null) return
+        dragDeltaY += dy
+        val currentY = dragStartPointerRootY + dragDeltaY
+        updateHoverTarget(currentY)
+    }
+
+    fun finishDrag(onMove: (nodeId: String, targetGroupId: String, targetIndex: Int) -> Unit) {
+        val nodeId = draggingNodeId
+        val targetGroupId = hoveredGroupId
+        val targetIndex = hoveredInsertIndex
+        clear()
+        if (nodeId != null && targetGroupId != null) {
+            onMove(nodeId, targetGroupId, targetIndex)
+        }
+    }
+
+    fun clear() {
+        draggingNodeId = null
+        dragDeltaY = 0f
+        hoveredGroupId = null
+        hoveredInsertIndex = 0
+        forbiddenGroupIds = emptySet()
+        dragStartPointerRootY = 0f
+    }
+
+    fun pruneStaleIds(root: ScreenerNode.Group) {
+        val validIds = HashSet<String>()
+        fun walk(g: ScreenerNode.Group) {
+            validIds.add(g.id)
+            g.children.forEach { c ->
+                validIds.add(c.id)
+                if (c is ScreenerNode.Group) walk(c)
+            }
+        }
+        walk(root)
+        groupBounds.keys.retainAll(validIds)
+        childBounds.keys.retainAll(validIds)
+    }
+
+    private fun updateHoverTarget(pointerY: Float) {
+        val activeNodeId = draggingNodeId ?: return
+        val candidateGroup = groupBounds.entries
+            .filter { (gid, info) ->
+                gid !in forbiddenGroupIds &&
+                    pointerY >= info.rect.top - 16f &&
+                    pointerY <= info.rect.bottom + 16f
+            }
+            .maxByOrNull { it.value.depth }
+            ?.key
+
+        if (candidateGroup == null) {
+            hoveredGroupId = null
+            return
+        }
+        hoveredGroupId = candidateGroup
+        val siblingSlots = childBounds.entries
+            .filter { (cid, info) -> info.parentGroupId == candidateGroup && cid != activeNodeId }
+            .sortedBy { it.value.index }
+        var insertIdx = 0
+        for (slot in siblingSlots) {
+            if (pointerY < slot.value.rect.center.y) {
+                break
+            }
+            insertIdx = slot.value.index + 1
+        }
+        hoveredInsertIndex = insertIdx.coerceAtLeast(0)
+    }
+
+    private fun collectGroupSubtreeIds(group: ScreenerNode.Group): Set<String> {
+        val ids = HashSet<String>()
+        ids.add(group.id)
+        group.children.forEach { child ->
+            if (child is ScreenerNode.Group) {
+                ids.addAll(collectGroupSubtreeIds(child))
+            }
+        }
+        return ids
+    }
+}
 
 /**
  * Self-referencing Chartink-style compact collapsible recursive AST node composable.
@@ -102,7 +238,11 @@ fun FilterGroupNode(
     expandedLegacyIds: Map<String, Boolean> = emptyMap(),
     onSetLegacyExpanded: (String, Boolean) -> Unit = { _, _ -> },
     onRenameGroup: ((ScreenerNode.Group) -> Unit)? = null,
-    isRoot: Boolean = depth == 0
+    isRoot: Boolean = depth == 0,
+    dragState: AstDragState? = null,
+    parentGroupId: String? = null,
+    indexInParent: Int = 0,
+    onMoveNode: ((nodeId: String, targetGroupId: String, targetIndex: Int) -> Unit)? = null
 ) {
     val applySelfUpdate: ((ScreenerNode.Group) -> ScreenerNode.Group) -> Unit = { transform ->
         if (onUpdateGroupById != null) {
@@ -112,6 +252,12 @@ fun FilterGroupNode(
         }
     }
     val marketColors = LocalMarketColors.current
+    val haptic = LocalHapticFeedback.current
+    val latestNode by rememberUpdatedState(node)
+    val latestOnMoveNode by rememberUpdatedState(onMoveNode)
+    val isDraggingSelf = dragState?.draggingNodeId == node.id
+    val isDropTargetGroup = dragState != null && dragState.draggingNodeId != null &&
+        dragState.hoveredGroupId == node.id && dragState.draggingNodeId != node.id
     if (depth > 12) {
         Text(
             text = "Max nesting depth reached (${node.label.ifBlank { "Sub-group" }})",
@@ -127,8 +273,12 @@ fun FilterGroupNode(
     val clampedN = node.minMatches.coerceIn(1, maxN)
     var showModeMenu by remember(node.id) { mutableStateOf(false) }
 
-    val rowAlpha = if (node.isActive) 1f else 0.52f
-    val containerModifier = if (isRoot) {
+    val rowAlpha = when {
+        isDraggingSelf -> 0.85f
+        node.isActive -> 1f
+        else -> 0.52f
+    }
+    val baseContainerModifier = if (isRoot) {
         Modifier
             .fillMaxWidth()
             .testTag("ast_group_node_${node.id}")
@@ -146,6 +296,22 @@ fun FilterGroupNode(
             }
             .testTag("ast_group_node_${node.id}")
     }
+    val containerModifier = baseContainerModifier
+        .zIndex(if (isDraggingSelf) 10f else 0f)
+        .graphicsLayer {
+            if (isDraggingSelf && dragState != null) {
+                translationY = dragState.dragDeltaY
+            }
+        }
+        .onGloballyPositioned { coords ->
+            if (dragState != null) {
+                val bounds = coords.boundsInRoot()
+                dragState.registerGroupBounds(node.id, depth, bounds)
+                if (!isRoot && parentGroupId != null) {
+                    dragState.registerChildBounds(node.id, parentGroupId, indexInParent, bounds)
+                }
+            }
+        }
 
     Column(
         modifier = containerModifier,
@@ -165,16 +331,21 @@ fun FilterGroupNode(
         Surface(
             shape = RoundedCornerShape(8.dp),
             color = when {
+                isDropTargetGroup -> MaterialTheme.colorScheme.primary.copy(alpha = 0.09f)
                 !node.isActive -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.14f)
                 isRoot -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.34f)
                 else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.22f)
             },
             border = BorderStroke(
-                width = if (isRoot) 1.dp else 0.75.dp,
-                color = if (node.isActive && isRoot) {
-                    MaterialTheme.colorScheme.primary.copy(alpha = 0.38f)
-                } else {
-                    marketColors.cardBorder.copy(alpha = 0.6f)
+                width = when {
+                    isDropTargetGroup || isDraggingSelf -> 1.5.dp
+                    isRoot -> 1.dp
+                    else -> 0.75.dp
+                },
+                color = when {
+                    isDropTargetGroup || isDraggingSelf -> MaterialTheme.colorScheme.primary
+                    node.isActive && isRoot -> MaterialTheme.colorScheme.primary.copy(alpha = 0.38f)
+                    else -> marketColors.cardBorder.copy(alpha = 0.6f)
                 }
             ),
             modifier = Modifier
@@ -187,8 +358,45 @@ fun FilterGroupNode(
                     .fillMaxWidth()
                     .padding(horizontal = 4.dp, vertical = 3.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {
+                if (!isRoot && dragState != null && onMoveNode != null) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(width = 22.dp, height = 28.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .pointerInput(node.id) {
+                                detectDragGestures(
+                                    onDragStart = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        dragState.startDrag(latestNode)
+                                    },
+                                    onDrag = { change, dragAmount ->
+                                        change.consume()
+                                        dragState.updateDragBy(dragAmount.y)
+                                    },
+                                    onDragEnd = {
+                                        val moveCb = latestOnMoveNode
+                                        if (moveCb != null) {
+                                            dragState.finishDrag(moveCb)
+                                        } else {
+                                            dragState.clear()
+                                        }
+                                    },
+                                    onDragCancel = {
+                                        dragState.clear()
+                                    }
+                                )
+                            }
+                            .testTag("ast_group_drag_${node.id}")
+                    ) {
+                        SixDotDragHandle(
+                            tint = if (isDraggingSelf) MaterialTheme.colorScheme.primary else marketColors.subtleText.copy(alpha = 0.78f),
+                            modifier = Modifier.size(width = 10.dp, height = 14.dp)
+                        )
+                    }
+                }
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
@@ -371,6 +579,16 @@ fun FilterGroupNode(
             ) {
                 node.children.forEachIndexed { childIndex, child ->
                     key("${childIndex}_${child.id}") {
+                        if (isDropTargetGroup && dragState?.hoveredInsertIndex == childIndex) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = if (isRoot) 4.dp else 14.dp, end = 4.dp)
+                                    .height(2.5.dp)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(MaterialTheme.colorScheme.primary)
+                            )
+                        }
                         when (child) {
                             is ScreenerNode.Group -> {
                                 FilterGroupNode(
@@ -424,7 +642,11 @@ fun FilterGroupNode(
                                     expandedLegacyIds = expandedLegacyIds,
                                     onSetLegacyExpanded = onSetLegacyExpanded,
                                     onRenameGroup = onRenameGroup,
-                                    isRoot = false
+                                    isRoot = false,
+                                    dragState = dragState,
+                                    parentGroupId = node.id,
+                                    indexInParent = childIndex,
+                                    onMoveNode = onMoveNode
                                 )
                             }
                             is ScreenerNode.Rule -> {
@@ -443,7 +665,11 @@ fun FilterGroupNode(
                                         onCopy = { onCopy(child) },
                                         onToggleEnabled = { checked -> onToggleRuleEnabled(child.id, checked) },
                                         onDelete = { onDeleteRule(child.id) },
-                                        onUpdateSectionConfig = { transform -> onUpdateLegacyInstance(child.id, transform) }
+                                        onUpdateSectionConfig = { transform -> onUpdateLegacyInstance(child.id, transform) },
+                                        dragState = dragState,
+                                        parentGroupId = node.id,
+                                        indexInParent = childIndex,
+                                        onMoveNode = onMoveNode
                                     )
                                 } else {
                                     CompactAstRuleRow(
@@ -454,12 +680,26 @@ fun FilterGroupNode(
                                         onDuplicate = { onDuplicateRule(child.id) },
                                         onCopy = { onCopy(child) },
                                         onToggleEnabled = { checked -> onToggleRuleEnabled(child.id, checked) },
-                                        onDelete = { onDeleteRule(child.id) }
+                                        onDelete = { onDeleteRule(child.id) },
+                                        dragState = dragState,
+                                        parentGroupId = node.id,
+                                        indexInParent = childIndex,
+                                        onMoveNode = onMoveNode
                                     )
                                 }
                             }
                         }
                     }
+                }
+                if (isDropTargetGroup && dragState != null && dragState.hoveredInsertIndex >= node.children.size) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = if (isRoot) 4.dp else 14.dp, end = 4.dp)
+                            .height(2.5.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(MaterialTheme.colorScheme.primary)
+                    )
                 }
 
                 // Bottom Chartink-style [ + ] (menu: Add Filter, Add Group, Add Saved Scan) & [ Paste ] bar
@@ -546,17 +786,17 @@ fun FilterGroupNode(
                         color = if (hasClipboard) {
                             MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f)
                         } else {
-                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
                         },
                         border = BorderStroke(
                             0.75.dp,
-                            if (hasClipboard) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f) else marketColors.cardBorder.copy(alpha = 0.5f)
+                            if (hasClipboard) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f) else marketColors.cardBorder.copy(alpha = 0.65f)
                         ),
-                        onClick = { if (hasClipboard) onPaste(node.id) },
-                        enabled = hasClipboard,
+                        onClick = { onPaste(node.id) },
+                        enabled = true,
                         modifier = Modifier
                             .height(30.dp)
-                            .alpha(if (hasClipboard) 1f else 0.45f)
+                            .alpha(if (hasClipboard) 1f else 0.78f)
                             .testTag("ast_group_paste_${node.id}")
                     ) {
                         Row(
@@ -566,7 +806,7 @@ fun FilterGroupNode(
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.ContentPaste,
-                                contentDescription = "Paste copied filters or groups",
+                                contentDescription = "Paste copied filters or groups from clipboard",
                                 tint = if (hasClipboard) MaterialTheme.colorScheme.primary else marketColors.subtleText,
                                 modifier = Modifier.size(14.dp)
                             )
@@ -596,9 +836,17 @@ private fun CompactAstRuleRow(
     onDuplicate: () -> Unit,
     onCopy: () -> Unit,
     onToggleEnabled: (Boolean) -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    dragState: AstDragState? = null,
+    parentGroupId: String? = null,
+    indexInParent: Int = 0,
+    onMoveNode: ((nodeId: String, targetGroupId: String, targetIndex: Int) -> Unit)? = null
 ) {
     val marketColors = LocalMarketColors.current
+    val haptic = LocalHapticFeedback.current
+    val latestRule by rememberUpdatedState(rule)
+    val latestOnMoveNode by rememberUpdatedState(onMoveNode)
+    val isDraggingSelf = dragState?.draggingNodeId == rule.id
     val guideColor = marketColors.cardBorder.copy(alpha = 0.55f)
     var showOpMenu by remember(rule.id) { mutableStateOf(false) }
     var showLeftTfMenu by remember(rule.id) { mutableStateOf(false) }
@@ -606,10 +854,24 @@ private fun CompactAstRuleRow(
 
     Surface(
         shape = RoundedCornerShape(7.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(0.75.dp, marketColors.cardBorder.copy(alpha = 0.6f)),
+        color = if (isDraggingSelf) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surface,
+        border = BorderStroke(
+            width = if (isDraggingSelf) 1.5.dp else 0.75.dp,
+            color = if (isDraggingSelf) MaterialTheme.colorScheme.primary else marketColors.cardBorder.copy(alpha = 0.6f)
+        ),
         modifier = Modifier
             .fillMaxWidth()
+            .zIndex(if (isDraggingSelf) 10f else 0f)
+            .graphicsLayer {
+                if (isDraggingSelf && dragState != null) {
+                    translationY = dragState.dragDeltaY
+                }
+            }
+            .onGloballyPositioned { coords ->
+                if (dragState != null && parentGroupId != null) {
+                    dragState.registerChildBounds(rule.id, parentGroupId, indexInParent, coords.boundsInRoot())
+                }
+            }
             .padding(start = if (depth > 0) 14.dp else 0.dp)
             .drawBehind {
                 if (depth > 0) {
@@ -622,16 +884,53 @@ private fun CompactAstRuleRow(
                 }
             }
             .heightIn(min = 36.dp)
-            .alpha(if (rule.isActive) 1f else 0.45f)
+            .alpha(if (isDraggingSelf) 0.9f else if (rule.isActive) 1f else 0.45f)
             .testTag("ast_rule_row_${rule.id}")
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 6.dp, vertical = 4.dp),
+                .padding(horizontal = 4.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(2.dp)
         ) {
+            if (dragState != null && onMoveNode != null) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(width = 20.dp, height = 28.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .pointerInput(rule.id) {
+                            detectDragGestures(
+                                onDragStart = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    dragState.startDrag(latestRule)
+                                },
+                                onDrag = { change, dragAmount ->
+                                    change.consume()
+                                    dragState.updateDragBy(dragAmount.y)
+                                },
+                                onDragEnd = {
+                                    val moveCb = latestOnMoveNode
+                                    if (moveCb != null) {
+                                        dragState.finishDrag(moveCb)
+                                    } else {
+                                        dragState.clear()
+                                    }
+                                },
+                                onDragCancel = {
+                                    dragState.clear()
+                                }
+                            )
+                        }
+                        .testTag("ast_rule_drag_${rule.id}")
+                ) {
+                    SixDotDragHandle(
+                        tint = if (isDraggingSelf) MaterialTheme.colorScheme.primary else marketColors.subtleText.copy(alpha = 0.72f),
+                        modifier = Modifier.size(width = 10.dp, height = 14.dp)
+                    )
+                }
+            }
             Row(
                 modifier = Modifier
                     .weight(1f)
@@ -1065,9 +1364,17 @@ private fun CompactLegacyRuleNode(
     onCopy: () -> Unit,
     onToggleEnabled: (Boolean) -> Unit,
     onDelete: () -> Unit,
-    onUpdateSectionConfig: ((ScreenerConditionConfig) -> ScreenerConditionConfig) -> Unit
+    onUpdateSectionConfig: ((ScreenerConditionConfig) -> ScreenerConditionConfig) -> Unit,
+    dragState: AstDragState? = null,
+    parentGroupId: String? = null,
+    indexInParent: Int = 0,
+    onMoveNode: ((nodeId: String, targetGroupId: String, targetIndex: Int) -> Unit)? = null
 ) {
     val marketColors = LocalMarketColors.current
+    val haptic = LocalHapticFeedback.current
+    val latestRule by rememberUpdatedState(rule)
+    val latestOnMoveNode by rememberUpdatedState(onMoveNode)
+    val isDraggingSelf = dragState?.draggingNodeId == rule.id
     val guideColor = marketColors.cardBorder.copy(alpha = 0.55f)
     val subtitle = remember(instance) { buildConditionInstanceSubtitle(instance) }
     val displayTitle = remember(instance.type, instance.labelHint) {
@@ -1081,6 +1388,17 @@ private fun CompactLegacyRuleNode(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .zIndex(if (isDraggingSelf) 10f else 0f)
+            .graphicsLayer {
+                if (isDraggingSelf && dragState != null) {
+                    translationY = dragState.dragDeltaY
+                }
+            }
+            .onGloballyPositioned { coords ->
+                if (dragState != null && parentGroupId != null) {
+                    dragState.registerChildBounds(rule.id, parentGroupId, indexInParent, coords.boundsInRoot())
+                }
+            }
             .padding(start = if (depth > 0) 14.dp else 0.dp)
             .drawBehind {
                 if (depth > 0) {
@@ -1097,12 +1415,15 @@ private fun CompactLegacyRuleNode(
         if (!expanded) {
             Surface(
                 shape = RoundedCornerShape(6.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(0.7.dp, marketColors.cardBorder.copy(alpha = 0.55f)),
+                color = if (isDraggingSelf) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surface,
+                border = BorderStroke(
+                    width = if (isDraggingSelf) 1.5.dp else 0.7.dp,
+                    color = if (isDraggingSelf) MaterialTheme.colorScheme.primary else marketColors.cardBorder.copy(alpha = 0.55f)
+                ),
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 32.dp)
-                    .alpha(if (rule.isActive) 1f else 0.48f)
+                    .alpha(if (isDraggingSelf) 0.9f else if (rule.isActive) 1f else 0.48f)
             ) {
                 Row(
                     modifier = Modifier
@@ -1110,8 +1431,45 @@ private fun CompactLegacyRuleNode(
                         .clickable(onClick = onToggleExpanded)
                         .padding(horizontal = 4.dp, vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
+                    if (dragState != null && onMoveNode != null) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(width = 20.dp, height = 26.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                                .pointerInput(rule.id) {
+                                    detectDragGestures(
+                                        onDragStart = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            dragState.startDrag(latestRule)
+                                        },
+                                        onDrag = { change, dragAmount ->
+                                            change.consume()
+                                            dragState.updateDragBy(dragAmount.y)
+                                        },
+                                        onDragEnd = {
+                                            val moveCb = latestOnMoveNode
+                                            if (moveCb != null) {
+                                                dragState.finishDrag(moveCb)
+                                            } else {
+                                                dragState.clear()
+                                            }
+                                        },
+                                        onDragCancel = {
+                                            dragState.clear()
+                                        }
+                                    )
+                                }
+                                .testTag("ast_rule_drag_${rule.id}")
+                        ) {
+                            SixDotDragHandle(
+                                tint = if (isDraggingSelf) MaterialTheme.colorScheme.primary else marketColors.subtleText.copy(alpha = 0.72f),
+                                modifier = Modifier.size(width = 10.dp, height = 14.dp)
+                            )
+                        }
+                    }
                     Icon(
                         imageVector = Icons.Rounded.ChevronRight,
                         contentDescription = "Expand filter",
@@ -1246,6 +1604,27 @@ private fun CompactMiniStepper(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun SixDotDragHandle(
+    tint: Color,
+    modifier: Modifier = Modifier
+) {
+    androidx.compose.foundation.Canvas(modifier = modifier) {
+        val radius = size.minDimension * 0.12f
+        val xLeft = size.width * 0.30f
+        val xRight = size.width * 0.70f
+        val yTop = size.height * 0.18f
+        val yMid = size.height * 0.50f
+        val yBot = size.height * 0.82f
+        drawCircle(color = tint, radius = radius, center = Offset(xLeft, yTop))
+        drawCircle(color = tint, radius = radius, center = Offset(xRight, yTop))
+        drawCircle(color = tint, radius = radius, center = Offset(xLeft, yMid))
+        drawCircle(color = tint, radius = radius, center = Offset(xRight, yMid))
+        drawCircle(color = tint, radius = radius, center = Offset(xLeft, yBot))
+        drawCircle(color = tint, radius = radius, center = Offset(xRight, yBot))
     }
 }
 

@@ -70,7 +70,9 @@ fun AppSettingsDialog(
     dataSaverEnabled: Boolean = true,
     onToggleDataSaver: ((Boolean) -> Unit)? = null,
     onRetryCloudSync: (() -> Unit)? = null,
-    onForceSyncNow: (() -> Unit)? = null
+    onForceSyncNow: (() -> Unit)? = null,
+    onForcePullCloud: (() -> Unit)? = null,
+    onForcePushCloud: (() -> Unit)? = null
 ) {
     val marketColors = LocalMarketColors.current
     val dataUsage by DataUsageTracker.snapshot.collectAsStateWithLifecycle()
@@ -267,16 +269,16 @@ fun AppSettingsDialog(
                                     )
                                     Column {
                                         Text(
-                                            text = if (dataSaverEnabled) "Data saver (8s)" else "Live polling (5s)",
+                                            text = if (dataSaverEnabled) "Saver mode (12s)" else "Live mode (5s)",
                                             style = MaterialTheme.typography.bodyMedium,
                                             fontWeight = FontWeight.SemiBold
                                         )
                                         val mbLastHour = String.format(Locale.US, "%.2f MB/hr", dataUsage.totalMbLastHour)
                                         Text(
                                             text = if (dataSaverEnabled) {
-                                                "Saver ON • 8s quotes, 60s WebView, no sweeps ($mbLastHour)"
+                                                "Saver ON • 12s quotes, throttled candles ($mbLastHour)"
                                             } else {
-                                                "Live • 5s active pool quotes, 90s sweeps ($mbLastHour)"
+                                                "Live ON • 5s quotes, live intraday candles, 90s sweeps ($mbLastHour)"
                                             },
                                             style = MaterialTheme.typography.labelSmall,
                                             color = marketColors.subtleText
@@ -471,6 +473,46 @@ fun AppSettingsDialog(
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text("Sync Now")
+                                }
+                                if (onForcePullCloud != null || onForcePushCloud != null) {
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        if (onForcePullCloud != null) {
+                                            OutlinedButton(
+                                                onClick = onForcePullCloud,
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("settings_force_pull_button")
+                                            ) {
+                                                Text(
+                                                    text = "Force Pull",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    maxLines = 1,
+                                                    softWrap = false
+                                                )
+                                            }
+                                        }
+                                        if (onForcePushCloud != null) {
+                                            OutlinedButton(
+                                                onClick = onForcePushCloud,
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("settings_force_push_button")
+                                            ) {
+                                                Text(
+                                                    text = "Force Push",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    maxLines = 1,
+                                                    softWrap = false
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }

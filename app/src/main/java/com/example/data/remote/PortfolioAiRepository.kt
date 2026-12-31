@@ -749,20 +749,18 @@ class PortfolioAiRepository internal constructor(
         }
         val msLine = unified.msScore?.let { "Margin Score (MS): $it/100 (${unified.msRating.label})" }
             ?: "Margin Score (MS): N/A"
-        val masLine = unified.masScore?.let { "Moving Avg Score (MAS): $it/100 (${unified.masAboveCount}/${unified.masAvailableCount} EMAs)" }
-            ?: "Moving Avg Score (MAS): N/A"
 
         return """
             Analyze this Indian NSE/BSE portfolio stock strictly from the verified quantitative metrics, latest news, and corporate actions below. Cover company fundamentals, technical indicators, latest relevant news, corporate actions, key strengths, risks, and actionable key levels.
             STRICT GROUNDING: Never fabricate financial figures, earnings numbers, news headlines, or corporate actions. If any data block is unavailable, omit unsupported claims.
-            ACTION VERDICT RULE: Set "action" to EXACTLY ONE of "Strong Buy", "Buy", "Hold", "Sell", or "Strong Sell" (never "Neutral"), combining FS, TS, RS, SS, MS, MAS, and net SWOT balance ((S + O) - (W + T)): >=75 Strong Buy, 60-74 Buy, 40-59 Hold, 25-39 Sell, <25 Strong Sell. Also return "confidence" ("High"|"Medium"|"Low"), concise 1-line "reason", concise 1-line "risk", and "swotCounts" (s, w, o, t).
+            ACTION VERDICT RULE: Set "action" to EXACTLY ONE of "Strong Buy", "Buy", "Hold", "Sell", or "Strong Sell" (never "Neutral"), combining FS, TS, RS, SS, MS, and net SWOT balance ((S + O) - (W + T)): >=75 Strong Buy, 60-74 Buy, 40-59 Hold, 25-39 Sell, <25 Strong Sell. Also return "confidence" ("High"|"Medium"|"Low"), concise 1-line "reason", concise 1-line "risk", and "swotCounts" (s, w, o, t).
 
             Stock: ${m.ticker} (${m.companyName}) | Exchange: ${m.exchange} | Sector: ${m.sector} | Cap: ${m.marketCapCategory.label} (₹${m.marketCapCr} Cr)
             Price: ₹${String.format(Locale.US, "%.2f", stock.lastPrice)} (${String.format(Locale.US, "%+.2f", stock.changePercent)}%) | PrevClose: ₹${String.format(Locale.US, "%.2f", stock.previousClose)}
             $positionLine
             52W Range: Low ₹${String.format(Locale.US, "%.2f", stock.week52Low)} (+${String.format(Locale.US, "%.1f", stock.upFrom52WLowPercent)}% from low) .. High ₹${String.format(Locale.US, "%.2f", stock.week52High)} (${String.format(Locale.US, "%.1f", stock.downFrom52WHighPercent)}% from high)
             Volume: ${stock.volume} (vs 1D ago: ${stock.oneDayAgoVolume}, vs 1W avg: ${stock.dailyWeekAvgVolume}, vs 15D avg: ${stock.fifteenDayAvgVolume}, vs 1M avg: ${stock.oneMonthAvgVolume})
-            Composite Inputs: $rsLine | $ssLine | $msLine | $masLine
+            Composite Inputs: $rsLine | $ssLine | $msLine
 
             Technical Score (TradingView Consensus):
             - Active Signal: ${ts.primarySignal.label}
@@ -1018,7 +1016,6 @@ class PortfolioAiRepository internal constructor(
             append("\"FS\":${uScores?.fsScore ?: fs.fundamentalScore},")
             append("\"MS\":${uScores?.msScore ?: "null"},")
             append("\"SS\":${uScores?.ssScore ?: "null"},")
-            append("\"MAS\":${uScores?.masScore ?: "null"},")
             append("\"TS\":${uScores?.tsScore ?: stock.technicals.technicalScore},")
             append("\"RS\":${uScores?.rsScore ?: "null"},")
             append("\"TOT\":${uScores?.totalScore ?: "null"},")

@@ -815,10 +815,164 @@ fun defaultUnifiedScoresGateGroup(): ScreenerFilterGroup = ScreenerFilterGroup(
     )
 )
 
-fun defaultMasterQualityConditionConfig(): ScreenerConditionConfig = ScreenerConditionConfig(
-    isCustomized = true,
-    filterGroups = defaultMasterQualityFilterGroups()
-)
+/**
+ * Canonical factory/default AST condition tree for Master Quality Screener
+ * (2 groups, 10 conditions, all enabled = true by default):
+ * - Root Group [all]:
+ *   1. Latest Market Cap > 1000 (₹ Crore)
+ *   2. Latest SMA(5) Volume > 50000
+ *   3. Latest OSS > 55
+ *   4. Sub-Group [any 2]:
+ *      - Latest TS > 60
+ *      - Latest MAS > 60
+ *      - Latest FS > 60
+ *      - Latest VAL > 60
+ *      - Latest MS > 60
+ *      - Latest RS > 60
+ *      - Latest SS > 60
+ */
+fun defaultMasterQualityRootNode(): com.example.domain.model.ScreenerNode.Group =
+    com.example.domain.model.ScreenerNode.Group(
+        id = "mq_ast_root",
+        label = "Master Quality Screener",
+        matchMode = com.example.domain.model.AstMatchMode.ALL,
+        minMatches = 1,
+        isActive = true,
+        isExpanded = true,
+        children = listOf(
+            com.example.domain.model.ScreenerNode.Rule(
+                id = "mq_ast_mcap",
+                isActive = true,
+                left = com.example.domain.model.Operand.Indicator(
+                    timeframe = com.example.domain.model.AstTimeframe.LATEST,
+                    offset = 0,
+                    key = "market_cap"
+                ),
+                operator = com.example.domain.model.CompareOp.GT,
+                right = com.example.domain.model.Operand.Constant(1000.0)
+            ),
+            com.example.domain.model.ScreenerNode.Rule(
+                id = "mq_ast_vol_sma5",
+                isActive = true,
+                left = com.example.domain.model.Operand.Indicator(
+                    timeframe = com.example.domain.model.AstTimeframe.LATEST,
+                    offset = 0,
+                    key = "vol_sma",
+                    params = listOf(5.0)
+                ),
+                operator = com.example.domain.model.CompareOp.GT,
+                right = com.example.domain.model.Operand.Constant(50000.0)
+            ),
+            com.example.domain.model.ScreenerNode.Rule(
+                id = "mq_ast_oss",
+                isActive = true,
+                left = com.example.domain.model.Operand.Indicator(
+                    timeframe = com.example.domain.model.AstTimeframe.LATEST,
+                    offset = 0,
+                    key = "tot"
+                ),
+                operator = com.example.domain.model.CompareOp.GT,
+                right = com.example.domain.model.Operand.Constant(55.0)
+            ),
+            com.example.domain.model.ScreenerNode.Group(
+                id = "mq_ast_scores_any2",
+                label = "Scores (Any 2)",
+                matchMode = com.example.domain.model.AstMatchMode.AT_LEAST_N,
+                minMatches = 2,
+                isActive = true,
+                isExpanded = true,
+                children = listOf(
+                    com.example.domain.model.ScreenerNode.Rule(
+                        id = "mq_ast_score_ts",
+                        isActive = true,
+                        left = com.example.domain.model.Operand.Indicator(
+                            timeframe = com.example.domain.model.AstTimeframe.LATEST,
+                            offset = 0,
+                            key = "ts"
+                        ),
+                        operator = com.example.domain.model.CompareOp.GT,
+                        right = com.example.domain.model.Operand.Constant(60.0)
+                    ),
+                    com.example.domain.model.ScreenerNode.Rule(
+                        id = "mq_ast_score_mas",
+                        isActive = true,
+                        left = com.example.domain.model.Operand.Indicator(
+                            timeframe = com.example.domain.model.AstTimeframe.LATEST,
+                            offset = 0,
+                            key = "mas"
+                        ),
+                        operator = com.example.domain.model.CompareOp.GT,
+                        right = com.example.domain.model.Operand.Constant(60.0)
+                    ),
+                    com.example.domain.model.ScreenerNode.Rule(
+                        id = "mq_ast_score_fs",
+                        isActive = true,
+                        left = com.example.domain.model.Operand.Indicator(
+                            timeframe = com.example.domain.model.AstTimeframe.LATEST,
+                            offset = 0,
+                            key = "fs"
+                        ),
+                        operator = com.example.domain.model.CompareOp.GT,
+                        right = com.example.domain.model.Operand.Constant(60.0)
+                    ),
+                    com.example.domain.model.ScreenerNode.Rule(
+                        id = "mq_ast_score_val",
+                        isActive = true,
+                        left = com.example.domain.model.Operand.Indicator(
+                            timeframe = com.example.domain.model.AstTimeframe.LATEST,
+                            offset = 0,
+                            key = "val_subscore"
+                        ),
+                        operator = com.example.domain.model.CompareOp.GT,
+                        right = com.example.domain.model.Operand.Constant(60.0)
+                    ),
+                    com.example.domain.model.ScreenerNode.Rule(
+                        id = "mq_ast_score_ms",
+                        isActive = true,
+                        left = com.example.domain.model.Operand.Indicator(
+                            timeframe = com.example.domain.model.AstTimeframe.LATEST,
+                            offset = 0,
+                            key = "ms"
+                        ),
+                        operator = com.example.domain.model.CompareOp.GT,
+                        right = com.example.domain.model.Operand.Constant(60.0)
+                    ),
+                    com.example.domain.model.ScreenerNode.Rule(
+                        id = "mq_ast_score_rs",
+                        isActive = true,
+                        left = com.example.domain.model.Operand.Indicator(
+                            timeframe = com.example.domain.model.AstTimeframe.LATEST,
+                            offset = 0,
+                            key = "rs"
+                        ),
+                        operator = com.example.domain.model.CompareOp.GT,
+                        right = com.example.domain.model.Operand.Constant(60.0)
+                    ),
+                    com.example.domain.model.ScreenerNode.Rule(
+                        id = "mq_ast_score_ss",
+                        isActive = true,
+                        left = com.example.domain.model.Operand.Indicator(
+                            timeframe = com.example.domain.model.AstTimeframe.LATEST,
+                            offset = 0,
+                            key = "ss"
+                        ),
+                        operator = com.example.domain.model.CompareOp.GT,
+                        right = com.example.domain.model.Operand.Constant(60.0)
+                    )
+                )
+            )
+        )
+    )
+
+fun defaultMasterQualityConditionConfig(): ScreenerConditionConfig {
+    val root = defaultMasterQualityRootNode()
+    return ScreenerConditionConfig(
+        isCustomized = true,
+        groupJoinMode = ConditionLogic.AND,
+        filterGroups = com.example.domain.model.ScreenerAstTree.toLegacyFilterGroupsSnapshot(root),
+        rootNode = root
+    )
+}
 
 fun defaultMasterQualityScreener(createdAtMillis: Long = 0L): SavedScreener = SavedScreener(
     id = MASTER_QUALITY_SCREENER_ID,

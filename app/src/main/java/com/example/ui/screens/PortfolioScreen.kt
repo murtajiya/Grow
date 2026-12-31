@@ -180,6 +180,8 @@ fun PortfolioScreen(
     onSelectBenchmark: (PortfolioBenchmarkOption) -> Unit = {},
     onRunQuickAi: (String) -> Unit = {},
     onRiskFreeRateChanged: (Double) -> Unit = {},
+    dataSaverEnabled: Boolean = false,
+    onToggleDataSaver: ((Boolean) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val marketColors = LocalMarketColors.current
@@ -384,6 +386,82 @@ fun PortfolioScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
+                    val isMarketOpenNow = com.example.util.MarketHoursUtil.isIndianMarketOpen()
+                    val latestPortfolioTs = remember(uiState.holdings) {
+                        uiState.holdings.maxOfOrNull { it.stock?.lastUpdatedMillis ?: 0L } ?: 0L
+                    }
+                    val statusAgeMs = if (latestPortfolioTs > 0L) {
+                        (System.currentTimeMillis() - latestPortfolioTs).coerceAtLeast(0L)
+                    } else Long.MAX_VALUE
+                    val isLiveFresh = isMarketOpenNow && latestPortfolioTs > 0L && statusAgeMs < 30_000L
+                    val statusClock = remember(latestPortfolioTs) {
+                        if (latestPortfolioTs <= 0L) ""
+                        else try {
+                            SimpleDateFormat("HH:mm:ss", Locale.US).apply {
+                                timeZone = com.example.util.MarketHoursUtil.IST_TIME_ZONE
+                            }.format(Date(latestPortfolioTs))
+                        } catch (_: Throwable) {
+                            ""
+                        }
+                    }
+                    val statusLabel = when {
+                        !isMarketOpenNow -> if (statusClock.isNotEmpty()) "CLOSED • ${statusClock.take(5)}" else "CLOSED"
+                        isLiveFresh -> "LIVE • $statusClock IST"
+                        statusClock.isNotEmpty() -> "CACHED • ${statusClock.take(5)}"
+                        else -> "CACHED"
+                    }
+                    val statusFg = when {
+                        isLiveFresh -> marketColors.gain
+                        !isMarketOpenNow -> marketColors.subtleText
+                        else -> marketColors.signalAmber
+                    }
+                    val statusBg = when {
+                        isLiveFresh -> marketColors.gain.copy(alpha = 0.14f)
+                        !isMarketOpenNow -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+                        else -> marketColors.signalAmber.copy(alpha = 0.14f)
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = statusBg,
+                        modifier = Modifier.testTag("portfolio_live_status_pill")
+                    ) {
+                        Text(
+                            text = statusLabel,
+                            style = TabularPriceStyle.copy(fontSize = 8.5.sp, fontWeight = FontWeight.Bold),
+                            color = statusFg,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                    if (onToggleDataSaver != null) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (!dataSaverEnabled) marketColors.gain.copy(alpha = 0.14f)
+                            else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.75f),
+                            border = BorderStroke(
+                                0.6.dp,
+                                if (!dataSaverEnabled) marketColors.gain.copy(alpha = 0.45f)
+                                else marketColors.cardBorder
+                            ),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clickable { onToggleDataSaver(!dataSaverEnabled) }
+                                .testTag("portfolio_live_saver_toggle")
+                        ) {
+                            Text(
+                                text = if (!dataSaverEnabled) "LIVE" else "SAVER",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 8.5.sp,
+                                    fontWeight = FontWeight.ExtraBold
+                                ),
+                                color = if (!dataSaverEnabled) marketColors.gain else marketColors.subtleText,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
                     if (uiState.isCloudSynced) {
                         Surface(
                             shape = RoundedCornerShape(999.dp),
@@ -734,7 +812,7 @@ fun PortfolioScreen(
         } else {
             val (viewMode, onSelectViewMode) = rememberPersistedTradingViewMode(
                 tabKey = "portfolio",
-                defaultMode = TradingViewDisplayMode.TABLE
+                defaultMode = TradingViewDisplayMode.CARDS
             )
             val multiModeItems = remember(uiState.holdings) {
                 uiState.holdings.map { it.toMultiModeStockItem() }
@@ -756,6 +834,7 @@ fun PortfolioScreen(
                         onStockClick = onOpenStockChart,
                         tabKey = "portfolio",
                         onAnalyzeClick = { sym -> analyzeSymbol = sym },
+                        onDeleteStock = onRemoveHolding,
                         watchlistSymbols = watchlistSymbols,
                         onToggleWatchlist = onToggleWatchlist,
                         modifier = Modifier.weight(1f)
@@ -790,82 +869,52 @@ fun PortfolioScreen(
                     )
                 }
                 TradingViewDisplayMode.CARDS -> {
-                    val listState = rememberLazyListState()
-                    val liveQuotes by QuoteHub.sharedLiveQuotes.collectAsStateWithLifecycle()
-                    LazyColumn(
-                        state = listState,
-                        contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 2.dp, bottom = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    val localStore = remember(context) { com.example.data.local.FastLocalStateStore(context.applicationContext) }
+                    LaunchedEffect(localStore) {
+                        val savedRf = localStore.getRiskFreeRatePct()
+                        if (kotlin.math.abs(savedRf - (portfolioAnalytics?.riskFreeRatePct ?: 6.5)) > 0.01) {
+                            onRiskFreeRateChanged(savedRf)
+                        }
+                    }
+                    com.example.ui.components.TradingViewUnifiedCardsList(
+                        items = multiModeItems,
+                        isPortfolio = true,
+                        onStockClick = onOpenStockChart,
+                        tabKey = "portfolio",
+                        onAnalyzeClick = { sym -> analyzeSymbol = sym },
+                        onDeleteStock = onRemoveHolding,
+                        watchlistSymbols = watchlistSymbols,
+                        onToggleWatchlist = onToggleWatchlist,
+                        headerContent = {
+                            item(key = "portfolio_summary_card", contentType = "portfolio_summary") {
+                                PortfolioSummaryAndAiReviewCard(
+                                    uiState = uiState,
+                                    onReviewPortfolioAi = onReviewPortfolioAi
+                                )
+                            }
+                            item(key = "portfolio_period_pnl_card", contentType = "portfolio_period_pnl") {
+                                PortfolioMultiPeriodPnlCard(uiState = uiState)
+                            }
+                            item(key = "portfolio_allocation_risk_card", contentType = "portfolio_allocation_risk") {
+                                PortfolioAllocationRiskCard(
+                                    holdings = uiState.holdings,
+                                    analytics = portfolioAnalytics,
+                                    portfolioAiState = uiState.portfolioAiState,
+                                    onSelectBenchmark = onSelectBenchmark,
+                                    onReviewPortfolioAi = onReviewPortfolioAi,
+                                    onAnalyzeSymbol = { sym -> analyzeSymbol = sym },
+                                    onRiskFreeRateChanged = { nextRf ->
+                                        localStore.saveRiskFreeRatePct(nextRf)
+                                        onRiskFreeRateChanged(nextRf)
+                                    }
+                                )
+                            }
+                        },
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
                             .testTag("portfolio_holdings_list")
-                    ) {
-                        item(key = "portfolio_summary_card", contentType = "portfolio_summary") {
-                            PortfolioSummaryAndAiReviewCard(
-                                uiState = uiState,
-                                onReviewPortfolioAi = onReviewPortfolioAi
-                            )
-                        }
-
-                        item(key = "portfolio_period_pnl_card", contentType = "portfolio_period_pnl") {
-                            PortfolioMultiPeriodPnlCard(uiState = uiState)
-                        }
-
-                        item(key = "portfolio_allocation_risk_card", contentType = "portfolio_allocation_risk") {
-                            val localStore = remember(context) { com.example.data.local.FastLocalStateStore(context.applicationContext) }
-                            LaunchedEffect(localStore) {
-                                val savedRf = localStore.getRiskFreeRatePct()
-                                if (kotlin.math.abs(savedRf - (portfolioAnalytics?.riskFreeRatePct ?: 6.5)) > 0.01) {
-                                    onRiskFreeRateChanged(savedRf)
-                                }
-                            }
-                            PortfolioAllocationRiskCard(
-                                holdings = uiState.holdings,
-                                analytics = portfolioAnalytics,
-                                portfolioAiState = uiState.portfolioAiState,
-                                onSelectBenchmark = onSelectBenchmark,
-                                onReviewPortfolioAi = onReviewPortfolioAi,
-                                onAnalyzeSymbol = { sym -> analyzeSymbol = sym },
-                                onRiskFreeRateChanged = { nextRf ->
-                                    localStore.saveRiskFreeRatePct(nextRf)
-                                    onRiskFreeRateChanged(nextRf)
-                                }
-                            )
-                        }
-
-                        item(key = "portfolio_sort_bar", contentType = "portfolio_sort_bar") {
-                            StockSortBar(
-                                sortState = uiState.sortState,
-                                onSelectField = onSelectSortField,
-                                tagPrefix = "portfolio",
-                                compact = true
-                            )
-                        }
-
-                        items(
-                            items = uiState.holdings,
-                            key = { it.holding.symbol },
-                            contentType = { "portfolio_holding_card" }
-                        ) { item ->
-                            val liveSnap = remember(liveQuotes, item.holding.symbol) {
-                                QuoteHub.resolveLiveSnapshot(liveQuotes, item.holding.symbol)
-                            }
-                            PortfolioHoldingCard(
-                                item = item,
-                                isWatchlisted = item.holding.symbol in watchlistSymbols,
-                                onOpenChart = onOpenStockChart,
-                                onToggleWatchlist = onToggleWatchlist,
-                                onEditPosition = { editingHolding = it },
-                                onRemove = onRemoveHolding,
-                                onAnalyzeAi = onAnalyzeStockAi,
-                                onAnalyzeSwot = onAnalyzeStockSwot,
-                                onOpenUnifiedAnalyze = { sym -> analyzeSymbol = sym },
-                                liveSnapOverride = liveSnap,
-                                useHoistedLiveQuotes = true
-                            )
-                        }
-                    }
+                    )
                 }
             }
         }

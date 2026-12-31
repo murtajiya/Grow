@@ -167,6 +167,8 @@ fun StockDetailScreen(
     onEnsureVgTimeframe: (com.example.data.repository.VgTimeframe) -> Unit = {},
     existingHolding: PortfolioHolding? = null,
     onAddToPortfolio: ((IntradayStock, Double, Double) -> Unit)? = null,
+    watchlistSymbols: Set<String> = emptySet(),
+    onToggleWatchlistSymbol: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     BackHandler(onBack = onBack)
@@ -180,6 +182,7 @@ fun StockDetailScreen(
     val tickerLabel = stock?.metadata?.ticker ?: "Stock"
 
     var showAlertDialog by rememberSaveable { mutableStateOf(false) }
+    var showPortfolioAlertSheet by rememberSaveable { mutableStateOf(false) }
     var showAddPortfolioDialog by rememberSaveable { mutableStateOf(false) }
     var isChartFullScreen by rememberSaveable { mutableStateOf(false) }
     var showSupportResistance by rememberSaveable("detail_chart_sr_enabled") { mutableStateOf(true) }
@@ -201,6 +204,15 @@ fun StockDetailScreen(
     }
 
     val activeAlertsCount = uiState.priceAlerts.count { it.isEnabled && !it.isTriggered }
+
+    if (showPortfolioAlertSheet && existingHolding != null && stock != null) {
+        com.example.ui.components.PortfolioAlertConfigSheet(
+            symbol = stock.metadata.symbol,
+            ticker = tickerLabel,
+            companyName = stock.metadata.companyName,
+            onDismiss = { showPortfolioAlertSheet = false }
+        )
+    }
 
     if (showAlertDialog) {
         CreatePriceAlertDialog(
@@ -321,6 +333,22 @@ fun StockDetailScreen(
                             imageVector = if (isInPortfolio) Icons.Filled.AccountBalanceWallet else Icons.Outlined.AccountBalanceWallet,
                             contentDescription = if (isInPortfolio) "Edit portfolio holding" else "Add to portfolio",
                             tint = if (isInPortfolio) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+
+                if (existingHolding != null && stock != null) {
+                    IconButton(
+                        onClick = { showPortfolioAlertSheet = true },
+                        modifier = Modifier
+                            .size(34.dp)
+                            .testTag("detail_portfolio_alert_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.NotificationsActive,
+                            contentDescription = "Portfolio entry/exit alerts for $tickerLabel",
+                            tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(18.dp)
                         )
                     }
@@ -1190,9 +1218,9 @@ fun StockDetailScreen(
                         UnifiedScoreEngine.resolve(unifiedMap, stock.metadata.symbol)
                     }
                     val hubTsEntry = remember(hubTsMap, stock.metadata.symbol, activeTfLabel) {
-                        TechnicalScoreHub.resolve(hubTsMap, stock.metadata.symbol, activeTfLabel)
+                        TechnicalScoreHub.resolve(hubTsMap, stock.metadata.symbol, "1D")
+                            ?: TechnicalScoreHub.resolve(hubTsMap, stock.metadata.symbol, activeTfLabel)
                             ?: TechnicalScoreHub.resolve(hubTsMap, stock.metadata.symbol, "15m")
-                            ?: TechnicalScoreHub.resolve(hubTsMap, stock.metadata.symbol, "1D")
                     }
                     val computedFreshScores = remember(
                         stock,
@@ -1222,26 +1250,24 @@ fun StockDetailScreen(
                             .takeIf { it.size >= 2 }
                             ?.sorted()
                             ?.let { sorted -> sorted[sorted.size / 2] }
-                        val masBd = computedFreshScores.masBreakdown
-                            ?: com.example.domain.indicator.OssBreakdownBuilder.computeMasBreakdown(
-                                stock = stock,
-                                dailyCandles = stock.candlesByTimeframe[com.example.domain.model.ChartTimeframe.D1].orEmpty(),
-                                intradayCandles = uiState.candles
-                            )
                         val enrichedScores = if (hubTsEntry != null) {
+                            val resolvedTf = com.example.domain.model.ChartTimeframe.fromLabel(hubTsEntry.summary?.timeframeLabel)
+                                ?: com.example.domain.model.ChartTimeframe.D1
                             computedFreshScores.copy(
-                                tsScore = hubTsEntry.nonMaScore,
-                                tsDedupedScore = hubTsEntry.nonMaScore,
-                                tsRating = com.example.domain.indicator.TechnicalIndicators.ratingForScore(hubTsEntry.nonMaScore),
-                                masBreakdown = masBd
+                                tsScore = hubTsEntry.score,
+                                tsDedupedScore = hubTsEntry.score,
+                                tsTimeframe = resolvedTf,
+                                tsRating = com.example.domain.indicator.TechnicalIndicators.ratingForScore(hubTsEntry.score),
+                                masScore = null,
+                                masBreakdown = null
                             )
                         } else {
-                            computedFreshScores.copy(masBreakdown = masBd)
+                            computedFreshScores.copy(masScore = null, masBreakdown = null)
                         }
                         com.example.domain.indicator.OssBreakdownBuilder.buildOssBreakdown(
                             stock = stock,
                             scores = enrichedScores,
-                            masBreakdown = masBd,
+                            masBreakdown = null,
                             hubTs = hubTsEntry,
                             weights = UnifiedScoreEngine.getOssWeights(),
                             deepMetrics = uiState.deepFinancialData?.metrics,
@@ -1260,7 +1286,6 @@ fun StockDetailScreen(
                     val rsVal = ossBd.components["RS"]?.score
                     val ssVal = ossBd.components["SS"]?.score
                     val tsVal = ossBd.components["TS"]?.score
-                    val masVal = ossBd.components["MAS"]?.score
                     val detailOss = ossBd.ossScore
 
                     Spacer(modifier = Modifier.height(6.dp))
@@ -1271,7 +1296,6 @@ fun StockDetailScreen(
                         Triple("RS", rsVal, "detail_chip_rs"),
                         Triple("SS", ssVal, "detail_chip_ss"),
                         Triple("TS", tsVal, "detail_chip_ts"),
-                        Triple("MAS", masVal, "detail_chip_mas"),
                         Triple("VAL", valSubVal, "detail_chip_val")
                     )
                     val leadershipLabel = remember(stock.metadata.symbol, stock.metadata.sector, detailOss) {
@@ -1292,7 +1316,7 @@ fun StockDetailScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "OSS • FS20 MS15 RS15 SS15 TS20 MAS15",
+                                text = "OSS • FS20 MS15 RS15 SS15 TS(1D)35",
                                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp),
                                 color = marketColors.subtleText,
                                 maxLines = 1,
@@ -1359,8 +1383,13 @@ fun StockDetailScreen(
                                                 .heightIn(min = 48.dp)
                                                 .padding(horizontal = 4.dp, vertical = 5.dp)
                                         ) {
+                                            val displayBoxLabel = when {
+                                                isVal -> "VAL*"
+                                                label == "TS" -> "TS (1D)"
+                                                else -> label
+                                            }
                                             Text(
-                                                text = if (isVal) "VAL*" else label,
+                                                text = displayBoxLabel,
                                                 style = MaterialTheme.typography.labelSmall.copy(
                                                     fontSize = 8.5.sp,
                                                     fontWeight = FontWeight.SemiBold,
@@ -1479,31 +1508,7 @@ fun StockDetailScreen(
                     )
                 }
 
-                // 3. Return Score (RS)
-                val detailReturnSummary = uiState.returnSummary ?: stock?.returnSummary
-                if (detailReturnSummary != null) {
-                    Spacer(modifier = Modifier.height(8.dp))
-                    ReturnScoreBreakdownCard(
-                        returnSummary = detailReturnSummary,
-                        symbol = tickerLabel
-                    )
-                }
-
-                // 4. Shareholding Score (SS)
-                Spacer(modifier = Modifier.height(8.dp))
-                ShareholdingScoreBreakdownCard(
-                    summary = uiState.shareholdingScore,
-                    symbol = tickerLabel
-                )
-
-                // 5. Shareholding Pattern (immediately below Shareholding Score)
-                Spacer(modifier = Modifier.height(8.dp))
-                ShareholdingPatternCard(
-                    shareholding = uiState.deepFinancialData?.shareholding,
-                    isLoading = uiState.isLoadingFinancials
-                )
-
-                // 6. Margin Score (MS)
+                // 3. Margin Score (MS)
                 Spacer(modifier = Modifier.height(8.dp))
                 com.example.ui.components.MarginScoreBreakdownCard(
                     summary = uiState.marginSummary,
@@ -1515,6 +1520,30 @@ fun StockDetailScreen(
                     initiallyExpanded = true
                 )
 
+                // 4. Return Score (RS)
+                val detailReturnSummary = uiState.returnSummary ?: stock?.returnSummary
+                if (detailReturnSummary != null) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    ReturnScoreBreakdownCard(
+                        returnSummary = detailReturnSummary,
+                        symbol = tickerLabel
+                    )
+                }
+
+                // 5. Shareholding Score (SS)
+                Spacer(modifier = Modifier.height(8.dp))
+                ShareholdingScoreBreakdownCard(
+                    summary = uiState.shareholdingScore,
+                    symbol = tickerLabel
+                )
+
+                // 6. Shareholding Pattern (immediately below Shareholding Score)
+                Spacer(modifier = Modifier.height(8.dp))
+                ShareholdingPatternCard(
+                    shareholding = uiState.deepFinancialData?.shareholding,
+                    isLoading = uiState.isLoadingFinancials
+                )
+
                 // 7. Peer Comparison
                 Spacer(modifier = Modifier.height(8.dp))
                 PeerComparisonCard(
@@ -1523,7 +1552,9 @@ fun StockDetailScreen(
                     isLoading = uiState.isLoadingPeers,
                     symbol = tickerLabel,
                     onSelectPeer = onOpenPeerStock,
-                    initiallyExpanded = true
+                    initiallyExpanded = true,
+                    watchlistSymbols = watchlistSymbols,
+                    onToggleWatchlist = onToggleWatchlistSymbol
                 )
 
                 // 8. Financial Metrics

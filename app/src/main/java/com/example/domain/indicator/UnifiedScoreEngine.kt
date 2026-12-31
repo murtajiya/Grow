@@ -338,7 +338,7 @@ object UnifiedScoreEngine {
         rsScore: Int?,
         ssScore: Int?,
         tsScore: Int?,
-        masScore: Int?,
+        masScore: Int? = null,
         weights: OssWeights = activeOssWeights
     ): Int? {
         val w = weights.normalized()
@@ -349,7 +349,6 @@ object UnifiedScoreEngine {
         if (rsScore != null) { weightedSum += rsScore.coerceIn(0, 100) * w.rs; totalWeight += w.rs }
         if (ssScore != null) { weightedSum += ssScore.coerceIn(0, 100) * w.ss; totalWeight += w.ss }
         if (tsScore != null) { weightedSum += tsScore.coerceIn(0, 100) * w.ts; totalWeight += w.ts }
-        if (masScore != null) { weightedSum += masScore.coerceIn(0, 100) * w.mas; totalWeight += w.mas }
         if (totalWeight <= 0.0) return null
         return (weightedSum / totalWeight).roundToInt().coerceIn(0, 100)
     }
@@ -498,7 +497,7 @@ object UnifiedScoreEngine {
         dailyCandles: List<OhlcCandle> = stock.candlesByTimeframe[ChartTimeframe.D1].orEmpty(),
         intradayCandles: List<OhlcCandle> = stock.candlesByTimeframe[ChartTimeframe.M15]
             ?: stock.candles,
-        activeTimeframe: ChartTimeframe = ChartTimeframe.M15,
+        activeTimeframe: ChartTimeframe = ChartTimeframe.D1,
         hubScoresSnapshot: Map<String, TechnicalScoreResult>? = null,
         fundamentalTimestampMillis: Long = stock.fetchedAtMillis,
         publishToCache: Boolean = true
@@ -553,30 +552,20 @@ object UnifiedScoreEngine {
             MarginScoreCalculator.evaluate(fundamentals = metrics)
         }
 
-        // MAS — Enhanced Moving Average Score (0..100): alignment, crossover, slope, distance, MTF
-        val effectiveDaily = when {
-            dailyCandles.isNotEmpty() -> dailyCandles
-            stock.candlesByTimeframe[ChartTimeframe.D1].orEmpty().isNotEmpty() ->
-                stock.candlesByTimeframe[ChartTimeframe.D1].orEmpty()
-            else -> emptyList()
-        }
-        val masBd = OssBreakdownBuilder.computeMasBreakdown(
-            stock = stock,
-            dailyCandles = effectiveDaily,
-            intradayCandles = intradayCandles
-        )
-        val masScore = masBd.score
-        val masAbove = masBd.aboveCount
-        val masAvailable = masBd.availableCount
-        val masAlignment = masBd.alignment
-
-        // TS — Technical Score (0..100): strictly non-MA deduplicated consensus for OSS
+        // TS — Single Source of Truth from TechnicalScoreHub on Daily (1D) (50% Oscillators + 50% MAs)
         val effectiveHub = hubScoresSnapshot ?: TechnicalScoreHub.scores.value
-        val hubTs = TechnicalScoreHub.resolve(effectiveHub, sym, activeTimeframe)
+        val hubTsD1 = TechnicalScoreHub.resolve(effectiveHub, sym, ChartTimeframe.D1)
+        val hubTs = hubTsD1
+            ?: TechnicalScoreHub.resolve(effectiveHub, sym, activeTimeframe)
             ?: TechnicalScoreHub.resolve(effectiveHub, sym, ChartTimeframe.M15)
-            ?: TechnicalScoreHub.resolve(effectiveHub, sym, ChartTimeframe.D1)
-        val tsScore = hubTs?.nonMaScore
-            ?: stock.technicalsByTimeframe[activeTimeframe]?.technicalScore
+        val resolvedTsTf = when {
+            hubTsD1 != null -> ChartTimeframe.D1
+            hubTs != null -> ChartTimeframe.fromLabel(hubTs.summary?.timeframeLabel) ?: activeTimeframe
+            else -> ChartTimeframe.D1
+        }
+        val tsScore = hubTs?.score
+            ?: stock.technicalsByTimeframe[resolvedTsTf]?.technicalScore
+            ?: stock.technicalsByTimeframe[ChartTimeframe.D1]?.technicalScore
             ?: stock.technicals.technicalScore
         val tsRating = TechnicalIndicators.ratingForScore(tsScore)
 
@@ -589,14 +578,14 @@ object UnifiedScoreEngine {
             rsScore = rsVal,
             ssScore = ssVal,
             tsScore = tsScore,
-            masScore = masScore
+            masScore = null
         )
         val legacyTot = computeLegacyTotalScore(
             fsScore = fsRes.score,
             rsScore = rsVal,
             ssScore = ssVal,
             msScore = msVal,
-            tsScore = hubTs?.score ?: stock.technicals.technicalScore
+            tsScore = tsScore
         )
         val baseScores = StockScores(
             symbol = sym,
@@ -615,26 +604,26 @@ object UnifiedScoreEngine {
             msScore = msVal,
             msRating = msSummary.rating,
             msSummary = msSummary,
-            masScore = masScore,
-            masAboveCount = masAbove,
-            masAvailableCount = masAvailable,
-            masAlignment = masAlignment,
+            masScore = null,
+            masAboveCount = 0,
+            masAvailableCount = 0,
+            masAlignment = MasEmaAlignment(),
             tsScore = tsScore,
             tsRating = tsRating,
-            tsTimeframe = activeTimeframe,
+            tsTimeframe = resolvedTsTf,
             payloadTimestampMillis = maxOf(fundamentalTimestampMillis, stock.lastUpdatedMillis),
             totalScore = ossVal,
             ossScore = ossVal,
             valuationSubscore = fsRes.valuationSubscore,
             legacyTotScore = legacyTot,
-            isPartialOss = ossVal == null || listOfNotNull(rsVal, ssVal, msVal, masScore).size < 2,
+            isPartialOss = ossVal == null || listOfNotNull(rsVal, ssVal, msVal).size < 2,
             tsDedupedScore = tsScore,
-            masBreakdown = masBd
+            masBreakdown = null
         )
         val ossBd = OssBreakdownBuilder.buildOssBreakdown(
             stock = stock,
             scores = baseScores,
-            masBreakdown = masBd,
+            masBreakdown = null,
             hubTs = hubTs,
             weights = activeOssWeights,
             fundamentalTimestampMillis = fundamentalTimestampMillis,
@@ -665,17 +654,19 @@ object UnifiedScoreEngine {
         stock: IntradayStock,
         scoresMap: Map<String, StockScores> = _scores.value,
         hubScoresMap: Map<String, TechnicalScoreResult>? = null,
-        activeTimeframe: ChartTimeframe = ChartTimeframe.M15
+        activeTimeframe: ChartTimeframe = ChartTimeframe.D1
     ): StockScores {
         val sym = normalizeSymbol(stock.metadata.symbol)
         val existing = resolve(scoresMap, sym)
         val effectiveHub = hubScoresMap ?: TechnicalScoreHub.scores.value
-        val hubTs = TechnicalScoreHub.resolve(effectiveHub, sym, activeTimeframe)
+        val hubTsD1 = TechnicalScoreHub.resolve(effectiveHub, sym, ChartTimeframe.D1)
+        val hubTs = hubTsD1 ?: TechnicalScoreHub.resolve(effectiveHub, sym, activeTimeframe)
+        val resolvedTsTf = if (hubTsD1 != null) ChartTimeframe.D1 else activeTimeframe
         if (existing != null) {
             val sameTs = if (hubTs != null) {
-                existing.tsScore == hubTs.nonMaScore && existing.tsTimeframe == activeTimeframe
+                existing.tsScore == hubTs.score && existing.tsTimeframe == resolvedTsTf
             } else {
-                existing.tsTimeframe == activeTimeframe
+                existing.tsTimeframe == resolvedTsTf
             }
             val pdf = stock.shareholdingPdf
             val hasPdfSignal = pdf != null && (
@@ -734,8 +725,8 @@ object UnifiedScoreEngine {
             } else {
                 existing.ssRating
             }
-            val nextTsScore = hubTs?.nonMaScore
-                ?: stock.technicalsByTimeframe[activeTimeframe]?.technicalScore
+            val nextTsScore = hubTs?.score
+                ?: stock.technicalsByTimeframe[resolvedTsTf]?.technicalScore
                 ?: existing.tsScore
             val nextTsRating = TechnicalIndicators.ratingForScore(nextTsScore)
             val nextOss = computeOssScore(
@@ -744,23 +735,25 @@ object UnifiedScoreEngine {
                 rsScore = existing.rsScore,
                 ssScore = nextSsScore,
                 tsScore = nextTsScore,
-                masScore = existing.masScore
+                masScore = null
             )
             return existing.copy(
                 ssScore = nextSsScore,
                 ssRating = nextSsRating,
                 ssSummary = nextSsSummary,
+                masScore = null,
+                masBreakdown = null,
                 tsScore = nextTsScore,
                 tsRating = nextTsRating,
                 tsDedupedScore = nextTsScore,
-                tsTimeframe = activeTimeframe,
+                tsTimeframe = resolvedTsTf,
                 totalScore = nextOss,
                 ossScore = nextOss
             )
         }
         return compute(
             stock = stock,
-            activeTimeframe = activeTimeframe,
+            activeTimeframe = resolvedTsTf,
             hubScoresSnapshot = effectiveHub,
             publishToCache = false
         )
@@ -801,15 +794,17 @@ object UnifiedScoreEngine {
                     rsScore = existing.rsScore,
                     ssScore = normalized.score,
                     tsScore = existing.tsScore,
-                    masScore = existing.masScore
+                    masScore = null
                 )
                 cache[existing.symbol] = existing.copy(
                     ssScore = normalized.score,
                     ssRating = normalized.rating,
                     ssSummary = normalized,
+                    masScore = null,
+                    masBreakdown = null,
                     totalScore = nextOss,
                     ossScore = nextOss,
-                    isPartialOss = nextOss == null || listOfNotNull(existing.rsScore, normalized.score, existing.msScore, existing.masScore).size < 2
+                    isPartialOss = nextOss == null || listOfNotNull(existing.rsScore, normalized.score, existing.msScore).size < 2
                 )
                 changed = true
             }

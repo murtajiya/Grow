@@ -167,18 +167,18 @@ class UserPreferencesRepository(private val context: Context) {
         fastStore.getLiveBackgroundSyncEnabled(defaultValue = false)
 
     /**
-     * Data saver (default ON): quotes 10s, no sweeps, WebView refresh 60s, no PDF/news prefetch.
-     * Turning off enables Live mode fast intervals.
+     * Live Data mode (default ON during market hours): 5s quotes, live intraday candles, sweeps enabled.
+     * Enabling Saver mode switches to 12s throttled polling to conserve data/battery.
      */
     val dataSaverEnabled: Flow<Boolean> = safePrefsData.map { prefs ->
         val value = prefs[Keys.DATA_SAVER_ENABLED]
-            ?: fastStore.getDataSaverEnabled(defaultValue = true)
+            ?: fastStore.getDataSaverEnabled(defaultValue = false)
         fastStore.saveDataSaverEnabled(value)
         value
     }
 
     fun getCachedDataSaverEnabledSync(): Boolean =
-        fastStore.getDataSaverEnabled(defaultValue = true)
+        fastStore.getDataSaverEnabled(defaultValue = false)
 
     suspend fun saveDataSaverEnabled(enabled: Boolean) {
         fastStore.saveDataSaverEnabled(enabled)

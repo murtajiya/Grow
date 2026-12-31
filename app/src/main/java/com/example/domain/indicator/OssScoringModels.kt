@@ -8,7 +8,7 @@ import kotlin.math.abs
  * or backtested without altering core calculation logic.
  *
  * Initial weights:
- * `OSS = (FS×0.20) + (MS×0.15) + (RS×0.15) + (SS×0.15) + (TS×0.20) + (MAS×0.15)`
+ * `OSS = (FS×0.20) + (MS×0.15) + (RS×0.15) + (SS×0.15) + (TS(1D)×0.35)`
  */
 @Immutable
 data class OssWeights(
@@ -20,19 +20,19 @@ data class OssWeights(
     val mas: Double = DEFAULT_MAS
 ) {
     val totalWeight: Double
-        get() = fs + ms + rs + ss + ts + mas
+        get() = fs + ms + rs + ss + ts
 
     fun normalized(): OssWeights {
         val sum = totalWeight
         if (!sum.isFinite() || sum <= 0.0) return DEFAULT
-        if (abs(sum - 1.0) <= 1e-9) return this
+        if (abs(sum - 1.0) <= 1e-9 && mas == 0.0) return this
         return OssWeights(
             fs = fs / sum,
             ms = ms / sum,
             rs = rs / sum,
             ss = ss / sum,
             ts = ts / sum,
-            mas = mas / sum
+            mas = 0.0
         )
     }
 
@@ -42,7 +42,6 @@ data class OssWeights(
         "RS" -> rs
         "SS" -> ss
         "TS" -> ts
-        "MAS" -> mas
         else -> 0.0
     }
 
@@ -53,8 +52,8 @@ data class OssWeights(
         const val DEFAULT_MS = 0.15
         const val DEFAULT_RS = 0.15
         const val DEFAULT_SS = 0.15
-        const val DEFAULT_TS = 0.20
-        const val DEFAULT_MAS = 0.15
+        const val DEFAULT_TS = 0.35
+        const val DEFAULT_MAS = 0.0
 
         val DEFAULT: OssWeights = OssWeights()
     }
@@ -139,7 +138,7 @@ data class OssBreakdown(
     val shareholdingTimestampMillis: Long = 0L,
     val valuationSubscore: Int? = null,
     val legacyTotScore: Int? = null,
-    val tsDedupedFromMa: Boolean = true,
+    val tsDedupedFromMa: Boolean = false,
     val components: Map<String, ComponentScoreBreakdown> = emptyMap(),
     val warnings: List<String> = emptyList(),
     val isLimitedHistory: Boolean = false,
@@ -151,7 +150,7 @@ data class OssBreakdown(
     val formulaSummary: String
         get() {
             val w = weights.normalized()
-            return "FS×${(w.fs * 100).toInt()}% + MS×${(w.ms * 100).toInt()}% + RS×${(w.rs * 100).toInt()}% + SS×${(w.ss * 100).toInt()}% + TS×${(w.ts * 100).toInt()}% + MAS×${(w.mas * 100).toInt()}%"
+            return "FS×${(w.fs * 100).toInt()}% + MS×${(w.ms * 100).toInt()}% + RS×${(w.rs * 100).toInt()}% + SS×${(w.ss * 100).toInt()}% + TS(1D)×${(w.ts * 100).toInt()}%"
         }
 }
 

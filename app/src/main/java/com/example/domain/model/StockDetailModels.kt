@@ -213,7 +213,12 @@ data class PeerComparisonRow(
     val roePct: Double? = null,
     val rocePct: Double? = null,
     val peRatio: Double? = null,
-    val marginDeltaPct: Double? = null
+    val marginDeltaPct: Double? = null,
+    val changePct: Double? = null,
+    val volumeChangePct: Double? = null,
+    val downFrom52WHighPct: Double? = null,
+    val upFrom52WLowPct: Double? = null,
+    val marketCapCr: Long? = null
 )
 
 @Serializable

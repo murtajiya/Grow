@@ -41,6 +41,8 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.NotificationsNone
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.ShowChart
 import androidx.compose.material3.AlertDialog
@@ -70,6 +72,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -352,7 +355,6 @@ internal fun computeFallbackActionVerdict(
     unified.rsScore?.let { scores.add(it.toDouble()) }
     unified.ssScore?.let { scores.add(it.toDouble()) }
     unified.msScore?.let { scores.add(it.toDouble()) }
-    unified.masScore?.let { scores.add(it.toDouble()) }
     val base = scores.average()
     val swotAdjustment = if (swot != null) {
         val netSwot = (swot.strengths.size + swot.opportunities.size) -
@@ -470,6 +472,18 @@ fun PortfolioHoldingCard(
     val livePnlPercent = if (liveInvested > 0.0) (livePnl / liveInvested) * 100.0 else item.pnlPercent
     val ticker = stock?.metadata?.ticker ?: holding.symbol.substringBefore('.')
     var isAnalysisExpanded by rememberSaveable("ai_swot_expanded_${holding.symbol}") { mutableStateOf(false) }
+    var showPortfolioAlertSheet by remember { mutableStateOf(false) }
+    val pfAlertRules by com.example.notifications.PortfolioAlertEngine.rulesBySymbol.collectAsStateWithLifecycle()
+    val hasPfAlert = pfAlertRules[com.example.notifications.PortfolioAlertEngine.normalizeSymbol(holding.symbol)]?.isEnabled != false
+
+    if (showPortfolioAlertSheet) {
+        PortfolioAlertConfigSheet(
+            symbol = holding.symbol,
+            ticker = ticker,
+            companyName = stock?.metadata?.companyName ?: ticker,
+            onDismiss = { showPortfolioAlertSheet = false }
+        )
+    }
 
     Surface(
         shape = RoundedCornerShape(12.dp),
@@ -588,6 +602,27 @@ fun PortfolioHoldingCard(
                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .size(28.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable { showPortfolioAlertSheet = true }
+                            .testTag("portfolio_alert_$ticker")
+                    ) {
+                        Icon(
+                            imageVector = if (hasPfAlert) {
+                                Icons.Rounded.NotificationsActive
+                            } else {
+                                Icons.Rounded.NotificationsNone
+                            },
+                            contentDescription = "Configure entry/exit alerts for $ticker",
+                            tint = if (hasPfAlert) MaterialTheme.colorScheme.primary else marketColors.subtleText,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
+
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
@@ -778,9 +813,13 @@ fun PortfolioHoldingCard(
                     snapshot = uvgSnapshot,
                     modifier = Modifier.padding(bottom = 5.dp)
                 )
+                val uvgDailySnap = remember(uvgSnapshot) {
+                    uvgSnapshot?.forTimeframe(com.example.data.repository.VgTimeframe.D1)
+                }
                 VolumeGainerHoldingBox(
                     ticker = ticker,
                     vg = vg,
+                    uvgDailySnap = uvgDailySnap,
                     fallbackVolume = stock.volume
                 )
 
@@ -857,28 +896,6 @@ fun PortfolioHoldingCard(
                                     softWrap = false,
                                     modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
                                 )
-                            }
-                            if (masScore != null) {
-                                val masColor = when {
-                                    masScore >= 70 -> marketColors.strongGain
-                                    masScore >= 45 -> marketColors.gain
-                                    masScore >= 25 -> marketColors.subtleText
-                                    else -> marketColors.loss
-                                }
-                                Surface(
-                                    shape = RoundedCornerShape(5.dp),
-                                    color = masColor.copy(alpha = 0.14f),
-                                    modifier = Modifier.testTag("portfolio_mas_${ticker}")
-                                ) {
-                                    Text(
-                                        text = "MAS $masScore",
-                                        style = TabularPriceStyle.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
-                                        color = masColor,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
-                                    )
-                                }
                             }
                             Surface(
                                 shape = RoundedCornerShape(5.dp),
@@ -1991,16 +2008,22 @@ private fun volumeGainerBandColors(
 private fun VolumeGainerHoldingBox(
     ticker: String,
     vg: VolumeGainerResult,
+    uvgDailySnap: com.example.data.repository.VgTimeframeSnapshot?,
     fallbackVolume: Long
 ) {
     val marketColors = LocalMarketColors.current
-    val (vgColor, vgBg) = volumeGainerBandColors(
-        band = vg.band,
-        hasData = vg.hasData,
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val confirmedScore = uvgDailySnap?.takeIf { it.hasData }?.score
+        ?: if (vg.hasData) vg.vgScore else null
+    val direction = uvgDailySnap?.priceDirection ?: "NEUTRAL"
+    val (vgColor, vgBg) = vgMtfHeatmapColors(
+        score = confirmedScore,
         marketColors = marketColors,
-        neutralBg = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+        isDark = isDark
     )
-    val displayVolume = vg.currentVolume.takeIf { it > 0L } ?: fallbackVolume.coerceAtLeast(0L)
+    val displayVolume = vg.currentVolume.takeIf { it > 0L }
+        ?: uvgDailySnap?.currentVolume?.takeIf { it > 0L }
+        ?: fallbackVolume.coerceAtLeast(0L)
     HoldingParameterBox(borderColor = marketColors.cardBorder) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -2026,12 +2049,14 @@ private fun VolumeGainerHoldingBox(
                     color = vgBg,
                     modifier = Modifier.testTag("portfolio_vg_badge_$ticker")
                 ) {
+                    val badgeLabel = when {
+                        confirmedScore == null -> "— • N/A"
+                        direction == "BEARISH" -> "VG $confirmedScore/100 • Bear"
+                        direction == "BULLISH" -> "VG $confirmedScore/100 • Bull"
+                        else -> "VG $confirmedScore/100 • ${VolumeGainerEngine.bandForScore(confirmedScore).label}"
+                    }
                     Text(
-                        text = if (vg.hasData) {
-                            "VG ${vg.vgScore}/100 • ${vg.band.label}"
-                        } else {
-                            "— • N/A"
-                        },
+                        text = badgeLabel,
                         style = TabularPriceStyle.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
                         color = vgColor,
                         maxLines = 1,

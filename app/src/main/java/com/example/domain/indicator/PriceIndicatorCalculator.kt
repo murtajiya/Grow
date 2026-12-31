@@ -410,7 +410,7 @@ object PriceIndicatorCalculator {
                         PriceIndicatorSource.SCORE_RS -> u?.rsScore?.toDouble()
                         PriceIndicatorSource.SCORE_SS -> u?.ssScore?.toDouble()
                         PriceIndicatorSource.SCORE_MS -> u?.msScore?.toDouble()
-                        PriceIndicatorSource.SCORE_MAS -> u?.masScore?.toDouble()
+                        PriceIndicatorSource.SCORE_MAS -> (u?.tsScore ?: stock.technicals.technicalScore).toDouble()
                         PriceIndicatorSource.SCORE_TOT -> u?.totalScore?.toDouble()
                         PriceIndicatorSource.F_PCT -> u?.ssSummary?.pdfQoqPct ?: stock.shareholdingPdf?.qoqChangePct
                         else -> null
@@ -964,7 +964,7 @@ object PriceIndicatorCalculator {
         return out
     }
 
-    private fun computeSupertrendSeries(
+    internal fun computeSupertrendSeries(
         highs: DoubleArray,
         lows: DoubleArray,
         closes: DoubleArray,

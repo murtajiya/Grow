@@ -540,7 +540,7 @@ private fun rememberCachedAverageScore(metric: UnifiedScoreMetric?): Int? {
                 UnifiedScoreMetric.RS -> entry.rsScore
                 UnifiedScoreMetric.SS -> entry.ssScore
                 UnifiedScoreMetric.MS -> entry.msScore
-                UnifiedScoreMetric.MAS -> entry.masScore
+                UnifiedScoreMetric.MAS -> entry.tsScore
                 null -> entry.totalScore
             }
             if (value != null) {
@@ -605,8 +605,8 @@ fun InlineSectionScoreBadge(
         } else if (metric == UnifiedScoreMetric.MAS) {
             val activeEmas = cfg.priceVsMaRules.count { it.enabled }
             val totalEmas = cfg.priceVsMaRules.size
-            val masPart = avgScore?.let { "MAS $it" } ?: "MAS —"
-            if (totalEmas > 0 && activeEmas > 0) "$activeEmas/$totalEmas EMAs • $masPart" else masPart
+            val tsPart = avgScore?.let { "TS $it" } ?: "TS —"
+            if (totalEmas > 0 && activeEmas > 0) "$activeEmas/$totalEmas EMAs • $tsPart" else tsPart
         } else {
             val valText = avgScore?.toString() ?: "—"
             "${metric.shortLabel} $valText"

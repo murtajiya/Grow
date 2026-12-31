@@ -59,12 +59,12 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * Shared AMOLED-friendly heatmap colors for UVGE `0..100` scores across Portfolio Cards,
- * Table View columns, Peer Comparison, and Stock Detail:
- * - Strong Green `>= 75`
- * - Light Green / Teal `60–74`
- * - Amber `45–59`
- * - Soft Red / Gray `< 45`
+ * Shared AMOLED-friendly heatmap colors for UVGE `0..100` price-confirmed scores across Portfolio
+ * Cards, Table View columns, Peer Comparison, and Stock Detail:
+ * - Strong Bullish Emerald `>= 75`
+ * - Bullish Green / Teal `60–74`
+ * - Neutral / Mild Amber `40–59`
+ * - Bearish / Distribution Red `< 40`
  * - Muted neutral when unavailable (`null`)
  */
 fun vgMtfHeatmapColors(
@@ -77,7 +77,7 @@ fun vgMtfHeatmapColors(
         (if (isDark) Color(0xFF064E3B).copy(alpha = 0.72f) else Color(0xFFD1FAE5))
     score >= 60 -> (if (isDark) Color(0xFF2DD4BF) else Color(0xFF0F766E)) to
         (if (isDark) Color(0xFF134E4A).copy(alpha = 0.65f) else Color(0xFFCCFBF1))
-    score >= 45 -> (if (isDark) Color(0xFFFBBF24) else Color(0xFFB45309)) to
+    score >= 40 -> (if (isDark) Color(0xFFFBBF24) else Color(0xFFB45309)) to
         (if (isDark) Color(0xFF78350F).copy(alpha = 0.48f) else Color(0xFFFEF3C7))
     else -> (if (isDark) Color(0xFFF87171) else Color(0xFFB91C1C)) to
         (if (isDark) Color(0xFF451A1A).copy(alpha = 0.55f) else Color(0xFFFEE2E2))
@@ -249,17 +249,26 @@ fun VgMtfDetailCard(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                        val dirLabel = when (activeSnap?.priceDirection) {
+                            "BULLISH" -> " • Bullish Vol"
+                            "MILD_BULLISH" -> " • Mild"
+                            "BEARISH" -> " • Bearish Vol"
+                            else -> ""
+                        }
+                        val rawNote = if (activeSnap?.rawScore != null && activeSnap.rawScore != activeSnap.score) {
+                            " (Raw ${activeSnap.rawScore})"
+                        } else ""
                         val alignNote = when {
                             (activeSnap == null || !activeSnap.hasData) && isLoading -> "Loading ${selectedTf.label} candle volume…"
                             activeSnap == null || !activeSnap.hasData -> "Waiting for cached ${selectedTf.label} candles"
-                            selectedTf.isIntraday -> "Current ${selectedTf.label} candle vs prev & SMA vol"
-                            selectedTf == VgTimeframe.W1 -> "Current week vs prev week & SMA vol"
-                            else -> "Current day vs prev day & SMA vol"
+                            selectedTf.isIntraday -> "Current ${selectedTf.label} candle vs prev & SMA$dirLabel$rawNote"
+                            selectedTf == VgTimeframe.W1 -> "Current week vs prev week & SMA$dirLabel$rawNote"
+                            else -> "Current day vs prev day & SMA$dirLabel$rawNote"
                         }
                         Text(
                             text = alignNote,
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
-                            color = marketColors.subtleText,
+                            color = if (activeSnap?.priceDirection == "BEARISH") marketColors.loss else marketColors.subtleText,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -274,9 +283,14 @@ fun VgMtfDetailCard(
                         color = badgeBg,
                         border = BorderStroke(0.6.dp, badgeFg.copy(alpha = 0.35f))
                     ) {
+                        val badgeSuffix = when (activeSnap?.priceDirection) {
+                            "BEARISH" -> " • Dist"
+                            "BULLISH" -> " • Bull"
+                            else -> ""
+                        }
                         Text(
                             text = if (activeSnap != null && activeSnap.hasData) {
-                                "${selectedTf.shortLabel} ${activeSnap.score}/100 • ${activeSnap.volumeBand.label}"
+                                "${selectedTf.shortLabel} ${activeSnap.score}/100$badgeSuffix"
                             } else {
                                 "${selectedTf.shortLabel} —"
                             },

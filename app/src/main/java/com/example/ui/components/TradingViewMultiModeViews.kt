@@ -12,6 +12,8 @@ import com.example.data.repository.UnifiedVolumeGainerSnapshot
 import com.example.data.repository.VgTimeframe
 import com.example.data.repository.VolumeGainerEngine
 import com.example.data.repository.VolumeGainerMetric
+import com.example.data.repository.AnalystRatingHub
+import com.example.data.repository.AnalystRatingSnapshot
 import com.example.data.repository.VolumeGainerResult
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
@@ -48,27 +50,32 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.ArrowDropUp
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Newspaper
-import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.ShowChart
 import androidx.compose.material.icons.rounded.TableChart
 import androidx.compose.material.icons.rounded.ViewAgenda
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -96,6 +103,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -148,6 +156,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -219,7 +228,9 @@ data class MultiModeStockItem(
     val technicalsByTimeframe: Map<ChartTimeframe, TechnicalSummary> = emptyMap(),
     val fs: Int = 0,
     val rs: Int? = null,
+    val returnYtd: Double? = null,
     val return3Y: Double? = null,
+    val return5Y: Double? = null,
     val fPct: Double? = null,
     val ss: Int? = null,
     val ms: Int? = null,
@@ -239,6 +250,14 @@ data class MultiModeStockItem(
     val rocePct: Double? = null,
     val growthPct: Double? = null,
     val marginDeltaPct: Double? = null,
+    val marketCapCr: Long? = null,
+    val debtToEquity: Double? = null,
+    val salesGrowthPct: Double? = null,
+    val profitGrowthPct: Double? = null,
+    val opmPct: Double? = null,
+    val npmPct: Double? = null,
+    val ebitdaMarginPct: Double? = null,
+    val opmVsSectorPct: Double? = null,
     val attributes: List<String> = emptyList()
 )
 
@@ -382,8 +401,14 @@ fun IntradayStock.toMultiModeStockItem(): MultiModeStockItem {
         technicalsByTimeframe = technicalsByTimeframe,
         fs = unified.fsScore,
         rs = unified.rsScore,
+        returnYtd = resolveYtdReturnFromCandles(
+            candlesByTimeframe[ChartTimeframe.D1].orEmpty().ifEmpty { candles },
+            lastPrice
+        ),
         return3Y = unified.rsSummary.return3Y?.takeIf { it.isFinite() }
             ?: returnSummary.return3Y?.takeIf { it.isFinite() },
+        return5Y = unified.rsSummary.return5Y?.takeIf { it.isFinite() }
+            ?: returnSummary.return5Y?.takeIf { it.isFinite() },
         fPct = unified.ssSummary.pdfQoqPct?.takeIf { it.isFinite() },
         ss = unified.ssScore,
         ms = unified.msScore,
@@ -401,7 +426,19 @@ fun IntradayStock.toMultiModeStockItem(): MultiModeStockItem {
             ?: fundamentalSummary.metrics.epsTtmGrowthPct
             ?: fundamentalSummary.metrics.salesTtmGrowthPct
             ?: fundamentalSummary.metrics.yoyGrowthPct.takeIf { it != 0.0 })?.takeIf { it.isFinite() },
-        marginDeltaPct = marginSummary.marginDeltaPct?.takeIf { it.isFinite() }
+        marginDeltaPct = marginSummary.marginDeltaPct?.takeIf { it.isFinite() },
+        marketCapCr = metadata.marketCapCr.takeIf { it > 0L },
+        debtToEquity = fundamentalSummary.metrics.debtToEquity?.takeIf { it.isFinite() },
+        salesGrowthPct = (fundamentalSummary.metrics.salesTtmGrowthPct
+            ?: fundamentalSummary.metrics.salesYoyGrowthPct
+            ?: fundamentalSummary.metrics.salesQoqYoyGrowthPct)?.takeIf { it.isFinite() },
+        profitGrowthPct = (fundamentalSummary.metrics.profitTtmGrowthPct
+            ?: fundamentalSummary.metrics.profitYoyGrowthPct
+            ?: fundamentalSummary.metrics.epsTtmGrowthPct)?.takeIf { it.isFinite() },
+        opmPct = (unified.msSummary.opmPct ?: fundamentalSummary.metrics.operatingMarginPct)?.takeIf { it.isFinite() },
+        npmPct = (unified.msSummary.npmPct ?: fundamentalSummary.metrics.netMarginPct)?.takeIf { it.isFinite() },
+        ebitdaMarginPct = (unified.msSummary.ebitdaMarginPct ?: fundamentalSummary.metrics.ebitdaMarginPct)?.takeIf { it.isFinite() },
+        opmVsSectorPct = unified.msSummary.opmVsSectorPct?.takeIf { it.isFinite() }
     )
 }
 
@@ -435,8 +472,16 @@ fun PortfolioHoldingUi.toMultiModeStockItem(): MultiModeStockItem {
         technicalsByTimeframe = st?.technicalsByTimeframe.orEmpty(),
         fs = unified?.fsScore ?: 0,
         rs = unified?.rsScore,
+        returnYtd = st?.let {
+            resolveYtdReturnFromCandles(
+                it.candlesByTimeframe[ChartTimeframe.D1].orEmpty().ifEmpty { it.candles },
+                price
+            )
+        },
         return3Y = unified?.rsSummary?.return3Y?.takeIf { it.isFinite() }
             ?: st?.returnSummary?.return3Y?.takeIf { it.isFinite() },
+        return5Y = unified?.rsSummary?.return5Y?.takeIf { it.isFinite() }
+            ?: st?.returnSummary?.return5Y?.takeIf { it.isFinite() },
         fPct = unified?.ssSummary?.pdfQoqPct?.takeIf { it.isFinite() },
         ss = unified?.ssScore,
         ms = unified?.msScore,
@@ -454,7 +499,19 @@ fun PortfolioHoldingUi.toMultiModeStockItem(): MultiModeStockItem {
             (fm.profitTtmGrowthPct ?: fm.epsTtmGrowthPct ?: fm.salesTtmGrowthPct ?: fm.yoyGrowthPct.takeIf { it != 0.0 })
                 ?.takeIf { it.isFinite() }
         },
-        marginDeltaPct = st?.marginSummary?.marginDeltaPct?.takeIf { it.isFinite() }
+        marginDeltaPct = st?.marginSummary?.marginDeltaPct?.takeIf { it.isFinite() },
+        marketCapCr = st?.metadata?.marketCapCr?.takeIf { it > 0L },
+        debtToEquity = st?.fundamentalSummary?.metrics?.debtToEquity?.takeIf { it.isFinite() },
+        salesGrowthPct = st?.fundamentalSummary?.metrics?.let { fm ->
+            (fm.salesTtmGrowthPct ?: fm.salesYoyGrowthPct ?: fm.salesQoqYoyGrowthPct)?.takeIf { it.isFinite() }
+        },
+        profitGrowthPct = st?.fundamentalSummary?.metrics?.let { fm ->
+            (fm.profitTtmGrowthPct ?: fm.profitYoyGrowthPct ?: fm.epsTtmGrowthPct)?.takeIf { it.isFinite() }
+        },
+        opmPct = (unified?.msSummary?.opmPct ?: st?.fundamentalSummary?.metrics?.operatingMarginPct)?.takeIf { it.isFinite() },
+        npmPct = (unified?.msSummary?.npmPct ?: st?.fundamentalSummary?.metrics?.netMarginPct)?.takeIf { it.isFinite() },
+        ebitdaMarginPct = (unified?.msSummary?.ebitdaMarginPct ?: st?.fundamentalSummary?.metrics?.ebitdaMarginPct)?.takeIf { it.isFinite() },
+        opmVsSectorPct = unified?.msSummary?.opmVsSectorPct?.takeIf { it.isFinite() }
     )
 }
 
@@ -482,7 +539,7 @@ fun rememberPersistedTradingViewMode(
 }
 
 @Composable
-private fun rememberPersistedTableTsTimeframe(
+internal fun rememberPersistedTableTsTimeframe(
     tabKey: String,
     defaultTimeframe: ChartTimeframe = ChartTimeframe.M15,
     syncedTsTimeframe: ChartTimeframe? = null,
@@ -514,7 +571,7 @@ private fun rememberPersistedTableTsTimeframe(
 }
 
 @Composable
-private fun rememberPersistedTableVgTimeframe(
+internal fun rememberPersistedTableVgTimeframe(
     tabKey: String,
     defaultTimeframe: VgTimeframe = VgTimeframe.M15
 ): Pair<VgTimeframe, (VgTimeframe) -> Unit> {
@@ -535,7 +592,7 @@ private fun rememberPersistedTableVgTimeframe(
 }
 
 @Composable
-private fun rememberPersistedTableVgMetric(
+internal fun rememberPersistedTableVgMetric(
     tabKey: String,
     defaultMetric: VolumeGainerMetric = VolumeGainerMetric.PREV
 ): Pair<VolumeGainerMetric, (VolumeGainerMetric) -> Unit> {
@@ -555,6 +612,118 @@ private fun rememberPersistedTableVgMetric(
         }
     }
     return metric to onSelect
+}
+
+@Composable
+internal fun rememberPersistedAttrFilterMatchAll(
+    tabKey: String,
+    defaultValue: Boolean = false
+): Pair<Boolean, (Boolean) -> Unit> {
+    val context = LocalContext.current
+    val store = remember(context) { FastLocalStateStore(context.applicationContext) }
+    var matchAll by remember(tabKey) {
+        mutableStateOf(store.getAttrFilterMatchAll(tabKey, defaultValue))
+    }
+    val onSelect: (Boolean) -> Unit = remember(tabKey, store) {
+        { next ->
+            matchAll = next
+            store.saveAttrFilterMatchAll(tabKey, next)
+        }
+    }
+    return matchAll to onSelect
+}
+
+@Composable
+internal fun rememberPersistedAttrFilterMinMatch(
+    tabKey: String,
+    defaultValue: Int = 1
+): Pair<Int, (Int) -> Unit> {
+    val context = LocalContext.current
+    val store = remember(context) { FastLocalStateStore(context.applicationContext) }
+    var minMatch by remember(tabKey) {
+        mutableStateOf(store.getAttrFilterMinMatch(tabKey, defaultValue).coerceAtLeast(1))
+    }
+    val onSelect: (Int) -> Unit = remember(tabKey, store) {
+        { next ->
+            val clamped = next.coerceAtLeast(1)
+            minMatch = clamped
+            store.saveAttrFilterMinMatch(tabKey, clamped)
+        }
+    }
+    return minMatch to onSelect
+}
+
+internal enum class TableReturnPeriod(val label: String, val shortLabel: String) {
+    YTD("YTD%", "YTD"),
+    Y3("3Y%", "3Y"),
+    Y5("5Y%", "5Y")
+}
+
+@Composable
+internal fun rememberPersistedTableReturnPeriod(
+    tabKey: String,
+    defaultPeriod: TableReturnPeriod = TableReturnPeriod.Y3
+): Pair<TableReturnPeriod, (TableReturnPeriod) -> Unit> {
+    val context = LocalContext.current
+    val store = remember(context) { FastLocalStateStore(context.applicationContext) }
+    var period by remember(tabKey) {
+        val raw = store.getTableReturnPeriod(tabKey)
+        val parsed = raw?.let { name -> runCatching { TableReturnPeriod.valueOf(name) }.getOrNull() }
+        mutableStateOf(parsed ?: defaultPeriod)
+    }
+    val onSelect: (TableReturnPeriod) -> Unit = remember(tabKey, store) {
+        { next ->
+            period = next
+            store.saveTableReturnPeriod(tabKey, next.name)
+        }
+    }
+    return period to onSelect
+}
+
+internal fun resolveYtdReturnFromCandles(candles: List<OhlcCandle>, ltp: Double): Double? {
+    if (!ltp.isFinite() || ltp <= 0.0 || candles.isEmpty()) return null
+    val ist = java.util.TimeZone.getTimeZone("Asia/Kolkata")
+    val cal = java.util.Calendar.getInstance(ist)
+    val sorted = candles.asSequence()
+        .filter { it.timestampSec > 0L && it.close.isFinite() && it.close > 0.0 }
+        .sortedBy { it.timestampSec }
+        .toList()
+    if (sorted.isEmpty()) return null
+    cal.timeInMillis = sorted.last().timestampSec * 1000L
+    val currentYear = cal.get(java.util.Calendar.YEAR)
+    var prevYearLastClose: Double? = null
+    var currYearFirstClose: Double? = null
+    for (c in sorted) {
+        cal.timeInMillis = c.timestampSec * 1000L
+        val yr = cal.get(java.util.Calendar.YEAR)
+        if (yr < currentYear) {
+            prevYearLastClose = c.close
+        } else if (yr == currentYear && currYearFirstClose == null) {
+            currYearFirstClose = c.close
+            break
+        }
+    }
+    val baseClose = prevYearLastClose ?: currYearFirstClose ?: return null
+    if (!baseClose.isFinite() || baseClose <= 0.0) return null
+    return ((ltp - baseClose) / baseClose) * 100.0
+}
+
+internal fun MultiModeStockItem.returnPctFor(
+    period: TableReturnPeriod,
+    unified: com.example.domain.indicator.StockScores?
+): Double? = when (period) {
+    TableReturnPeriod.YTD -> returnYtd?.takeIf { it.isFinite() }
+        ?: resolveYtdReturnFromCandles(initialCandles, ltp)?.takeIf { it.isFinite() }
+    TableReturnPeriod.Y3 -> if (unified != null) {
+        unified.rsSummary.return3Y?.takeIf { it.isFinite() }
+    } else {
+        return3Y?.takeIf { it.isFinite() }
+    }
+    TableReturnPeriod.Y5 -> if (unified != null) {
+        unified.rsSummary.return5Y?.takeIf { it.isFinite() }
+    } else {
+        return5Y?.takeIf { it.isFinite() }
+    }
 }
 
 @Composable
@@ -685,6 +854,7 @@ fun tableColumnHeaderColor(col: CompactTableColumn, isDark: Boolean): Color = wh
     CompactTableColumn.DETECTED -> if (isDark) Color(0xFF94A3B8) else Color(0xFF475569)  // Slate
     CompactTableColumn.ATTRIBUTES -> if (isDark) Color(0xFF34D399) else Color(0xFF059669)
     CompactTableColumn.VG -> if (isDark) Color(0xFF2DD4BF) else Color(0xFF0F766E)
+    CompactTableColumn.AR -> if (isDark) Color(0xFF34D399) else Color(0xFF047857)         // Emerald
     CompactTableColumn.LEADERSHIP -> if (isDark) Color(0xFFF59E0B) else Color(0xFFB45309) // Gold/Amber
 }
 
@@ -707,6 +877,8 @@ fun TradingViewMultiModeContainer(
     collapsibleHeatmapTitle: String? = null,
     watchlistSymbols: Set<String> = emptySet(),
     onToggleWatchlist: ((String) -> Unit)? = null,
+    onDeleteStock: ((String) -> Unit)? = null,
+    onAnalyzeClick: ((String) -> Unit)? = null,
     cardsContent: @Composable () -> Unit
 ) {
     Column(modifier = modifier.fillMaxSize()) {
@@ -728,6 +900,8 @@ fun TradingViewMultiModeContainer(
                     tabKey = tabKey,
                     watchlistSymbols = watchlistSymbols,
                     onToggleWatchlist = onToggleWatchlist,
+                    onDeleteStock = onDeleteStock,
+                    onAnalyzeClick = onAnalyzeClick,
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -759,7 +933,7 @@ fun TradingViewMultiModeContainer(
     }
 }
 
-private enum class CompactTableSortCol(val label: String) {
+internal enum class CompactTableSortCol(val label: String) {
     SYMBOL("Symbol"),
     CHG("1D%"),
     PNL("P&L%"),
@@ -778,7 +952,8 @@ private enum class CompactTableSortCol(val label: String) {
     MS("MS"),
     MAS("MAS"),
     TOTAL("OSS"),
-    VG("VG")
+    VG("VG"),
+    AR("AR")
 }
 
 /**
@@ -793,30 +968,32 @@ enum class CompactTableColumn(
     val screenerOnly: Boolean = false,
     val peerAllowed: Boolean = false
 ) {
-    // Universal fixed sequence across ALL tables:
-    // Symbol | LTP (pinned left) | D% | OSS | FS | MS | RS | SS | TS (MTF▾) | MAS | VG (MTF▾) | Leadership
-    CHG_1D("D%"),
+    // Canonical sequence across ALL tables:
+    // Symbol | D% | TS (MTF▾) | VG (MTF▾) | VG% | H% | L% | OSS | FS▾ | MS▾ | RS▾ | SS▾ | AR | SSA
+    CHG_1D("D%", peerAllowed = true),
+    TS("TS MTF", peerAllowed = true),
+    VG("VG MTF", peerAllowed = true),
+    VOL_PCT("VG%", peerAllowed = true),
+    HIGH_52W("H%", peerAllowed = true),
+    LOW_52W("L%", peerAllowed = true),
     TOTAL("OSS", peerAllowed = true),
     FS("FS", peerAllowed = true),
     MS("MS", peerAllowed = true),
     RS("RS", peerAllowed = true),
     SS("SS", peerAllowed = true),
-    TS("TS MTF", peerAllowed = true),
-    MAS("MAS", peerAllowed = true),
-    VG("VG MTF", peerAllowed = true),
-    LEADERSHIP("Leadership", peerAllowed = true),
-    // Additional optional / context columns preserved in Customize Columns
+    AR("AR", peerAllowed = true),
+    LEADERSHIP("SSA", peerAllowed = true),
+    // Context / optional columns
     PNL("P&L%", portfolioOnly = true),
     SOURCE("Source", newStocksOnly = true),
     DETECTED("Detected", newStocksOnly = true),
-    VOL_PCT("Vol %"),
-    HIGH_52W("52W High ↓"),
-    LOW_52W("52W Low ↑"),
-    F_PCT("F%", peerAllowed = true),
+    F_PCT("F%"),
     RET_3Y("3Y%"),
+    MAS("MAS"),
     ATTRIBUTES("Attributes", screenerOnly = true);
 
     fun isApplicable(isPortfolio: Boolean, showNewStocksColumns: Boolean): Boolean = when {
+        this == MAS || this == RET_3Y -> false
         portfolioOnly -> isPortfolio
         newStocksOnly -> showNewStocksColumns
         screenerOnly -> !isPortfolio && !showNewStocksColumns
@@ -825,10 +1002,70 @@ enum class CompactTableColumn(
 
     companion object {
         val canonicalPeerColumns: List<CompactTableColumn> = listOf(
-            TOTAL, FS, MS, RS, SS, TS, MAS, VG, LEADERSHIP
+            CHG_1D, TS, VG, VOL_PCT, HIGH_52W, LOW_52W, TOTAL, FS, MS, RS, SS, AR, LEADERSHIP
         )
     }
 }
+
+enum class CompactTableColumnGroup(val label: String) {
+    PERFORMANCE("Performance"),
+    TECHNICAL_VOLUME("Technical & Volume"),
+    FUNDAMENTALS("Fundamentals & Valuation"),
+    SHAREHOLDING("Shareholding"),
+    RATINGS_ATTRIBUTES("Ratings & Attributes")
+}
+
+val CompactTableColumn.group: CompactTableColumnGroup
+    get() = when (this) {
+        CompactTableColumn.CHG_1D,
+        CompactTableColumn.PNL,
+        CompactTableColumn.HIGH_52W,
+        CompactTableColumn.LOW_52W,
+        CompactTableColumn.RET_3Y -> CompactTableColumnGroup.PERFORMANCE
+
+        CompactTableColumn.TS,
+        CompactTableColumn.VG,
+        CompactTableColumn.VOL_PCT,
+        CompactTableColumn.MAS -> CompactTableColumnGroup.TECHNICAL_VOLUME
+
+        CompactTableColumn.TOTAL,
+        CompactTableColumn.FS,
+        CompactTableColumn.MS,
+        CompactTableColumn.RS -> CompactTableColumnGroup.FUNDAMENTALS
+
+        CompactTableColumn.SS,
+        CompactTableColumn.F_PCT -> CompactTableColumnGroup.SHAREHOLDING
+
+        CompactTableColumn.AR,
+        CompactTableColumn.LEADERSHIP,
+        CompactTableColumn.ATTRIBUTES,
+        CompactTableColumn.SOURCE,
+        CompactTableColumn.DETECTED -> CompactTableColumnGroup.RATINGS_ATTRIBUTES
+    }
+
+val CompactTableColumn.shortDescription: String
+    get() = when (this) {
+        CompactTableColumn.CHG_1D -> "Daily % change"
+        CompactTableColumn.TS -> "Multi-timeframe Technical Score"
+        CompactTableColumn.VG -> "Price-aware Volume Gainer score"
+        CompactTableColumn.VOL_PCT -> "Raw volume % vs previous / SMA"
+        CompactTableColumn.HIGH_52W -> "% below 52-week high"
+        CompactTableColumn.LOW_52W -> "% above 52-week low"
+        CompactTableColumn.TOTAL -> "Overall Stock Score (0–100)"
+        CompactTableColumn.FS -> "Fundamentals score & ratios"
+        CompactTableColumn.MS -> "Margin score & trends"
+        CompactTableColumn.RS -> "Return score & periods"
+        CompactTableColumn.SS -> "Shareholding score & trends"
+        CompactTableColumn.AR -> "Analyst consensus rating (≤90d)"
+        CompactTableColumn.LEADERSHIP -> "Sector / industry leadership & badges"
+        CompactTableColumn.PNL -> "Unrealized P&L %"
+        CompactTableColumn.SOURCE -> "Origin screener name"
+        CompactTableColumn.DETECTED -> "First detected timestamp"
+        CompactTableColumn.F_PCT -> "QoQ holding delta %"
+        CompactTableColumn.RET_3Y -> "3-year return %"
+        CompactTableColumn.MAS -> "Moving average score"
+        CompactTableColumn.ATTRIBUTES -> "Attribute tags under symbol"
+    }
 
 private fun CompactTableSortCol.toTableColumn(): CompactTableColumn? = when (this) {
     CompactTableSortCol.SYMBOL -> null
@@ -850,6 +1087,7 @@ private fun CompactTableSortCol.toTableColumn(): CompactTableColumn? = when (thi
     CompactTableSortCol.MAS -> CompactTableColumn.MAS
     CompactTableSortCol.TOTAL -> CompactTableColumn.TOTAL
     CompactTableSortCol.VG -> CompactTableColumn.VG
+    CompactTableSortCol.AR -> CompactTableColumn.AR
 }
 
 /**
@@ -859,12 +1097,17 @@ private fun CompactTableSortCol.toTableColumn(): CompactTableColumn? = when (thi
  * Portfolio, Watchlist, New Stocks Watchlist, and Peer Comparison.
  */
 object TableColumnPreferences {
+    private const val CURRENT_SCHEMA_VER = 2
+    private val defaultHiddenColumns: Set<CompactTableColumn> = setOf(CompactTableColumn.F_PCT)
+
     @Volatile
     private var initialized = false
-    private val _hiddenColumns = MutableStateFlow<Set<CompactTableColumn>>(emptySet())
+    private val _hiddenColumns = MutableStateFlow<Set<CompactTableColumn>>(defaultHiddenColumns)
     val hiddenColumns: StateFlow<Set<CompactTableColumn>> = _hiddenColumns.asStateFlow()
 
-    private val _columnOrder = MutableStateFlow<List<CompactTableColumn>>(CompactTableColumn.entries)
+    private val _columnOrder = MutableStateFlow<List<CompactTableColumn>>(
+        CompactTableColumn.entries.filter { it != CompactTableColumn.MAS && it != CompactTableColumn.RET_3Y }
+    )
     val columnOrder: StateFlow<List<CompactTableColumn>> = _columnOrder.asStateFlow()
 
     private val _hiddenByTable = MutableStateFlow<Map<String, Set<CompactTableColumn>>>(emptyMap())
@@ -878,10 +1121,19 @@ object TableColumnPreferences {
         val seen = HashSet<CompactTableColumn>(CompactTableColumn.entries.size)
         for (name in rawNames) {
             val col = runCatching { CompactTableColumn.valueOf(name) }.getOrNull() ?: continue
+            if (col == CompactTableColumn.MAS || col == CompactTableColumn.RET_3Y) continue
             if (seen.add(col)) result.add(col)
         }
         for (col in CompactTableColumn.entries) {
-            if (seen.add(col)) result.add(col)
+            if (col == CompactTableColumn.MAS || col == CompactTableColumn.RET_3Y) continue
+            if (seen.add(col)) {
+                if (col == CompactTableColumn.AR) {
+                    val ssaIdx = result.indexOf(CompactTableColumn.LEADERSHIP)
+                    if (ssaIdx >= 0) result.add(ssaIdx, col) else result.add(col)
+                } else {
+                    result.add(col)
+                }
+            }
         }
         return result
     }
@@ -891,11 +1143,24 @@ object TableColumnPreferences {
         synchronized(this) {
             if (initialized) return
             val store = FastLocalStateStore(context.applicationContext)
-            val rawHidden = store.getTableHiddenColumns()
-            _hiddenColumns.value = rawHidden.mapNotNull { name ->
-                runCatching { CompactTableColumn.valueOf(name) }.getOrNull()
-            }.toSet()
-            _columnOrder.value = normalizeOrder(store.getTableColumnOrder())
+            val savedVer = store.getTableColumnSchemaVersion()
+            if (savedVer < CURRENT_SCHEMA_VER) {
+                store.clearAllTableColumnOrders()
+                val migratedHidden = defaultHiddenColumns.mapTo(LinkedHashSet()) { it.name }
+                store.saveTableHiddenColumns(migratedHidden)
+                store.saveTableColumnOrder(emptyList())
+                store.saveTableColumnSchemaVersion(CURRENT_SCHEMA_VER)
+                _hiddenColumns.value = defaultHiddenColumns
+                _columnOrder.value = normalizeOrder(emptyList())
+                _hiddenByTable.value = emptyMap()
+                _orderByTable.value = emptyMap()
+            } else {
+                val rawHidden = store.getTableHiddenColumns()
+                _hiddenColumns.value = rawHidden.mapNotNull { name ->
+                    runCatching { CompactTableColumn.valueOf(name) }.getOrNull()
+                }.toSet()
+                _columnOrder.value = normalizeOrder(store.getTableColumnOrder())
+            }
             initialized = true
         }
     }
@@ -1028,18 +1293,19 @@ object TableColumnPreferences {
             store.clearTableColumnOverridesFor(tableKey)
         } else {
             val allKeys = (_hiddenByTable.value.keys + _orderByTable.value.keys).toSet()
-            _hiddenColumns.value = emptySet()
-            _columnOrder.value = CompactTableColumn.entries
+            _hiddenColumns.value = defaultHiddenColumns
+            _columnOrder.value = normalizeOrder(emptyList())
             _hiddenByTable.value = emptyMap()
             _orderByTable.value = emptyMap()
-            store.saveTableHiddenColumns(emptySet())
+            store.saveTableHiddenColumns(defaultHiddenColumns.mapTo(LinkedHashSet()) { it.name })
             store.saveTableColumnOrder(emptyList())
+            store.saveTableColumnSchemaVersion(CURRENT_SCHEMA_VER)
             allKeys.forEach { store.clearTableColumnOverridesFor(it) }
         }
     }
 }
 
-private fun ChartTimeframe.compactTableLabel(): String = when (this) {
+internal fun ChartTimeframe.compactTableLabel(): String = when (this) {
     ChartTimeframe.M1 -> "1m"
     ChartTimeframe.M5 -> "5m"
     ChartTimeframe.M10 -> "10m"
@@ -1050,21 +1316,21 @@ private fun ChartTimeframe.compactTableLabel(): String = when (this) {
     ChartTimeframe.W1 -> "1W"
 }
 
-private fun MultiModeStockItem.tsScoreFor(
+internal fun MultiModeStockItem.tsScoreFor(
     timeframe: ChartTimeframe,
     hubScores: Map<String, TechnicalScoreResult> = emptyMap()
 ): Int = TechnicalScoreHub.resolve(hubScores, symbol, timeframe)?.score
     ?: technicalsByTimeframe[timeframe]?.technicalScore
     ?: ts
 
-private fun MultiModeStockItem.tsRatingFor(
+internal fun MultiModeStockItem.tsRatingFor(
     timeframe: ChartTimeframe,
     hubScores: Map<String, TechnicalScoreResult> = emptyMap()
 ): ScoreRating = TechnicalScoreHub.resolve(hubScores, symbol, timeframe)?.scoreRating
     ?: technicalsByTimeframe[timeframe]?.technicalRating
     ?: TechnicalIndicators.ratingForScore(ts)
 
-private fun formatCompactVolPercent(volPct: Double?): String {
+internal fun formatCompactVolPercent(volPct: Double?): String {
     if (volPct == null || !volPct.isFinite()) return "—"
     val rounded = volPct.roundToLong()
     return when {
@@ -1078,7 +1344,29 @@ private fun formatCompactVolPercent(volPct: Double?): String {
     }
 }
 
-private fun formatCompact52WDownPercent(downPct: Double?): String {
+internal fun formatIndianShortVolume(volume: Long): String {
+    if (volume <= 0L) return ""
+    return when {
+        volume >= 10_000_000L -> {
+            val cr = volume / 10_000_000.0
+            if (cr >= 100.0) String.format(Locale.US, "%.0fCr", cr)
+            else String.format(Locale.US, "%.1fCr", cr).replace(".0Cr", "Cr")
+        }
+        volume >= 100_000L -> {
+            val l = volume / 100_000.0
+            if (l >= 100.0) String.format(Locale.US, "%.0fL", l)
+            else String.format(Locale.US, "%.1fL", l).replace(".0L", "L")
+        }
+        volume >= 1_000L -> {
+            val k = volume / 1_000.0
+            if (k >= 100.0) String.format(Locale.US, "%.0fK", k)
+            else String.format(Locale.US, "%.1fK", k).replace(".0K", "K")
+        }
+        else -> volume.toString()
+    }
+}
+
+internal fun formatCompact52WDownPercent(downPct: Double?): String {
     if (downPct == null || !downPct.isFinite()) return "—"
     return when {
         downPct < 0.05 -> "0.0%"
@@ -1087,7 +1375,7 @@ private fun formatCompact52WDownPercent(downPct: Double?): String {
     }
 }
 
-private fun formatCompact52WUpPercent(upPct: Double?): String {
+internal fun formatCompact52WUpPercent(upPct: Double?): String {
     if (upPct == null || !upPct.isFinite()) return "—"
     return when {
         upPct < 0.05 -> "0.0%"
@@ -1097,7 +1385,7 @@ private fun formatCompact52WUpPercent(upPct: Double?): String {
     }
 }
 
-private fun MultiModeStockItem.vgChangePctFor(
+internal fun MultiModeStockItem.vgChangePctFor(
     metric: VolumeGainerMetric,
     vgMap: Map<String, VolumeGainerResult>
 ): Double? {
@@ -1105,7 +1393,7 @@ private fun MultiModeStockItem.vgChangePctFor(
     return resolved?.changePercentFor(metric)?.takeIf { it.isFinite() }
 }
 
-private fun sortCompactTableItems(
+internal fun sortCompactTableItems(
     items: List<MultiModeStockItem>,
     sortCol: CompactTableSortCol,
     sortAsc: Boolean,
@@ -1115,35 +1403,76 @@ private fun sortCompactTableItems(
     vgMap: Map<String, VolumeGainerResult> = emptyMap(),
     unifiedMap: Map<String, com.example.domain.indicator.StockScores> = emptyMap(),
     uvgMap: Map<String, UnifiedVolumeGainerSnapshot> = emptyMap(),
-    vgTimeframe: VgTimeframe = VgTimeframe.M15
+    vgTimeframe: VgTimeframe = VgTimeframe.M15,
+    returnPeriod: TableReturnPeriod = TableReturnPeriod.Y3,
+    fsMetric: FsSubMetric = FsSubMetric.SCORE,
+    msMetric: MsSubMetric = MsSubMetric.SCORE,
+    rsMetric: RsSubMetric = RsSubMetric.SCORE,
+    ssMetric: SsSubMetric = SsSubMetric.SCORE,
+    analystRatings: Map<String, AnalystRatingSnapshot> = emptyMap()
 ): List<MultiModeStockItem> {
     if (items.isEmpty()) return emptyList()
     val unique = items.distinctBy { it.symbol }
-    fun fsOf(item: MultiModeStockItem): Int =
-        com.example.domain.indicator.UnifiedScoreEngine.resolve(unifiedMap, item.symbol)?.fsScore ?: item.fs
-    fun rsOf(item: MultiModeStockItem): Int? {
+    fun fsValOf(item: MultiModeStockItem): Double? {
         val u = com.example.domain.indicator.UnifiedScoreEngine.resolve(unifiedMap, item.symbol)
-        return if (u != null) u.rsScore else item.rs
+        return resolveFsSubMetricValue(
+            metric = fsMetric,
+            scores = u,
+            fallbackFs = item.fs,
+            fallbackRoe = item.roePct,
+            fallbackRoce = item.rocePct,
+            fallbackPe = item.peRatio,
+            fallbackPb = item.pbRatio,
+            fallbackDebtEq = item.debtToEquity,
+            fallbackSalesGrowth = item.salesGrowthPct,
+            fallbackProfitGrowth = item.profitGrowthPct ?: item.growthPct,
+            fallbackMarketCapCr = item.marketCapCr
+        )
     }
-    fun ret3yOf(item: MultiModeStockItem): Double? {
+    fun rsValOf(item: MultiModeStockItem): Double? {
         val u = com.example.domain.indicator.UnifiedScoreEngine.resolve(unifiedMap, item.symbol)
-        return if (u != null) u.rsSummary.return3Y?.takeIf { it.isFinite() } else item.return3Y?.takeIf { it.isFinite() }
+        return resolveRsSubMetricValue(
+            metric = rsMetric,
+            scores = u,
+            fallbackRs = item.rs,
+            fallbackYtd = item.returnYtd,
+            fallback3Y = item.return3Y,
+            fallback5Y = item.return5Y
+        )
+    }
+    fun retOf(item: MultiModeStockItem): Double? {
+        val u = com.example.domain.indicator.UnifiedScoreEngine.resolve(unifiedMap, item.symbol)
+        return item.returnPctFor(returnPeriod, u)
     }
     fun fPctOf(item: MultiModeStockItem): Double? {
         val u = com.example.domain.indicator.UnifiedScoreEngine.resolve(unifiedMap, item.symbol)
         return if (u != null) u.ssSummary.pdfQoqPct?.takeIf { it.isFinite() } else item.fPct?.takeIf { it.isFinite() }
     }
-    fun ssOf(item: MultiModeStockItem): Int? {
+    fun ssValOf(item: MultiModeStockItem): Double? {
         val u = com.example.domain.indicator.UnifiedScoreEngine.resolve(unifiedMap, item.symbol)
-        return if (u != null) u.ssScore else item.ss
+        return resolveSsSubMetricValue(
+            metric = ssMetric,
+            scores = u,
+            fallbackSs = item.ss,
+            fallbackFPct = item.fPct
+        )
     }
-    fun msOf(item: MultiModeStockItem): Int? {
+    fun msValOf(item: MultiModeStockItem): Double? {
         val u = com.example.domain.indicator.UnifiedScoreEngine.resolve(unifiedMap, item.symbol)
-        return if (u != null) u.msScore else item.ms
+        return resolveMsSubMetricValue(
+            metric = msMetric,
+            scores = u,
+            fallbackMs = item.ms,
+            fallbackOpm = item.opmPct,
+            fallbackNpm = item.npmPct,
+            fallbackEbitda = item.ebitdaMarginPct,
+            fallbackMarginDelta = item.marginDeltaPct,
+            fallbackOpmVsSector = item.opmVsSectorPct
+        )
     }
     fun masOf(item: MultiModeStockItem): Int? {
         val u = com.example.domain.indicator.UnifiedScoreEngine.resolve(unifiedMap, item.symbol)
-        return if (u != null) u.masScore else item.mas
+        return if (u != null) u.tsScore else item.ts
     }
     fun totalOf(item: MultiModeStockItem): Int? {
         val u = com.example.domain.indicator.UnifiedScoreEngine.resolve(unifiedMap, item.symbol)
@@ -1213,21 +1542,24 @@ private fun sortCompactTableItems(
             else compareByDescending { it.tsScoreFor(tsTimeframe, hubScores) }
         )
         CompactTableSortCol.FS -> unique.sortedWith(
-            if (sortAsc) compareBy { fsOf(it) }
-            else compareByDescending { fsOf(it) }
+            compareBy<MultiModeStockItem> { fsValOf(it) == null }
+                .thenComparing(
+                    if (sortAsc) compareBy { fsValOf(it) ?: 0.0 }
+                    else compareByDescending { fsValOf(it) ?: 0.0 }
+                )
         )
         CompactTableSortCol.RS -> unique.sortedWith(
-            compareBy<MultiModeStockItem> { rsOf(it) == null }
+            compareBy<MultiModeStockItem> { rsValOf(it) == null }
                 .thenComparing(
-                    if (sortAsc) compareBy { rsOf(it) ?: 0 }
-                    else compareByDescending { rsOf(it) ?: 0 }
+                    if (sortAsc) compareBy { rsValOf(it) ?: 0.0 }
+                    else compareByDescending { rsValOf(it) ?: 0.0 }
                 )
         )
         CompactTableSortCol.RET_3Y -> unique.sortedWith(
-            compareBy<MultiModeStockItem> { ret3yOf(it) == null }
+            compareBy<MultiModeStockItem> { retOf(it) == null }
                 .thenComparing(
-                    if (sortAsc) compareBy { ret3yOf(it) ?: 0.0 }
-                    else compareByDescending { ret3yOf(it) ?: 0.0 }
+                    if (sortAsc) compareBy { retOf(it) ?: 0.0 }
+                    else compareByDescending { retOf(it) ?: 0.0 }
                 )
         )
         CompactTableSortCol.F_PCT -> unique.sortedWith(
@@ -1238,17 +1570,17 @@ private fun sortCompactTableItems(
                 )
         )
         CompactTableSortCol.SS -> unique.sortedWith(
-            compareBy<MultiModeStockItem> { ssOf(it) == null }
+            compareBy<MultiModeStockItem> { ssValOf(it) == null }
                 .thenComparing(
-                    if (sortAsc) compareBy { ssOf(it) ?: 0 }
-                    else compareByDescending { ssOf(it) ?: 0 }
+                    if (sortAsc) compareBy { ssValOf(it) ?: 0.0 }
+                    else compareByDescending { ssValOf(it) ?: 0.0 }
                 )
         )
         CompactTableSortCol.MS -> unique.sortedWith(
-            compareBy<MultiModeStockItem> { msOf(it) == null }
+            compareBy<MultiModeStockItem> { msValOf(it) == null }
                 .thenComparing(
-                    if (sortAsc) compareBy { msOf(it) ?: 0 }
-                    else compareByDescending { msOf(it) ?: 0 }
+                    if (sortAsc) compareBy { msValOf(it) ?: 0.0 }
+                    else compareByDescending { msValOf(it) ?: 0.0 }
                 )
         )
         CompactTableSortCol.MAS -> unique.sortedWith(
@@ -1273,6 +1605,20 @@ private fun sortCompactTableItems(
                 else compareByDescending { UnifiedVolumeGainerEngine.resolve(uvgMap, it.symbol)?.scoreFor(vgTimeframe) ?: 0 }
             )
         )
+        CompactTableSortCol.AR -> {
+            val nowMs = System.currentTimeMillis()
+            unique.sortedWith(
+                compareBy<MultiModeStockItem> {
+                    AnalystRatingHub.resolveFreshForSort(analystRatings, it.symbol, nowMs) == null
+                }.thenComparing(
+                    if (sortAsc) compareBy {
+                        AnalystRatingHub.resolveFreshForSort(analystRatings, it.symbol, nowMs)?.sortScore() ?: 0.0
+                    } else compareByDescending {
+                        AnalystRatingHub.resolveFreshForSort(analystRatings, it.symbol, nowMs)?.sortScore() ?: 0.0
+                    }
+                )
+            )
+        }
     }
 }
 
@@ -1301,6 +1647,30 @@ fun TradingViewCompactTable(
     val marketColors = LocalMarketColors.current
     val context = LocalContext.current
     remember(context, tabKey) { TableColumnPreferences.ensureTableLoaded(context, tabKey) }
+    LaunchedEffect(context) {
+        AnalystRatingHub.attachPreferencesStore(FastLocalStateStore(context.applicationContext))
+    }
+    val analystRatings by AnalystRatingHub.ratings.collectAsStateWithLifecycle()
+    val refreshingArSymbols by AnalystRatingHub.refreshingSymbols.collectAsStateWithLifecycle()
+    val tableScope = rememberCoroutineScope()
+    val arHydrationSymbols = remember(items, isPortfolio) {
+        if (items.isEmpty()) emptyList()
+        else items.take(if (isPortfolio) 40 else 25).map { it.symbol }.distinct()
+    }
+    LaunchedEffect(arHydrationSymbols, context) {
+        if (arHydrationSymbols.isNotEmpty()) {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    com.example.GrowApplication.from(context)?.enrichmentRepository?.fetchLiveAnalystRatingsBatch(
+                        symbols = arHydrationSymbols,
+                        maxConcurrency = 3,
+                        maxBatchSize = 25,
+                        forceRefresh = false
+                    )
+                }
+            }
+        }
+    }
     val globalHidden by TableColumnPreferences.hiddenColumns.collectAsStateWithLifecycle()
     val globalOrder by TableColumnPreferences.columnOrder.collectAsStateWithLifecycle()
     val hiddenByTable by TableColumnPreferences.hiddenByTable.collectAsStateWithLifecycle()
@@ -1324,7 +1694,9 @@ fun TradingViewCompactTable(
         orderedApplicableColumns.filter { it !in hiddenColumns }
     }
     val isCustomOrder = remember(columnOrder) {
-        columnOrder != CompactTableColumn.entries
+        columnOrder != CompactTableColumn.entries.filter {
+            it != CompactTableColumn.MAS && it != CompactTableColumn.RET_3Y
+        }
     }
     val hiddenApplicableCount = orderedApplicableColumns.size - visibleOrderedColumns.size
     val applicableColumns = orderedApplicableColumns
@@ -1334,8 +1706,6 @@ fun TradingViewCompactTable(
         mutableStateOf(if (showNewStocksColumns) CompactTableSortCol.DETECTED_AT else CompactTableSortCol.CHG)
     }
     var sortAsc by rememberSaveable("tv_table_sort_asc_$tabKey") { mutableStateOf(false) }
-    var selectedAttrFilters by remember(tabKey) { mutableStateOf<Set<ScreenerAttributeFilter>>(emptySet()) }
-    var attrFilterAndMode by rememberSaveable("tv_attr_and_$tabKey") { mutableStateOf(false) }
     val (selectedTsTimeframe, onSelectTsTimeframe) = rememberPersistedTableTsTimeframe(
         tabKey = tabKey,
         defaultTimeframe = ChartTimeframe.M15,
@@ -1350,14 +1720,25 @@ fun TradingViewCompactTable(
         tabKey = tabKey,
         defaultTimeframe = VgTimeframe.M15
     )
+    val (selectedReturnPeriod, onSelectReturnPeriod) = rememberPersistedTableReturnPeriod(
+        tabKey = tabKey,
+        defaultPeriod = TableReturnPeriod.Y3
+    )
+    val (selectedFsMetric, onSelectFsMetric) = rememberPersistedFsSubMetric(tabKey)
+    val (selectedMsMetric, onSelectMsMetric) = rememberPersistedMsSubMetric(tabKey)
+    val (selectedRsMetric, onSelectRsMetric) = rememberPersistedRsSubMetric(tabKey)
+    val (selectedSsMetric, onSelectSsMetric) = rememberPersistedSsSubMetric(tabKey)
     var showTsTimeframeMenu by remember { mutableStateOf(false) }
     var showVgTimeframeMenu by remember { mutableStateOf(false) }
     var showVgMetricMenu by remember { mutableStateOf(false) }
+    var showReturnPeriodMenu by remember { mutableStateOf(false) }
     var popoverStockSymbol by remember { mutableStateOf<String?>(null) }
     var rsPopoverSymbol by remember { mutableStateOf<String?>(null) }
     var ssPopoverSymbol by remember { mutableStateOf<String?>(null) }
     var masPopoverSymbol by remember { mutableStateOf<String?>(null) }
     var contextMenuStock by remember { mutableStateOf<MultiModeStockItem?>(null) }
+    var showSymbolSearch by rememberSaveable("tv_table_search_open_$tabKey") { mutableStateOf(false) }
+    var symbolSearchQuery by rememberSaveable("tv_table_search_query_$tabKey") { mutableStateOf("") }
 
     val effectiveSortCol = when {
         !isPortfolio && sortCol == CompactTableSortCol.PNL -> CompactTableSortCol.CHG
@@ -1378,11 +1759,7 @@ fun TradingViewCompactTable(
     val liveQuotes = atomicSnapshot.liveQuotes
     val ranges52W = atomicSnapshot.ranges52W
 
-    var showVgFilterDialog by remember { mutableStateOf(false) }
-    var vgFilterTf by rememberSaveable("tv_vg_filter_tf_$tabKey") { mutableStateOf(VgTimeframe.D1) }
-    var vgFilterMin by rememberSaveable("tv_vg_filter_min_$tabKey") { mutableStateOf<Int?>(null) }
-    var vgFilterMax by rememberSaveable("tv_vg_filter_max_$tabKey") { mutableStateOf<Int?>(null) }
-    val hasActiveVgFilter = vgFilterMin != null || vgFilterMax != null
+
 
     val liveItems = remember(items, liveQuotes, ranges52W) {
         val deduped = items.distinctBy { it.symbol.trim().uppercase(Locale.US) }
@@ -1427,8 +1804,15 @@ fun TradingViewCompactTable(
                 )
             }
             val computed = StockAttributeEngine.computeTagsBySymbol(inputs)
-            StockAttributeEngine.publishCachedTags(computed)
-            computed
+            if (inputs.size >= 40) {
+                StockAttributeEngine.publishCachedTags(computed)
+                computed
+            } else {
+                computed.mapValues { (sym, localTags) ->
+                    val cached = StockAttributeEngine.resolveCachedTags(sym).orEmpty()
+                    if (cached.isEmpty()) localTags else (cached + localTags).distinct()
+                }
+            }
         }
     }
 
@@ -1440,48 +1824,34 @@ fun TradingViewCompactTable(
 
     LaunchedEffect(
         liveItems,
+        symbolSearchQuery,
         effectiveSortCol,
         sortAsc,
         selectedTsTimeframe,
         selectedVgTimeframe,
+        selectedReturnPeriod,
+        selectedFsMetric,
+        selectedMsMetric,
+        selectedRsMetric,
+        selectedSsMetric,
         hubScores,
         selectedVgMetric,
         vgMap,
         uvgMap,
         unifiedMap,
         attributeTagsBySymbol,
-        selectedAttrFilters,
-        attrFilterAndMode,
-        showAttributeControls,
-        vgFilterTf,
-        vgFilterMin,
-        vgFilterMax
+        analystRatings
     ) {
         val computed = withContext(Dispatchers.Default) {
+            val q = symbolSearchQuery.trim()
             val deduped = liveItems.distinctBy { it.symbol.trim().uppercase(Locale.US) }
-            val attrFiltered = if (!showAttributeControls || selectedAttrFilters.isEmpty()) {
+            val filtered = if (q.isEmpty()) {
                 deduped
             } else {
                 deduped.filter { item ->
-                    val normSym = item.symbol.trim().uppercase(Locale.US)
-                    val tags = attributeTagsBySymbol[normSym] ?: item.attributes
-                    val u = com.example.domain.indicator.UnifiedScoreEngine.resolve(unifiedMap, item.symbol)
-                    val tot = u?.totalScore ?: item.total
-                    if (attrFilterAndMode) {
-                        selectedAttrFilters.all { f -> StockAttributeEngine.matchesFilter(f, tot, tags) }
-                    } else {
-                        selectedAttrFilters.any { f -> StockAttributeEngine.matchesFilter(f, tot, tags) }
-                    }
-                }
-            }
-            val filtered = if (vgFilterMin == null && vgFilterMax == null) {
-                attrFiltered
-            } else {
-                val minBound = vgFilterMin ?: 0
-                val maxBound = vgFilterMax ?: 100
-                attrFiltered.filter { item ->
-                    val sc = UnifiedVolumeGainerEngine.resolve(uvgMap, item.symbol)?.scoreFor(vgFilterTf)
-                    sc != null && sc in minBound..maxBound
+                    item.ticker.contains(q, ignoreCase = true) ||
+                        item.symbol.contains(q, ignoreCase = true) ||
+                        item.companyName.contains(q, ignoreCase = true)
                 }
             }
             sortCompactTableItems(
@@ -1494,7 +1864,13 @@ fun TradingViewCompactTable(
                 vgMap = vgMap,
                 unifiedMap = unifiedMap,
                 uvgMap = uvgMap,
-                vgTimeframe = selectedVgTimeframe
+                vgTimeframe = selectedVgTimeframe,
+                returnPeriod = selectedReturnPeriod,
+                fsMetric = selectedFsMetric,
+                msMetric = selectedMsMetric,
+                rsMetric = selectedRsMetric,
+                ssMetric = selectedSsMetric,
+                analystRatings = analystRatings
             )
         }
         sortedItems = computed
@@ -1510,18 +1886,18 @@ fun TradingViewCompactTable(
     }
 
     val horizontalScrollState = rememberScrollState()
-    val symbolColWidth = when {
-        showAttributeBadges -> 126.dp
-        isPortfolio && onAnalyzeClick != null -> 96.dp
-        else -> 86.dp
-    }
+    val hasRowActions = onToggleWatchlist != null || onAnalyzeClick != null || onDeleteStock != null
+    val symbolColWidth = 78.dp + 20.dp + 22.dp // Symbol label + inline Search icon + compact Tune / MoreVert slot
     val pctColWidth = 54.dp
     val sourceColWidth = 78.dp
     val detectedColWidth = 78.dp
-    val metricColWidth = 58.dp
-    val tsColWidth = 58.dp
-    val scoreColWidth = 40.dp
-    val ret3yColWidth = 54.dp
+    val metricColWidth = 56.dp
+    val tsColWidth = 60.dp
+    val scoreColWidth = 42.dp
+    val subMetricColWidth = 56.dp
+    val ret3yColWidth = 58.dp
+    val arColWidth = 54.dp
+    val ssaColWidth = 132.dp
     val dividerColor = marketColors.cardBorder.copy(alpha = 0.85f)
 
     Column(
@@ -1529,153 +1905,6 @@ fun TradingViewCompactTable(
             .fillMaxSize()
             .testTag("tv_compact_table")
     ) {
-        if (showAttributeControls) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surface)
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 8.dp, vertical = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                FilterChip(
-                    selected = hasActiveVgFilter,
-                    onClick = { showVgFilterDialog = true },
-                    label = {
-                        val labelTxt = if (hasActiveVgFilter) {
-                            "VG ${vgFilterTf.shortLabel}: ${vgFilterMin ?: 0}–${vgFilterMax ?: 100}"
-                        } else {
-                            "VG Filter"
-                        }
-                        Text(
-                            text = labelTxt,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold
-                            ),
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                        selectedLabelColor = MaterialTheme.colorScheme.primary
-                    ),
-                    modifier = Modifier
-                        .heightIn(min = 32.dp)
-                        .testTag("tv_vg_filter_chip")
-                )
-                ScreenerAttributeFilter.entries.forEach { filter ->
-                    val isSelected = if (filter == ScreenerAttributeFilter.ALL) {
-                        selectedAttrFilters.isEmpty()
-                    } else {
-                        filter in selectedAttrFilters
-                    }
-                    FilterChip(
-                        selected = isSelected,
-                        onClick = {
-                            selectedAttrFilters = when {
-                                filter == ScreenerAttributeFilter.ALL -> emptySet()
-                                filter in selectedAttrFilters -> selectedAttrFilters - filter
-                                else -> selectedAttrFilters + filter
-                            }
-                        },
-                        label = {
-                            Text(
-                                text = filter.label,
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontSize = 10.sp,
-                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
-                                ),
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                            selectedLabelColor = MaterialTheme.colorScheme.primary
-                        ),
-                        border = FilterChipDefaults.filterChipBorder(
-                            enabled = true,
-                            selected = isSelected,
-                            borderColor = marketColors.cardBorder,
-                            selectedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
-                        ),
-                        modifier = Modifier
-                            .heightIn(min = 32.dp)
-                            .testTag("tv_attr_chip_${filter.name.lowercase(Locale.US)}")
-                    )
-                }
-                if (selectedAttrFilters.size >= 2) {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f),
-                        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable { attrFilterAndMode = !attrFilterAndMode }
-                            .testTag("tv_attr_logic_toggle")
-                    ) {
-                        Text(
-                            text = if (attrFilterAndMode) "AND" else "OR",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.ExtraBold
-                            ),
-                            color = MaterialTheme.colorScheme.primary,
-                            maxLines = 1,
-                            softWrap = false,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
-                        )
-                    }
-                }
-            }
-        } else if (hasActiveVgFilter) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surface)
-                    .padding(horizontal = 8.dp, vertical = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                FilterChip(
-                    selected = true,
-                    onClick = { showVgFilterDialog = true },
-                    label = {
-                        Text(
-                            text = "VG ${vgFilterTf.shortLabel}: ${vgFilterMin ?: 0}–${vgFilterMax ?: 100}",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold
-                            ),
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                        selectedLabelColor = MaterialTheme.colorScheme.primary
-                    ),
-                    modifier = Modifier
-                        .heightIn(min = 32.dp)
-                        .testTag("tv_vg_filter_chip_active")
-                )
-                TextButton(
-                    onClick = {
-                        vgFilterMin = null
-                        vgFilterMax = null
-                    },
-                    modifier = Modifier
-                        .heightIn(min = 32.dp)
-                        .testTag("tv_vg_filter_clear_inline")
-                ) {
-                    Text("Clear", fontSize = 10.5.sp)
-                }
-            }
-        }
         Surface(
             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
             border = BorderStroke(0.75.dp, marketColors.cardBorder)
@@ -1692,18 +1921,17 @@ fun TradingViewCompactTable(
                 val gearActive = hiddenApplicableCount > 0 || isCustomOrder
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
                     modifier = Modifier
                         .width(symbolColWidth)
                         .background(MaterialTheme.colorScheme.surface)
-                        .padding(start = 5.dp, end = 2.dp, top = 6.dp, bottom = 6.dp)
+                        .padding(start = 4.dp, end = 2.dp, top = 6.dp, bottom = 6.dp)
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
                             .weight(1f)
                             .clickable { onTapHeader(CompactTableSortCol.SYMBOL) }
-                            .padding(vertical = 2.dp)
+                            .padding(start = 2.dp, top = 2.dp, bottom = 2.dp)
                     ) {
                         Text(
                             text = "Symbol",
@@ -1725,26 +1953,42 @@ fun TradingViewCompactTable(
                             )
                         }
                     }
-                    Surface(
-                        shape = RoundedCornerShape(5.dp),
-                        color = gearAccent.copy(alpha = if (gearActive) 0.24f else 0.14f),
-                        border = BorderStroke(0.6.dp, gearAccent.copy(alpha = if (gearActive) 0.65f else 0.35f)),
+                    Box(
+                        contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(5.dp))
+                            .size(20.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .clickable {
+                                showSymbolSearch = !showSymbolSearch
+                                if (!showSymbolSearch) symbolSearchQuery = ""
+                            }
+                            .testTag("tv_table_symbol_search_btn_$tabKey")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = "Search symbol or company",
+                            tint = if (showSymbolSearch || symbolSearchQuery.isNotBlank()) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                marketColors.subtleText
+                            },
+                            modifier = Modifier.size(13.dp)
+                        )
+                    }
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(22.dp)
+                            .clip(RoundedCornerShape(4.dp))
                             .clickable { showColumnPicker = true }
                             .testTag("tv_table_columns_button")
                     ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier.size(20.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Settings,
-                                contentDescription = "Customize columns",
-                                tint = gearAccent,
-                                modifier = Modifier.size(13.dp)
-                            )
-                        }
+                        Icon(
+                            imageVector = Icons.Rounded.Tune,
+                            contentDescription = "Customize columns",
+                            tint = if (gearActive) gearAccent else marketColors.subtleText,
+                            modifier = Modifier.size(13.5.dp)
+                        )
                     }
                 }
                 Box(
@@ -1823,10 +2067,10 @@ fun TradingViewCompactTable(
                                     ) {
                                         Column(horizontalAlignment = Alignment.End) {
                                             Text(
-                                                text = if (isVgScoreActive) "VG" else "Vol %",
+                                                text = if (isVgScoreActive) "VG" else "VG%",
                                                 style = MaterialTheme.typography.labelSmall.copy(
-                                                    fontSize = 11.sp,
-                                                    lineHeight = 12.sp,
+                                                    fontSize = 10.5.sp,
+                                                    lineHeight = 11.5.sp,
                                                     fontWeight = if (isVgActive || isVgScoreActive) FontWeight.ExtraBold else FontWeight.SemiBold
                                                 ),
                                                 color = headerTint,
@@ -1945,30 +2189,26 @@ fun TradingViewCompactTable(
                                 }
                             }
                             CompactTableColumn.HIGH_52W -> {
-                                CompactTwoLineSortHeader(
-                                    topLabel = "52W",
-                                    bottomLabel = "High ↓",
+                                CompactSortHeader(
+                                    label = "H%",
                                     modifier = Modifier
-                                        .width(metricColWidth)
+                                        .width(pctColWidth)
                                         .testTag("tv_table_header_52w_high"),
                                     active = effectiveSortCol == CompactTableSortCol.HIGH_52W_DOWN,
                                     ascending = sortAsc,
-                                    accentColor = headerTint,
-                                    onClick = { onTapHeader(CompactTableSortCol.HIGH_52W_DOWN) }
-                                )
+                                    accentColor = headerTint
+                                ) { onTapHeader(CompactTableSortCol.HIGH_52W_DOWN) }
                             }
                             CompactTableColumn.LOW_52W -> {
-                                CompactTwoLineSortHeader(
-                                    topLabel = "52W",
-                                    bottomLabel = "Low ↑",
+                                CompactSortHeader(
+                                    label = "L%",
                                     modifier = Modifier
-                                        .width(metricColWidth)
+                                        .width(pctColWidth)
                                         .testTag("tv_table_header_52w_low"),
                                     active = effectiveSortCol == CompactTableSortCol.LOW_52W_UP,
                                     ascending = sortAsc,
-                                    accentColor = headerTint,
-                                    onClick = { onTapHeader(CompactTableSortCol.LOW_52W_UP) }
-                                )
+                                    accentColor = headerTint
+                                ) { onTapHeader(CompactTableSortCol.LOW_52W_UP) }
                             }
                             CompactTableColumn.TS -> {
                                 Box(
@@ -2067,22 +2307,181 @@ fun TradingViewCompactTable(
                                 }
                             }
                             CompactTableColumn.FS -> {
-                                CompactSortHeader("FS", Modifier.width(scoreColWidth), effectiveSortCol == CompactTableSortCol.FS, sortAsc, accentColor = headerTint) { onTapHeader(CompactTableSortCol.FS) }
+                                SubMetricHeaderDropdown(
+                                    headerLabel = selectedFsMetric.shortLabel,
+                                    active = effectiveSortCol == CompactTableSortCol.FS,
+                                    ascending = sortAsc,
+                                    accentColor = headerTint,
+                                    entries = FsSubMetric.entries,
+                                    selectedEntry = selectedFsMetric,
+                                    menuLabelOf = { it.menuLabel },
+                                    testTagPrefix = "tv_table_fs",
+                                    modifier = Modifier.width(subMetricColWidth),
+                                    onToggleSort = { onTapHeader(CompactTableSortCol.FS) },
+                                    onSelectEntry = { m ->
+                                        onSelectFsMetric(m)
+                                        sortCol = CompactTableSortCol.FS
+                                        sortAsc = false
+                                    }
+                                )
                             }
                             CompactTableColumn.RS -> {
-                                CompactSortHeader("RS", Modifier.width(scoreColWidth), effectiveSortCol == CompactTableSortCol.RS, sortAsc, accentColor = headerTint) { onTapHeader(CompactTableSortCol.RS) }
+                                SubMetricHeaderDropdown(
+                                    headerLabel = selectedRsMetric.shortLabel,
+                                    active = effectiveSortCol == CompactTableSortCol.RS,
+                                    ascending = sortAsc,
+                                    accentColor = headerTint,
+                                    entries = RsSubMetric.entries,
+                                    selectedEntry = selectedRsMetric,
+                                    menuLabelOf = { it.menuLabel },
+                                    testTagPrefix = "tv_table_rs",
+                                    modifier = Modifier.width(subMetricColWidth),
+                                    onToggleSort = { onTapHeader(CompactTableSortCol.RS) },
+                                    onSelectEntry = { m ->
+                                        onSelectRsMetric(m)
+                                        sortCol = CompactTableSortCol.RS
+                                        sortAsc = false
+                                    }
+                                )
                             }
                             CompactTableColumn.RET_3Y -> {
-                                CompactSortHeader("3Y%", Modifier.width(ret3yColWidth).testTag("tv_table_header_ret_3y"), effectiveSortCol == CompactTableSortCol.RET_3Y, sortAsc, accentColor = headerTint) { onTapHeader(CompactTableSortCol.RET_3Y) }
+                                Box(
+                                    modifier = Modifier.width(ret3yColWidth),
+                                    contentAlignment = Alignment.CenterEnd
+                                ) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.End,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .clickable { showReturnPeriodMenu = true }
+                                            .padding(horizontal = 2.dp, vertical = 4.dp)
+                                            .testTag("tv_table_header_ret_3y")
+                                    ) {
+                                        Text(
+                                            text = selectedReturnPeriod.label,
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold
+                                            ),
+                                            color = headerTint,
+                                            textAlign = TextAlign.End,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                        Icon(
+                                            imageVector = Icons.Rounded.ArrowDropDown,
+                                            contentDescription = "Select return period",
+                                            tint = headerTint,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    }
+
+                                    DropdownMenu(
+                                        expanded = showReturnPeriodMenu,
+                                        onDismissRequest = { showReturnPeriodMenu = false }
+                                    ) {
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = "Sort by ${selectedReturnPeriod.label} ${if (effectiveSortCol == CompactTableSortCol.RET_3Y && sortAsc) "↑" else "↓"}",
+                                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = if (effectiveSortCol == CompactTableSortCol.RET_3Y) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                                )
+                                            },
+                                            trailingIcon = {
+                                                Icon(
+                                                    imageVector = if (effectiveSortCol == CompactTableSortCol.RET_3Y && sortAsc) {
+                                                        Icons.Rounded.ArrowDropUp
+                                                    } else {
+                                                        Icons.Rounded.ArrowDropDown
+                                                    },
+                                                    contentDescription = null,
+                                                    tint = if (effectiveSortCol == CompactTableSortCol.RET_3Y) MaterialTheme.colorScheme.primary else marketColors.subtleText
+                                                )
+                                            },
+                                            onClick = {
+                                                onTapHeader(CompactTableSortCol.RET_3Y)
+                                                showReturnPeriodMenu = false
+                                            },
+                                            modifier = Modifier.testTag("tv_table_ret_period_sort_action")
+                                        )
+                                        HorizontalDivider()
+                                        TableReturnPeriod.entries.forEach { period ->
+                                            val isSelected = period == selectedReturnPeriod
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text(
+                                                        text = period.label,
+                                                        style = MaterialTheme.typography.bodySmall.copy(
+                                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                                                        ),
+                                                        color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                                    )
+                                                },
+                                                trailingIcon = if (isSelected) {
+                                                    {
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.Check,
+                                                            contentDescription = "Selected",
+                                                            tint = MaterialTheme.colorScheme.primary,
+                                                            modifier = Modifier.size(15.dp)
+                                                        )
+                                                    }
+                                                } else null,
+                                                onClick = {
+                                                    onSelectReturnPeriod(period)
+                                                    sortCol = CompactTableSortCol.RET_3Y
+                                                    sortAsc = false
+                                                    showReturnPeriodMenu = false
+                                                },
+                                                modifier = Modifier.testTag("tv_table_ret_period_${period.name.lowercase(Locale.US)}")
+                                            )
+                                        }
+                                    }
+                                }
                             }
                             CompactTableColumn.F_PCT -> {
                                 CompactSortHeader("F%", Modifier.width(pctColWidth), effectiveSortCol == CompactTableSortCol.F_PCT, sortAsc, accentColor = headerTint) { onTapHeader(CompactTableSortCol.F_PCT) }
                             }
                             CompactTableColumn.SS -> {
-                                CompactSortHeader("SS", Modifier.width(scoreColWidth), effectiveSortCol == CompactTableSortCol.SS, sortAsc, accentColor = headerTint) { onTapHeader(CompactTableSortCol.SS) }
+                                SubMetricHeaderDropdown(
+                                    headerLabel = selectedSsMetric.shortLabel,
+                                    active = effectiveSortCol == CompactTableSortCol.SS,
+                                    ascending = sortAsc,
+                                    accentColor = headerTint,
+                                    entries = SsSubMetric.entries,
+                                    selectedEntry = selectedSsMetric,
+                                    menuLabelOf = { it.menuLabel },
+                                    testTagPrefix = "tv_table_ss",
+                                    modifier = Modifier.width(subMetricColWidth),
+                                    onToggleSort = { onTapHeader(CompactTableSortCol.SS) },
+                                    onSelectEntry = { m ->
+                                        onSelectSsMetric(m)
+                                        sortCol = CompactTableSortCol.SS
+                                        sortAsc = false
+                                    }
+                                )
                             }
                             CompactTableColumn.MS -> {
-                                CompactSortHeader("MS", Modifier.width(scoreColWidth), effectiveSortCol == CompactTableSortCol.MS, sortAsc, accentColor = headerTint) { onTapHeader(CompactTableSortCol.MS) }
+                                SubMetricHeaderDropdown(
+                                    headerLabel = selectedMsMetric.shortLabel,
+                                    active = effectiveSortCol == CompactTableSortCol.MS,
+                                    ascending = sortAsc,
+                                    accentColor = headerTint,
+                                    entries = MsSubMetric.entries,
+                                    selectedEntry = selectedMsMetric,
+                                    menuLabelOf = { it.menuLabel },
+                                    testTagPrefix = "tv_table_ms",
+                                    modifier = Modifier.width(subMetricColWidth),
+                                    onToggleSort = { onTapHeader(CompactTableSortCol.MS) },
+                                    onSelectEntry = { m ->
+                                        onSelectMsMetric(m)
+                                        sortCol = CompactTableSortCol.MS
+                                        sortAsc = false
+                                    }
+                                )
                             }
                             CompactTableColumn.MAS -> {
                                 CompactSortHeader("MAS", Modifier.width(scoreColWidth).testTag("tv_table_header_mas"), effectiveSortCol == CompactTableSortCol.MAS, sortAsc, accentColor = headerTint) { onTapHeader(CompactTableSortCol.MAS) }
@@ -2188,16 +2587,27 @@ fun TradingViewCompactTable(
                                     }
                                 }
                             }
+                            CompactTableColumn.AR -> {
+                                CompactSortHeader(
+                                    label = "AR",
+                                    modifier = Modifier
+                                        .width(arColWidth)
+                                        .testTag("tv_table_header_ar"),
+                                    active = effectiveSortCol == CompactTableSortCol.AR,
+                                    ascending = sortAsc,
+                                    accentColor = headerTint
+                                ) { onTapHeader(CompactTableSortCol.AR) }
+                            }
                             CompactTableColumn.LEADERSHIP -> {
                                 Box(
                                     modifier = Modifier
-                                        .width(84.dp)
+                                        .width(ssaColWidth)
                                         .padding(horizontal = 3.dp, vertical = 4.dp)
-                                        .testTag("tv_table_header_leadership"),
+                                        .testTag("tv_table_header_ssa"),
                                     contentAlignment = Alignment.CenterEnd
                                 ) {
                                     Text(
-                                        text = "Leadership",
+                                        text = "SSA",
                                         style = MaterialTheme.typography.labelSmall.copy(
                                             fontSize = 10.sp,
                                             fontWeight = FontWeight.Bold
@@ -2211,6 +2621,106 @@ fun TradingViewCompactTable(
                             }
                             CompactTableColumn.ATTRIBUTES -> Unit
                         }
+                    }
+                    IconButton(
+                        onClick = { showColumnPicker = true },
+                        modifier = Modifier.testTag("tv_table_add_col_button")
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                            border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                            modifier = Modifier.size(22.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Add,
+                                    contentDescription = "Add or customize columns",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        AnimatedVisibility(
+            visible = showSymbolSearch,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut()
+        ) {
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(0.5.dp, marketColors.cardBorder),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("tv_table_symbol_search_bar_$tabKey")
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = null,
+                        tint = marketColors.subtleText,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Box(modifier = Modifier.weight(1f)) {
+                        if (symbolSearchQuery.isEmpty()) {
+                            Text(
+                                text = "Filter symbol or company...",
+                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                                color = marketColors.subtleText,
+                                maxLines = 1
+                            )
+                        }
+                        BasicTextField(
+                            value = symbolSearchQuery,
+                            onValueChange = { symbolSearchQuery = it },
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodySmall.copy(
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurface
+                            ),
+                            cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("tv_table_symbol_search_input_$tabKey")
+                        )
+                    }
+                    if (symbolSearchQuery.isNotEmpty()) {
+                        Text(
+                            text = "${sortedItems.size}",
+                            style = TabularPriceStyle.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
+                            color = marketColors.subtleText
+                        )
+                    }
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(22.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .clickable {
+                                if (symbolSearchQuery.isNotEmpty()) {
+                                    symbolSearchQuery = ""
+                                } else {
+                                    showSymbolSearch = false
+                                }
+                            }
+                            .testTag("tv_table_symbol_search_close_$tabKey")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Clear or close search",
+                            tint = marketColors.subtleText,
+                            modifier = Modifier.size(14.dp)
+                        )
                     }
                 }
             }
@@ -2271,7 +2781,7 @@ fun TradingViewCompactTable(
                         .heightIn(min = 42.dp)
                         .combinedClickable(
                             onClick = { onStockClick(item.symbol) },
-                            onLongClick = if (onDeleteStock != null) {
+                            onLongClick = if (hasRowActions) {
                                 { contextMenuStock = item }
                             } else null
                         )
@@ -2283,49 +2793,25 @@ fun TradingViewCompactTable(
                         modifier = Modifier
                             .width(symbolColWidth)
                             .background(MaterialTheme.colorScheme.surface)
-                            .padding(start = 5.dp, end = 3.dp, top = 3.dp, bottom = 3.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                            .padding(start = 4.dp, end = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            val normSymForBm = item.symbol.trim().uppercase(Locale.US)
-                            val isBookmarked = normSymForBm in normalizedWatchlist ||
-                                item.ticker.trim().uppercase(Locale.US) in normalizedWatchlist
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(
-                                    text = item.ticker,
-                                    style = MaterialTheme.typography.labelMedium.copy(
-                                        fontSize = 11.5.sp,
-                                        lineHeight = 13.sp,
-                                        fontWeight = FontWeight.Bold
-                                    ),
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false)
-                                )
-                                if (onToggleWatchlist != null) {
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier
-                                            .padding(start = 1.dp)
-                                            .clip(RoundedCornerShape(3.dp))
-                                            .clickable { onToggleWatchlist(item.symbol) }
-                                            .padding(2.dp)
-                                            .testTag("tv_table_bookmark_${item.ticker}")
-                                    ) {
-                                        Icon(
-                                            imageVector = if (isBookmarked) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
-                                            contentDescription = if (isBookmarked) "Remove ${item.ticker} from watchlist" else "Bookmark ${item.ticker}",
-                                            tint = if (isBookmarked) MaterialTheme.colorScheme.primary else marketColors.subtleText.copy(alpha = 0.65f),
-                                            modifier = Modifier.size(13.dp)
-                                        )
-                                    }
-                                }
-                            }
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(start = 2.dp, end = 2.dp, top = 3.dp, bottom = 3.dp)
+                        ) {
+                            Text(
+                                text = item.ticker,
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontSize = 11.5.sp,
+                                    lineHeight = 13.sp,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                             Text(
                                 text = item.exchange,
                                 style = MaterialTheme.typography.labelSmall.copy(
@@ -2335,86 +2821,122 @@ fun TradingViewCompactTable(
                                 color = marketColors.subtleText,
                                 maxLines = 1
                             )
-                            val normSym = item.symbol.trim().uppercase(Locale.US)
-                            val rowAttrTags = if (showAttributeBadges) {
-                                (attributeTagsBySymbol[normSym] ?: item.attributes).take(2)
-                            } else {
-                                emptyList()
-                            }
-                            if (rowAttrTags.isNotEmpty()) {
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                        }
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.width(22.dp)
+                        ) {
+                            if (hasRowActions) {
+                                val normSymForBm = item.symbol.trim().uppercase(Locale.US)
+                                val isBookmarked = normSymForBm in normalizedWatchlist ||
+                                    item.ticker.trim().uppercase(Locale.US) in normalizedWatchlist
+                                val isMenuOpen = contextMenuStock?.symbol == item.symbol
+                                Box(
+                                    contentAlignment = Alignment.Center,
                                     modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(top = 1.5.dp)
-                                        .testTag("tv_table_attr_tags_${item.ticker}")
+                                        .size(22.dp)
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .clickable { contextMenuStock = item }
+                                        .testTag("tv_table_more_${item.ticker}")
                                 ) {
-                                    rowAttrTags.forEach { tag ->
-                                        val isHighlight = tag == "Sector Leader" || tag == "Top Growth" || tag == "SS Accumulation"
-                                        val tagFg = if (isHighlight) marketColors.strongGain else marketColors.gain
-                                        val tagBg = if (isHighlight) marketColors.gain.copy(alpha = 0.18f) else marketColors.gain.copy(alpha = 0.12f)
-                                        Surface(
-                                            shape = RoundedCornerShape(4.dp),
-                                            color = tagBg
-                                        ) {
-                                            Text(
-                                                text = tag,
-                                                style = MaterialTheme.typography.labelSmall.copy(
-                                                    fontSize = 9.sp,
-                                                    lineHeight = 10.5.sp,
-                                                    fontWeight = FontWeight.Bold
-                                                ),
-                                                color = tagFg,
-                                                maxLines = 1,
-                                                softWrap = false,
-                                                modifier = Modifier.padding(horizontal = 3.5.dp, vertical = 1.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                            if (item.matchedGroups.isNotEmpty()) {
-                                Surface(
-                                    shape = RoundedCornerShape(3.dp),
-                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
-                                    modifier = Modifier.padding(top = 1.dp)
-                                ) {
-                                    Text(
-                                        text = item.matchedGroups.joinToString(" • "),
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontSize = 7.5.sp,
-                                            lineHeight = 9.sp,
-                                            fontWeight = FontWeight.Bold
-                                        ),
-                                        color = MaterialTheme.colorScheme.primary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier
-                                            .padding(horizontal = 3.dp, vertical = 0.5.dp)
-                                            .testTag("tv_table_group_badge_${item.ticker}")
+                                    Icon(
+                                        imageVector = Icons.Rounded.MoreVert,
+                                        contentDescription = "Actions for ${item.ticker}",
+                                        tint = if (isMenuOpen) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            marketColors.subtleText.copy(alpha = 0.85f)
+                                        },
+                                        modifier = Modifier.size(13.5.dp)
                                     )
                                 }
-                            }
-                        }
-                        if (isPortfolio && onAnalyzeClick != null) {
-                            Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.75f),
-                                modifier = Modifier
-                                    .padding(start = 2.dp)
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .clickable { onAnalyzeClick(item.symbol) }
-                                    .testTag("tv_table_analyze_btn_${item.ticker}")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.AutoAwesome,
-                                    contentDescription = "Analyze ${item.ticker}",
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier
-                                        .padding(horizontal = 4.dp, vertical = 5.dp)
-                                        .size(13.dp)
-                                )
+                                DropdownMenu(
+                                    expanded = isMenuOpen,
+                                    onDismissRequest = { contextMenuStock = null },
+                                    containerColor = MaterialTheme.colorScheme.surface,
+                                    shape = RoundedCornerShape(10.dp),
+                                    shadowElevation = 6.dp,
+                                    border = BorderStroke(0.75.dp, marketColors.cardBorder)
+                                ) {
+                                    if (onToggleWatchlist != null) {
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = if (isBookmarked) "Remove from Watchlist" else "Add to Watchlist",
+                                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                                    color = MaterialTheme.colorScheme.onSurface
+                                                )
+                                            },
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = if (isBookmarked) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
+                                                    contentDescription = null,
+                                                    tint = if (isBookmarked) MaterialTheme.colorScheme.primary else marketColors.subtleText,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            },
+                                            onClick = {
+                                                contextMenuStock = null
+                                                onToggleWatchlist(item.symbol)
+                                            },
+                                            modifier = Modifier.testTag("tv_table_bookmark_${item.ticker}")
+                                        )
+                                    }
+                                    if (onAnalyzeClick != null) {
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = "AI Analysis",
+                                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                                    color = MaterialTheme.colorScheme.onSurface
+                                                )
+                                            },
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.AutoAwesome,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            },
+                                            onClick = {
+                                                contextMenuStock = null
+                                                onAnalyzeClick(item.symbol)
+                                            },
+                                            modifier = Modifier.testTag("tv_table_analyze_btn_${item.ticker}")
+                                        )
+                                    }
+                                    if (onDeleteStock != null) {
+                                        if (onToggleWatchlist != null || onAnalyzeClick != null) {
+                                            HorizontalDivider(
+                                                thickness = 0.5.dp,
+                                                color = marketColors.cardBorder.copy(alpha = 0.6f)
+                                            )
+                                        }
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = "Delete / Remove",
+                                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = MaterialTheme.colorScheme.error
+                                                )
+                                            },
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.DeleteOutline,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.error,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            },
+                                            onClick = {
+                                                contextMenuStock = null
+                                                onDeleteStock(item.symbol)
+                                            },
+                                            modifier = Modifier.testTag("tv_table_delete_${item.ticker}")
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -2435,7 +2957,7 @@ fun TradingViewCompactTable(
                         val rowScores = com.example.domain.indicator.UnifiedScoreEngine.resolve(unifiedMap, item.symbol)
                         val rowFs = rowScores?.fsScore ?: item.fs
                         val rowRs = if (rowScores != null) rowScores.rsScore else item.rs
-                        val rowRet3Y = if (rowScores != null) rowScores.rsSummary.return3Y?.takeIf { it.isFinite() } else item.return3Y?.takeIf { it.isFinite() }
+                        val rowRetSelected = item.returnPctFor(selectedReturnPeriod, rowScores)
                         val rowFPct = if (rowScores != null) rowScores.ssSummary.pdfQoqPct?.takeIf { it.isFinite() } else item.fPct
                         val rowSs = if (rowScores != null) rowScores.ssScore else item.ss
                         val rowMs = if (rowScores != null) rowScores.msScore else item.ms
@@ -2554,7 +3076,7 @@ fun TradingViewCompactTable(
                                         text = formatCompact52WDownPercent(down52Pct),
                                         color = down52Color,
                                         modifier = Modifier
-                                            .width(metricColWidth)
+                                            .width(pctColWidth)
                                             .testTag("tv_table_52w_high_cell_${item.ticker}")
                                     )
                                 }
@@ -2563,7 +3085,7 @@ fun TradingViewCompactTable(
                                         text = formatCompact52WUpPercent(up52Pct),
                                         color = up52Color,
                                         modifier = Modifier
-                                            .width(metricColWidth)
+                                            .width(pctColWidth)
                                             .testTag("tv_table_52w_low_cell_${item.ticker}")
                                     )
                                 }
@@ -2616,28 +3138,52 @@ fun TradingViewCompactTable(
                                     }
                                 }
                                 CompactTableColumn.FS -> {
+                                    val fsVal = resolveFsSubMetricValue(
+                                        metric = selectedFsMetric,
+                                        scores = rowScores,
+                                        fallbackFs = rowFs,
+                                        fallbackRoe = item.roePct,
+                                        fallbackRoce = item.rocePct,
+                                        fallbackPe = item.peRatio,
+                                        fallbackPb = item.pbRatio,
+                                        fallbackDebtEq = item.debtToEquity,
+                                        fallbackSalesGrowth = item.salesGrowthPct,
+                                        fallbackProfitGrowth = item.profitGrowthPct ?: item.growthPct,
+                                        fallbackMarketCapCr = item.marketCapCr
+                                    )
+                                    val isFsScore = selectedFsMetric == FsSubMetric.SCORE || selectedFsMetric == FsSubMetric.VAL
+                                    val isFsSigned = selectedFsMetric == FsSubMetric.SALES_GROWTH || selectedFsMetric == FsSubMetric.PROFIT_GROWTH
                                     AnimatedCompactScoreText(
-                                        valueKey = rowFs,
-                                        text = rowFs.toString(),
-                                        targetColor = compactScoreColor(rowFs, marketColors),
+                                        valueKey = fsVal,
+                                        text = formatFsSubMetric(selectedFsMetric, fsVal),
+                                        targetColor = colorForSubMetric(fsVal, isFsScore, isFsSigned, marketColors),
                                         style = scoreTextStyle,
                                         modifier = Modifier
-                                            .width(scoreColWidth)
+                                            .width(subMetricColWidth)
                                             .padding(horizontal = 2.5.dp)
                                             .testTag("tv_table_fs_cell_${item.ticker}")
                                     )
                                 }
                                 CompactTableColumn.RS -> {
+                                    val rsVal = resolveRsSubMetricValue(
+                                        metric = selectedRsMetric,
+                                        scores = rowScores,
+                                        fallbackRs = rowRs,
+                                        fallbackYtd = item.returnYtd,
+                                        fallback3Y = item.return3Y,
+                                        fallback5Y = item.return5Y
+                                    )
+                                    val isRsScore = selectedRsMetric == RsSubMetric.SCORE
                                     Box(
                                         modifier = Modifier
-                                            .width(scoreColWidth)
+                                            .width(subMetricColWidth)
                                             .clickable { rsPopoverSymbol = item.symbol },
                                         contentAlignment = Alignment.CenterEnd
                                     ) {
                                         AnimatedCompactScoreText(
-                                            valueKey = rowRs,
-                                            text = rowRs?.toString() ?: "—",
-                                            targetColor = rowRs?.let { compactScoreColor(it, marketColors) } ?: marketColors.subtleText,
+                                            valueKey = rsVal,
+                                            text = formatRsSubMetric(selectedRsMetric, rsVal),
+                                            targetColor = colorForSubMetric(rsVal, isRsScore, !isRsScore, marketColors),
                                             style = scoreTextStyle,
                                             modifier = Modifier
                                                 .padding(horizontal = 2.5.dp, vertical = 4.dp)
@@ -2701,10 +3247,10 @@ fun TradingViewCompactTable(
                                 }
                                 CompactTableColumn.RET_3Y -> {
                                     CompactValueCell(
-                                        text = formatReturnPercent(rowRet3Y).takeIf { rowRet3Y != null } ?: "—",
+                                        text = rowRetSelected?.let { formatReturnPercent(it) } ?: "—",
                                         color = when {
-                                            rowRet3Y == null -> marketColors.subtleText
-                                            rowRet3Y >= 0.0 -> marketColors.gain
+                                            rowRetSelected == null -> marketColors.subtleText
+                                            rowRetSelected >= 0.0 -> marketColors.gain
                                             else -> marketColors.loss
                                         },
                                         modifier = Modifier
@@ -2724,16 +3270,24 @@ fun TradingViewCompactTable(
                                     )
                                 }
                                 CompactTableColumn.SS -> {
+                                    val ssVal = resolveSsSubMetricValue(
+                                        metric = selectedSsMetric,
+                                        scores = rowScores,
+                                        fallbackSs = rowSs,
+                                        fallbackFPct = rowFPct
+                                    )
+                                    val isSsScore = selectedSsMetric == SsSubMetric.SCORE
+                                    val isSsSigned = selectedSsMetric == SsSubMetric.QOQ_CHANGE
                                     Box(
                                         modifier = Modifier
-                                            .width(scoreColWidth)
+                                            .width(subMetricColWidth)
                                             .clickable { ssPopoverSymbol = item.symbol },
                                         contentAlignment = Alignment.CenterEnd
                                     ) {
                                         AnimatedCompactScoreText(
-                                            valueKey = rowSs,
-                                            text = rowSs?.toString() ?: "—",
-                                            targetColor = rowSs?.let { compactScoreColor(it, marketColors) } ?: marketColors.subtleText,
+                                            valueKey = ssVal,
+                                            text = formatSsSubMetric(selectedSsMetric, ssVal),
+                                            targetColor = colorForSubMetric(ssVal, isSsScore, isSsSigned, marketColors),
                                             style = scoreTextStyle,
                                             modifier = Modifier
                                                 .padding(horizontal = 2.5.dp, vertical = 4.dp)
@@ -2796,13 +3350,25 @@ fun TradingViewCompactTable(
                                     }
                                 }
                                 CompactTableColumn.MS -> {
+                                    val msVal = resolveMsSubMetricValue(
+                                        metric = selectedMsMetric,
+                                        scores = rowScores,
+                                        fallbackMs = rowMs,
+                                        fallbackOpm = item.opmPct,
+                                        fallbackNpm = item.npmPct,
+                                        fallbackEbitda = item.ebitdaMarginPct,
+                                        fallbackMarginDelta = item.marginDeltaPct,
+                                        fallbackOpmVsSector = item.opmVsSectorPct
+                                    )
+                                    val isMsScore = selectedMsMetric == MsSubMetric.SCORE
+                                    val isMsSigned = selectedMsMetric == MsSubMetric.MARGIN_DELTA || selectedMsMetric == MsSubMetric.OPM_VS_SECTOR
                                     AnimatedCompactScoreText(
-                                        valueKey = rowMs,
-                                        text = rowMs?.toString() ?: "—",
-                                        targetColor = rowMs?.let { compactScoreColor(it, marketColors) } ?: marketColors.subtleText,
+                                        valueKey = msVal,
+                                        text = formatMsSubMetric(selectedMsMetric, msVal),
+                                        targetColor = colorForSubMetric(msVal, isMsScore, isMsSigned, marketColors),
                                         style = scoreTextStyle,
                                         modifier = Modifier
-                                            .width(scoreColWidth)
+                                            .width(subMetricColWidth)
                                             .padding(horizontal = 2.5.dp)
                                             .testTag("tv_table_ms_cell_${item.ticker}")
                                     )
@@ -2924,89 +3490,120 @@ fun TradingViewCompactTable(
                                         }
                                     }
                                 }
+                                CompactTableColumn.AR -> {
+                                    val normArSym = item.symbol.trim().uppercase(Locale.US)
+                                    val externalSnap = AnalystRatingHub.resolve(analystRatings, item.symbol)
+                                    val effectiveSnap = externalSnap ?: if (isPortfolio) {
+                                        val u = com.example.domain.indicator.UnifiedScoreEngine.resolve(unifiedMap, item.symbol)
+                                        val ts1d = TechnicalScoreHub.resolve(hubScores, item.symbol, ChartTimeframe.D1)?.score
+                                            ?: u?.tsScore ?: item.ts
+                                        AnalystRatingHub.estimateFromScores(
+                                            symbol = item.symbol,
+                                            ossScore = u?.ossScore ?: u?.totalScore ?: item.total,
+                                            ts1dScore = ts1d
+                                        )
+                                    } else null
+                                    AnalystRatingBadgeCell(
+                                        ticker = item.ticker,
+                                        snapshot = effectiveSnap,
+                                        livePrice = item.ltp.takeIf { it.isFinite() && it > 0.0 },
+                                        isRefreshing = normArSym in refreshingArSymbols,
+                                        onRefreshRequested = {
+                                            tableScope.launch(Dispatchers.IO) {
+                                                runCatching {
+                                                    com.example.GrowApplication.from(context)?.enrichmentRepository
+                                                        ?.fetchLiveAnalystRating(item.symbol, forceRefresh = true)
+                                                }
+                                            }
+                                        },
+                                        modifier = Modifier.width(arColWidth)
+                                    )
+                                }
                                 CompactTableColumn.LEADERSHIP -> {
+                                    val normSymLead = item.symbol.trim().uppercase(Locale.US)
+                                    val resolvedTags = (
+                                        StockAttributeEngine.resolveCachedTags(normSymLead).orEmpty() +
+                                            attributeTagsBySymbol[normSymLead].orEmpty() +
+                                            item.attributes
+                                        ).distinct()
                                     val leadLabel = StockAttributeEngine.resolveLeadershipLabel(item.symbol, item.sector)
-                                    val isLeader = leadLabel != "N/A"
-                                    val isGold = leadLabel.contains("#1")
-                                    val fg = when {
-                                        isGold -> if (MaterialTheme.colorScheme.background.luminance() < 0.5f) Color(0xFFFBBF24) else Color(0xFFB45309)
-                                        isLeader -> marketColors.gain
-                                        else -> marketColors.subtleText
+                                    val displayBadges = buildList {
+                                        if (leadLabel != "N/A") add(leadLabel)
+                                        resolvedTags.forEach { tag ->
+                                            if (size < 2 && tag != "Sector Leader" && tag != "Industry Leader" &&
+                                                tag != "Sector Top 3" && tag != "Industry Top 3" &&
+                                                tag != "Sector Momentum Leader" && tag != "Industry Momentum Leader"
+                                            ) {
+                                                add(tag)
+                                            }
+                                        }
+                                    }.ifEmpty {
+                                        resolvedTags.take(2)
                                     }
-                                    val bg = when {
-                                        isGold -> fg.copy(alpha = 0.16f)
-                                        isLeader -> marketColors.gain.copy(alpha = 0.13f)
-                                        else -> Color.Transparent
-                                    }
+                                    val isDarkRow = MaterialTheme.colorScheme.background.luminance() < 0.5f
                                     Box(
                                         contentAlignment = Alignment.CenterEnd,
                                         modifier = Modifier
-                                            .width(84.dp)
+                                            .width(ssaColWidth)
                                             .padding(horizontal = 2.dp)
-                                            .testTag("tv_table_leadership_cell_${item.ticker}")
+                                            .testTag("tv_table_ssa_cell_${item.ticker}")
                                     ) {
-                                        Surface(
-                                            shape = RoundedCornerShape(4.dp),
-                                            color = bg
-                                        ) {
+                                        if (displayBadges.isEmpty()) {
                                             Text(
-                                                text = leadLabel,
-                                                style = MaterialTheme.typography.labelSmall.copy(
-                                                    fontSize = 9.5.sp,
-                                                    fontWeight = if (isLeader) FontWeight.Bold else FontWeight.Normal
-                                                ),
-                                                color = fg,
+                                                text = "—",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                                                color = marketColors.subtleText,
                                                 maxLines = 1,
                                                 softWrap = false,
                                                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
                                             )
+                                        } else {
+                                            FlowRow(
+                                                horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.End),
+                                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                                            ) {
+                                                displayBadges.take(2).forEach { badge ->
+                                                    val isGold = badge.contains("#1") || badge == "Sector Leader" || badge == "Industry Leader"
+                                                    val fg = when {
+                                                        isGold -> if (isDarkRow) Color(0xFFFBBF24) else Color(0xFFB45309)
+                                                        else -> marketColors.gain
+                                                    }
+                                                    val bg = when {
+                                                        isGold -> fg.copy(alpha = 0.16f)
+                                                        else -> marketColors.gain.copy(alpha = 0.13f)
+                                                    }
+                                                    Surface(
+                                                        shape = RoundedCornerShape(4.dp),
+                                                        color = bg
+                                                    ) {
+                                                        Text(
+                                                            text = badge,
+                                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                                fontSize = 8.5.sp,
+                                                                lineHeight = 10.sp,
+                                                                fontWeight = FontWeight.Bold
+                                                            ),
+                                                            color = fg,
+                                                            maxLines = 1,
+                                                            softWrap = false,
+                                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.5.dp)
+                                                        )
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }
                                 CompactTableColumn.ATTRIBUTES -> Unit
                             }
                         }
-                    }
-                }
-                if (onDeleteStock != null && contextMenuStock?.symbol == item.symbol) {
-                    DropdownMenu(
-                        expanded = true,
-                        onDismissRequest = { contextMenuStock = null }
-                    ) {
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = "Remove ${item.ticker}",
-                                    color = MaterialTheme.colorScheme.error,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Rounded.DeleteOutline,
-                                    contentDescription = "Remove ${item.ticker}",
-                                    tint = MaterialTheme.colorScheme.error,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            },
-                            onClick = {
-                                contextMenuStock = null
-                                onDeleteStock(item.symbol)
-                            },
-                            modifier = Modifier.testTag("tv_table_delete_${item.ticker}")
-                        )
+                        Spacer(modifier = Modifier.width(48.dp))
                     }
                 }
                 }
                 HorizontalDivider(thickness = 0.5.dp, color = marketColors.cardBorder.copy(alpha = 0.45f))
             }
         }
-    }
-
-    val activeVgFilterSummary = if (hasActiveVgFilter) {
-        "VG ${vgFilterTf.shortLabel}: ${vgFilterMin ?: 0}–${vgFilterMax ?: 100}"
-    } else {
-        null
     }
 
     if (showColumnPicker) {
@@ -3024,32 +3621,7 @@ fun TradingViewCompactTable(
             onReset = { applyToAll ->
                 TableColumnPreferences.resetAll(context, tabKey, applyToAll)
             },
-            onDismiss = { showColumnPicker = false },
-            vgFilterSummary = activeVgFilterSummary,
-            onOpenVgFilter = {
-                showColumnPicker = false
-                showVgFilterDialog = true
-            }
-        )
-    }
-
-    if (showVgFilterDialog) {
-        VgMtfFilterDialog(
-            initialTimeframe = vgFilterTf,
-            initialMin = vgFilterMin,
-            initialMax = vgFilterMax,
-            onApply = { tf, minScore, maxScore ->
-                vgFilterTf = tf
-                vgFilterMin = minScore
-                vgFilterMax = maxScore
-                showVgFilterDialog = false
-            },
-            onClear = {
-                vgFilterMin = null
-                vgFilterMax = null
-                showVgFilterDialog = false
-            },
-            onDismiss = { showVgFilterDialog = false }
+            onDismiss = { showColumnPicker = false }
         )
     }
 }
@@ -3234,7 +3806,23 @@ fun CustomizeColumnsBottomSheet(
     val marketColors = LocalMarketColors.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var applyToAll by rememberSaveable("customize_cols_scope_$tableKey") { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
     val visibleCount = applicableColumns.count { it !in hiddenColumns }
+    val trimmedQuery = searchQuery.trim().lowercase(Locale.US)
+    val filteredIndexed = remember(applicableColumns, trimmedQuery) {
+        applicableColumns.mapIndexed { idx, col -> idx to col }.filter { (_, col) ->
+            trimmedQuery.isEmpty() ||
+                col.label.lowercase(Locale.US).contains(trimmedQuery) ||
+                col.shortDescription.lowercase(Locale.US).contains(trimmedQuery) ||
+                col.group.label.lowercase(Locale.US).contains(trimmedQuery)
+        }
+    }
+    val groupedFiltered = remember(filteredIndexed) {
+        CompactTableColumnGroup.entries.mapNotNull { group ->
+            val rows = filteredIndexed.filter { it.second.group == group }
+            if (rows.isEmpty()) null else group to rows
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -3256,7 +3844,7 @@ fun CustomizeColumnsBottomSheet(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Customize Columns",
+                        text = "Add & Customize Columns",
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                         color = MaterialTheme.colorScheme.onSurface
                     )
@@ -3274,6 +3862,38 @@ fun CustomizeColumnsBottomSheet(
                     Text("Reset to Default", fontSize = 11.5.sp)
                 }
             }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = { Text("Search columns (e.g., AR, VG, ROE, Margin…)", fontSize = 12.sp) },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                        tint = marketColors.subtleText
+                    )
+                },
+                trailingIcon = if (searchQuery.isNotEmpty()) {
+                    {
+                        IconButton(onClick = { searchQuery = "" }) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Clear search",
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                } else null,
+                singleLine = true,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("tv_cols_search_input")
+            )
 
             Spacer(modifier = Modifier.height(8.dp))
 
@@ -3331,104 +3951,135 @@ fun CustomizeColumnsBottomSheet(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 360.dp)
+                    .heightIn(max = 380.dp)
                     .verticalScroll(rememberScrollState())
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 44.dp)
-                        .padding(horizontal = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = pinnedLabel,
-                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = "Always pinned",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = marketColors.subtleText
-                    )
-                }
-                HorizontalDivider(color = marketColors.cardBorder.copy(alpha = 0.6f))
-                applicableColumns.forEachIndexed { index, col ->
-                    val isVisible = col !in hiddenColumns
-                    val canMoveUp = index > 0
-                    val canMoveDown = index < applicableColumns.lastIndex
+                if (trimmedQuery.isEmpty()) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .clickable { onToggleColumn(col, !isVisible, applyToAll) }
-                            .padding(start = 4.dp)
-                            .testTag("tv_table_col_toggle_${col.name.lowercase(Locale.US)}"),
+                            .heightIn(min = 42.dp)
+                            .padding(horizontal = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "${index + 1}.",
-                            style = TabularPriceStyle.copy(
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Medium,
-                                fontFeatureSettings = "tnum"
-                            ),
-                            color = marketColors.subtleText,
-                            modifier = Modifier.width(22.dp)
+                            text = pinnedLabel,
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = col.label,
-                            style = MaterialTheme.typography.bodyMedium.copy(
-                                fontWeight = if (isVisible) FontWeight.Medium else FontWeight.Normal
-                            ),
-                            color = if (isVisible) MaterialTheme.colorScheme.onSurface else marketColors.subtleText,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        IconButton(
-                            onClick = {
-                                if (canMoveUp) onSwapColumns(col, applicableColumns[index - 1], applyToAll)
-                            },
-                            enabled = canMoveUp,
-                            modifier = Modifier.testTag("tv_table_col_up_${col.name.lowercase(Locale.US)}")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.ArrowDropUp,
-                                contentDescription = "Move ${col.label} up",
-                                tint = if (canMoveUp) {
-                                    MaterialTheme.colorScheme.onSurface
-                                } else {
-                                    marketColors.subtleText.copy(alpha = 0.35f)
-                                },
-                                modifier = Modifier.size(24.dp)
-                            )
-                        }
-                        IconButton(
-                            onClick = {
-                                if (canMoveDown) onSwapColumns(col, applicableColumns[index + 1], applyToAll)
-                            },
-                            enabled = canMoveDown,
-                            modifier = Modifier.testTag("tv_table_col_down_${col.name.lowercase(Locale.US)}")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.ArrowDropDown,
-                                contentDescription = "Move ${col.label} down",
-                                tint = if (canMoveDown) {
-                                    MaterialTheme.colorScheme.onSurface
-                                } else {
-                                    marketColors.subtleText.copy(alpha = 0.35f)
-                                },
-                                modifier = Modifier.size(24.dp)
-                            )
-                        }
-                        Switch(
-                            checked = isVisible,
-                            onCheckedChange = { checked -> onToggleColumn(col, checked, applyToAll) }
+                            text = "Always pinned",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = marketColors.subtleText
                         )
                     }
-                    HorizontalDivider(thickness = 0.5.dp, color = marketColors.cardBorder.copy(alpha = 0.35f))
+                    HorizontalDivider(color = marketColors.cardBorder.copy(alpha = 0.6f))
+                }
+
+                if (groupedFiltered.isEmpty()) {
+                    Text(
+                        text = "No columns match \"$searchQuery\"",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = marketColors.subtleText,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 24.dp),
+                        textAlign = TextAlign.Center
+                    )
+                } else {
+                    groupedFiltered.forEach { (group, rows) ->
+                        Text(
+                            text = group.label.uppercase(Locale.US),
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.6.sp
+                            ),
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 12.dp, bottom = 4.dp, start = 4.dp)
+                        )
+                        rows.forEach { (index, col) ->
+                            val isVisible = col !in hiddenColumns
+                            val canMoveUp = index > 0
+                            val canMoveDown = index < applicableColumns.lastIndex
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 50.dp)
+                                    .clickable { onToggleColumn(col, !isVisible, applyToAll) }
+                                    .testTag("tv_table_col_toggle_${col.name.lowercase(Locale.US)}"),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(
+                                    checked = isVisible,
+                                    onCheckedChange = { checked -> onToggleColumn(col, checked, applyToAll) }
+                                )
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(end = 4.dp)
+                                ) {
+                                    Text(
+                                        text = "${index + 1}. ${col.label}",
+                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                            fontWeight = if (isVisible) FontWeight.SemiBold else FontWeight.Normal,
+                                            fontSize = 13.sp
+                                        ),
+                                        color = if (isVisible) MaterialTheme.colorScheme.onSurface else marketColors.subtleText,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = col.shortDescription,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                        color = marketColors.subtleText,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        if (canMoveUp) onSwapColumns(col, applicableColumns[index - 1], applyToAll)
+                                    },
+                                    enabled = canMoveUp,
+                                    modifier = Modifier.testTag("tv_table_col_up_${col.name.lowercase(Locale.US)}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ArrowDropUp,
+                                        contentDescription = "Move ${col.label} up",
+                                        tint = if (canMoveUp) {
+                                            MaterialTheme.colorScheme.onSurface
+                                        } else {
+                                            marketColors.subtleText.copy(alpha = 0.35f)
+                                        },
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        if (canMoveDown) onSwapColumns(col, applicableColumns[index + 1], applyToAll)
+                                    },
+                                    enabled = canMoveDown,
+                                    modifier = Modifier.testTag("tv_table_col_down_${col.name.lowercase(Locale.US)}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ArrowDropDown,
+                                        contentDescription = "Move ${col.label} down",
+                                        tint = if (canMoveDown) {
+                                            MaterialTheme.colorScheme.onSurface
+                                        } else {
+                                            marketColors.subtleText.copy(alpha = 0.35f)
+                                        },
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                }
+                            }
+                            HorizontalDivider(thickness = 0.5.dp, color = marketColors.cardBorder.copy(alpha = 0.3f))
+                        }
+                    }
                 }
             }
         }
@@ -3551,7 +4202,7 @@ private fun TableMultiTimeframeTsPopover(
 }
 
 @Composable
-private fun CompactSortHeader(
+internal fun CompactSortHeader(
     label: String,
     modifier: Modifier,
     active: Boolean,
@@ -3645,7 +4296,7 @@ private fun CompactTwoLineSortHeader(
 }
 
 @Composable
-private fun CompactValueCell(
+internal fun CompactValueCell(
     text: String,
     color: Color,
     modifier: Modifier = Modifier
@@ -3666,7 +4317,7 @@ private fun CompactValueCell(
     )
 }
 
-private fun compactScoreColor(score: Int, marketColors: com.example.ui.theme.MarketColors): Color = when {
+internal fun compactScoreColor(score: Int, marketColors: com.example.ui.theme.MarketColors): Color = when {
     score >= 65 -> marketColors.gain
     score >= 45 -> marketColors.signalAmber
     else -> marketColors.loss
@@ -4320,6 +4971,7 @@ fun TradingViewWideChartsList(
                     chartSeries.candles,
                     item.ltp,
                     item.currentVolume,
+                    liveSnap?.exchangeTimestampMillis,
                     liveSnap?.fetchedAtMillis,
                     selectedTf.bucketSeconds
                 ) {
@@ -4329,11 +4981,50 @@ fun TradingViewWideChartsList(
                             livePrice = item.ltp,
                             liveVolume = item.currentVolume,
                             intervalSeconds = selectedTf.bucketSeconds,
-                            nowMillis = liveSnap?.fetchedAtMillis?.takeIf { it > 0L } ?: System.currentTimeMillis()
+                            nowMillis = liveSnap?.exchangeTimestampMillis?.takeIf { it > 0L }
+                                ?: liveSnap?.fetchedAtMillis?.takeIf { it > 0L }
+                                ?: System.currentTimeMillis()
                         )
                     } else {
                         chartSeries.candles
                     }
+                }
+                val isMarketOpenNow = com.example.util.MarketHoursUtil.isIndianMarketOpen()
+                val exTs = liveSnap?.exchangeTimestampMillis?.takeIf { it > 0L } ?: 0L
+                val fetchTs = liveSnap?.fetchedAtMillis?.takeIf { it > 0L } ?: 0L
+                val lastCandleTs = liveCandles.lastOrNull()?.timestampSec?.takeIf { it > 0L }?.times(1000L) ?: 0L
+                val badgeTs = when {
+                    exTs > 0L -> exTs
+                    lastCandleTs > 0L -> lastCandleTs
+                    fetchTs > 0L -> fetchTs
+                    else -> 0L
+                }
+                val nowMs = System.currentTimeMillis()
+                val isFreshLive = !cacheOnly && isMarketOpenNow && exTs > 0L && (nowMs - exTs) <= 120_000L
+                val isDelayed = !cacheOnly && isMarketOpenNow && exTs > 0L && (nowMs - exTs) in 120_001L..900_000L
+                val istSecClock = if (badgeTs > 0L) {
+                    runCatching {
+                        java.text.SimpleDateFormat("HH:mm:ss", Locale.US).apply {
+                            timeZone = com.example.util.MarketHoursUtil.IST_TIME_ZONE
+                        }.format(java.util.Date(badgeTs))
+                    }.getOrDefault(Formatters.formatUpdatedTime(badgeTs))
+                } else ""
+                val badgeLabel = when {
+                    !isMarketOpenNow -> if (badgeTs > 0L) "CLOSED • ${Formatters.formatUpdatedTime(badgeTs)}" else "CLOSED"
+                    isFreshLive -> "LIVE • $istSecClock IST"
+                    isDelayed -> "DELAYED • ${Formatters.formatUpdatedTime(badgeTs)}"
+                    badgeTs > 0L -> "CACHED • ${Formatters.formatUpdatedTime(badgeTs)}"
+                    else -> "CACHED"
+                }
+                val badgeFg = when {
+                    isFreshLive -> marketColors.gain
+                    isDelayed -> marketColors.signalAmber
+                    else -> marketColors.subtleText
+                }
+                val badgeBg = when {
+                    isFreshLive -> marketColors.gain.copy(alpha = 0.14f)
+                    isDelayed -> marketColors.signalAmber.copy(alpha = 0.14f)
+                    else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
                 }
                 val isPositive = item.changePct >= 0.0
                 val trendColor = if (isPositive) marketColors.gain else marketColors.loss
@@ -4422,6 +5113,33 @@ fun TradingViewWideChartsList(
                                     text = Formatters.formatSignedPercent(item.changePct),
                                     style = TabularPriceStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
                                     color = trendColor
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp)
+                                .padding(bottom = 3.dp),
+                            horizontalArrangement = Arrangement.End,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(4.dp),
+                                color = badgeBg,
+                                border = BorderStroke(0.5.dp, badgeFg.copy(alpha = 0.35f)),
+                                modifier = Modifier.testTag("tv_chart_timestamp_badge_${item.ticker}")
+                            ) {
+                                Text(
+                                    text = badgeLabel,
+                                    style = TabularPriceStyle.copy(
+                                        fontSize = 8.5.sp,
+                                        fontWeight = if (isFreshLive) FontWeight.Bold else FontWeight.Medium
+                                    ),
+                                    color = badgeFg,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp)
                                 )
                             }
                         }

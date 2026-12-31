@@ -636,8 +636,8 @@ class QuoteHub(
     private var offlineFlag: Boolean = false
 
     @Volatile
-    private var dataSaverEnabled: Boolean = true
-    private val _dataSaverState = MutableStateFlow(true)
+    private var dataSaverEnabled: Boolean = false
+    private val _dataSaverState = MutableStateFlow(false)
     val dataSaverState: StateFlow<Boolean> = _dataSaverState.asStateFlow()
 
     @Volatile
@@ -1374,6 +1374,20 @@ class QuoteHub(
                 }
             }
 
+            // 5. Portfolio-only Stock-Specific Entry/Exit Alerts (strictly restricted to Portfolio holdings)
+            val portfolioSyms = latestPortfolioSymbols
+            if (portfolioSyms.isNotEmpty() && priceAlertEligibleStocks.isNotEmpty()) {
+                val pfEvents = com.example.notifications.PortfolioAlertEngine.evaluateLiveStocks(
+                    context = appContext,
+                    portfolioSymbols = portfolioSyms,
+                    stocks = priceAlertEligibleStocks,
+                    nowMillis = nowMillis
+                )
+                if (pfEvents.isNotEmpty()) {
+                    com.example.notifications.PortfolioAlertEngine.dispatchNotifications(appContext, pfEvents)
+                }
+            }
+
             if (watchlistAdditions.isNotEmpty()) {
                 runCatching { prefsRepository.addNewDetectedStocks(watchlistAdditions) }
             }
@@ -1950,7 +1964,7 @@ class QuoteHub(
         }
 
         const val FOREGROUND_OPEN_POLL_MS = 5_000L // 5s live market polling (bypasses stale TTLs)
-        const val DATA_SAVER_OPEN_POLL_MS = 8_000L // 8s Data Saver live market polling (5–10s window)
+        const val DATA_SAVER_OPEN_POLL_MS = 12_000L // 12s Saver mode polling (10–15s window)
         const val BACKGROUND_SCREEN_ON_POLL_MS = 10_000L // 10s adaptive BG poll (screen on, alert-eligible symbols only)
         const val BACKGROUND_SCREEN_OFF_POLL_MS = 30_000L // 30s adaptive BG poll (screen off, alert-eligible symbols only)
         const val BACKGROUND_POWER_SAVE_POLL_MS = 60_000L // 60s reduced cadence on Battery Saver / <15% battery

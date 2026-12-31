@@ -183,9 +183,19 @@ object ScannerColumns {
         "operating_income_yoy_growth_fy"
     )
 
+    val analystConsensusColumns: List<String> = listOf(
+        "recommendation_mark",
+        "recommendation_buy",
+        "recommendation_over",
+        "recommendation_hold",
+        "recommendation_under",
+        "recommendation_sell",
+        "recommendation_total"
+    )
+
     val coreWithBaseExtended: List<String> = coreAll + extendedBaseFundamentalColumns
     val coreWithExtendedNoOpIncome: List<String> = coreAll + extendedFundamentalColumns
-    val all: List<String> = coreWithExtendedNoOpIncome + extendedOpIncomeAndTtmColumns
+    val all: List<String> = coreWithExtendedNoOpIncome + extendedOpIncomeAndTtmColumns + analystConsensusColumns
 
     private val extBase = coreAll.size
     val SALES_QOQ_FQ = extBase + 0

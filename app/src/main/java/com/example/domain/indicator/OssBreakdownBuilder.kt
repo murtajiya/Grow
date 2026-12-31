@@ -351,7 +351,7 @@ object OssBreakdownBuilder {
     fun buildOssBreakdown(
         stock: IntradayStock,
         scores: StockScores,
-        masBreakdown: MasBreakdown,
+        masBreakdown: MasBreakdown? = null,
         hubTs: TechnicalScoreResult?,
         weights: OssWeights = OssWeights.DEFAULT,
         deepMetrics: OtherFinancialMetrics? = null,
@@ -391,14 +391,13 @@ object OssBreakdownBuilder {
             "MS" to scores.msScore,
             "RS" to scores.rsScore,
             "SS" to scores.ssScore,
-            "TS" to scores.tsScore,
-            "MAS" to scores.masScore
+            "TS" to scores.tsScore
         )
 
         var weightedSum = 0.0
         var availableWeight = 0.0
-        val availableList = ArrayList<String>(6)
-        val missingList = ArrayList<String>(6)
+        val availableList = ArrayList<String>(5)
+        val missingList = ArrayList<String>(5)
 
         for ((code, sc) in scoreEntries) {
             val w = normW.weightFor(code)
@@ -418,7 +417,7 @@ object OssBreakdownBuilder {
         val confidencePct = (availableWeight * 100.0).roundToInt().coerceIn(0, 100)
         val dailyCount = stock.candlesByTimeframe[ChartTimeframe.D1]?.size ?: 0
         val isLimitedHistory = (dailyCount in 1 until coveragePolicy.limitedHistoryDailyCandles) ||
-            (missingList.size >= 2 && (missingList.contains("RS") || missingList.contains("SS") || missingList.contains("MAS")))
+            (missingList.size >= 2 && (missingList.contains("RS") || missingList.contains("SS")))
         val meetsRankingCoverage = confidencePct >= coveragePolicy.minCoverageForRankingPct
         val meetsStrongRatingCoverage = confidencePct >= coveragePolicy.minCoverageForStrongRatingPct
         val isPartial = !meetsStrongRatingCoverage || (missingList.contains("FS") && missingList.size >= 2)
@@ -820,23 +819,17 @@ object OssBreakdownBuilder {
             factors = ssFactors
         )
 
-        // 6. TS Component Breakdown (strictly non-MA deduplicated!)
+        // 5. TS Component Breakdown — Single Source of Truth matching Technical Score & Analysis (50% Oscillators + 50% MAs)
         val tsSummary = hubTs?.summary
-        val tsFactors = ArrayList<ScoreFactorBreakdown>(16)
+        val effectiveTsTfLabel = tsSummary?.timeframeLabel?.takeIf { it.isNotBlank() } ?: scores.tsTimeframe.label
+        val tsFactors = ArrayList<ScoreFactorBreakdown>(32)
         if (tsSummary != null) {
-            tsSummary.readings.filter { r ->
-                r.isOscillator ||
-                    r.name.equals("VWAP", ignoreCase = true) ||
-                    r.name.startsWith("Ichimoku", ignoreCase = true) ||
-                    r.name.startsWith("Supertrend", ignoreCase = true) ||
-                    r.name.startsWith("Breakout", ignoreCase = true) ||
-                    r.name.startsWith("Vol Confirm", ignoreCase = true)
-            }.forEach { r ->
+            tsSummary.readings.forEach { r ->
                 tsFactors.add(
                     ScoreFactorBreakdown(
                         name = r.name,
                         actualValue = "${r.formattedValue} (${r.signal.label})",
-                        source = "Candles (${tsSummary.timeframeLabel})",
+                        source = "Candles ($effectiveTsTfLabel)",
                         updatedAtMillis = hubTs.updatedAt,
                         isAvailable = true
                     )
@@ -844,48 +837,32 @@ object OssBreakdownBuilder {
             }
         } else {
             val t = stock.technicalsByTimeframe[scores.tsTimeframe] ?: stock.technicals
-            tsFactors.add(ScoreFactorBreakdown("RSI (14)", fmt2(t.rsi14), source = "Snapshot (${scores.tsTimeframe.label})", updatedAtMillis = liveTs))
-            tsFactors.add(ScoreFactorBreakdown("MACD", if (t.isMacdBullish) "Bullish" else "Bearish", source = "Snapshot (${scores.tsTimeframe.label})", updatedAtMillis = liveTs))
-            tsFactors.add(ScoreFactorBreakdown("VWAP", fmt2(t.vwap), source = "Snapshot (${scores.tsTimeframe.label})", updatedAtMillis = liveTs))
+            tsFactors.add(ScoreFactorBreakdown("RSI (14)", fmt2(t.rsi14), source = "Candles ($effectiveTsTfLabel)", updatedAtMillis = liveTs))
+            tsFactors.add(ScoreFactorBreakdown("MACD", if (t.isMacdBullish) "Bullish" else "Bearish", source = "Candles ($effectiveTsTfLabel)", updatedAtMillis = liveTs))
+            tsFactors.add(ScoreFactorBreakdown("VWAP", fmt2(t.vwap), source = "Candles ($effectiveTsTfLabel)", updatedAtMillis = liveTs))
             tsFactors.add(
                 ScoreFactorBreakdown(
-                    name = "Full Oscillator Suite",
+                    name = "Full Indicator Suite",
                     actualValue = "N/A",
-                    source = "Candles Pending",
-                    warningNote = "EMA/SMA 10..200 intentionally excluded from TS — scored in MAS",
+                    source = "Candles ($effectiveTsTfLabel)",
+                    warningNote = "Waiting for $effectiveTsTfLabel candles (Oscillators + Moving Averages)",
                     isAvailable = false
                 )
             )
         }
         components["TS"] = ComponentScoreBreakdown(
             code = "TS",
-            title = "Technical Score (Non-MA)",
+            title = "Technical Score ($effectiveTsTfLabel)",
             score = scores.tsScore,
             ossWeightPct = normW.ts * 100.0,
             weightedContribution = effContrib("TS", scores.tsScore),
             ratingLabel = scores.tsRating.label,
-            sourceLabel = "Oscillators & Price Action (${scores.tsTimeframe.label})",
+            sourceLabel = "Technical Score ($effectiveTsTfLabel)",
             updatedAtMillis = liveTs,
             isDataStale = isLiveStale,
-            missingDataWarning = if (tsSummary == null) "Using snapshot fallback until candles load" else null,
-            formulaNote = "Deduplicated: Oscillators (RSI, MACD, ADX, Stoch, CCI, UO, AO, Mom, Will%R, Beta) + VWAP + Ichimoku + Supertrend + Breakout + Volume Confirm. Excludes EMA/SMA.",
+            missingDataWarning = if (tsSummary == null) "Using snapshot fallback until $effectiveTsTfLabel candles load" else null,
+            formulaNote = "Single Source of Truth ($effectiveTsTfLabel): 50% Oscillators + 50% Moving Averages & Trend (EMA/SMA 10–200, Ichimoku, Supertrend, Hull MA) matching Technical Score & Analysis below.",
             factors = tsFactors
-        )
-
-        // 7. MAS Component Breakdown
-        components["MAS"] = ComponentScoreBreakdown(
-            code = "MAS",
-            title = "Moving Average Score",
-            score = scores.masScore,
-            ossWeightPct = normW.mas * 100.0,
-            weightedContribution = effContrib("MAS", scores.masScore),
-            ratingLabel = scores.masScore?.let { masBreakdown.alignment.label } ?: "N/A",
-            sourceLabel = masBreakdown.sourceLabel,
-            updatedAtMillis = liveTs,
-            isDataStale = isLiveStale,
-            missingDataWarning = if (scores.masScore == null) "Insufficient cached candles or bitmask for MAS" else null,
-            formulaNote = "Alignment(35%) + Crossover(25%) + Slope(15%) + Price Distance(10%) + Multi-TF Confirm(15%).",
-            factors = masBreakdown.factors
         )
 
         val legacyTot = UnifiedScoreEngine.computeLegacyTotalScore(
@@ -909,7 +886,7 @@ object OssBreakdownBuilder {
             shareholdingTimestampMillis = shTs,
             valuationSubscore = valSub,
             legacyTotScore = legacyTot,
-            tsDedupedFromMa = true,
+            tsDedupedFromMa = false,
             components = components,
             warnings = warnings,
             isLimitedHistory = isLimitedHistory,

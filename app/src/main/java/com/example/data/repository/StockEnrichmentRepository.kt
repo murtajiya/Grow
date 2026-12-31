@@ -85,7 +85,16 @@ internal data class ParsedYahooQuoteStats(
     val insidersHeldPct: Double? = null,
     val institutionsHeldPct: Double? = null,
     val beta: Double? = null,
-    val supplementalSeries: Map<String, List<FinancialPeriodPoint>> = emptyMap()
+    val supplementalSeries: Map<String, List<FinancialPeriodPoint>> = emptyMap(),
+    val recommendationKey: String? = null,
+    val recommendationMean: Double? = null,
+    val targetMeanPrice: Double? = null,
+    val numberOfAnalystOpinions: Int = 0,
+    val recStrongBuy: Int = 0,
+    val recBuy: Int = 0,
+    val recHold: Int = 0,
+    val recSell: Int = 0,
+    val recStrongSell: Int = 0
 )
 
 private class InMemoryCookieJar : CookieJar {
@@ -733,6 +742,23 @@ class StockEnrichmentRepository(
 
         val shareholding = resolveShareholding(nseShareholding, qStats)
         publishShareholdingPdf(ticker, nseShareholding, now)
+        if (qStats != null) {
+            AnalystRatingHub.fromYahooQuoteSummary(
+                symbol = symbol,
+                recommendationKey = qStats.recommendationKey,
+                recommendationMean = qStats.recommendationMean,
+                numberOfAnalystOpinions = qStats.numberOfAnalystOpinions,
+                strongBuy = qStats.recStrongBuy,
+                buy = qStats.recBuy,
+                hold = qStats.recHold,
+                sell = qStats.recSell,
+                strongSell = qStats.recStrongSell,
+                fetchedAtMillis = now,
+                targetMeanPrice = qStats.targetMeanPrice
+            )?.let { snap ->
+                AnalystRatingHub.upsertAll(listOf(snap), forcePersist = true)
+            }
+        }
         val sources = buildList {
             if (tv != null) add("TradingView India")
             if (ts != null && map.isNotEmpty()) add("Yahoo Fundamentals")
@@ -1526,7 +1552,7 @@ class StockEnrichmentRepository(
 
     private suspend fun fetchYahooQuoteSummaryStats(symbol: String): ParsedYahooQuoteStats? {
         val encodedSymbol = URLEncoder.encode(symbol, "UTF-8")
-        val modules = "defaultKeyStatistics,financialData,summaryDetail,majorHoldersBreakdown,incomeStatementHistory,incomeStatementHistoryQuarterly"
+        val modules = "defaultKeyStatistics,financialData,summaryDetail,majorHoldersBreakdown,incomeStatementHistory,incomeStatementHistoryQuarterly,recommendationTrend"
         val urlWithoutCrumb = "https://query2.finance.yahoo.com/v10/finance/quoteSummary/$encodedSymbol?modules=$modules"
 
         val directBody = executeSimpleGet(urlWithoutCrumb)
@@ -1540,6 +1566,153 @@ class StockEnrichmentRepository(
         val body = executeSimpleGet(urlWithCrumb) ?: return null
         return runCatching { parseYahooQuoteSummaryJson(body) }.getOrNull()
     }
+
+    /**
+     * Fetches live Analyst Rating consensus for [symbol] using a 24-hour Room-backed TTL:
+     * 1) Primary: Yahoo Finance `quoteSummary?modules=financialData,recommendationTrend` (.NS / .BO)
+     * 2) Fallback: TradingView India Scanner (`analystConsensusColumns`)
+     * Writes results directly into [AnalystRatingHub] (and Room `analyst_rating_cache`).
+     * Never throws on transient errors; keeps the last known cached rating intact.
+     */
+    suspend fun fetchLiveAnalystRating(
+        symbol: String,
+        forceRefresh: Boolean = false
+    ): AnalystRatingSnapshot? = withContext(Dispatchers.IO) {
+        val cleanSym = symbol.trim().uppercase(Locale.US)
+        if (cleanSym.isBlank()) return@withContext null
+        val now = System.currentTimeMillis()
+        if (!forceRefresh && !AnalystRatingHub.needsLiveRefresh(cleanSym, now)) {
+            return@withContext AnalystRatingHub.resolve(AnalystRatingHub.ratings.value, cleanSym)
+        }
+        AnalystRatingHub.setSymbolRefreshing(cleanSym, true)
+        try {
+            val baseTicker = cleanSym.substringAfter(':').substringBefore('.')
+            val yahooCandidates = if (cleanSym.endsWith(".BO")) {
+                listOf(cleanSym, "$baseTicker.NS")
+            } else {
+                listOf(
+                    if (cleanSym.endsWith(".NS")) cleanSym else "$baseTicker.NS",
+                    "$baseTicker.BO"
+                )
+            }.distinct()
+
+            var resolved: AnalystRatingSnapshot? = null
+            for (cand in yahooCandidates) {
+                val stats = withTimeoutOrNull(7_000L) { fetchYahooQuoteSummaryStats(cand) }
+                if (stats != null) {
+                    val snap = AnalystRatingHub.fromYahooQuoteSummary(
+                        symbol = cleanSym,
+                        recommendationKey = stats.recommendationKey,
+                        recommendationMean = stats.recommendationMean,
+                        numberOfAnalystOpinions = stats.numberOfAnalystOpinions,
+                        strongBuy = stats.recStrongBuy,
+                        buy = stats.recBuy,
+                        hold = stats.recHold,
+                        sell = stats.recSell,
+                        strongSell = stats.recStrongSell,
+                        fetchedAtMillis = System.currentTimeMillis(),
+                        targetMeanPrice = stats.targetMeanPrice
+                    )
+                    if (snap != null) {
+                        resolved = snap
+                        break
+                    }
+                }
+            }
+
+            // Secondary fallback: TradingView India Scanner endpoint (already configured in app)
+            if (resolved == null) {
+                resolved = fetchTradingViewAnalystRatingFallback(cleanSym, baseTicker)
+            }
+
+            if (resolved != null) {
+                AnalystRatingHub.upsertAll(listOf(resolved), forcePersist = true)
+            } else {
+                AnalystRatingHub.recordCoverageMiss(cleanSym, System.currentTimeMillis())
+            }
+            resolved ?: AnalystRatingHub.resolve(AnalystRatingHub.ratings.value, cleanSym)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            AnalystRatingHub.resolve(AnalystRatingHub.ratings.value, cleanSym)
+        } finally {
+            AnalystRatingHub.setSymbolRefreshing(cleanSym, false)
+        }
+    }
+
+    /**
+     * Throttled batched refresh for Portfolio, Watchlist, New Stocks Watchlist, and Peer Comparison.
+     * Respects the 24-hour TTL per symbol unless [forceRefresh] is true.
+     */
+    suspend fun fetchLiveAnalystRatingsBatch(
+        symbols: List<String>,
+        maxConcurrency: Int = 3,
+        maxBatchSize: Int = 30,
+        forceRefresh: Boolean = false
+    ) = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val eligible = symbols
+            .map { it.trim().uppercase(Locale.US) }
+            .filter { it.isNotBlank() }
+            .distinctBy { it.substringBefore('.') }
+            .filter { forceRefresh || AnalystRatingHub.needsLiveRefresh(it, now) }
+            .take(maxBatchSize)
+        if (eligible.isEmpty()) return@withContext
+
+        val sem = Semaphore(maxConcurrency.coerceIn(1, 5))
+        coroutineScope {
+            eligible.map { sym ->
+                async {
+                    sem.withPermit {
+                        fetchLiveAnalystRating(sym, forceRefresh = forceRefresh)
+                    }
+                }
+            }.awaitAll()
+        }
+    }
+
+    private suspend fun fetchTradingViewAnalystRatingFallback(
+        normalizedSymbol: String,
+        baseTicker: String
+    ): AnalystRatingSnapshot? = runCatching {
+        val tvTickers = if (normalizedSymbol.endsWith(".BO")) {
+            listOf("BSE:$baseTicker", "NSE:$baseTicker")
+        } else {
+            listOf("NSE:$baseTicker", "BSE:$baseTicker")
+        }
+        val columns = listOf(
+            "name",
+            "recommendation_mark",
+            "recommendation_buy",
+            "recommendation_over",
+            "recommendation_hold",
+            "recommendation_under",
+            "recommendation_sell",
+            "recommendation_total"
+        )
+        val req = TradingViewScanRequest(
+            filter = emptyList(),
+            symbols = TradingViewSymbols(tickers = tvTickers),
+            columns = columns,
+            range = listOf(0, tvTickers.size)
+        )
+        val resp = withTimeoutOrNull(6_000L) { scannerApi.scanIndiaStocks(req) } ?: return null
+        val row = resp.data.orEmpty().firstOrNull { !it.d.isNullOrEmpty() } ?: return null
+        val vals = row.d ?: return null
+        fun dbl(idx: Int): Double? = (vals.getOrNull(idx) as? Number)?.toDouble()?.takeIf { it.isFinite() }
+        fun intVal(idx: Int): Int = (vals.getOrNull(idx) as? Number)?.toInt()?.coerceAtLeast(0) ?: 0
+        AnalystRatingHub.fromTradingViewBatch(
+            symbol = normalizedSymbol,
+            mark = dbl(1),
+            strongBuy = intVal(2),
+            buy = intVal(3),
+            hold = intVal(4),
+            sell = intVal(5),
+            strongSell = intVal(6),
+            total = intVal(7),
+            fetchedAtMillis = System.currentTimeMillis()
+        )
+    }.getOrNull()
 
     private suspend fun ensureYahooCrumb(): String? {
         val now = System.currentTimeMillis()
@@ -2009,6 +2182,13 @@ class StockEnrichmentRepository(
             extractStatementSeries("incomeStatementHistory", "annual")
             extractStatementSeries("incomeStatementHistoryQuarterly", "quarterly")
 
+            val trendMod = first.optJSONObject("recommendationTrend")?.optJSONArray("trend")
+            val currentTrend = trendMod?.optJSONObject(0)
+            val recKey = fin?.optString("recommendationKey", "")?.takeIf { it.isNotBlank() }
+            val recMean = rawNum(fin, "recommendationMean")
+            val targetMeanPrice = rawNum(fin, "targetMeanPrice")?.takeIf { it.isFinite() && it > 0.0 }
+            val recTotal = rawNum(fin, "numberOfAnalystOpinions")?.toInt() ?: 0
+
             return ParsedYahooQuoteStats(
                 peRatio = rawNum(summary, "trailingPE"),
                 pbRatio = rawNum(stats, "priceToBook"),
@@ -2026,7 +2206,16 @@ class StockEnrichmentRepository(
                 insidersHeldPct = asPct(rawNum(holders, "insidersPercentHeld")),
                 institutionsHeldPct = asPct(rawNum(holders, "institutionsPercentHeld")),
                 beta = rawNum(stats, "beta") ?: rawNum(summary, "beta"),
-                supplementalSeries = supplemental
+                supplementalSeries = supplemental,
+                recommendationKey = recKey,
+                recommendationMean = recMean,
+                targetMeanPrice = targetMeanPrice,
+                numberOfAnalystOpinions = recTotal,
+                recStrongBuy = currentTrend?.optInt("strongBuy", 0) ?: 0,
+                recBuy = currentTrend?.optInt("buy", 0) ?: 0,
+                recHold = currentTrend?.optInt("hold", 0) ?: 0,
+                recSell = currentTrend?.optInt("sell", 0) ?: 0,
+                recStrongSell = currentTrend?.optInt("strongSell", 0) ?: 0
             )
         }
 

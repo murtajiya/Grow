@@ -29,7 +29,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -71,6 +73,13 @@ import com.example.ui.components.applyCached52WeekRange
 import com.example.ui.components.applyLiveQuoteSnapshot
 import com.example.ui.components.rememberPersistedTradingViewMode
 import com.example.ui.components.toMultiModeStockItem
+import com.example.data.local.AiStockCacheStore
+import com.example.domain.indicator.StockLocalSwotBullets
+import com.example.domain.indicator.StockValuationRow
+import com.example.domain.indicator.UnifiedScoreEngine
+import com.example.domain.indicator.ValuationDivergenceStatus
+import com.example.ui.components.UnifiedStockAnalyzeSheet
+import com.example.ui.viewmodel.QuickAiUiState
 import com.example.ui.theme.LocalMarketColors
 import com.example.ui.theme.TabularPriceStyle
 import kotlinx.coroutines.Dispatchers
@@ -90,9 +99,12 @@ fun NewStocksWatchlistScreen(
     modifier: Modifier = Modifier,
     marketRepository: MarketRepository? = null,
     watchlistSymbols: Set<String> = emptySet(),
-    onToggleWatchlist: ((String) -> Unit)? = null
+    onToggleWatchlist: ((String) -> Unit)? = null,
+    quickAiStates: Map<String, QuickAiUiState> = emptyMap(),
+    onRunQuickAiRow: ((StockValuationRow) -> Unit)? = null
 ) {
     val marketColors = LocalMarketColors.current
+    var analyzeSymbol by remember { mutableStateOf<String?>(null) }
     val (selectedMode, onSelectMode) = rememberPersistedTradingViewMode(
         tabKey = NEW_STOCKS_TAB_KEY,
         defaultMode = TradingViewDisplayMode.TABLE
@@ -324,6 +336,7 @@ fun NewStocksWatchlistScreen(
                         tabKey = NEW_STOCKS_TAB_KEY,
                         showNewStocksColumns = true,
                         onDeleteStock = onRemoveStock,
+                        onAnalyzeClick = { sym -> analyzeSymbol = sym },
                         watchlistSymbols = watchlistSymbols,
                         onToggleWatchlist = onToggleWatchlist,
                         modifier = Modifier
@@ -358,106 +371,120 @@ fun NewStocksWatchlistScreen(
                 }
                 TradingViewDisplayMode.CARDS,
                 TradingViewDisplayMode.PULSE -> {
-                    val listState = rememberLazyListState()
-                    LazyColumn(
-                        state = listState,
-                        contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 4.dp, bottom = 16.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    com.example.ui.components.TradingViewUnifiedCardsList(
+                        items = multiModeItems,
+                        isPortfolio = false,
+                        onStockClick = onStockClick,
+                        tabKey = NEW_STOCKS_TAB_KEY,
+                        showNewStocksColumns = true,
+                        onDeleteStock = onRemoveStock,
+                        onAnalyzeClick = { sym -> analyzeSymbol = sym },
+                        watchlistSymbols = watchlistSymbols,
+                        onToggleWatchlist = onToggleWatchlist,
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
                             .testTag("new_stocks_watchlist_list")
-                    ) {
-                        items(
-                            items = orderedEntries,
-                            key = { it.symbol.uppercase(Locale.US) },
-                            contentType = { "new_stock_card" }
-                        ) { entry ->
-                            val symUpper = entry.symbol.uppercase(Locale.US)
-                            val normTicker = ExchangeDeduplicator.normalizeTicker(entry.ticker, entry.symbol)
-                            val liveStock = liveBySymbol[symUpper] ?: liveByTicker[normTicker]
-                            val cachedSeries = cachedCardCandles[symUpper]
-
-                            // Zero-network lazy cache decode only when card enters the viewport.
-                            if (marketRepository != null && (liveStock == null || liveStock.candles.size < 2) && cachedSeries == null) {
-                                LaunchedEffect(symUpper, marketRepository) {
-                                    val querySymbol = when {
-                                        entry.symbol.contains('.') -> entry.symbol
-                                        entry.exchange.equals("BSE", ignoreCase = true) -> "${entry.symbol}.BO"
-                                        else -> "${entry.symbol}.NS"
-                                    }
-                                    val altSymbol = when {
-                                        querySymbol.endsWith(".NS", ignoreCase = true) ->
-                                            "${querySymbol.substringBeforeLast('.')}.BO"
-                                        querySymbol.endsWith(".BO", ignoreCase = true) ->
-                                            "${querySymbol.substringBeforeLast('.')}.NS"
-                                        else -> null
-                                    }
-                                    val loaded = withContext(Dispatchers.IO) {
-                                        runCatching {
-                                            marketRepository.getCachedChartImmediately(querySymbol, ChartPeriodTimeframe.D1)
-                                                ?.takeIf { it.candles.size >= 2 }?.candles
-                                                ?: (if (querySymbol != entry.symbol) {
-                                                    marketRepository.getCachedChartImmediately(entry.symbol, ChartPeriodTimeframe.D1)
-                                                        ?.takeIf { it.candles.size >= 2 }?.candles
-                                                } else null)
-                                                ?: (if (altSymbol != null) {
-                                                    marketRepository.getCachedChartImmediately(altSymbol, ChartPeriodTimeframe.D1)
-                                                        ?.takeIf { it.candles.size >= 2 }?.candles
-                                                } else null)
-                                        }.getOrNull().orEmpty()
-                                    }
-                                    if (loaded.isNotEmpty()) {
-                                        cachedCardCandles[symUpper] = loaded
-                                    } else {
-                                        cachedCardCandles[symUpper] = emptyList()
-                                    }
-                                }
-                            }
-
-                            val cardStock = remember(entry, liveStock, cachedSeries) {
-                                val resolvedCandles = when {
-                                    liveStock != null && liveStock.candles.size >= 2 -> liveStock.candles
-                                    !cachedSeries.isNullOrEmpty() -> cachedSeries
-                                    else -> liveStock?.candles.orEmpty()
-                                }
-                                if (liveStock != null) {
-                                    if (resolvedCandles !== liveStock.candles) {
-                                        liveStock.copy(candles = resolvedCandles)
-                                    } else {
-                                        liveStock
-                                    }
-                                } else {
-                                    synthesizeWatchlistStock(entry, resolvedCandles)
-                                }
-                            }
-                            val detectedText = ScreenerNewStockAlertTracker.formatDetectionDateTimeIst(entry.detectedAtMillis)
-
-                            val combinedBadge = buildList {
-                                val names = entry.mergedScreenerNames()
-                                if (names.isNotEmpty()) add(names.joinToString(" • "))
-                                if (entry.matchedGroups.isNotEmpty()) {
-                                    add(entry.matchedGroups.joinToString(" • "))
-                                }
-                            }.joinToString(" | ").ifBlank { null }
-
-                            IntradayStockCard(
-                                stock = cardStock,
-                                isPinned = false,
-                                onClick = { onStockClick(entry.symbol) },
-                                onTogglePin = {},
-                                badgeText = combinedBadge,
-                                subtitleMetaText = "Detected $detectedText",
-                                onDelete = { onRemoveStock(entry.symbol) },
-                                compact = true,
-                                modifier = Modifier.testTag("new_stock_item_${entry.symbol}")
-                            )
-                        }
-                    }
+                    )
                 }
             }
         }
     }
+
+    // On-demand AI Analyze Sheet (strictly zero auto-fetch: AI runs ONLY when user taps Run AI inside the sheet)
+    analyzeSymbol?.let { sym ->
+        val normKey = AiStockCacheStore.normalizeKey(sym)
+        val item = multiModeItems.firstOrNull {
+            it.symbol.equals(sym, ignoreCase = true) ||
+                AiStockCacheStore.normalizeKey(it.symbol) == normKey
+        }
+        val liveStock = liveBySymbol[sym.uppercase(Locale.US)]
+            ?: item?.let { liveByTicker[ExchangeDeduplicator.normalizeTicker(it.ticker, it.symbol)] }
+        val unified = UnifiedScoreEngine.resolve(atomicSnapshot.unifiedScores, sym)
+        if (item != null) {
+            val row = remember(sym, item, liveStock, unified) {
+                buildExternalValuationRow(item, liveStock, unified)
+            }
+            UnifiedStockAnalyzeSheet(
+                row = row,
+                ltp = item.ltp.takeIf { it.isFinite() && it > 0.0 },
+                changePct = item.changePct.takeIf { it.isFinite() },
+                pnlPct = null,
+                quickAiState = quickAiStates[normKey] ?: QuickAiUiState.Idle(),
+                onRunQuickAi = { onRunQuickAiRow?.invoke(row) },
+                onOpenChart = { targetSym ->
+                    analyzeSymbol = null
+                    onStockClick(targetSym)
+                },
+                onDismiss = { analyzeSymbol = null },
+                lastUpdatedMillis = liveStock?.lastUpdatedMillis ?: 0L,
+                isFromCache = liveStock?.isFromCache ?: true,
+                exchangeTimestampMillis = liveStock?.exchangeTimestampMillis ?: 0L
+            )
+        } else {
+            analyzeSymbol = null
+        }
+    }
+}
+
+private fun buildExternalValuationRow(
+    item: MultiModeStockItem,
+    liveStock: IntradayStock?,
+    unified: com.example.domain.indicator.StockScores?
+): StockValuationRow {
+    val fs = unified?.fsScore ?: item.fs
+    val ts = unified?.tsScore ?: item.ts
+    val ms = unified?.msScore ?: item.ms
+    val rs = unified?.rsScore ?: item.rs
+    val ss = unified?.ssScore ?: item.ss
+    val mas = unified?.masScore ?: item.mas
+    val total = unified?.ossScore ?: unified?.totalScore ?: item.total
+    val status = when {
+        fs >= 65 && ts >= 60 -> ValuationDivergenceStatus.LEADER
+        fs >= 65 && ts < 45 -> ValuationDivergenceStatus.FUND_STRONG_TREND_WEAK
+        fs < 45 && ts >= 65 -> ValuationDivergenceStatus.STRETCHED
+        fs < 45 && ts < 45 -> ValuationDivergenceStatus.TRAP
+        total != null -> ValuationDivergenceStatus.BALANCED
+        else -> ValuationDivergenceStatus.UNAVAILABLE
+    }
+    val emptySwot = StockLocalSwotBullets(
+        strengths = emptyList(),
+        weaknesses = emptyList(),
+        opportunities = emptyList(),
+        threats = emptyList()
+    )
+    return StockValuationRow(
+        symbol = item.symbol,
+        ticker = item.ticker,
+        companyName = item.companyName.ifBlank { item.ticker },
+        sector = item.sector.ifBlank { liveStock?.metadata?.sector.orEmpty() }.ifBlank { "General" },
+        mappedSectorIndexName = null,
+        mappedSectorIndexSymbol = null,
+        currentValue = item.ltp.takeIf { it.isFinite() && it > 0.0 } ?: 0.0,
+        weightPct = 0.0,
+        peRatio = item.peRatio?.takeIf { it.isFinite() } ?: liveStock?.fundamentalSummary?.metrics?.peRatio?.takeIf { it.isFinite() },
+        industryPe = null,
+        peGapPct = null,
+        peg = null,
+        rocePct = item.rocePct?.takeIf { it.isFinite() } ?: liveStock?.fundamentalSummary?.metrics?.roicPct?.takeIf { it.isFinite() },
+        qoqGrowthPct = item.growthPct?.takeIf { it.isFinite() },
+        yoyGrowthPct = item.profitGrowthPct?.takeIf { it.isFinite() },
+        vsSectorPct = null,
+        vsNiftyPct = null,
+        fsScore = fs,
+        tsScore = ts,
+        msScore = ms,
+        rsScore = rs,
+        ssScore = ss,
+        stockBeta = null,
+        return1MPct = null,
+        return3MPct = null,
+        return1YPct = null,
+        status = status,
+        localSwot = emptySwot,
+        masScore = mas,
+        totalScore = total
+    )
 }
 
 private fun synthesizeWatchlistStock(

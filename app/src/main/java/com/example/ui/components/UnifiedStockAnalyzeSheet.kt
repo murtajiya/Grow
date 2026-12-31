@@ -316,10 +316,9 @@ fun UnifiedStockAnalyzeSheet(
                                 ScoreChipCell("RS", row.rsScore, Modifier.weight(1f))
                                 ScoreChipCell("MS", row.msScore, Modifier.weight(1f))
                                 ScoreChipCell("SS", row.ssScore, Modifier.weight(1f))
-                                ScoreChipCell("MAS", row.masScore, Modifier.weight(1f))
                             }
                             Text(
-                                text = "Weights: FS 25%, TS 25%, RS 20%, MS 15%, SS 15% • MAS & F% are context-only (no double-counting).",
+                                text = "Weights: FS 20%, MS 15%, RS 15%, SS 15%, TS(1D) 35% • F% is context-only.",
                                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp),
                                 color = marketColors.subtleText
                             )

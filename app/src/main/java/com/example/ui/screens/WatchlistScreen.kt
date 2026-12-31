@@ -581,175 +581,45 @@ fun WatchlistScreen(
                 onStockClick = onStockClick,
                 watchlistSymbols = effectiveWatchlistSymbols,
                 onToggleWatchlist = onToggleWatchlist,
+                onDeleteStock = onToggleWatchlist,
                 switcherPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
                 modifier = Modifier.weight(1f)
             ) {
-                Column(modifier = Modifier.fillMaxSize()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        StockSortBar(
-                            sortState = if (selectedVgMetric == null) sortState else HoldingSortState(),
-                            onSelectField = { field ->
-                                selectedVgMetric = null
-                                sortState = sortState.nextFor(field)
-                            },
-                            tagPrefix = "watchlist",
-                            fields = listOf(
-                                HoldingSortField.DEFAULT,
-                                HoldingSortField.PERCENT_GAIN,
-                                HoldingSortField.VG_SCORE,
-                                HoldingSortField.PRICE,
-                                HoldingSortField.SYMBOL
-                            ),
-                            compact = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Box {
-                            val vgActive = selectedVgMetric != null
-                            Surface(
-                                shape = RoundedCornerShape(999.dp),
-                                color = if (vgActive) {
-                                    MaterialTheme.colorScheme.primaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.surface
-                                },
-                                border = BorderStroke(
-                                    width = 1.dp,
-                                    color = if (vgActive) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        marketColors.cardBorder
-                                    }
-                                ),
-                                onClick = { showVgMenu = true },
-                                modifier = Modifier.testTag("watchlist_vg_dropdown_button")
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                ) {
-                                    Text(
-                                        text = selectedVgMetric?.let { "VG: ${it.shortLabel}" } ?: "Volume Gainer",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                        fontWeight = if (vgActive) FontWeight.Bold else FontWeight.Medium,
-                                        color = if (vgActive) {
-                                            MaterialTheme.colorScheme.onPrimaryContainer
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurface
-                                        },
-                                        maxLines = 1,
-                                        softWrap = false
-                                    )
-                                    Icon(
-                                        imageVector = Icons.Rounded.ArrowDropDown,
-                                        contentDescription = "Select Volume Gainer sort metric",
-                                        tint = if (vgActive) MaterialTheme.colorScheme.primary else marketColors.subtleText,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                }
-                            }
-                            DropdownMenu(
-                                expanded = showVgMenu,
-                                onDismissRequest = { showVgMenu = false }
-                            ) {
-                                if (vgActive) {
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                text = "Clear Volume Gainer sort",
-                                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                                                color = marketColors.subtleText
-                                            )
-                                        },
-                                        onClick = {
-                                            selectedVgMetric = null
-                                            showVgMenu = false
-                                        },
-                                        modifier = Modifier.testTag("watchlist_vg_clear")
-                                    )
-                                    HorizontalDivider()
-                                }
-                                VolumeGainerMetric.entries.forEach { metric ->
-                                    val isSelected = metric == selectedVgMetric
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                text = metric.label,
-                                                style = MaterialTheme.typography.bodySmall.copy(
-                                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
-                                                ),
-                                                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                                            )
-                                        },
-                                        trailingIcon = if (isSelected) {
-                                            {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.Check,
-                                                    contentDescription = "Selected",
-                                                    tint = MaterialTheme.colorScheme.primary,
-                                                    modifier = Modifier.size(15.dp)
-                                                )
-                                            }
-                                        } else null,
-                                        onClick = {
-                                            selectedVgMetric = metric
-                                            showVgMenu = false
-                                        },
-                                        modifier = Modifier.testTag("watchlist_vg_${metric.name.lowercase(Locale.US)}")
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(6.dp))
-
-                    val listState = rememberLazyListState()
-                    LazyColumn(
-                        state = listState,
-                        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 16.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                            .testTag("watchlist_items_list")
-                    ) {
-                        items(
-                            items = sortedWatchlist,
-                            key = { it.metadata.symbol },
-                            contentType = { "watchlist_stock_card" }
-                        ) { stock ->
-                            val stockAlerts = alertsBySymbol[stock.metadata.symbol.uppercase(Locale.US)].orEmpty()
-                            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                IntradayStockCard(
-                                    stock = stock,
-                                    isPinned = true,
-                                    onClick = { onStockClick(stock.metadata.symbol) },
-                                    onTogglePin = { onToggleWatchlist(stock.metadata.symbol) }
-                                )
-                                WatchlistPriceAlertStrip(
-                                    stock = stock,
-                                    alerts = stockAlerts,
-                                    activeVgMetric = selectedVgMetric,
-                                    activeVgValuePct = selectedVgMetric?.let { metric ->
-                                        VolumeGainerEngine.resolve(vgMap, stock.metadata.symbol)?.changePercentFor(metric)
-                                    },
-                                    onAddAlert = {
-                                        ensureNotificationPermission()
-                                        createAlertTargetStock = stock
-                                    },
-                                    onManageAlerts = { manageAlertsTargetStock = stock }
-                                )
-                            }
-                        }
-                    }
+                val stockBySymUpper = remember(sortedWatchlist) {
+                    sortedWatchlist.associateBy { it.metadata.symbol.uppercase(Locale.US) }
                 }
+                com.example.ui.components.TradingViewUnifiedCardsList(
+                    items = multiModeItems,
+                    isPortfolio = false,
+                    onStockClick = onStockClick,
+                    tabKey = "watchlist",
+                    watchlistSymbols = effectiveWatchlistSymbols,
+                    onToggleWatchlist = onToggleWatchlist,
+                    onDeleteStock = onToggleWatchlist,
+                    cardFooter = { item ->
+                        val symUpper = item.symbol.uppercase(Locale.US)
+                        val stock = stockBySymUpper[symUpper]
+                        if (stock != null) {
+                            val stockAlerts = alertsBySymbol[symUpper].orEmpty()
+                            WatchlistPriceAlertStrip(
+                                stock = stock,
+                                alerts = stockAlerts,
+                                activeVgMetric = selectedVgMetric,
+                                activeVgValuePct = selectedVgMetric?.let { metric ->
+                                    VolumeGainerEngine.resolve(vgMap, stock.metadata.symbol)?.changePercentFor(metric)
+                                },
+                                onAddAlert = {
+                                    ensureNotificationPermission()
+                                    createAlertTargetStock = stock
+                                },
+                                onManageAlerts = { manageAlertsTargetStock = stock }
+                            )
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("watchlist_items_list")
+                )
             }
         }
     }

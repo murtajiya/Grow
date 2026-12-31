@@ -235,7 +235,7 @@ enum class UnifiedScoreMetric(val label: String, val shortLabel: String) {
     RS("Relative Strength (RS)", "RS"),
     SS("Shareholding Score (SS)", "SS"),
     MS("Margin Score (MS)", "MS"),
-    MAS("Moving Average Score (MAS)", "MAS")
+    MAS("Technical Score (TS — legacy MAS)", "TS")
 }
 
 @Serializable
@@ -288,13 +288,6 @@ fun defaultUnifiedScoreGateRules(idPrefix: String = "usg"): List<UnifiedScoreGat
         metric = UnifiedScoreMetric.MS,
         operator = PriceMaComparisonOperator.GT,
         threshold = 60.0,
-        enabled = true
-    ),
-    UnifiedScoreGateRule(
-        id = "${idPrefix}_mas",
-        metric = UnifiedScoreMetric.MAS,
-        operator = PriceMaComparisonOperator.GT,
-        threshold = 50.0,
         enabled = true
     )
 )
@@ -1256,7 +1249,8 @@ enum class ScreenerConditionType(
     MARGIN_SCORE(6, "6. Margin Score (MS)", "Margin Score (MS)"),
     VOLUME_SMA(2, "2. Volume & Relative Volume", "Volume SMA(n)"),
     UNIFIED_SCORE_GATE(8, "8. Unified Scores Gate (Any N of 7)", "Unified Scores Gate"),
-    DYNAMIC_INDICATORS(9, "9. Price Indicators (Multi-TF)", "Dynamic Indicators")
+    DYNAMIC_INDICATORS(9, "9. Price Indicators (Multi-TF)", "Dynamic Indicators"),
+    SPECIFIC_ATTRIBUTE(11, "11. Specific Attribute (SSA)", "SSA Attributes")
 }
 
 @Serializable
@@ -1406,7 +1400,10 @@ data class ScreenerConditionInstance(
     val downFrom52WHighMinMatchCount: Int = 1,
     val upFrom52WLowRules: List<Week52ConditionRule>? = null,
     val upFrom52WLowMatchMode: ConditionMatchMode? = null,
-    val upFrom52WLowMinMatchCount: Int = 1
+    val upFrom52WLowMinMatchCount: Int = 1,
+    val ssaAttributeTags: List<String>? = null,
+    val ssaMatchMode: ConditionMatchMode = ConditionMatchMode.ALL,
+    val ssaMinMatchCount: Int = 1
 ) {
     fun toSectionConfig(): ScreenerConditionConfig = when (type) {
         ScreenerConditionType.MARKET_CAP -> ScreenerConditionConfig(
@@ -1591,6 +1588,14 @@ data class ScreenerConditionInstance(
             dynamicIndicatorsMatchMode = dynamicIndicatorsMatchMode,
             dynamicIndicatorsMinMatchCount = dynamicIndicatorsMinMatchCount
         )
+        ScreenerConditionType.SPECIFIC_ATTRIBUTE -> ScreenerConditionConfig(
+            isCustomized = true,
+            marketCapEnabled = false,
+            ssaEnabled = enabled,
+            ssaAttributeTags = ssaAttributeTags.orEmpty(),
+            ssaMatchMode = ssaMatchMode,
+            ssaMinMatchCount = ssaMinMatchCount
+        )
     }
 
     fun applySectionConfig(updated: ScreenerConditionConfig): ScreenerConditionInstance = when (type) {
@@ -1731,6 +1736,12 @@ data class ScreenerConditionInstance(
             dynamicIndicatorRules = updated.dynamicIndicatorRules,
             dynamicIndicatorsMatchMode = updated.dynamicIndicatorsMatchMode,
             dynamicIndicatorsMinMatchCount = updated.dynamicIndicatorsMinMatchCount
+        )
+        ScreenerConditionType.SPECIFIC_ATTRIBUTE -> copy(
+            enabled = updated.ssaEnabled,
+            ssaAttributeTags = updated.ssaAttributeTags.distinctBy { it.trim().lowercase(java.util.Locale.US) },
+            ssaMatchMode = updated.ssaMatchMode,
+            ssaMinMatchCount = updated.ssaMinMatchCount
         )
     }
 }
@@ -1997,6 +2008,15 @@ fun createDefaultConditionInstance(
         dynamicIndicatorsMatchMode = ConditionMatchMode.ALL,
         dynamicIndicatorsMinMatchCount = 1
     )
+    ScreenerConditionType.SPECIFIC_ATTRIBUTE -> ScreenerConditionInstance(
+        instanceId = instanceId,
+        type = type,
+        enabled = enabled,
+        labelHint = "Sector/Industry Leader, Growth, Margin↑, OSS ≥ 70",
+        ssaAttributeTags = emptyList(),
+        ssaMatchMode = ConditionMatchMode.ALL,
+        ssaMinMatchCount = 1
+    )
 }
 
 /**
@@ -2254,6 +2274,10 @@ data class ScreenerConditionConfig(
     val dynamicIndicatorsMatchMode: ConditionMatchMode = ConditionMatchMode.ALL,
     val dynamicIndicatorsMinMatchCount: Int = 1,
     val dynamicIndicatorRules: List<DynamicIndicatorRule> = defaultDynamicIndicatorRules(),
+    val ssaEnabled: Boolean = false,
+    val ssaAttributeTags: List<String> = emptyList(),
+    val ssaMatchMode: ConditionMatchMode = ConditionMatchMode.ALL,
+    val ssaMinMatchCount: Int = 1,
     val inlineScoreEnabled: Boolean = false,
     val inlineScoreOperator: PriceMaComparisonOperator = PriceMaComparisonOperator.GTE,
     val inlineScoreThreshold: Double = 60.0,
@@ -2299,6 +2323,7 @@ data class ScreenerConditionConfig(
             ScreenerConditionType.MARGIN_SCORE -> marginScoreEnabled
             ScreenerConditionType.UNIFIED_SCORE_GATE -> unifiedScoreGateEnabled
             ScreenerConditionType.DYNAMIC_INDICATORS -> dynamicIndicatorsEnabled
+            ScreenerConditionType.SPECIFIC_ATTRIBUTE -> ssaEnabled
         }
     }
 
@@ -2337,6 +2362,7 @@ data class ScreenerConditionConfig(
         addLegacy(ScreenerConditionType.MARGIN_SCORE, marginScoreEnabled, "legacy_ms")
         addLegacy(ScreenerConditionType.UNIFIED_SCORE_GATE, unifiedScoreGateEnabled, "legacy_usg")
         addLegacy(ScreenerConditionType.DYNAMIC_INDICATORS, dynamicIndicatorsEnabled, "legacy_dyn")
+        addLegacy(ScreenerConditionType.SPECIFIC_ATTRIBUTE, ssaEnabled, "legacy_ssa")
 
         if (legacyActive.isEmpty()) return defaultChartinkFilterGroups()
 
@@ -2424,7 +2450,8 @@ data class ScreenerConditionConfig(
             returnPeriodEnabled,
             marginScoreEnabled,
             unifiedScoreGateEnabled,
-            dynamicIndicatorsEnabled
+            dynamicIndicatorsEnabled,
+            ssaEnabled
         ).count { it }
     }
 
@@ -2648,7 +2675,24 @@ enum class ChartTimeframe(
     M30("30m", "30m", "1mo", true),
     H1("1H", "60m", "1mo", true),
     D1("Daily", "1d", "1y", false),
-    W1("Weekly", "1wk", "2y", false)
+    W1("Weekly", "1wk", "2y", false);
+
+    companion object {
+        fun fromLabel(raw: String?): ChartTimeframe? {
+            val clean = raw?.trim().orEmpty()
+            if (clean.isEmpty()) return null
+            return entries.firstOrNull {
+                it.label.equals(clean, ignoreCase = true) ||
+                    it.name.equals(clean, ignoreCase = true) ||
+                    it.interval.equals(clean, ignoreCase = true)
+            } ?: when (clean.lowercase(java.util.Locale.US)) {
+                "1d", "d", "daily", "day" -> D1
+                "1w", "1wk", "w", "weekly", "week" -> W1
+                "60m", "1h", "h1", "hour" -> H1
+                else -> null
+            }
+        }
+    }
 }
 
 enum class ChartStyle(val label: String) {

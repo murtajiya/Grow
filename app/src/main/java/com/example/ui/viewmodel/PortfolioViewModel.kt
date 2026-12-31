@@ -499,6 +499,20 @@ class PortfolioViewModel(
                 com.example.data.local.AiStockCacheStore.normalizeKey(it.symbol) == normKey
             } ?: return
 
+        runQuickAiForExternalRow(row)
+    }
+
+    fun runQuickAiForExternalRow(row: com.example.domain.indicator.StockValuationRow) {
+        val normKey = com.example.data.local.AiStockCacheStore.normalizeKey(row.symbol)
+        val existing = quickAiStatesFlow.value[normKey]
+        if (existing is QuickAiUiState.Loading) return
+        val cachedTake = when (existing) {
+            is QuickAiUiState.Success -> existing.take
+            is QuickAiUiState.Error -> existing.cachedTake
+            is QuickAiUiState.Idle -> existing.cachedTake
+            else -> null
+        }
+
         quickAiStatesFlow.update { it + (normKey to QuickAiUiState.Loading(cachedTake)) }
         viewModelScope.launch {
             val result = aiService.quickAnalyzeStock(
@@ -721,8 +735,25 @@ class PortfolioViewModel(
                         mergeLiveQuoteOverrides(cached)
                     }
 
-                    // 2. One-shot Shareholding PDF (F%) hydration (skipped in Data Saver) + observe QuoteHub
+                    // 2. Live AR (24h Room TTL) + Shareholding PDF (F%) hydration + QuoteHub stream
                     liveQuotePollingJob = viewModelScope.launch(Dispatchers.IO) {
+                        launch {
+                            runCatching {
+                                enrichmentRepository.fetchLiveAnalystRatingsBatch(
+                                    symbols = symbols.toList(),
+                                    maxConcurrency = 3,
+                                    maxBatchSize = 30,
+                                    forceRefresh = false
+                                )
+                            }.onFailure { e ->
+                                if (e is CancellationException) throw e
+                            }
+                        }
+                        launch {
+                            runCatching {
+                                marketRepository.hydrateUvgeFromCachedCandles(symbols.toList())
+                            }
+                        }
                         if (!prefsRepository.getCachedDataSaverEnabledSync()) {
                             launch {
                                 runCatching {
@@ -737,7 +768,17 @@ class PortfolioViewModel(
                             }
                         }
                         if (quoteHub != null) {
-                            quoteHub.triggerImmediatePoll(extraSymbols = symbols, forceRefresh = false)
+                            val marketOpen = com.example.util.MarketHoursUtil.isIndianMarketOpen()
+                            quoteHub.triggerImmediatePoll(extraSymbols = symbols, forceRefresh = marketOpen)
+                            launch {
+                                while (true) {
+                                    kotlinx.coroutines.delay(12_000L)
+                                    if (!com.example.GrowApplication.isActivePollingAllowed()) continue
+                                    if (!com.example.util.MarketHoursUtil.isIndianMarketOpen()) continue
+                                    if (prefsRepository.getCachedDataSaverEnabledSync()) continue
+                                    quoteHub.triggerImmediatePoll(extraSymbols = symbols, forceRefresh = false)
+                                }
+                            }
                             val targetTickers = symbols.mapTo(HashSet(symbols.size * 2)) {
                                 ExchangeDeduplicator.normalizeTicker(it, it)
                             }
@@ -766,7 +807,7 @@ class PortfolioViewModel(
                             }
                         } else {
                             // Standalone unit-test fallback when QuoteHub is not injected
-                            revalidatePortfolioSymbols(symbols, forceRefresh = false)
+                            revalidatePortfolioSymbols(symbols, forceRefresh = true)
                         }
                     }
                 }
@@ -778,14 +819,26 @@ class PortfolioViewModel(
             it.symbol.trim().uppercase()
         }
         if (currentSymbols.isEmpty()) return
+        val marketOpen = com.example.util.MarketHoursUtil.isIndianMarketOpen()
         if (quoteHub != null) {
             quoteHub.setActiveTab(QuoteHub.ActiveTab.PORTFOLIO, currentSymbols)
-            if (quoteHub.isStaleForRefresh(QuoteHub.TAB_RESUME_REFRESH_THRESHOLD_MS)) {
-                quoteHub.triggerImmediatePoll(extraSymbols = currentSymbols, forceRefresh = false)
-            }
+            quoteHub.triggerImmediatePoll(extraSymbols = currentSymbols, forceRefresh = marketOpen)
         } else {
             viewModelScope.launch(Dispatchers.IO) {
                 revalidatePortfolioSymbols(currentSymbols, forceRefresh = true)
+            }
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                enrichmentRepository.fetchLiveAnalystRatingsBatch(
+                    symbols = currentSymbols.toList(),
+                    maxConcurrency = 3,
+                    maxBatchSize = 30,
+                    forceRefresh = false
+                )
+            }
+            runCatching {
+                marketRepository.hydrateUvgeFromCachedCandles(currentSymbols.toList())
             }
         }
     }

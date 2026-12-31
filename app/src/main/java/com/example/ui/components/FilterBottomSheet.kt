@@ -65,6 +65,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import android.widget.Toast
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.selected
@@ -148,12 +150,20 @@ fun FilterBottomSheet(
     var renameTargetAstGroup by remember { mutableStateOf<ScreenerNode.Group?>(null) }
     var expandedByInstanceId by remember { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
     val clipboardRaw by ScreenerAstClipboard.serializedNode.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val dragState = remember { AstDragState() }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val focusManager = LocalFocusManager.current
     val marketColors = LocalMarketColors.current
 
     val effectiveRoot = remember(conditionConfig) {
         conditionConfig.toEffectiveRootNode()
+    }
+    LaunchedEffect(effectiveRoot) {
+        dragState.pruneStaleIds(effectiveRoot)
+    }
+    val hasSystemClipboard = remember(clipboardRaw, effectiveRoot) {
+        !clipboardRaw.isNullOrBlank() || ScreenerAstClipboard.hasSystemContent(context)
     }
 
     fun updateRootNode(transform: (ScreenerNode.Group) -> ScreenerNode.Group) {
@@ -394,7 +404,7 @@ fun FilterBottomSheet(
                     FilterGroupNode(
                         node = effectiveRoot,
                         depth = 0,
-                        hasClipboard = !clipboardRaw.isNullOrBlank(),
+                        hasClipboard = hasSystemClipboard,
                         onUpdate = { nextRoot -> updateRootNode { nextRoot } },
                         onUpdateGroupById = { targetGroupId, transformGroup ->
                             updateRootNode { root ->
@@ -411,12 +421,29 @@ fun FilterBottomSheet(
                                 ScreenerAstTree.deleteChildById(root, targetGroupId)
                             }
                         },
-                        onCopy = { node -> ScreenerAstClipboard.copy(node) },
+                        onCopy = { node ->
+                            val copied = ScreenerAstClipboard.copyToSystem(context, node)
+                            val label = if (node is ScreenerNode.Group) "Group" else "Filter rule"
+                            Toast.makeText(
+                                context,
+                                if (copied) "$label copied to clipboard" else "Could not copy $label",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        },
                         onPaste = { targetGroupId ->
-                            ScreenerAstClipboard.pasteClone()?.let { clone ->
+                            val clone = ScreenerAstClipboard.pasteFromSystem(context)
+                            if (clone != null) {
                                 updateRootNode { root ->
                                     ScreenerAstTree.insertChildInGroup(root, targetGroupId, clone)
                                 }
+                                val label = if (clone is ScreenerNode.Group) "Group" else "Filter rule"
+                                Toast.makeText(context, "$label pasted", Toast.LENGTH_SHORT).show()
+                            } else {
+                                Toast.makeText(
+                                    context,
+                                    "Clipboard does not contain valid screener filter data",
+                                    Toast.LENGTH_SHORT
+                                ).show()
                             }
                         },
                         onAddFilter = { targetGroupId ->
@@ -518,7 +545,15 @@ fun FilterBottomSheet(
                         onRenameGroup = { group ->
                             renameTargetAstGroup = group
                         },
-                        isRoot = true
+                        isRoot = true,
+                        dragState = dragState,
+                        parentGroupId = null,
+                        indexInParent = 0,
+                        onMoveNode = { nodeId, targetGroupId, targetIndex ->
+                            updateRootNode { root ->
+                                ScreenerAstTree.moveChildToGroup(root, nodeId, targetGroupId, targetIndex)
+                            }
+                        }
                     )
                 }
             }
@@ -558,7 +593,12 @@ fun FilterBottomSheet(
                 OutlinedButton(
                     onClick = {
                         focusManager.clearFocus(force = true)
-                        ScreenerAstClipboard.copy(effectiveRoot)
+                        val copied = ScreenerAstClipboard.copyToSystem(context, effectiveRoot)
+                        Toast.makeText(
+                            context,
+                            if (copied) "Screener copied to clipboard" else "Could not copy screener",
+                            Toast.LENGTH_SHORT
+                        ).show()
                     },
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                     modifier = Modifier
@@ -1117,6 +1157,7 @@ internal fun toggleConditionInstanceEnabled(
             } else base
             sec.copy(unifiedScoreGateEnabled = true, unifiedScoreGateRules = ensured)
         }
+        ScreenerConditionType.SPECIFIC_ATTRIBUTE -> sec.copy(ssaEnabled = true)
         ScreenerConditionType.PRICE_INDICATORS -> {
             val hasSubRules = sec.priceIndicatorRules.isNotEmpty() ||
                 sec.priceVsMaRules.isNotEmpty() ||
@@ -1294,6 +1335,7 @@ internal fun buildConditionInstanceSubtitle(instance: ScreenerConditionInstance)
             else active.take(2).joinToString(" • ") { formatDynamicIndicatorRuleSummary(it) } +
                 if (active.size > 2) " +${active.size - 2}" else ""
         }
+        ScreenerConditionType.SPECIFIC_ATTRIBUTE -> buildSpecificAttributeSubtitle(sec)
     }
 }
 
@@ -1516,6 +1558,10 @@ internal fun ConditionInstanceCard(
                             cfg = sectionCfg,
                             onUpdate = onUpdateSectionConfig
                         )
+                        ScreenerConditionType.SPECIFIC_ATTRIBUTE -> SpecificAttributeSectionEditor(
+                            cfg = sectionCfg,
+                            onUpdate = onUpdateSectionConfig
+                        )
                     }
                 }
             }
@@ -1550,7 +1596,8 @@ private fun AddConditionPickerDialog(
             ConditionPickerOption("ret", ScreenerConditionType.RETURN_PERIODS, "7. Multi-Period Returns (RS)", "1D% to 5Y% return thresholds"),
             ConditionPickerOption("usg", ScreenerConditionType.UNIFIED_SCORE_GATE, "8. Unified Scores Gate (Any N of 7)", "Match Any N of TOT, TS, FS, RS, SS, MS, MAS & attribute tags"),
             ConditionPickerOption("pi", ScreenerConditionType.PRICE_INDICATORS, "9. Price Indicators (Multi-TF)", "5m–1D • Live/Completed • SMA/EMA, VWAP, Supertrend, BB, Ichimoku, 52W, RSI"),
-            ConditionPickerOption("mac", ScreenerConditionType.MA_CROSS, "10. EMA / SMA Crossover (Multi-TF)", "5m–1D • Live/Completed • Fast EMA/SMA(N) vs Slow EMA/SMA(N)")
+            ConditionPickerOption("mac", ScreenerConditionType.MA_CROSS, "10. EMA / SMA Crossover (Multi-TF)", "5m–1D • Live/Completed • Fast EMA/SMA(N) vs Slow EMA/SMA(N)"),
+            ConditionPickerOption("ssa", ScreenerConditionType.SPECIFIC_ATTRIBUTE, "11. Specific Attribute (SSA)", "Sector/Industry Leader, Growth, Margin↑, ROE/ROCE, OSS ≥ 70 with All / Any N")
         )
     }
     val metrics = remember {

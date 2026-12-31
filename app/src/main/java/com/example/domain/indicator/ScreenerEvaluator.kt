@@ -224,6 +224,7 @@ data class ScreenerCriteria(
                 if (conditionConfig.hasEnabledConditionType(ScreenerConditionType.MARGIN_SCORE)) add("MS")
                 if (conditionConfig.hasEnabledConditionType(ScreenerConditionType.UNIFIED_SCORE_GATE)) add("5-Score")
                 if (conditionConfig.hasEnabledConditionType(ScreenerConditionType.DYNAMIC_INDICATORS)) add("Dynamic")
+                if (conditionConfig.hasEnabledConditionType(ScreenerConditionType.SPECIFIC_ATTRIBUTE)) add("SSA")
                 if (conditionConfig.hasFilterGroups() || conditionConfig.overallMatchMode != ConditionMatchMode.ALL) {
                     add(matchSummaryBadge)
                 }
@@ -371,8 +372,15 @@ object ScreenerEvaluator {
             c.selectedTsRatings.isNotEmpty() ||
             c.selectedFsRatings.isNotEmpty()
 
+        val hasStrictConditionTree = c.conditionConfig.isCustomized &&
+            (c.conditionConfig.rootNode != null || c.conditionConfig.hasFilterGroups())
+
         val filtered = uniqueStocks.filter { stock ->
             if (q.isNotEmpty() && !matchesSearchQuery(stock, q, queryTokens)) return@filter false
+
+            if (hasStrictConditionTree) {
+                return@filter runCatching { evaluateConditionConfig(stock, c.conditionConfig) }.getOrDefault(false)
+            }
 
             val matchesTab = when (c.screenerTab) {
                 GrowwScreenerTab.INTRADAY -> true
@@ -932,7 +940,7 @@ object ScreenerEvaluator {
             UnifiedScoreMetric.RS -> stockScores.rsScore?.toDouble()
             UnifiedScoreMetric.SS -> stockScores.ssScore?.toDouble()
             UnifiedScoreMetric.MS -> stockScores.msScore?.toDouble()
-            UnifiedScoreMetric.MAS -> stockScores.masScore?.toDouble()
+            UnifiedScoreMetric.MAS -> stockScores.tsScore.toDouble()
         }
         if (rawScore == null || !rawScore.isFinite()) return false
         val clamped = threshold.coerceIn(0.0, 100.0)
@@ -1150,7 +1158,34 @@ object ScreenerEvaluator {
             }
             ScreenerConditionType.UNIFIED_SCORE_GATE -> evaluateUnifiedScoreGate(stock, sec)
             ScreenerConditionType.DYNAMIC_INDICATORS -> evaluateDynamicIndicatorSection(stock, sec)
+            ScreenerConditionType.SPECIFIC_ATTRIBUTE -> evaluateSpecificAttributeSection(stock, sec)
         }
+    }
+
+    fun evaluateSpecificAttributeSection(
+        stock: IntradayStock,
+        cfg: ScreenerConditionConfig,
+        scoresMap: Map<String, StockScores> = UnifiedScoreEngine.scores.value
+    ): Boolean {
+        val activeTags = cfg.ssaAttributeTags
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinctBy { it.lowercase(Locale.US) }
+        if (activeTags.isEmpty()) return true
+        val stockTagsLower = StockAttributeEngine.resolveCachedTags(stock.metadata.symbol).orEmpty()
+            .mapTo(HashSet()) { it.trim().lowercase(Locale.US) }
+        val stockScores = UnifiedScoreEngine.resolve(scoresMap, stock.metadata.symbol)
+            ?: UnifiedScoreEngine.resolveOrCompute(stock, scoresMap = scoresMap)
+        val oss = stockScores.ossScore ?: stockScores.totalScore
+        val matchedCount = activeTags.count { tag ->
+            StockAttributeEngine.matchesAttributeTag(tag, oss, stockTagsLower)
+        }
+        val required = when (cfg.ssaMatchMode) {
+            ConditionMatchMode.ALL -> activeTags.size
+            ConditionMatchMode.ANY -> 1
+            ConditionMatchMode.AT_LEAST_N -> cfg.ssaMinMatchCount.coerceIn(1, activeTags.size)
+        }
+        return matchedCount >= required
     }
 
     /**
@@ -1511,7 +1546,7 @@ object ScreenerEvaluator {
                 UnifiedScoreMetric.RS -> stockScores.rsScore?.toDouble()
                 UnifiedScoreMetric.SS -> stockScores.ssScore?.toDouble()
                 UnifiedScoreMetric.MS -> stockScores.msScore?.toDouble()
-                UnifiedScoreMetric.MAS -> stockScores.masScore?.toDouble()
+                UnifiedScoreMetric.MAS -> stockScores.tsScore.toDouble()
             }
             if (rawScore == null || !rawScore.isFinite()) continue
             val threshold = rule.threshold.coerceIn(0.0, 100.0)

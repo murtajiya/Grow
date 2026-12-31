@@ -217,6 +217,50 @@ class FastLocalStateStore(context: Context) {
         themePrefs.edit().putString(KEY_GLOBAL_VG_TIMEFRAME, timeframeName).apply()
     }
 
+    fun getAttrFilterMatchAll(tabKey: String, defaultValue: Boolean = false): Boolean =
+        themePrefs.getBoolean("${KEY_ATTR_FILTER_MATCH_ALL_PREFIX}$tabKey", defaultValue)
+
+    fun saveAttrFilterMatchAll(tabKey: String, matchAll: Boolean) {
+        themePrefs.edit().putBoolean("${KEY_ATTR_FILTER_MATCH_ALL_PREFIX}$tabKey", matchAll).apply()
+    }
+
+    fun getAttrFilterMinMatch(tabKey: String, defaultValue: Int = 1): Int =
+        themePrefs.getInt("${KEY_ATTR_FILTER_MIN_MATCH_PREFIX}$tabKey", defaultValue).coerceAtLeast(1)
+
+    fun saveAttrFilterMinMatch(tabKey: String, minMatch: Int) {
+        themePrefs.edit().putInt("${KEY_ATTR_FILTER_MIN_MATCH_PREFIX}$tabKey", minMatch.coerceAtLeast(1)).apply()
+    }
+
+    fun getTableReturnPeriod(tabKey: String): String? =
+        themePrefs.getString("${KEY_TABLE_RETURN_PERIOD_PREFIX}$tabKey", null)
+
+    fun saveTableReturnPeriod(tabKey: String, periodName: String) {
+        themePrefs.edit().putString("${KEY_TABLE_RETURN_PERIOD_PREFIX}$tabKey", periodName).apply()
+    }
+
+    fun getTableSubMetric(columnKey: String, tabKey: String): String? =
+        themePrefs.getString("${KEY_TABLE_SUB_METRIC_PREFIX}${columnKey}_$tabKey", null)
+
+    fun saveTableSubMetric(columnKey: String, tabKey: String, metricName: String) {
+        themePrefs.edit().putString("${KEY_TABLE_SUB_METRIC_PREFIX}${columnKey}_$tabKey", metricName).apply()
+    }
+
+    fun getTableColumnSchemaVersion(): Int =
+        themePrefs.getInt(KEY_TABLE_COLUMN_SCHEMA_VER, 1)
+
+    fun saveTableColumnSchemaVersion(version: Int) {
+        themePrefs.edit().putInt(KEY_TABLE_COLUMN_SCHEMA_VER, version).apply()
+    }
+
+    fun clearAllTableColumnOrders() {
+        val editor = themePrefs.edit()
+        editor.remove(KEY_TABLE_COLUMN_ORDER)
+        themePrefs.all.keys
+            .filter { it.startsWith(KEY_TABLE_COLUMN_ORDER_PREFIX) }
+            .forEach { editor.remove(it) }
+        editor.apply()
+    }
+
     fun getRiskFreeRatePct(defaultValue: Double = 6.5): Double {
         val raw = themePrefs.getFloat(KEY_RISK_FREE_RATE_PCT, defaultValue.toFloat()).toDouble()
         return if (raw.isFinite() && raw in 0.0..25.0) raw else defaultValue
@@ -287,11 +331,18 @@ class FastLocalStateStore(context: Context) {
         themePrefs.edit().putBoolean(KEY_LIVE_BACKGROUND_SYNC_ENABLED, enabled).apply()
     }
 
-    fun getDataSaverEnabled(defaultValue: Boolean = true): Boolean =
+    fun getDataSaverEnabled(defaultValue: Boolean = false): Boolean =
         themePrefs.getBoolean(KEY_DATA_SAVER_ENABLED, defaultValue)
 
     fun saveDataSaverEnabled(enabled: Boolean) {
         themePrefs.edit().putBoolean(KEY_DATA_SAVER_ENABLED, enabled).apply()
+    }
+
+    fun getAnalystRatingsJson(): String? =
+        snapshotPrefs.getString(KEY_ANALYST_RATINGS_JSON, null)
+
+    fun saveAnalystRatingsJson(rawJson: String) {
+        snapshotPrefs.edit().putString(KEY_ANALYST_RATINGS_JSON, rawJson).apply()
     }
 
     companion object {
@@ -318,6 +369,11 @@ class FastLocalStateStore(context: Context) {
         private const val KEY_TABLE_VG_TIMEFRAME_PREFIX = "table_vg_timeframe_"
         private const val KEY_TABLE_VG_METRIC_PREFIX = "table_vg_metric_"
         private const val KEY_GLOBAL_VG_TIMEFRAME = "global_vg_timeframe"
+        private const val KEY_ATTR_FILTER_MATCH_ALL_PREFIX = "tv_attr_filter_match_all_"
+        private const val KEY_ATTR_FILTER_MIN_MATCH_PREFIX = "tv_attr_filter_min_match_"
+        private const val KEY_TABLE_RETURN_PERIOD_PREFIX = "table_return_period_"
+        private const val KEY_TABLE_SUB_METRIC_PREFIX = "table_sub_metric_"
+        private const val KEY_TABLE_COLUMN_SCHEMA_VER = "table_col_schema_ver"
         private const val KEY_RISK_FREE_RATE_PCT = "portfolio_risk_free_rate_pct"
         private const val KEY_TABLE_HIDDEN_COLUMNS = "table_hidden_columns_json"
         private const val KEY_TABLE_COLUMN_ORDER = "table_column_order_json"
@@ -325,6 +381,7 @@ class FastLocalStateStore(context: Context) {
         private const val KEY_TABLE_COLUMN_ORDER_PREFIX = "table_column_order_"
         private const val KEY_LIVE_BACKGROUND_SYNC_ENABLED = "live_background_sync_enabled"
         private const val KEY_DATA_SAVER_ENABLED = "data_saver_enabled"
+        private const val KEY_ANALYST_RATINGS_JSON = "analyst_ratings_cache_json"
 
         /**
          * Cleans up any legacy GitHub Gist SharedPreferences file left over from earlier versions.

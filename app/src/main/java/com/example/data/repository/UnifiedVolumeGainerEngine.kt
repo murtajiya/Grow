@@ -128,7 +128,10 @@ data class VgTimeframeSnapshot(
     val completedBarsCount: Int = 0,
     val isElapsedAligned: Boolean = false,
     val isDelayed: Boolean = false,
-    val updatedAtMillis: Long = 0L
+    val updatedAtMillis: Long = 0L,
+    val rawScore: Int? = null,
+    val priceChangePct: Double? = null,
+    val priceDirection: String = "NEUTRAL"
 ) {
     val hasData: Boolean get() = score != null && availableMetricsCount > 0
 
@@ -236,12 +239,53 @@ object UnifiedVolumeGainerEngine {
     private val globalTfHydrated = AtomicBoolean(false)
 
     private val dirtyForRoom = ConcurrentHashMap<String, UnifiedVolumeGainerSnapshot>(128)
+    private val lastPriceChangeBySymbol = ConcurrentHashMap<String, Double>(256)
+    private val lastCandleGreenBySymbol = ConcurrentHashMap<String, Boolean>(256)
+    private val lastCandleBodyPctBySymbol = ConcurrentHashMap<String, Double>(256)
     private val persistScheduled = AtomicBoolean(false)
     private val dailyBindingStarted = AtomicBoolean(false)
     private val roomHydrated = AtomicBoolean(false)
 
     @Volatile
     private var roomDao: UnifiedVolumeGainerDao? = null
+
+    /**
+     * Applies price-direction confirmation to a base `0..100` raw volume score:
+     * - Bearish / Distribution (`priceChange <= -0.2%` or strong red candle `body <= -0.5%`):
+     *   capped at `min(raw * 0.30, 35.0)`
+     * - Strong Bullish (`priceChange >= +0.5%` and green candle `close >= open`): `1.00 * raw`
+     * - Mild Bullish / Flat (`-0.2% < priceChange < +0.5%`):
+     *   `0.75 * raw` if green candle, `0.55 * raw` if red candle
+     */
+    internal fun applyPriceConfirmation(
+        rawVolScore: Double,
+        priceChangePct: Double?,
+        isGreenCandle: Boolean?,
+        candleBodyPct: Double? = null
+    ): Pair<Int, String> {
+        val raw = rawVolScore.coerceIn(0.0, 100.0)
+        val validPct = priceChangePct?.takeIf { it.isFinite() }
+        val validBody = candleBodyPct?.takeIf { it.isFinite() }
+        val isStrongRedBody = validBody != null && validBody <= -0.5
+        if ((validPct != null && validPct <= -0.2) || isStrongRedBody) {
+            return minOf(raw * 0.30, 35.0).roundToInt().coerceIn(0, 100) to "BEARISH"
+        }
+        if (validPct == null) {
+            return when (isGreenCandle) {
+                false -> (raw * 0.55).roundToInt().coerceIn(0, 100) to "NEUTRAL"
+                true -> (raw * 0.75).roundToInt().coerceIn(0, 100) to "MILD_BULLISH"
+                null -> raw.roundToInt().coerceIn(0, 100) to "NEUTRAL"
+            }
+        }
+        if (validPct >= 0.5 && isGreenCandle != false) {
+            return raw.roundToInt().coerceIn(0, 100) to "BULLISH"
+        }
+        return if (isGreenCandle == false) {
+            (raw * 0.55).roundToInt().coerceIn(0, 100) to "NEUTRAL"
+        } else {
+            (raw * 0.75).roundToInt().coerceIn(0, 100) to "MILD_BULLISH"
+        }
+    }
 
     fun attachPreferencesStore(store: com.example.data.local.FastLocalStateStore) {
         prefsStore = store
@@ -336,13 +380,36 @@ object UnifiedVolumeGainerEngine {
         val priorBenchmarks = volumes.subList(0, targetIdx).filter { it > 0L }
         if (priorBenchmarks.isEmpty()) return null
 
+        val rawTarget = if (candles.size > safeOffset + 1) {
+            val sorted = if (candles.size >= 2 && candles.first().timestampSec > candles.last().timestampSec) {
+                candles.sortedBy { it.timestampSec }
+            } else candles
+            sorted.getOrNull(sorted.lastIndex - safeOffset)
+        } else null
+        val rawPrev = if (candles.size > safeOffset + 2 && rawTarget != null) {
+            val sorted = if (candles.size >= 2 && candles.first().timestampSec > candles.last().timestampSec) {
+                candles.sortedBy { it.timestampSec }
+            } else candles
+            sorted.getOrNull(sorted.lastIndex - safeOffset - 1)
+        } else null
+        val barPricePct = if (rawTarget != null && rawPrev != null && rawPrev.close > 0.0) {
+            ((rawTarget.close - rawPrev.close) / rawPrev.close) * 100.0
+        } else null
+        val barIsGreen = rawTarget?.let { it.close >= it.open }
+        val barBodyPct = if (rawTarget != null && rawTarget.open > 0.0) {
+            ((rawTarget.close - rawTarget.open) / rawTarget.open) * 100.0
+        } else null
+
         return buildSnapshotFromBenchmarks(
             tf = timeframe,
             currentVolume = targetVol,
             completedBenchmarks = priorBenchmarks,
             isElapsedAligned = false,
             isDelayed = false,
-            referenceTimeMillis = referenceTimeMillis
+            referenceTimeMillis = referenceTimeMillis,
+            priceChangePct = barPricePct,
+            isGreenCandle = barIsGreen,
+            candleBodyPct = barBodyPct
         )?.score
     }
 
@@ -405,9 +472,22 @@ object UnifiedVolumeGainerEngine {
             val existing = currentMap[norm]
             val existingDaily = existing?.byTimeframe?.get(VgTimeframe.D1.key)
             val dailyBars = VolumeGainerEngine.getCachedDailyBars(norm)
-            val dailySnap = buildDailySnapshotFromResult(vg, dailyBars)
+            val dailySnap = buildDailySnapshotFromResult(
+                vg = vg,
+                dailyBars = dailyBars,
+                priceChangePct = lastPriceChangeBySymbol[norm],
+                isGreenCandle = lastCandleGreenBySymbol[norm],
+                candleBodyPct = lastCandleBodyPctBySymbol[norm]
+            )
             val weeklySnap = if (dailyBars.size >= 6) {
-                computeWeeklyFromDailyBars(dailyBars, vg.currentVolume, vg.updatedAtMillis)
+                computeWeeklyFromDailyBars(
+                    dailyBars = dailyBars,
+                    liveVolume = vg.currentVolume,
+                    referenceTimeMillis = vg.updatedAtMillis,
+                    priceChangePct = lastPriceChangeBySymbol[norm],
+                    isGreenCandle = lastCandleGreenBySymbol[norm],
+                    candleBodyPct = lastCandleBodyPctBySymbol[norm]
+                )
             } else {
                 existing?.byTimeframe?.get(VgTimeframe.W1.key)
             }
@@ -450,6 +530,29 @@ object UnifiedVolumeGainerEngine {
                 val norm = normalizeSymbol(stock.metadata.symbol)
                 if (norm.isEmpty()) continue
                 val refMillis = stock.lastUpdatedMillis.takeIf { it > 0L } ?: System.currentTimeMillis()
+                val dayPct = when {
+                    stock.previousClose > 0.0 && stock.lastPrice > 0.0 ->
+                        ((stock.lastPrice - stock.previousClose) / stock.previousClose) * 100.0
+                    stock.changePercent.isFinite() -> stock.changePercent
+                    else -> null
+                }
+                if (dayPct != null && dayPct.isFinite()) {
+                    lastPriceChangeBySymbol[norm] = dayPct
+                }
+                val dayIsGreen = if (stock.openPrice > 0.0 && stock.lastPrice > 0.0) {
+                    stock.lastPrice >= stock.openPrice
+                } else {
+                    dayPct?.let { it >= 0.0 }
+                }
+                if (dayIsGreen != null) {
+                    lastCandleGreenBySymbol[norm] = dayIsGreen
+                }
+                val dayBodyPct = if (stock.openPrice > 0.0 && stock.lastPrice > 0.0) {
+                    ((stock.lastPrice - stock.openPrice) / stock.openPrice) * 100.0
+                } else null
+                if (dayBodyPct != null && dayBodyPct.isFinite()) {
+                    lastCandleBodyPctBySymbol[norm] = dayBodyPct
+                }
                 val existing = currentMap[norm]
                 val nextMap = LinkedHashMap<String, VgTimeframeSnapshot>(8)
                 if (existing != null) nextMap.putAll(existing.byTimeframe)
@@ -758,13 +861,27 @@ object UnifiedVolumeGainerEngine {
                 valid.subList(0, valid.lastIndex).map { it.volume }
             }
             if (completed.isEmpty() || currentVol <= 0L) return null
+            val lastCandle = valid.last()
+            val prevCandle = valid[valid.lastIndex - 1]
+            val pricePct = if (prevCandle.close > 0.0 && lastCandle.close > 0.0) {
+                ((lastCandle.close - prevCandle.close) / prevCandle.close) * 100.0
+            } else null
+            val isGreen = if (lastCandle.open > 0.0 && lastCandle.close > 0.0) {
+                lastCandle.close >= lastCandle.open
+            } else pricePct?.let { it >= 0.0 }
+            val bodyPct = if (lastCandle.open > 0.0 && lastCandle.close > 0.0) {
+                ((lastCandle.close - lastCandle.open) / lastCandle.open) * 100.0
+            } else null
             buildSnapshotFromBenchmarks(
                 tf = tf,
                 currentVolume = currentVol,
                 completedBenchmarks = completed,
                 isElapsedAligned = false,
                 isDelayed = false,
-                referenceTimeMillis = referenceTimeMillis
+                referenceTimeMillis = referenceTimeMillis,
+                priceChangePct = pricePct,
+                isGreenCandle = isGreen,
+                candleBodyPct = bodyPct
             )
         }
     }
@@ -778,16 +895,30 @@ object UnifiedVolumeGainerEngine {
         // exact timeframe so Previous Candle AND Volume SMAs (5/10/20/30/50/100/200) are populated
         // accurately instead of collapsing 5 days of intraday data into only 4 day buckets.
         if (valid.size < 2) return null
-        val currentVol = valid.last().volume
+        val lastCandle = valid.last()
+        val prevCandle = valid[valid.lastIndex - 1]
+        val currentVol = lastCandle.volume
         val completedBars = valid.subList(0, valid.lastIndex).map { it.volume }
         if (currentVol <= 0L || completedBars.isEmpty()) return null
+        val pricePct = if (prevCandle.close > 0.0 && lastCandle.close > 0.0) {
+            ((lastCandle.close - prevCandle.close) / prevCandle.close) * 100.0
+        } else null
+        val isGreen = if (lastCandle.open > 0.0 && lastCandle.close > 0.0) {
+            lastCandle.close >= lastCandle.open
+        } else pricePct?.let { it >= 0.0 }
+        val bodyPct = if (lastCandle.open > 0.0 && lastCandle.close > 0.0) {
+            ((lastCandle.close - lastCandle.open) / lastCandle.open) * 100.0
+        } else null
         return buildSnapshotFromBenchmarks(
             tf = tf,
             currentVolume = currentVol,
             completedBenchmarks = completedBars,
             isElapsedAligned = false,
             isDelayed = false,
-            referenceTimeMillis = referenceTimeMillis
+            referenceTimeMillis = referenceTimeMillis,
+            priceChangePct = pricePct,
+            isGreenCandle = isGreen,
+            candleBodyPct = bodyPct
         )
     }
 
@@ -842,7 +973,10 @@ object UnifiedVolumeGainerEngine {
     private fun computeWeeklyFromDailyBars(
         dailyBars: List<DailyVolumeBar>,
         liveVolume: Long,
-        referenceTimeMillis: Long
+        referenceTimeMillis: Long,
+        priceChangePct: Double? = null,
+        isGreenCandle: Boolean? = null,
+        candleBodyPct: Double? = null
     ): VgTimeframeSnapshot? {
         if (dailyBars.isEmpty()) return null
         val byWeek = LinkedHashMap<Long, Long>()
@@ -870,13 +1004,19 @@ object UnifiedVolumeGainerEngine {
             completedBenchmarks = completedWeeks,
             isElapsedAligned = false,
             isDelayed = false,
-            referenceTimeMillis = referenceTimeMillis
+            referenceTimeMillis = referenceTimeMillis,
+            priceChangePct = priceChangePct,
+            isGreenCandle = isGreenCandle,
+            candleBodyPct = candleBodyPct
         )
     }
 
     private fun buildDailySnapshotFromResult(
         vg: VolumeGainerResult,
-        dailyBars: List<DailyVolumeBar>
+        dailyBars: List<DailyVolumeBar>,
+        priceChangePct: Double? = null,
+        isGreenCandle: Boolean? = null,
+        candleBodyPct: Double? = null
     ): VgTimeframeSnapshot? {
         if (!vg.hasData) return null
         val cur = vg.currentVolume
@@ -886,10 +1026,17 @@ object UnifiedVolumeGainerEngine {
             val r = ratioFromPct(pct) ?: return null
             return if (r > 0.0) cur.toDouble() / r else null
         }
+        val rawScore = vg.vgScore.coerceIn(0, 100)
+        val (confirmedScore, direction) = applyPriceConfirmation(
+            rawVolScore = rawScore.toDouble(),
+            priceChangePct = priceChangePct,
+            isGreenCandle = isGreenCandle,
+            candleBodyPct = candleBodyPct
+        )
         return VgTimeframeSnapshot(
             timeframeKey = VgTimeframe.D1.key,
-            score = vg.vgScore,
-            band = vg.band.name,
+            score = confirmedScore,
+            band = VolumeGainerEngine.bandForScore(confirmedScore).name,
             currentVolume = cur,
             prevVolume = benchFromPct(vg.prevChangePct),
             prevRatio = ratioFromPct(vg.prevChangePct),
@@ -919,7 +1066,10 @@ object UnifiedVolumeGainerEngine {
             completedBarsCount = maxOf(vg.completedDaysCount, dailyBars.size),
             isElapsedAligned = false,
             isDelayed = false,
-            updatedAtMillis = vg.updatedAtMillis
+            updatedAtMillis = vg.updatedAtMillis,
+            rawScore = rawScore,
+            priceChangePct = priceChangePct,
+            priceDirection = direction
         )
     }
 
@@ -929,7 +1079,10 @@ object UnifiedVolumeGainerEngine {
         completedBenchmarks: List<Long>,
         isElapsedAligned: Boolean,
         isDelayed: Boolean,
-        referenceTimeMillis: Long
+        referenceTimeMillis: Long,
+        priceChangePct: Double? = null,
+        isGreenCandle: Boolean? = null,
+        candleBodyPct: Double? = null
     ): VgTimeframeSnapshot? {
         if (currentVolume <= 0L || completedBenchmarks.isEmpty()) return null
         val prevVol = completedBenchmarks.lastOrNull()?.takeIf { it > 0L }?.toDouble()
@@ -978,7 +1131,14 @@ object UnifiedVolumeGainerEngine {
             }
         }
         if (count == 0 || totalWeight <= 0.0) return null
-        val score = (weightedSum / totalWeight).roundToInt().coerceIn(0, 100)
+        val rawScoreDouble = (weightedSum / totalWeight).coerceIn(0.0, 100.0)
+        val rawScore = rawScoreDouble.roundToInt().coerceIn(0, 100)
+        val (score, direction) = applyPriceConfirmation(
+            rawVolScore = rawScoreDouble,
+            priceChangePct = priceChangePct,
+            isGreenCandle = isGreenCandle,
+            candleBodyPct = candleBodyPct
+        )
 
         return VgTimeframeSnapshot(
             timeframeKey = tf.key,
@@ -1013,7 +1173,10 @@ object UnifiedVolumeGainerEngine {
             completedBarsCount = completedBenchmarks.size,
             isElapsedAligned = isElapsedAligned,
             isDelayed = isDelayed,
-            updatedAtMillis = referenceTimeMillis
+            updatedAtMillis = referenceTimeMillis,
+            rawScore = rawScore,
+            priceChangePct = priceChangePct,
+            priceDirection = direction
         )
     }
 
@@ -1084,6 +1247,8 @@ object UnifiedVolumeGainerEngine {
         if (a == null && b == null) return false
         if (a == null || b == null) return true
         return a.score != b.score ||
+            a.rawScore != b.rawScore ||
+            a.priceDirection != b.priceDirection ||
             a.currentVolume != b.currentVolume ||
             a.availableMetricsCount != b.availableMetricsCount ||
             a.completedBarsCount != b.completedBarsCount ||

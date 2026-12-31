@@ -311,16 +311,27 @@ object ScreenerAstEngine {
                 offset == 1 && snapshot.oneDayAgoVolume > 0L -> snapshot.oneDayAgoVolume.toDouble()
                 else -> null
             }
-            "vol_sma" -> computeVolumeSmaAtOffset(candles, period, offset, liveCandleMode)
-                ?: if (offset == 0 && snapshot.dailyWeekAvgVolume > 0L && timeframe == AstTimeframe.DAILY) {
+            "vol_sma" -> {
+                val volCandles = if (timeframe == AstTimeframe.LATEST) {
+                    resolveCandles(snapshot, AstTimeframe.DAILY, liveCandleMode)
+                } else {
+                    candles
+                }
+                if (timeframe == AstTimeframe.LATEST && offset == 0 && period == 5 && snapshot.dailyWeekAvgVolume > 0L) {
                     snapshot.dailyWeekAvgVolume.toDouble()
-                } else null
+                } else {
+                    computeVolumeSmaAtOffset(volCandles, period, offset, liveCandleMode)
+                        ?: if (offset == 0 && snapshot.dailyWeekAvgVolume > 0L && (timeframe == AstTimeframe.DAILY || timeframe == AstTimeframe.LATEST)) {
+                            snapshot.dailyWeekAvgVolume.toDouble()
+                        } else null
+                }
+            }
             "ts" -> (unified?.tsScore ?: snapshot.technicals.technicalScore).toDouble()
             "fs" -> (unified?.fsScore ?: snapshot.fundamentalSummary.fundamentalScore).toDouble()
             "rs" -> unified?.rsScore?.toDouble()
             "ss" -> unified?.ssScore?.toDouble()
             "ms" -> unified?.msScore?.toDouble()
-            "mas" -> unified?.masScore?.toDouble()
+            "mas" -> (unified?.tsScore ?: snapshot.technicals.technicalScore).toDouble()
             "tot", "oss" -> (unified?.ossScore ?: unified?.totalScore)?.toDouble()
             "val_subscore" -> unified?.valuationSubscore?.toDouble()
             "f_pct" -> (unified?.ssSummary?.pdfQoqPct ?: snapshot.shareholdingPdf?.qoqChangePct)?.takeIf { it.isFinite() }

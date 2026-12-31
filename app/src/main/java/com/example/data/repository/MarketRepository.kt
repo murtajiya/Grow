@@ -4464,6 +4464,7 @@ class MarketRepository(
         activeColumns: List<String> = ScannerColumns.all
     ): List<StockSnapshotEntity> {
         val rawEntities = rows.mapNotNull { it.toStockSnapshotEntity(timeframe, nowMillis, activeColumns) }
+        AnalystRatingHub.flushStaged(forcePersist = false)
         return ExchangeDeduplicator.deduplicateEntities(rawEntities)
     }
 
@@ -4613,6 +4614,24 @@ class MarketRepository(
         val qoqGrowthPct = meanOf(salesQoqFq, profitQoqFq, epsQoqFq, ebitdaQoqFq)
             ?: curatedMeta?.fundamentals?.qoqGrowthPct
             ?: 0.0
+
+        val arMark = cols.num(idx("recommendation_mark"))
+        val arTotal = cols.num(idx("recommendation_total"))?.toInt() ?: 0
+        if (arMark != null || arTotal > 0) {
+            AnalystRatingHub.fromTradingViewBatch(
+                symbol = symbol,
+                mark = arMark,
+                strongBuy = cols.num(idx("recommendation_buy"))?.toInt() ?: 0,
+                buy = cols.num(idx("recommendation_over"))?.toInt() ?: 0,
+                hold = cols.num(idx("recommendation_hold"))?.toInt() ?: 0,
+                sell = cols.num(idx("recommendation_under"))?.toInt() ?: 0,
+                strongSell = cols.num(idx("recommendation_sell"))?.toInt() ?: 0,
+                total = arTotal,
+                fetchedAtMillis = nowMillis
+            )?.let { snap ->
+                AnalystRatingHub.stage(snap)
+            }
+        }
 
         return StockSnapshotEntity(
             symbol = symbol,
@@ -5155,6 +5174,158 @@ class MarketRepository(
         }.orEmpty()
         if (snapDaily.size >= 5) return@withContext snapDaily
         emptyList()
+    }
+
+    /**
+     * Hydrates [UnifiedVolumeGainerEngine] for the given symbols strictly from in-memory caches
+     * and Room (`cached_chart_candles` + `stock_snapshots`). Performs ZERO network calls.
+     */
+    suspend fun hydrateUvgeFromCachedCandles(symbols: List<String>) = withContext(Dispatchers.IO) {
+        val cleanSymbols = symbols
+            .asSequence()
+            .map { it.trim().uppercase(java.util.Locale.US) }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .take(40)
+            .toList()
+        if (cleanSymbols.isEmpty()) return@withContext
+
+        val cacheDao = offlineCacheDao
+        val missingSnaps = cleanSymbols.filter { !entitiesBySymbolCache.containsKey(it) }
+        val dbSnapsBySymbol = if (missingSnaps.isNotEmpty()) {
+            runCatching { dao.getStocksBySymbols(missingSnaps) }.getOrNull().orEmpty()
+                .associateBy { it.symbol.trim().uppercase(java.util.Locale.US) }
+        } else {
+            emptyMap()
+        }
+
+        for (sym in cleanSymbols) {
+            val snap = entitiesBySymbolCache[sym] ?: dbSnapsBySymbol[sym]
+            val liveVol = snap?.volume ?: 0L
+            var refTs = snap?.lastUpdatedMillis ?: 0L
+
+            var bars1m: List<OhlcCandle> = candles1mCache[sym]?.second.orEmpty()
+            var bars5m: List<OhlcCandle> = emptyList()
+            var dailyBars: List<OhlcCandle> = emptyList()
+            var bars10m: List<OhlcCandle> = emptyList()
+            var bars15m: List<OhlcCandle> = emptyList()
+            var bars30m: List<OhlcCandle> = emptyList()
+            var bars1h: List<OhlcCandle> = emptyList()
+            var barsW1: List<OhlcCandle> = emptyList()
+
+            fun ingest(periodKey: String, candles: List<OhlcCandle>, tsMillis: Long) {
+                if (candles.size < 2) return
+                if (tsMillis > refTs) refTs = tsMillis
+                when {
+                    periodKey.endsWith("__M1") -> {
+                        if (candles.size > bars1m.size) bars1m = candles
+                    }
+                    periodKey == ChartPeriodTimeframe.D1.name || periodKey.endsWith("__M5") -> {
+                        if (candles.size > bars5m.size) bars5m = candles
+                    }
+                    periodKey.endsWith("__M10") -> {
+                        if (candles.size > bars10m.size) bars10m = candles
+                    }
+                    periodKey == ChartPeriodTimeframe.W1.name || periodKey.endsWith("__M15") -> {
+                        if (candles.size > bars15m.size) bars15m = candles
+                    }
+                    periodKey.endsWith("__M30") -> {
+                        if (candles.size > bars30m.size) bars30m = candles
+                    }
+                    periodKey == ChartPeriodTimeframe.M1.name || periodKey.endsWith("__H1") -> {
+                        if (candles.size > bars1h.size) bars1h = candles
+                    }
+                    periodKey == ChartPeriodTimeframe.Y1.name ||
+                        periodKey == ChartPeriodTimeframe.M6.name ||
+                        periodKey == ChartPeriodTimeframe.M3.name ||
+                        periodKey.endsWith("__D1") -> {
+                        if (candles.size > dailyBars.size) dailyBars = candles
+                    }
+                    periodKey == ChartPeriodTimeframe.Y5.name || periodKey.endsWith("__W1") -> {
+                        if (candles.size > barsW1.size) barsW1 = candles
+                    }
+                }
+            }
+
+            // 1. In-memory chart period cache
+            val prefix = "$sym|"
+            val memEntries = synchronized(chartCacheLock) {
+                chartPeriodCache.entries
+                    .filter { it.key.startsWith(prefix) && it.value.candles.size >= 2 }
+                    .map { Triple(it.key.removePrefix(prefix), it.value.candles, it.value.fetchedAtMillis) }
+            }
+            for ((pk, candles, ts) in memEntries) {
+                ingest(pk, candles, ts)
+            }
+
+            // 2. Room cached_chart_candles
+            if (cacheDao != null) {
+                val roomEntries = runCatching { cacheDao.getAllChartCandlesForSymbol(sym) }.getOrNull().orEmpty()
+                for (entry in roomEntries) {
+                    val decoded = runCatching { decodeCandles(entry.candlesCompact) }.getOrNull().orEmpty()
+                    ingest(entry.periodKey, decoded, entry.syncedAtMillis)
+                }
+            }
+
+            // 3. Snapshot inline candle blobs (fallback with gap classification to avoid mixing daily & intraday)
+            if (snap != null) {
+                if (bars5m.size < 2 && snap.intradayCandlesJson.length > 4) {
+                    val decoded = runCatching { decodeCandles(snap.intradayCandlesJson) }.getOrNull().orEmpty()
+                    if (decoded.size >= 2) bars5m = decoded
+                }
+                if (snap.candlesJson.length > 4) {
+                    val decoded = runCatching { decodeCandles(snap.candlesJson) }.getOrNull().orEmpty()
+                    if (decoded.size >= 2) {
+                        val medianGapSec = if (decoded.size >= 3) {
+                            decoded.zipWithNext { a, b -> (b.timestampSec - a.timestampSec).coerceAtLeast(0L) }
+                                .filter { it > 0L }
+                                .sorted()
+                                .let { gaps -> if (gaps.isEmpty()) 0L else gaps[gaps.size / 2] }
+                        } else 0L
+                        when {
+                            medianGapSec in 1L..90L && decoded.size > bars1m.size -> bars1m = decoded
+                            medianGapSec in 91L..450L && decoded.size > bars5m.size -> bars5m = decoded
+                            medianGapSec in 451L..750L && decoded.size > bars10m.size -> bars10m = decoded
+                            medianGapSec in 751L..1200L && decoded.size > bars15m.size -> bars15m = decoded
+                            medianGapSec in 1201L..2400L && decoded.size > bars30m.size -> bars30m = decoded
+                            medianGapSec in 2401L..7200L && decoded.size > bars1h.size -> bars1h = decoded
+                            medianGapSec > 7200L && decoded.size > dailyBars.size -> dailyBars = decoded
+                        }
+                    }
+                }
+                if (dailyBars.size < 2 && snap.dailyCandlesJson.length > 4) {
+                    val decoded = runCatching { decodeCandles(snap.dailyCandlesJson) }.getOrNull().orEmpty()
+                    if (decoded.size >= 2) dailyBars = decoded
+                }
+            }
+
+            val effectiveRefTs = if (refTs > 0L) refTs else System.currentTimeMillis()
+            if (bars1m.size >= 2 || bars5m.size >= 2 || dailyBars.size >= 2) {
+                UnifiedVolumeGainerEngine.updateFromMultiTimeframeCandles(
+                    symbol = sym,
+                    bars1m = bars1m,
+                    bars5m = bars5m,
+                    dailyBars = dailyBars,
+                    liveVolume = liveVol,
+                    referenceTimeMillis = effectiveRefTs
+                )
+            }
+            if (bars10m.size >= 2) {
+                UnifiedVolumeGainerEngine.updateForCandles(sym, VgTimeframe.M10, bars10m, liveVol, effectiveRefTs)
+            }
+            if (bars15m.size >= 2) {
+                UnifiedVolumeGainerEngine.updateForCandles(sym, VgTimeframe.M15, bars15m, liveVol, effectiveRefTs)
+            }
+            if (bars30m.size >= 2) {
+                UnifiedVolumeGainerEngine.updateForCandles(sym, VgTimeframe.M30, bars30m, liveVol, effectiveRefTs)
+            }
+            if (bars1h.size >= 2) {
+                UnifiedVolumeGainerEngine.updateForCandles(sym, VgTimeframe.H1, bars1h, liveVol, effectiveRefTs)
+            }
+            if (barsW1.size >= 2) {
+                UnifiedVolumeGainerEngine.updateForCandles(sym, VgTimeframe.W1, barsW1, liveVol, effectiveRefTs)
+            }
+        }
     }
 
     suspend fun fetchChartForPeriod(

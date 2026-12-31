@@ -441,19 +441,32 @@ class StockDetailViewModel(
         }
         val exchangeTs = marketRepository.getQuoteExchangeTimestamp(symbol)
             .takeIf { it > 0L } ?: effectiveUpdatedMillis
+        val istClock = try {
+            java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).apply {
+                timeZone = MarketHoursUtil.IST_TIME_ZONE
+            }.format(java.util.Date(effectiveUpdatedMillis))
+        } catch (_: Throwable) {
+            updatedClock
+        }
         val freshnessInfo = when {
             effectiveUpdatedMillis <= 0L -> rawFreshness
             !marketOpenNow -> rawFreshness.copy(
                 label = "CLOSED",
                 detail = if (exchangeTs > 0L) Formatters.formatUpdatedTime(exchangeTs) else updatedClock
             )
-            rawFreshness.level == DataFreshnessLevel.REAL_TIME && fetchedAgeMs < 15_000L -> rawFreshness.copy(
-                label = "LIVE",
-                detail = updatedClock
+            !isFromCache && fetchedAgeMs < 25_000L -> rawFreshness.copy(
+                level = DataFreshnessLevel.REAL_TIME,
+                label = "LIVE • $istClock IST",
+                detail = ""
+            )
+            isFromCache -> rawFreshness.copy(
+                level = DataFreshnessLevel.DELAYED,
+                label = "CACHED • $updatedClock",
+                detail = ""
             )
             else -> rawFreshness.copy(
-                label = "DELAYED / STALE",
-                detail = if (isFromCache) "Cached • $updatedClock" else updatedClock
+                label = "DELAYED • $updatedClock",
+                detail = ""
             )
         }
 
@@ -645,30 +658,27 @@ class StockDetailViewModel(
         hydrateCachedSwot()
         triggerReturn3YBackfillIfMissing()
 
-        // Market-hours reconciliation loop (09:00 AM–15:30 IST):
-        // Live price ticks already patch the active rightmost OHLC candle in-memory every 3.5s via
-        // Fast Lane delta updates, so full historical candle reconciliation runs only once every
-        // 5 minutes while screen is on and app is foregrounded, cutting chart mobile data by >95%.
+        // Live real-time market-hours candle & indicator polling loop:
+        // Refreshes every 7s in Live mode (default ON) or 30s in Saver mode while screen is visible
+        // and app is foregrounded during NSE/BSE market hours. Stops immediately on background or exit.
         viewModelScope.launch {
             while (isActive) {
                 if (!com.example.GrowApplication.isActivePollingAllowed()) {
                     com.example.GrowApplication.isActivePollingAllowedFlow.first { it }
                 }
-                val waitMs = if (MarketHoursUtil.isIndianMarketOpen()) 300_000L else 120_000L
+                val saverOn = runCatching { prefsRepository.getCachedDataSaverEnabledSync() }.getOrDefault(false)
+                val marketOpen = MarketHoursUtil.isIndianMarketOpen()
+                val waitMs = when {
+                    !marketOpen -> 60_000L
+                    saverOn -> 30_000L
+                    else -> 7_000L
+                }
                 delay(waitMs)
                 if (!com.example.GrowApplication.isActivePollingAllowed() || !MarketHoursUtil.isIndianMarketOpen()) continue
                 val snapshot = controlsFlow.value
                 val period = snapshot.selectedPeriod ?: continue
                 val customInterval = snapshot.selectedInterval
                 if (customInterval != null) {
-                    val isD1LocalResampled = period == ChartPeriodTimeframe.D1 &&
-                        (customInterval == ChartCandleInterval.M10 ||
-                            customInterval == ChartCandleInterval.M15 ||
-                            customInterval == ChartCandleInterval.M30)
-                    if (isD1LocalResampled) {
-                        // Resampled locally from 5m; live QuoteHub ticks patch the final candle in RAM.
-                        continue
-                    }
                     if (customInterval.isIntraday) {
                         val key = marketRepository.chartIntervalCacheKey(period, customInterval)
                         marketRepository.fetchChartForInterval(symbol, period, customInterval, forceRefresh = true)
@@ -686,6 +696,13 @@ class StockDetailViewModel(
                                             chartError = null
                                         )
                                     }
+                                    val liveVol = marketRepository.observeStock(symbol).first()?.volume ?: 0L
+                                    com.example.data.repository.UnifiedVolumeGainerEngine.updateFromMultiTimeframeCandles(
+                                        symbol = symbol,
+                                        bars5m = if (customInterval == ChartCandleInterval.M5) data.candles else emptyList(),
+                                        dailyBars = controlsFlow.value.periodCandles[ChartPeriodTimeframe.Y1].orEmpty(),
+                                        liveVolume = liveVol
+                                    )
                                 }
                             }
                     }
@@ -978,8 +995,14 @@ class StockDetailViewModel(
             if (newBeta != null) {
                 MultiTimeframeTechnicalCalculator.putCachedBeta(symbol, newBeta)
             }
+            val arDeferred = async {
+                runCatching {
+                    enrichmentRepository.fetchLiveAnalystRating(symbol, forceRefresh = forceRefresh)
+                }
+            }
             val peerOpms = peerOpmDeferred.await()
             peerShareholdingDeferred.await()
+            arDeferred.await()
             researchFlow.update { state ->
                 state.copy(
                     deepFinancialData = deep ?: state.deepFinancialData,
@@ -1149,7 +1172,24 @@ class StockDetailViewModel(
                 roePct = roe,
                 rocePct = roce,
                 peRatio = pe,
-                marginDeltaPct = marginDelta
+                marginDeltaPct = marginDelta,
+                changePct = candidate.changePercent.takeIf { it.isFinite() },
+                volumeChangePct = when {
+                    candidate.weekAvgVolume > 0L && candidate.volume > 0L ->
+                        ((candidate.volume - candidate.weekAvgVolume).toDouble() / candidate.weekAvgVolume.toDouble()) * 100.0
+                    candidate.oneDayAgoVolume > 0L && candidate.volume > 0L ->
+                        ((candidate.volume - candidate.oneDayAgoVolume).toDouble() / candidate.oneDayAgoVolume.toDouble()) * 100.0
+                    candidate.volumeVsWeekAvgPercent.isFinite() && candidate.volumeVsWeekAvgPercent != 0.0 ->
+                        candidate.volumeVsWeekAvgPercent
+                    else -> null
+                },
+                downFrom52WHighPct = if (candidate.week52High.isFinite() && candidate.week52High > 0.0 && candidate.lastPrice > 0.0) {
+                    (((candidate.week52High - candidate.lastPrice) / candidate.week52High) * 100.0).coerceAtLeast(0.0)
+                } else candidate.downFrom52WHighPercent.takeIf { it.isFinite() && it != 0.0 }?.let { kotlin.math.abs(it) },
+                upFrom52WLowPct = if (candidate.week52Low.isFinite() && candidate.week52Low > 0.0 && candidate.lastPrice > 0.0) {
+                    (((candidate.lastPrice - candidate.week52Low) / candidate.week52Low) * 100.0).coerceAtLeast(0.0)
+                } else candidate.upFrom52WLowPercent.takeIf { it.isFinite() && it != 0.0 }?.coerceAtLeast(0.0),
+                marketCapCr = candidate.metadata.marketCapCr.takeIf { it > 0L }
             )
         }.sortedWith(
             compareByDescending<PeerComparisonRow> { it.totalScore ?: -1 }

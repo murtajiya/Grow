@@ -871,7 +871,13 @@ fun IntradayPulseApp(
                             quickAiStates = quickAiStates,
                             onSelectBenchmark = portfolioViewModel::setSelectedBenchmark,
                             onRunQuickAi = portfolioViewModel::runQuickAiForStock,
-                            onRiskFreeRateChanged = portfolioViewModel::setRiskFreeRatePct
+                            onRiskFreeRateChanged = portfolioViewModel::setRiskFreeRatePct,
+                            dataSaverEnabled = dataSaverEnabled,
+                            onToggleDataSaver = { enabled ->
+                                appScope.launch(Dispatchers.IO) {
+                                    prefsRepository.saveDataSaverEnabled(enabled)
+                                }
+                            }
                         )
                     }
 
@@ -981,15 +987,14 @@ fun IntradayPulseApp(
 
                     composable<NewStocksWatchlistRoute> {
                         LaunchedEffect(screenerState.newStocksWatchlist) {
-                            if (screenerState.newStocksWatchlist.isNotEmpty() &&
-                                (quoteHub == null || quoteHub.isStaleForRefresh(QuoteHub.TAB_RESUME_REFRESH_THRESHOLD_MS))
-                            ) {
+                            if (screenerState.newStocksWatchlist.isNotEmpty()) {
                                 screenerViewModel.refreshPrioritySymbols(
                                     symbols = screenerState.newStocksWatchlist.map { it.symbol },
                                     forceRefresh = false
                                 )
                             }
                         }
+                        val quickAiStates by portfolioViewModel.quickAiStates.collectAsStateWithLifecycle()
                         NewStocksWatchlistScreen(
                             entries = screenerState.newStocksWatchlist,
                             allStocks = screenerState.allStocks,
@@ -1002,7 +1007,9 @@ fun IntradayPulseApp(
                             onBrowseScreener = { navigateTopLevel(ScreenerRoute) },
                             marketRepository = marketRepository,
                             watchlistSymbols = screenerState.watchlistSymbols,
-                            onToggleWatchlist = screenerViewModel::toggleWatchlist
+                            onToggleWatchlist = screenerViewModel::toggleWatchlist,
+                            quickAiStates = quickAiStates,
+                            onRunQuickAiRow = portfolioViewModel::runQuickAiForExternalRow
                         )
                     }
 
@@ -1011,12 +1018,11 @@ fun IntradayPulseApp(
                         DisposableEffect(args.symbol) {
                             marketRepository.setActiveOpenChartSymbol(args.symbol)
                             if (quoteHub != null) {
-                                if (quoteHub.isStaleForRefresh(QuoteHub.TAB_RESUME_REFRESH_THRESHOLD_MS)) {
-                                    quoteHub.triggerImmediatePoll(
-                                        extraSymbols = setOf(args.symbol),
-                                        forceRefresh = false
-                                    )
-                                }
+                                val marketOpenNow = com.example.util.MarketHoursUtil.isIndianMarketOpen()
+                                quoteHub.triggerImmediatePoll(
+                                    extraSymbols = setOf(args.symbol),
+                                    forceRefresh = marketOpenNow
+                                )
                             } else {
                                 appScope.launch(Dispatchers.IO) {
                                     runCatching {
@@ -1136,7 +1142,9 @@ fun IntradayPulseApp(
                                 } else {
                                     portfolioViewModel.addStockToPortfolio(stock, qty, avgPrice)
                                 }
-                            }
+                            },
+                            watchlistSymbols = screenerState.watchlistSymbols,
+                            onToggleWatchlistSymbol = screenerViewModel::toggleWatchlist
                         )
                     }
                 }
@@ -1208,6 +1216,12 @@ fun IntradayPulseApp(
             onForceSyncNow = {
                 screenerViewModel.forceSyncNow()
                 portfolioViewModel.retryCloudSync()
+            },
+            onForcePullCloud = {
+                screenerViewModel.forcePullFromCloud()
+            },
+            onForcePushCloud = {
+                screenerViewModel.forcePushToCloud()
             }
         )
     }

@@ -2211,11 +2211,7 @@ fun ScreenerScreen(
 
         val (tvDisplayMode, onSelectTvDisplayMode) = rememberPersistedTradingViewMode(
             tabKey = "screener",
-            defaultMode = if (uiState.viewMode == ScreenerViewMode.CARDS) {
-                TradingViewDisplayMode.CARDS
-            } else {
-                TradingViewDisplayMode.TABLE
-            }
+            defaultMode = TradingViewDisplayMode.TABLE
         )
 
         if (uiState.allStocks.isNotEmpty()) {
@@ -2267,16 +2263,27 @@ fun ScreenerScreen(
             )
         }
 
-        val multiModeItems = remember(uiState.filteredStocks, uiState.matchedGroupsBySymbol, tvDisplayMode) {
-            if (tvDisplayMode == TradingViewDisplayMode.CARDS) {
-                emptyList()
-            } else {
-                uiState.filteredStocks.map { stock ->
+        var dismissedSymbols by remember(uiState.filters.screenerTab, uiState.activeSavedScreenerId) {
+            mutableStateOf(emptySet<String>())
+        }
+        val multiModeItems = remember(uiState.filteredStocks, uiState.matchedGroupsBySymbol, dismissedSymbols) {
+            uiState.filteredStocks
+                .distinctBy { it.metadata.symbol.trim().uppercase(java.util.Locale.US) }
+                .filter { it.metadata.symbol.trim().uppercase(java.util.Locale.US) !in dismissedSymbols }
+                .map { stock ->
                     stock.toMultiModeStockItem().copy(
                         matchedGroups = uiState.matchedGroupsBySymbol[stock.metadata.symbol].orEmpty()
                     )
                 }
-            }
+        }
+        val syncedTsTimeframe = remember(
+            uiState.activeCustomScreener?.tsTimeframe,
+            uiState.builtInConfigs,
+            uiState.filters.screenerTab
+        ) {
+            val raw = uiState.activeCustomScreener?.tsTimeframe
+                ?: uiState.builtInConfigs[uiState.filters.screenerTab]?.tsTimeframe
+            raw?.let { runCatching { ChartTimeframe.valueOf(it) }.getOrNull() }
         }
 
         when {
@@ -2354,15 +2361,6 @@ fun ScreenerScreen(
             }
 
             tvDisplayMode == TradingViewDisplayMode.TABLE -> {
-                val syncedTsTimeframe = remember(
-                    uiState.activeCustomScreener?.tsTimeframe,
-                    uiState.builtInConfigs,
-                    uiState.filters.screenerTab
-                ) {
-                    val raw = uiState.activeCustomScreener?.tsTimeframe
-                        ?: uiState.builtInConfigs[uiState.filters.screenerTab]?.tsTimeframe
-                    raw?.let { runCatching { ChartTimeframe.valueOf(it) }.getOrNull() }
-                }
                 TradingViewCompactTable(
                     items = multiModeItems,
                     isPortfolio = false,
@@ -2372,6 +2370,7 @@ fun ScreenerScreen(
                     onTsTimeframeChanged = onSelectTableTsTimeframe,
                     watchlistSymbols = uiState.watchlistSymbols,
                     onToggleWatchlist = onToggleWatchlist,
+                    onDeleteStock = { sym -> dismissedSymbols = dismissedSymbols + sym.trim().uppercase(java.util.Locale.US) },
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -2396,14 +2395,16 @@ fun ScreenerScreen(
             }
 
             else -> {
-                AdaptiveStockList(
-                    stocks = uiState.filteredStocks,
-                    matchedGroupsBySymbol = uiState.matchedGroupsBySymbol,
-                    screenerTab = uiState.filters.screenerTab,
-                    watchlistSymbols = uiState.watchlistSymbols,
-                    isWideLayout = isWideLayout,
+                com.example.ui.components.TradingViewUnifiedCardsList(
+                    items = multiModeItems,
+                    isPortfolio = false,
                     onStockClick = onStockClick,
+                    tabKey = "screener",
+                    syncedTsTimeframe = syncedTsTimeframe,
+                    onTsTimeframeChanged = onSelectTableTsTimeframe,
+                    watchlistSymbols = uiState.watchlistSymbols,
                     onToggleWatchlist = onToggleWatchlist,
+                    onDeleteStock = { sym -> dismissedSymbols = dismissedSymbols + sym.trim().uppercase(java.util.Locale.US) },
                     modifier = Modifier.weight(1f)
                 )
             }

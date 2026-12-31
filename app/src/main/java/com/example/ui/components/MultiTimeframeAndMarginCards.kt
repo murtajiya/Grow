@@ -24,8 +24,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.TrendingDown
+import androidx.compose.material.icons.automirrored.rounded.TrendingFlat
+import androidx.compose.material.icons.automirrored.rounded.TrendingUp
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.ShowChart
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -231,111 +235,145 @@ fun MultiTimeframeTechnicalScoreCard(
                         .padding(top = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    // 8-Timeframe Matrix (1m, 5m, 10m, 15m, 30m, 1h, 1D, 1W)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    // 8-Timeframe Matrix in clean 2-row × 4-column OSS-style grid (1m, 5m, 10m, 15m / 30m, 1h, 1D, 1W)
+                    val tfRows = remember {
+                        MultiTimeframeTechnicalCalculator.TIMEFRAME_ORDER.chunked(4)
+                    }
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        MultiTimeframeTechnicalCalculator.TIMEFRAME_ORDER.forEach { tf ->
-                            val tfHub = TechnicalScoreHub.resolve(hubScores, symKey, tf)
-                            val tfSummary = tfHub?.summary ?: effectiveSummaries[tf]
-                            val tfDisplayScore = tfHub?.score ?: tfSummary?.score
-                            val tfDisplayRating = tfHub?.scoreRating ?: tfSummary?.rating
-                            val isSelected = selectedTf == tf
-                            val (cellFg, cellBg, cellBorder) = when {
-                                tfDisplayScore == null || tfDisplayRating == null -> Triple(
-                                    marketColors.subtleText,
-                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                                    marketColors.cardBorder
-                                )
-                                tfDisplayScore >= 70 -> Triple(
-                                    marketColors.strongGain,
-                                    marketColors.gain.copy(alpha = 0.24f),
-                                    marketColors.gain.copy(alpha = 0.58f)
-                                )
-                                tfDisplayScore >= 55 -> Triple(
-                                    marketColors.gain,
-                                    marketColors.gain.copy(alpha = 0.14f),
-                                    marketColors.gain.copy(alpha = 0.36f)
-                                )
-                                tfDisplayScore >= 45 -> Triple(
-                                    marketColors.signalAmber,
-                                    marketColors.signalAmber.copy(alpha = 0.16f),
-                                    marketColors.signalAmber.copy(alpha = 0.40f)
-                                )
-                                tfDisplayScore >= 30 -> Triple(
-                                    marketColors.loss,
-                                    marketColors.loss.copy(alpha = 0.17f),
-                                    marketColors.loss.copy(alpha = 0.42f)
-                                )
-                                else -> Triple(
-                                    marketColors.loss,
-                                    marketColors.loss.copy(alpha = 0.28f),
-                                    marketColors.loss.copy(alpha = 0.65f)
-                                )
-                            }
-
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = cellBg,
-                                tonalElevation = if (isSelected) 2.dp else 0.dp,
-                                shadowElevation = if (isSelected) 2.dp else 0.dp,
-                                border = BorderStroke(
-                                    width = if (isSelected) 2.dp else 0.85.dp,
-                                    color = if (isSelected) cellFg else cellBorder
-                                ),
-                                modifier = Modifier
-                                    .width(54.dp)
-                                    .clickable { selectedTf = tf }
-                                    .testTag("mtf_ts_tf_${tf.lowercase(Locale.US)}")
+                        tfRows.forEach { rowTfs ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    modifier = Modifier.padding(vertical = 6.dp, horizontal = 3.dp)
-                                ) {
-                                    Text(
-                                        text = tf,
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.Bold
-                                        ),
-                                        color = if (isSelected) cellFg else MaterialTheme.colorScheme.onSurface
-                                    )
-                                    Spacer(modifier = Modifier.height(2.dp))
-                                    if (tfDisplayScore != null && tfDisplayRating != null) {
-                                        Text(
-                                            text = "$tfDisplayScore",
-                                            style = TabularPriceStyle.copy(
-                                                fontSize = 13.sp,
-                                                fontWeight = FontWeight.ExtraBold
-                                            ),
-                                            color = cellFg
+                                rowTfs.forEach { tf ->
+                                    val tfHub = TechnicalScoreHub.resolve(hubScores, symKey, tf)
+                                    val tfSummary = tfHub?.summary ?: effectiveSummaries[tf]
+                                    val tfDisplayScore = tfHub?.score ?: tfSummary?.score
+                                    val tfDisplayRating = tfHub?.scoreRating ?: tfSummary?.rating
+                                    val isSelected = selectedTf == tf
+                                    val (cellFg, cellBg, cellBorder) = when {
+                                        tfDisplayScore == null || tfDisplayRating == null -> Triple(
+                                            marketColors.subtleText,
+                                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                            marketColors.cardBorder
                                         )
-                                        Text(
-                                            text = tfDisplayRating.shortCode,
-                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                fontSize = 9.sp,
-                                                fontWeight = FontWeight.Bold
-                                            ),
-                                            color = cellFg,
-                                            maxLines = 1
+                                        tfDisplayScore >= 70 -> Triple(
+                                            marketColors.strongGain,
+                                            marketColors.gain.copy(alpha = 0.24f),
+                                            marketColors.gain.copy(alpha = 0.62f)
                                         )
-                                    } else if (isLoadingMultiTimeframe) {
-                                        CircularProgressIndicator(
-                                            strokeWidth = 1.5.dp,
-                                            modifier = Modifier
-                                                .padding(vertical = 4.dp)
-                                                .size(14.dp)
+                                        tfDisplayScore >= 55 -> Triple(
+                                            marketColors.gain,
+                                            marketColors.gain.copy(alpha = 0.14f),
+                                            marketColors.gain.copy(alpha = 0.40f)
                                         )
-                                    } else {
-                                        Text(
-                                            text = "—",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = marketColors.subtleText
+                                        tfDisplayScore >= 45 -> Triple(
+                                            marketColors.signalAmber,
+                                            marketColors.signalAmber.copy(alpha = 0.16f),
+                                            marketColors.signalAmber.copy(alpha = 0.44f)
+                                        )
+                                        tfDisplayScore >= 30 -> Triple(
+                                            marketColors.loss,
+                                            marketColors.loss.copy(alpha = 0.17f),
+                                            marketColors.loss.copy(alpha = 0.44f)
+                                        )
+                                        else -> Triple(
+                                            marketColors.loss,
+                                            marketColors.loss.copy(alpha = 0.28f),
+                                            marketColors.loss.copy(alpha = 0.68f)
                                         )
                                     }
+
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = cellBg,
+                                        tonalElevation = if (isSelected) 2.dp else 0.dp,
+                                        shadowElevation = if (isSelected) 2.dp else 0.dp,
+                                        border = BorderStroke(
+                                            width = if (isSelected) 1.8.dp else 0.9.dp,
+                                            color = if (isSelected) cellFg else cellBorder
+                                        ),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable {
+                                                if (selectedTf == tf) {
+                                                    showAllIndicators = !showAllIndicators
+                                                } else {
+                                                    selectedTf = tf
+                                                    showAllIndicators = true
+                                                }
+                                            }
+                                            .testTag("mtf_ts_tf_${tf.lowercase(Locale.US)}")
+                                    ) {
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            modifier = Modifier.padding(vertical = 7.dp, horizontal = 4.dp)
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                            ) {
+                                                Text(
+                                                    text = tf,
+                                                    style = MaterialTheme.typography.labelSmall.copy(
+                                                        fontSize = 10.sp,
+                                                        fontWeight = FontWeight.Bold
+                                                    ),
+                                                    color = if (isSelected) cellFg else MaterialTheme.colorScheme.onSurface
+                                                )
+                                                if (isSelected) {
+                                                    Text(
+                                                        text = if (showAllIndicators) "▴" else "▾",
+                                                        style = MaterialTheme.typography.labelSmall.copy(
+                                                            fontSize = 9.sp,
+                                                            fontWeight = FontWeight.Bold
+                                                        ),
+                                                        color = cellFg
+                                                    )
+                                                }
+                                            }
+                                            Spacer(modifier = Modifier.height(2.dp))
+                                            if (tfDisplayScore != null && tfDisplayRating != null) {
+                                                Text(
+                                                    text = "$tfDisplayScore",
+                                                    style = TabularPriceStyle.copy(
+                                                        fontSize = 14.sp,
+                                                        fontWeight = FontWeight.ExtraBold
+                                                    ),
+                                                    color = cellFg
+                                                )
+                                                Text(
+                                                    text = tfDisplayRating.shortCode,
+                                                    style = MaterialTheme.typography.labelSmall.copy(
+                                                        fontSize = 9.sp,
+                                                        fontWeight = FontWeight.Bold
+                                                    ),
+                                                    color = cellFg,
+                                                    maxLines = 1
+                                                )
+                                            } else if (isLoadingMultiTimeframe) {
+                                                CircularProgressIndicator(
+                                                    strokeWidth = 1.5.dp,
+                                                    modifier = Modifier
+                                                        .padding(vertical = 4.dp)
+                                                        .size(14.dp)
+                                                )
+                                            } else {
+                                                Text(
+                                                    text = "—",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = marketColors.subtleText
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                repeat((4 - rowTfs.size).coerceAtLeast(0)) {
+                                    Spacer(modifier = Modifier.weight(1f))
                                 }
                             }
                         }
@@ -463,65 +501,168 @@ fun MultiTimeframeTechnicalScoreCard(
                     if (chartAnalysis != null) {
                         HorizontalDivider(
                             color = marketColors.cardBorder.copy(alpha = 0.55f),
-                            modifier = Modifier.padding(vertical = 1.dp)
+                            modifier = Modifier.padding(vertical = 2.dp)
                         )
                         val (verdictFg, verdictBg) = if (chartAnalysis.isBullishBias) {
                             marketColors.gain to marketColors.gainContainer
                         } else {
                             marketColors.loss to marketColors.lossContainer
                         }
+
+                        // Helper to classify each Trend Summary line into bullish (Emerald), bearish (Soft Red), or neutral (Amber)
+                        fun classifyLineSentiment(text: String, fallbackBullish: Boolean): Int {
+                            val lower = text.lowercase(Locale.US)
+                            val bullHits = listOf(
+                                "bullish", "above", "uptrend", "golden", "buy", "strong",
+                                "positive", "rising", "recovery", "oversold bounce", "breakout", "higher"
+                            ).count { lower.contains(it) }
+                            val bearHits = listOf(
+                                "bearish", "below", "downtrend", "death", "sell", "weak",
+                                "negative", "falling", "overbought", "breakdown", "lower", "pressure"
+                            ).count { lower.contains(it) }
+                            return when {
+                                bullHits > bearHits -> 1
+                                bearHits > bullHits -> -1
+                                lower.contains("neutral") || lower.contains("sideways") || lower.contains("flat") || lower.contains("mixed") -> 0
+                                else -> if (fallbackBullish) 1 else -1
+                            }
+                        }
+
+                        val summaryLines = buildList {
+                            add(
+                                (if (chartAnalysis.isBullishBias) 1 else -1) to
+                                    "Overall Bias: ${chartAnalysis.trendVerdict}"
+                            )
+                            if (chartAnalysis.maAlignment.isNotBlank()) {
+                                add(
+                                    classifyLineSentiment(chartAnalysis.maAlignment, chartAnalysis.isBullishBias) to
+                                        chartAnalysis.maAlignment
+                                )
+                            }
+                            if (chartAnalysis.vwapNote.isNotBlank()) {
+                                add(
+                                    classifyLineSentiment(chartAnalysis.vwapNote, chartAnalysis.isBullishBias) to
+                                        chartAnalysis.vwapNote
+                                )
+                            }
+                            if (chartAnalysis.rsiNote.isNotBlank()) {
+                                add(
+                                    classifyLineSentiment(chartAnalysis.rsiNote, chartAnalysis.isBullishBias) to
+                                        chartAnalysis.rsiNote
+                                )
+                            }
+                            if (chartAnalysis.macdNote.isNotBlank()) {
+                                add(
+                                    classifyLineSentiment(chartAnalysis.macdNote, chartAnalysis.isBullishBias) to
+                                        chartAnalysis.macdNote
+                                )
+                            }
+                            val s1Val = displayS1 ?: chartAnalysis.supportLevel
+                            val r1Val = displayR1 ?: chartAnalysis.resistanceLevel
+                            if (livePrice.isFinite() && livePrice > 0.0 && s1Val.isFinite() && s1Val > 0.0 && r1Val.isFinite() && r1Val > 0.0) {
+                                val distToS1 = ((livePrice - s1Val) / livePrice) * 100.0
+                                val distToR1 = ((r1Val - livePrice) / livePrice) * 100.0
+                                val closerToSupport = distToS1 >= 0.0 && distToS1 <= distToR1
+                                val srText = "Support S1 ${fmtLevel(s1Val)} (${String.format(Locale.US, "%.1f%%", distToS1)} below) • Resistance R1 ${fmtLevel(r1Val)} (${String.format(Locale.US, "%.1f%%", distToR1)} above)"
+                                add((if (closerToSupport) 1 else 0) to srText)
+                            }
+                            if (activeSummary != null) {
+                                val consensusSent = when {
+                                    activeSummary.totalBuy > activeSummary.totalSell -> 1
+                                    activeSummary.totalSell > activeSummary.totalBuy -> -1
+                                    else -> 0
+                                }
+                                add(
+                                    consensusSent to
+                                        "${activeSummary.timeframeLabel} Consensus: ${activeSummary.totalBuy} Buy • ${activeSummary.totalNeutral} Neutral • ${activeSummary.totalSell} Sell"
+                                )
+                            }
+                        }.take(10)
+
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("chart_analysis_expanded_body"),
-                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                            verticalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(
-                                    text = "Trend Summary",
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Bold
-                                    ),
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Surface(shape = RoundedCornerShape(5.dp), color = verdictBg) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ShowChart,
+                                        contentDescription = null,
+                                        tint = verdictFg,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "Trend Summary",
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold
+                                        ),
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                                Surface(shape = RoundedCornerShape(6.dp), color = verdictBg) {
                                     Text(
                                         text = chartAnalysis.trendVerdict,
                                         style = MaterialTheme.typography.labelSmall.copy(
-                                            fontSize = 9.sp,
+                                            fontSize = 10.5.sp,
                                             fontWeight = FontWeight.Bold
                                         ),
                                         color = verdictFg,
                                         maxLines = 1,
                                         softWrap = false,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.5.dp)
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                                     )
                                 }
                             }
-                            Text(
-                                text = "• ${chartAnalysis.maAlignment}",
-                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.5.sp),
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = "• ${chartAnalysis.vwapNote}",
-                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.5.sp),
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = "• ${chartAnalysis.rsiNote} | ${chartAnalysis.macdNote}",
-                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.5.sp),
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
+                            summaryLines.forEach { (sentiment, lineText) ->
+                                val lineColor = when {
+                                    sentiment > 0 -> marketColors.gain
+                                    sentiment < 0 -> marketColors.loss
+                                    else -> marketColors.signalAmber
+                                }
+                                val lineIcon = when {
+                                    sentiment > 0 -> Icons.AutoMirrored.Rounded.TrendingUp
+                                    sentiment < 0 -> Icons.AutoMirrored.Rounded.TrendingDown
+                                    else -> Icons.AutoMirrored.Rounded.TrendingFlat
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.Top,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Icon(
+                                        imageVector = lineIcon,
+                                        contentDescription = null,
+                                        tint = lineColor,
+                                        modifier = Modifier
+                                            .padding(top = 1.dp)
+                                            .size(15.dp)
+                                    )
+                                    Text(
+                                        text = lineText,
+                                        style = MaterialTheme.typography.bodySmall.copy(
+                                            fontSize = 12.sp,
+                                            lineHeight = 16.sp,
+                                            fontWeight = FontWeight.Medium
+                                        ),
+                                        color = lineColor,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(top = 2.dp),
+                                    .padding(top = 3.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 MergedPivotMiniItem("Low", chartAnalysis.periodLow, marketColors.loss)
@@ -574,40 +715,85 @@ private fun ConsensusMiniBox(
     modifier: Modifier = Modifier
 ) {
     val marketColors = LocalMarketColors.current
+    val accentColor: Color
+    val bgColor: Color
+    val borderColor: Color
+    val stateText: String
+    when {
+        buy > sell -> {
+            accentColor = marketColors.gain
+            bgColor = marketColors.gain.copy(alpha = 0.12f)
+            borderColor = marketColors.gain.copy(alpha = 0.45f)
+            stateText = "Bullish"
+        }
+        sell > buy -> {
+            accentColor = marketColors.loss
+            bgColor = marketColors.loss.copy(alpha = 0.12f)
+            borderColor = marketColors.loss.copy(alpha = 0.45f)
+            stateText = "Bearish"
+        }
+        else -> {
+            accentColor = marketColors.signalAmber
+            bgColor = marketColors.signalAmber.copy(alpha = 0.12f)
+            borderColor = marketColors.signalAmber.copy(alpha = 0.42f)
+            stateText = "Neutral"
+        }
+    }
     Surface(
-        shape = RoundedCornerShape(8.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-        border = BorderStroke(0.5.dp, marketColors.cardBorder),
+        shape = RoundedCornerShape(10.dp),
+        color = bgColor,
+        border = BorderStroke(1.dp, borderColor),
         modifier = modifier
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(3.dp)
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold),
-                color = marketColors.subtleText,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Surface(
+                    shape = RoundedCornerShape(4.dp),
+                    color = accentColor.copy(alpha = 0.18f)
+                ) {
+                    Text(
+                        text = stateText,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp, fontWeight = FontWeight.Bold),
+                        color = accentColor,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                    )
+                }
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
                     text = "B $buy",
-                    style = TabularPriceStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold),
+                    style = TabularPriceStyle.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Bold),
                     color = marketColors.gain
                 )
                 Text(
                     text = "N $neutral",
-                    style = TabularPriceStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
+                    style = TabularPriceStyle.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
                     color = marketColors.signalAmber
                 )
                 Text(
                     text = "S $sell",
-                    style = TabularPriceStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold),
+                    style = TabularPriceStyle.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Bold),
                     color = marketColors.loss
                 )
             }

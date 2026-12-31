@@ -1,5 +1,8 @@
 package com.example.domain.model
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.compose.runtime.Immutable
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
@@ -398,6 +401,10 @@ object ScreenerAstJson {
 }
 
 object ScreenerAstClipboard {
+    const val CLIPBOARD_HEADER = "StockPulse Screener Filter"
+    const val JSON_DELIMITER = "---JSON---"
+    private const val CLIP_LABEL = "StockPulse Screener Filter"
+
     private val _serializedNode = MutableStateFlow<String?>(null)
     val serializedNode: StateFlow<String?> = _serializedNode.asStateFlow()
 
@@ -406,12 +413,120 @@ object ScreenerAstClipboard {
         _serializedNode.value = encoded
     }
 
+    /**
+     * Copies a node (rule, sub-group, or entire screener) into both the in-memory flow
+     * and Android's system clipboard as a compact, human-readable + parseable JSON payload.
+     */
+    fun copyToSystem(context: Context, node: ScreenerNode): Boolean {
+        val payload = formatForClipboard(node) ?: return false
+        val encoded = runCatching { ScreenerAstJson.encodeNode(node) }.getOrNull() ?: return false
+        _serializedNode.value = encoded
+        return runCatching {
+            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                ?: return false
+            val clip = ClipData.newPlainText(CLIP_LABEL, payload)
+            clipboard.setPrimaryClip(clip)
+            true
+        }.getOrDefault(false)
+    }
+
+    fun formatForClipboard(node: ScreenerNode): String? {
+        val compactJson = runCatching { ScreenerAstJson.encodeNode(node) }.getOrNull() ?: return null
+        val readable = formatReadableSummary(node, indent = 0)
+        return buildString {
+            append(CLIPBOARD_HEADER)
+            append('\n')
+            append(readable)
+            append('\n')
+            append(JSON_DELIMITER)
+            append('\n')
+            append(compactJson)
+        }
+    }
+
+    private fun formatReadableSummary(node: ScreenerNode, indent: Int): String {
+        val pad = "  ".repeat(indent.coerceAtMost(8))
+        return when (node) {
+            is ScreenerNode.Rule -> {
+                val statePrefix = if (node.isActive) "" else "[OFF] "
+                val legacy = node.legacyInstance
+                if (legacy != null) {
+                    "$pad• ${statePrefix}${legacy.type.title}"
+                } else {
+                    "$pad• ${statePrefix}${node.left.displayText()} ${node.operator.label} ${node.right.displayText()}"
+                }
+            }
+            is ScreenerNode.Group -> {
+                val modeStr = when (node.matchMode) {
+                    AstMatchMode.ALL -> "all"
+                    AstMatchMode.ANY -> "any 1"
+                    AstMatchMode.AT_LEAST_N -> "any ${node.minMatches.coerceAtLeast(1)}"
+                    AstMatchMode.NONE -> "none"
+                }
+                val statePrefix = if (node.isActive) "" else "[OFF] "
+                val header = "${pad}${statePrefix}Stock passes [$modeStr] of the below filters:"
+                if (node.children.isEmpty()) {
+                    header
+                } else {
+                    buildString {
+                        append(header)
+                        node.children.forEach { child ->
+                            append('\n')
+                            append(formatReadableSummary(child, indent + 1))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Parses a [ScreenerNode] from raw clipboard text (either the StockPulse header+JSON
+     * format shared via WhatsApp/Notes/Telegram, or raw JSON), migrates legacy indicators,
+     * and clones with fresh unique IDs.
+     */
+    fun parseFromClipboard(raw: String?): ScreenerNode? {
+        if (raw.isNullOrBlank()) return null
+        val trimmed = raw.trim()
+        val jsonCandidate = when {
+            trimmed.contains(JSON_DELIMITER) -> trimmed.substringAfter(JSON_DELIMITER).trim()
+            else -> {
+                val start = trimmed.indexOf('{')
+                val end = trimmed.lastIndexOf('}')
+                if (start in 0 until end) trimmed.substring(start, end + 1) else trimmed
+            }
+        }
+        val decoded = ScreenerAstJson.decodeNodeOrNull(jsonCandidate) ?: return null
+        return ScreenerAstTree.deepCloneWithNewIds(decoded)
+    }
+
+    fun pasteFromSystem(context: Context): ScreenerNode? {
+        val systemText = readSystemClipboardText(context)
+        parseFromClipboard(systemText)?.let { return it }
+        return null
+    }
+
+    fun readSystemClipboardText(context: Context): String? = runCatching {
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            ?: return null
+        if (!clipboard.hasPrimaryClip()) return null
+        val clip = clipboard.primaryClip ?: return null
+        if (clip.itemCount <= 0) return null
+        val item = clip.getItemAt(0) ?: return null
+        item.text?.toString() ?: item.coerceToText(context)?.toString()
+    }.getOrNull()
+
+    fun hasSystemContent(context: Context): Boolean = runCatching {
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            ?: return false
+        clipboard.hasPrimaryClip()
+    }.getOrDefault(false)
+
     fun hasContent(): Boolean = !_serializedNode.value.isNullOrBlank()
 
     fun pasteClone(): ScreenerNode? {
         val raw = _serializedNode.value ?: return null
-        val decoded = ScreenerAstJson.decodeNodeOrNull(raw) ?: return null
-        return ScreenerAstTree.deepCloneWithNewIds(decoded)
+        return parseFromClipboard(raw)
     }
 
     fun clear() {
@@ -547,6 +662,74 @@ object ScreenerAstTree {
         newChild: ScreenerNode
     ): ScreenerNode.Group = updateGroupById(root, targetGroupId) { g ->
         g.copy(isExpanded = true, children = g.children + newChild)
+    }
+
+    /**
+     * Moves [nodeId] from its current parent group into [targetGroupId] at [targetIndex]
+     * (supporting both within-group reordering and cross-group moves).
+     * Safely ignores invalid moves (e.g. dropping a group into itself or its own descendant).
+     */
+    fun moveChildToGroup(
+        root: ScreenerNode.Group,
+        nodeId: String,
+        targetGroupId: String,
+        targetIndex: Int
+    ): ScreenerNode.Group {
+        if (nodeId == root.id) return root
+        val sourceLocation = findNodeWithParent(root, nodeId, 0) ?: return root
+        val (sourceParentId, sourceIndex, movingNode) = sourceLocation
+        // Disallow dropping a group into itself or any of its descendants
+        if (movingNode is ScreenerNode.Group && containsNodeId(movingNode, targetGroupId, 0)) {
+            return root
+        }
+        // Check target group exists
+        if (targetGroupId != root.id && findNodeWithParent(root, targetGroupId, 0)?.third !is ScreenerNode.Group) {
+            return root
+        }
+        // Adjust destination index when reordering downward within the same parent group
+        val adjustedIndex = if (sourceParentId == targetGroupId && sourceIndex < targetIndex) {
+            (targetIndex - 1).coerceAtLeast(0)
+        } else {
+            targetIndex.coerceAtLeast(0)
+        }
+        if (sourceParentId == targetGroupId && sourceIndex == adjustedIndex) {
+            return root
+        }
+        val withoutMoving = deleteChildById(root, nodeId)
+        return updateGroupById(withoutMoving, targetGroupId) { targetGroup ->
+            val clampedIdx = adjustedIndex.coerceIn(0, targetGroup.children.size)
+            val nextChildren = targetGroup.children.toMutableList().apply {
+                add(clampedIdx, movingNode)
+            }
+            targetGroup.copy(isExpanded = true, children = nextChildren)
+        }
+    }
+
+    private fun findNodeWithParent(
+        group: ScreenerNode.Group,
+        targetId: String,
+        depth: Int
+    ): Triple<String, Int, ScreenerNode>? {
+        if (depth >= MAX_TREE_DEPTH) return null
+        group.children.forEachIndexed { idx, child ->
+            if (child.id == targetId) return Triple(group.id, idx, child)
+            if (child is ScreenerNode.Group) {
+                findNodeWithParent(child, targetId, depth + 1)?.let { return it }
+            }
+        }
+        return null
+    }
+
+    private fun containsNodeId(
+        group: ScreenerNode.Group,
+        targetId: String,
+        depth: Int
+    ): Boolean {
+        if (group.id == targetId) return true
+        if (depth >= MAX_TREE_DEPTH) return false
+        return group.children.any { child ->
+            child.id == targetId || (child is ScreenerNode.Group && containsNodeId(child, targetId, depth + 1))
+        }
     }
 
     fun setAllExpanded(root: ScreenerNode.Group, expanded: Boolean): ScreenerNode.Group = root.copy(
@@ -909,6 +1092,13 @@ object ScreenerAstMigration {
                     Operand.Indicator(AstTimeframe.DAILY, 0, "ema", listOf(5.0)),
                     CompareOp.GT,
                     Operand.Indicator(AstTimeframe.DAILY, 0, "ema", listOf(10.0))
+                )
+            }
+            ScreenerConditionType.SPECIFIC_ATTRIBUTE -> {
+                Triple(
+                    Operand.Indicator(AstTimeframe.LATEST, 0, "ssa_attr"),
+                    CompareOp.GTE,
+                    Operand.Constant(1.0)
                 )
             }
         }

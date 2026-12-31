@@ -2018,9 +2018,9 @@ class CloudSyncRepository private constructor(
                             allDeletedTimestamps[screener.id] ?: 0L,
                             allDeletedTimestamps[sanitizeDocId(screener.id)] ?: 0L
                         )
-                        val metaOnlyDeleted = tombTs == 0L &&
-                            (screener.id in metaDeletedIds || sanitizeDocId(screener.id) in metaDeletedIds)
-                        screener.isDeleted || metaOnlyDeleted || (tombTs > 0L && screener.updatedAtMillis <= tombTs)
+                        // Only honor explicit timestamped tombstones; never let a stale timestamp-less
+                        // meta/deletedTabs entry hide a live active screener under users/{uid}/screeners.
+                        screener.isDeleted || (tombTs > 0L && screener.updatedAtMillis <= tombTs)
                     }
                 }
             )
@@ -3031,7 +3031,7 @@ private fun Map<*, *>.toScreenerConditionConfig(): ScreenerConditionConfig {
             maxGrowthPercent = ((m["maxGrowthPercent"] as? Number)?.toDouble() ?: 100.0).safeFirestoreDouble(100.0),
             operator = enumOrDefault(m["operator"] as? String, com.example.domain.model.RuleComparisonOperator.GREATER_THAN),
             joinOperator = enumOrDefault(m["joinOperator"] as? String, ConditionLogic.AND),
-            enabled = (m["enabled"] as? Boolean) ?: false,
+            enabled = (m["enabled"] as? Boolean) ?: (this["fundamentalScoreEnabled"] as? Boolean ?: false),
             inclusive = (m["inclusive"] as? Boolean) ?: false,
             ignoreNa = (m["ignoreNa"] as? Boolean) ?: false
         )
@@ -3174,7 +3174,7 @@ private fun Map<*, *>.toScreenerConditionConfig(): ScreenerConditionConfig {
                     com.example.domain.model.PdfComparisonOperator.GREATER_THAN_OR_EQUAL
                 ),
                 thresholdPct = ((m["thresholdPct"] as? Number)?.toDouble() ?: 0.0).safeFirestoreDouble(0.0).coerceIn(-100.0, 100.0),
-                enabled = (m["enabled"] as? Boolean) ?: false
+                enabled = (m["enabled"] as? Boolean) ?: (this["shareholdingPdfEnabled"] as? Boolean ?: false)
             )
         }?.takeIf { it.isNotEmpty() } ?: com.example.domain.model.defaultShareholdingQoqRules(),
         returnPeriodEnabled = (this["returnPeriodEnabled"] as? Boolean) ?: false,
@@ -3190,7 +3190,7 @@ private fun Map<*, *>.toScreenerConditionConfig(): ScreenerConditionConfig {
                 period = period,
                 operator = enumOrDefault(m["operator"] as? String, com.example.domain.model.RuleComparisonOperator.GREATER_THAN),
                 thresholdPercent = ((m["thresholdPercent"] as? Number)?.toDouble() ?: 0.0).safeFirestoreDouble(0.0).coerceIn(-1000.0, 100000.0),
-                enabled = (m["enabled"] as? Boolean) ?: false
+                enabled = (m["enabled"] as? Boolean) ?: (this["returnPeriodEnabled"] as? Boolean ?: false)
             )
         }?.takeIf { it.isNotEmpty() } ?: com.example.domain.model.defaultReturnPeriodRules(),
         marginScoreEnabled = (this["marginScoreEnabled"] as? Boolean) ?: false,
@@ -3206,7 +3206,7 @@ private fun Map<*, *>.toScreenerConditionConfig(): ScreenerConditionConfig {
                 metric = metric,
                 operator = enumOrDefault(m["operator"] as? String, com.example.domain.model.RuleComparisonOperator.GREATER_THAN),
                 threshold = ((m["threshold"] as? Number)?.toDouble() ?: 0.0).safeFirestoreDouble(0.0).coerceIn(-200.0, 200.0),
-                enabled = (m["enabled"] as? Boolean) ?: false
+                enabled = (m["enabled"] as? Boolean) ?: (this["marginScoreEnabled"] as? Boolean ?: false)
             )
         }?.takeIf { it.isNotEmpty() } ?: com.example.domain.model.defaultMarginScoreRules(),
         volumeSmaEnabled = (this["volumeSmaEnabled"] as? Boolean) ?: false,

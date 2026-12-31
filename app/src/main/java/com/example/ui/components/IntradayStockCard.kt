@@ -329,7 +329,7 @@ fun IntradayStockCard(
             val hubTsSelected = TechnicalScoreHub.resolve(hubScores, stock.metadata.symbol, cardTsTf.label)
                 ?: TechnicalScoreHub.resolve(hubScores, stock.metadata.symbol, "15m")
                 ?: TechnicalScoreHub.resolve(hubScores, stock.metadata.symbol, "1D")
-            val effectiveTsScore = hubTsSelected?.nonMaScore
+            val effectiveTsScore = hubTsSelected?.score
                 ?: uScores?.tsScore
                 ?: liveStock.technicalsByTimeframe[cardTsTf]?.technicalScore
                 ?: liveStock.technicals.technicalScore
@@ -339,17 +339,15 @@ fun IntradayStockCard(
             val rs = uScores?.rsSummary ?: stock.returnSummary
             val effectiveRsScore = uScores?.rsScore ?: rs.takeIf { it.hasAnyMultiPeriodData }?.returnScore
             val effectiveSsScore = uScores?.ssScore
-            val effectiveMas = uScores?.masScore
             val effectiveTotal = uScores?.ossScore ?: uScores?.totalScore ?: com.example.domain.indicator.UnifiedScoreEngine.computeTotalScore(
                 fsScore = effectiveFsScore,
                 rsScore = effectiveRsScore,
                 ssScore = effectiveSsScore,
                 msScore = effectiveMsScore,
-                masScore = effectiveMas,
                 tsScore = effectiveTsScore
             )
             val coveragePct = uScores?.coveragePct ?: (
-                listOfNotNull(effectiveFsScore, effectiveMsScore, effectiveRsScore, effectiveSsScore, effectiveTsScore, effectiveMas).size * 100 / 6
+                listOfNotNull(effectiveFsScore, effectiveMsScore, effectiveRsScore, effectiveSsScore, effectiveTsScore).size * 100 / 5
             )
             val isLimitedHistory = uScores?.isLimitedHistory == true
             val leadershipLabel = com.example.domain.indicator.StockAttributeEngine.resolveLeadershipLabel(
@@ -511,14 +509,13 @@ fun IntradayStockCard(
 
             Spacer(modifier = Modifier.height(if (compact) 3.dp else 5.dp))
 
-            // Row 2: Universal fixed score order: FS | MS | RS | SS | TS | MAS
+            // Row 2: Universal fixed score order: FS | MS | RS | SS | TS
             val orderedCardScores = listOf(
                 Triple("FS", effectiveFsScore, "screener_fs_${stock.metadata.ticker}"),
                 Triple("MS", effectiveMsScore, "screener_ms_${stock.metadata.ticker}"),
                 Triple("RS", effectiveRsScore, "screener_rs_${stock.metadata.ticker}"),
                 Triple("SS", effectiveSsScore, "screener_ss_${stock.metadata.ticker}"),
-                Triple("TS", effectiveTsScore, "screener_ts_${stock.metadata.ticker}"),
-                Triple("MAS", effectiveMas, "screener_mas_${stock.metadata.ticker}")
+                Triple("TS", effectiveTsScore, "screener_ts_${stock.metadata.ticker}")
             )
             Row(
                 modifier = Modifier.fillMaxWidth(),

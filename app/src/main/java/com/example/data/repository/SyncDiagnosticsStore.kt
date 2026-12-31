@@ -14,10 +14,15 @@ data class SyncDiagnosticsSnapshot(
     val lastPushText: String = "—",
     val lastPullText: String = "—",
     val screenerCount: Int = 0,
+    val localScreenerCount: Int = 0,
+    val cloudScreenerCount: Int = -1,
     val mqActiveCount: Int = 0
 ) {
-    fun formatCompactLine(): String =
-        "Last Push: $lastPushText • Last Pull: $lastPullText • Screeners: $screenerCount • MQ: $mqActiveCount"
+    fun formatCompactLine(): String {
+        val cloudLabel = if (cloudScreenerCount >= 0) cloudScreenerCount.toString() else "—"
+        val localLabel = if (localScreenerCount > 0 || cloudScreenerCount >= 0) localScreenerCount else screenerCount
+        return "Local: $localLabel • Cloud: $cloudLabel • Push: $lastPushText • Pull: $lastPullText • MQ: $mqActiveCount"
+    }
 }
 
 /**
@@ -41,10 +46,17 @@ object SyncDiagnosticsStore {
         }
     }
 
-    fun updateCounts(screenerCount: Int? = null, mqActiveCount: Int? = null) {
+    fun updateCounts(
+        screenerCount: Int? = null,
+        mqActiveCount: Int? = null,
+        localScreenerCount: Int? = null,
+        cloudScreenerCount: Int? = null
+    ) {
         _snapshot.update { cur ->
             cur.copy(
                 screenerCount = screenerCount ?: cur.screenerCount,
+                localScreenerCount = localScreenerCount ?: screenerCount ?: cur.localScreenerCount,
+                cloudScreenerCount = cloudScreenerCount ?: cur.cloudScreenerCount,
                 mqActiveCount = mqActiveCount ?: cur.mqActiveCount
             )
         }

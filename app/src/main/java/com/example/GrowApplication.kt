@@ -162,18 +162,27 @@ class GrowApplication : Application(), ViewModelStoreOwner {
         super.onCreate()
         com.example.util.CrashLogStore.install(applicationContext)
         com.example.data.remote.NetworkModule.init(applicationContext)
-        com.example.data.remote.DataFreshnessPolicy.attachDao(database.tierFreshnessDao())
-        com.example.data.remote.StockEventsRepository.attachDao(database.marketPulseEventDao())
         setScreenInteractive(queryPowerManagerInteractive())
         registerLifecycleAndScreenObservers()
-        quoteHub.start()
         appInitScope.launch {
+            runCatching { com.example.data.remote.DataFreshnessPolicy.attachDao(database.tierFreshnessDao()) }
+            runCatching { com.example.data.remote.StockEventsRepository.attachDao(database.marketPulseEventDao()) }
+            runCatching { com.example.data.repository.AnalystRatingHub.attachDao(database.analystRatingDao()) }
             runCatching { marketRepository.purgeCorruptedCachedTicksAndCandlesIfNeeded(prefsRepository) }
             runCatching { com.example.data.remote.DataFreshnessPolicy.hydrateFromRoom() }
+            runCatching { com.example.data.repository.AnalystRatingHub.hydrateFromRoom() }
+            runCatching { quoteHub.start() }
             runCatching { PriceAlertNotifier.ensureChannel(applicationContext) }
             runCatching { ScreenerAlertNotifier.ensureChannel(applicationContext) }
             runCatching { com.example.notifications.BackgroundAlertMonitorStore.ensureVolumeBreakoutChannel(applicationContext) }
             runCatching { com.example.notifications.TechnicalLevelAlertEngine.ensureChannel(applicationContext) }
+            runCatching { com.example.notifications.PortfolioAlertEngine.ensureChannel(applicationContext) }
+            runCatching {
+                com.example.notifications.PortfolioAlertEngine.attachDaos(
+                    portfolioAlertRuleDao = database.portfolioAlertRuleDao(),
+                    marketPulseEventDao = database.marketPulseEventDao()
+                )
+            }
             runCatching { com.example.notifications.BackgroundAlertMonitorStore.hydrateIfNeeded(applicationContext) }
             runCatching { LiveMarketForegroundService.ensureChannel(applicationContext) }
             runCatching { AtlasLiveAlertStore.initIfNeeded(applicationContext) }

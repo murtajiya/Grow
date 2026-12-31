@@ -248,7 +248,7 @@ fun PortfolioAllocationRiskCard(
     if (holdings.isEmpty()) return
 
     val marketColors = LocalMarketColors.current
-    var isExpanded by rememberSaveable("portfolio_allocation_risk_expanded") { mutableStateOf(true) }
+    var isExpanded by rememberSaveable("portfolio_allocation_risk_expanded_v2") { mutableStateOf(false) }
     var groupingMode by rememberSaveable("portfolio_allocation_risk_mode") { mutableStateOf(UnifiedAllocationMode.SECTOR) }
     var selectedSliceId by rememberSaveable("portfolio_allocation_risk_selected", groupingMode) {
         mutableStateOf<String?>(null)

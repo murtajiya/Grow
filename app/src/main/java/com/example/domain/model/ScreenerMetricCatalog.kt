@@ -83,14 +83,14 @@ object ScreenerMetricCatalog {
         ),
         ScreenerMetricEntry(
             key = "score_mas",
-            label = "MAS (Moving Avg Score)",
-            shortLabel = "MAS",
+            label = "TS (Legacy MAS)",
+            shortLabel = "TS",
             category = "Scores",
             source = PriceIndicatorSource.SCORE_MAS,
             defaultThreshold = 60.0,
             minValue = 0.0,
             maxValue = 100.0,
-            hint = "Moving average alignment score (0–100)"
+            hint = "Mapped to unified Technical Score (0–100)"
         ),
         ScreenerMetricEntry(
             key = "score_fs",

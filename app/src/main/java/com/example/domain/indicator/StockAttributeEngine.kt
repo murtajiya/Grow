@@ -67,6 +67,7 @@ object StockAttributeEngine {
         "Institutional Buying",
         "Momentum↑",
         "Breakout",
+        "OSS ≥ 70",
         "New Listing / Limited History"
     )
 
@@ -90,6 +91,19 @@ object StockAttributeEngine {
 
     fun resolveCachedTags(symbol: String): List<String>? =
         cachedTagsBySymbol[symbol.trim().uppercase(Locale.US)]
+
+    fun matchesAttributeTag(
+        tag: String,
+        ossScore: Int?,
+        cachedTagsLower: Set<String>
+    ): Boolean {
+        val norm = tag.trim()
+        if (norm.isEmpty()) return false
+        if (norm.equals("OSS ≥ 70", ignoreCase = true) || norm.equals("OSS >= 70", ignoreCase = true)) {
+            return ossScore != null && ossScore >= 70
+        }
+        return norm.lowercase(Locale.US) in cachedTagsLower
+    }
 
     fun resolveLeadershipLabel(symbol: String, sector: String?): String {
         if (sector.isNullOrBlank() || sector.equals("N/A", ignoreCase = true)) return "N/A"
