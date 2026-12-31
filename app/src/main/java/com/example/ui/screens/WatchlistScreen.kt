@@ -305,36 +305,41 @@ fun WatchlistScreen(
                 }
                 val resolvedFeed = feedStatus ?: run {
                     val open = MarketHoursUtil.isIndianMarketOpen()
-                    val age = if (lastSyncedMillis > 0L) System.currentTimeMillis() - lastSyncedMillis else Long.MAX_VALUE
                     val status = when {
                         !open -> FeedFreshnessStatus.CLOSED
-                        isOffline || lastSyncedMillis <= 0L || age >= 15_000L -> FeedFreshnessStatus.DELAYED_STALE
-                        else -> FeedFreshnessStatus.LIVE
+                        isOffline -> FeedFreshnessStatus.STALE
+                        else -> FeedFreshnessStatus.UNVERIFIED
                     }
                     FeedStatusSnapshot(
                         status = status,
                         fetchedAtMillis = lastSyncedMillis,
-                        exchangeTimestampMillis = lastSyncedMillis,
+                        exchangeTimestampMillis = 0L,
                         hasFetchFailed = isOffline
                     )
                 }
                 val isLiveNow = !isOffline && resolvedFeed.status == FeedFreshnessStatus.LIVE
-                val isStaleNow = isOffline || resolvedFeed.status == FeedFreshnessStatus.DELAYED_STALE
+                val isErrorNow = isOffline || resolvedFeed.status == FeedFreshnessStatus.STALE
+                val isWarnNow = resolvedFeed.status == FeedFreshnessStatus.DELAYED ||
+                    resolvedFeed.status == FeedFreshnessStatus.UNVERIFIED
                 val closeTs = resolvedFeed.exchangeTimestampMillis.takeIf { it > 0L } ?: lastSyncedMillis
                 val badgeBg = when {
                     isLiveNow -> marketColors.gainContainer
-                    isStaleNow -> marketColors.signalAmberContainer
+                    isErrorNow -> MaterialTheme.colorScheme.errorContainer
+                    isWarnNow -> marketColors.signalAmberContainer
                     else -> MaterialTheme.colorScheme.surfaceVariant
                 }
                 val badgeFg = when {
                     isLiveNow -> marketColors.gain
-                    isStaleNow -> marketColors.signalAmber
+                    isErrorNow -> MaterialTheme.colorScheme.error
+                    isWarnNow -> marketColors.signalAmber
                     else -> marketColors.subtleText
                 }
                 val badgeText = when {
-                    isOffline -> "DELAYED / STALE"
+                    isOffline -> "STALE"
                     resolvedFeed.status == FeedFreshnessStatus.LIVE -> "LIVE"
-                    resolvedFeed.status == FeedFreshnessStatus.DELAYED_STALE -> "DELAYED / STALE"
+                    resolvedFeed.status == FeedFreshnessStatus.DELAYED -> "DELAYED"
+                    resolvedFeed.status == FeedFreshnessStatus.STALE -> "STALE"
+                    resolvedFeed.status == FeedFreshnessStatus.UNVERIFIED -> "UNVERIFIED"
                     closeTs > 0L -> "CLOSED • ${Formatters.formatUpdatedTime(closeTs)}"
                     else -> "CLOSED"
                 }

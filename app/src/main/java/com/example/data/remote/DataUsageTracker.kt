@@ -36,6 +36,7 @@ object DataUsageTracker {
     const val TAG_NEWS = "news"
     const val TAG_BROKER_MASTER = "broker-master"
     const val TAG_FIRESTORE = "firestore"
+    const val TAG_BACKGROUND_ALERTS = "background-alerts"
 
     val ALL_TAGS: List<String> = listOf(
         TAG_QUOTES,
@@ -45,7 +46,8 @@ object DataUsageTracker {
         TAG_PDF,
         TAG_NEWS,
         TAG_BROKER_MASTER,
-        TAG_FIRESTORE
+        TAG_FIRESTORE,
+        TAG_BACKGROUND_ALERTS
     )
 
     const val ONE_HOUR_MS = 60L * 60L * 1000L
@@ -57,11 +59,14 @@ object DataUsageTracker {
     data class ByteEvent(
         val timestampMillis: Long,
         val tag: String,
-        val bytes: Long
+        val bytes: Long,
+        val isEstimatedHeader: Boolean = false
     )
 
     data class DataUsageSnapshot(
         val totalBytesLastHour: Long = 0L,
+        val measuredBodyBytesLastHour: Long = 0L,
+        val estimatedHeaderBytesLastHour: Long = 0L,
         val perTagBytesLastHour: Map<String, Long> = emptyMap(),
         val perTagBytesTotal: Map<String, Long> = emptyMap(),
         val totalBytesSession: Long = 0L,
@@ -69,12 +74,24 @@ object DataUsageTracker {
         val lastLoggedHourBucket: Long = 0L
     ) {
         val totalMbLastHour: Double get() = totalBytesLastHour / (1024.0 * 1024.0)
+        val measuredBodyMbLastHour: Double get() = measuredBodyBytesLastHour / (1024.0 * 1024.0)
+        val estimatedHeaderMbLastHour: Double get() = estimatedHeaderBytesLastHour / (1024.0 * 1024.0)
 
         fun topFiveLastHour(): List<Pair<String, Long>> =
             perTagBytesLastHour.entries
                 .sortedByDescending { it.value }
                 .take(5)
                 .map { it.key to it.value }
+
+        fun inspectableHourlyBreakdown(): List<Pair<String, Long>> =
+            listOf(
+                TAG_QUOTES,
+                TAG_SCAN,
+                TAG_CANDLES,
+                TAG_CHARTINK_WEBVIEW,
+                TAG_NEWS,
+                TAG_BACKGROUND_ALERTS
+            ).map { tag -> tag to (perTagBytesLastHour[tag] ?: 0L) }
     }
 
     private val lock = Any()
@@ -88,6 +105,25 @@ object DataUsageTracker {
     @Volatile
     private var lastSnapshotPublishMs = 0L
     private val budgetGuardArmed = AtomicBoolean(true)
+    private val backgroundAlertDepth = java.util.concurrent.atomic.AtomicInteger(0)
+
+    suspend inline fun <T> withBackgroundAlertScope(block: () -> T): T {
+        enterBackgroundAlertScope()
+        return try {
+            block()
+        } finally {
+            exitBackgroundAlertScope()
+        }
+    }
+
+    fun enterBackgroundAlertScope() {
+        backgroundAlertDepth.incrementAndGet()
+    }
+
+    fun exitBackgroundAlertScope() {
+        val next = backgroundAlertDepth.decrementAndGet()
+        if (next < 0) backgroundAlertDepth.set(0)
+    }
 
     @Volatile
     var clockMillis: () -> Long = { System.currentTimeMillis() }
@@ -100,6 +136,7 @@ object DataUsageTracker {
 
     fun tagForRequest(request: Request): String {
         request.tag(TagKey::class.java)?.name?.takeIf { it.isNotBlank() }?.let { return it }
+        if (backgroundAlertDepth.get() > 0) return TAG_BACKGROUND_ALERTS
         val url = request.url
         val host = url.host.lowercase(Locale.US)
         val path = url.encodedPath.lowercase(Locale.US)
@@ -148,12 +185,12 @@ object DataUsageTracker {
         val response: Response = try {
             chain.proceed(request)
         } catch (e: IOException) {
-            recordBytes(tag, sentBytes)
+            recordBytes(tag, sentBytes, isEstimatedHeader = true)
             throw e
         }
 
         val respHeaderBytes = estimateHeadersBytes(response.headers.toMultimap()) + 32L
-        recordBytes(tag, sentBytes + respHeaderBytes)
+        recordBytes(tag, sentBytes + respHeaderBytes, isEstimatedHeader = true)
 
         val body = response.body ?: return@Interceptor response
         val contentType = body.contentType()
@@ -165,7 +202,7 @@ object DataUsageTracker {
                 val read = super.read(sink, byteCount)
                 if (read > 0L) {
                     countedForBody += read
-                    recordBytes(tag, read)
+                    recordBytes(tag, read, isEstimatedHeader = false)
                 }
                 return read
             }
@@ -185,7 +222,7 @@ object DataUsageTracker {
         return total
     }
 
-    fun recordBytes(tag: String, bytes: Long) {
+    fun recordBytes(tag: String, bytes: Long, isEstimatedHeader: Boolean = false) {
         if (bytes <= 0L) return
         val normalizedTag = tag.ifBlank { TAG_QUOTES }
         val now = clockMillis()
@@ -194,16 +231,19 @@ object DataUsageTracker {
 
         val hourBucket = now / ONE_HOUR_MS
         var lastHourTotal: Long
+        var lastHourMeasuredBody = 0L
+        var lastHourEstimatedHeaders = 0L
         var perTagSnapshot: Map<String, Long>? = null
         var shouldLogHour = false
 
         synchronized(lock) {
-            rollingWindow.addLast(ByteEvent(now, normalizedTag, bytes))
+            rollingWindow.addLast(ByteEvent(now, normalizedTag, bytes, isEstimatedHeader))
             pruneExpiredLocked(now)
             var sum = 0L
             val map = HashMap<String, Long>(ALL_TAGS.size)
             for (ev in rollingWindow) {
                 sum += ev.bytes
+                if (ev.isEstimatedHeader) lastHourEstimatedHeaders += ev.bytes else lastHourMeasuredBody += ev.bytes
                 map[ev.tag] = (map[ev.tag] ?: 0L) + ev.bytes
             }
             lastHourTotal = sum
@@ -227,20 +267,22 @@ object DataUsageTracker {
 
         if (perTagSnapshot != null) {
             lastSnapshotPublishMs = now
-            publishSnapshot(now, lastHourTotal, perTagSnapshot!!)
+            publishSnapshot(now, lastHourTotal, lastHourMeasuredBody, lastHourEstimatedHeaders, perTagSnapshot!!)
         }
 
         if (budgetGuardArmed.get() && lastHourTotal > HOURLY_BUDGET_BYTES) {
             val prevFired = budgetFiredForHourBucket.get()
             if (hourBucket != prevFired && budgetFiredForHourBucket.compareAndSet(prevFired, hourBucket)) {
-                Log.w(
-                    LOG_TAG,
-                    String.format(
-                        Locale.US,
-                        "Hourly mobile data budget exceeded: %.2f MB (limit 40 MB). Triggering Data Saver.",
-                        lastHourTotal / (1024.0 * 1024.0)
+                runCatching {
+                    Log.w(
+                        LOG_TAG,
+                        String.format(
+                            Locale.US,
+                            "Hourly mobile data budget exceeded: %.2f MB (limit 40 MB). Triggering Data Saver.",
+                            lastHourTotal / (1024.0 * 1024.0)
+                        )
                     )
-                )
+                }
                 _budgetExceededEvents.tryEmit(lastHourTotal)
             }
         }
@@ -251,15 +293,20 @@ object DataUsageTracker {
         synchronized(lock) {
             pruneExpiredLocked(now)
             var sum = 0L
+            var bodyBytes = 0L
+            var headerBytes = 0L
             val map = HashMap<String, Long>(ALL_TAGS.size)
             for (ev in rollingWindow) {
                 sum += ev.bytes
+                if (ev.isEstimatedHeader) headerBytes += ev.bytes else bodyBytes += ev.bytes
                 map[ev.tag] = (map[ev.tag] ?: 0L) + ev.bytes
             }
             lastHourByTag.clear()
             lastHourByTag.putAll(map)
             return DataUsageSnapshot(
                 totalBytesLastHour = sum,
+                measuredBodyBytesLastHour = bodyBytes,
+                estimatedHeaderBytesLastHour = headerBytes,
                 perTagBytesLastHour = map,
                 perTagBytesTotal = totalByTag.mapValues { it.value.get() },
                 totalBytesSession = totalSessionBytes.get(),
@@ -283,6 +330,7 @@ object DataUsageTracker {
         lastLoggedHourBucket.set(0L)
         budgetFiredForHourBucket.set(-1L)
         lastSnapshotPublishMs = 0L
+        backgroundAlertDepth.set(0)
         budgetGuardArmed.set(true)
         clockMillis = { System.currentTimeMillis() }
         _snapshot.value = DataUsageSnapshot()
@@ -295,9 +343,17 @@ object DataUsageTracker {
         }
     }
 
-    private fun publishSnapshot(nowMillis: Long, lastHourTotal: Long, perTag: Map<String, Long>) {
+    private fun publishSnapshot(
+        nowMillis: Long,
+        lastHourTotal: Long,
+        measuredBodyBytes: Long,
+        estimatedHeaderBytes: Long,
+        perTag: Map<String, Long>
+    ) {
         _snapshot.value = DataUsageSnapshot(
             totalBytesLastHour = lastHourTotal,
+            measuredBodyBytesLastHour = measuredBodyBytes,
+            estimatedHeaderBytesLastHour = estimatedHeaderBytes,
             perTagBytesLastHour = perTag,
             perTagBytesTotal = totalByTag.mapValues { it.value.get() },
             totalBytesSession = totalSessionBytes.get(),
@@ -312,16 +368,18 @@ object DataUsageTracker {
         val breakdown = sorted.joinToString(", ") { (k, v) ->
             String.format(Locale.US, "%s=%.2f MB", k, v / (1024.0 * 1024.0))
         }.ifEmpty { "none" }
-        Log.i(
-            LOG_TAG,
-            String.format(
-                Locale.US,
-                "Hour#%d total=%.2f MB/hr | %s",
-                hourBucket,
-                totalBytes / (1024.0 * 1024.0),
-                breakdown
+        runCatching {
+            Log.i(
+                LOG_TAG,
+                String.format(
+                    Locale.US,
+                    "Hour#%d total=%.2f MB/hr | %s",
+                    hourBucket,
+                    totalBytes / (1024.0 * 1024.0),
+                    breakdown
+                )
             )
-        )
+        }
     }
 }
 

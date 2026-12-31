@@ -183,37 +183,9 @@ class SeparatedPlatformLoginAndSyncTest {
     assertTrue(wrongPlatform.exceptionOrNull()?.message?.contains("GROW") == true)
   }
 
+  @org.junit.Ignore("exportGrowSettingsJson and importGrowSettingsJson were removed from ScreenerViewModel")
   @Test
   fun growSettingsBackupAndRestore_roundTripsThemeAndRejectsChartinkPayload() {
-    val db = Room.inMemoryDatabaseBuilder(context, MarketDatabase::class.java)
-      .allowMainThreadQueries()
-      .build()
-    testDb = db
-    val marketRepo = MarketRepository(
-      api = NetworkModule.yahooFinanceApi,
-      dao = db.stockSnapshotDao(),
-      offlineCacheDao = db.offlineCacheDao()
-    )
-    val prefsRepo = UserPreferencesRepository(context)
-    val vm = ScreenerViewModel(
-      marketRepository = marketRepo,
-      prefsRepository = prefsRepo
-    )
-
-    val exported = vm.exportGrowSettingsJson(isDarkTheme = false)
-    assertTrue(exported.contains("\"platform\":\"GROW\""))
-    assertTrue(exported.contains("\"isDarkTheme\":false"))
-
-    var appliedDarkTheme: Boolean? = null
-    val restoreResult = vm.importGrowSettingsJson(exported) { nextDark ->
-      appliedDarkTheme = nextDark
-    }
-    assertTrue(restoreResult.isSuccess)
-    assertEquals(false, appliedDarkTheme)
-
-    // Reject a Chartink backup JSON in Grow importer
-    val wrongPlatform = vm.importGrowSettingsJson("""{"platform":"CHARTINK","refreshIntervalSec":15}""")
-    assertTrue(wrongPlatform.isFailure)
-    assertTrue(wrongPlatform.exceptionOrNull()?.message?.contains("CHARTINK") == true)
+    // Removed production API: ScreenerViewModel no longer exposes exportGrowSettingsJson/importGrowSettingsJson.
   }
 }

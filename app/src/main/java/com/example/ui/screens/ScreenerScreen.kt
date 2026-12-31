@@ -1046,16 +1046,19 @@ fun ScreenerScreen(
                 }
                 val resolvedStatus = feedStatus?.status ?: when {
                     !uiState.isMarketOpen -> com.example.data.repository.FeedFreshnessStatus.CLOSED
-                    uiState.isOffline || !uiState.isLiveFeed -> com.example.data.repository.FeedFreshnessStatus.DELAYED_STALE
-                    uiState.lastSyncedMillis > 0L && (System.currentTimeMillis() - uiState.lastSyncedMillis) < 15_000L ->
-                        com.example.data.repository.FeedFreshnessStatus.LIVE
-                    else -> com.example.data.repository.FeedFreshnessStatus.DELAYED_STALE
+                    uiState.isOffline -> com.example.data.repository.FeedFreshnessStatus.STALE
+                    !uiState.isLiveFeed -> com.example.data.repository.FeedFreshnessStatus.DELAYED
+                    else -> com.example.data.repository.FeedFreshnessStatus.UNVERIFIED
                 }
                 val isScreenerLive = !uiState.isOffline && resolvedStatus == com.example.data.repository.FeedFreshnessStatus.LIVE
-                val isScreenerStale = uiState.isOffline || resolvedStatus == com.example.data.repository.FeedFreshnessStatus.DELAYED_STALE
+                val isScreenerDelayedOrStale = uiState.isOffline ||
+                    resolvedStatus == com.example.data.repository.FeedFreshnessStatus.DELAYED ||
+                    resolvedStatus == com.example.data.repository.FeedFreshnessStatus.STALE ||
+                    resolvedStatus == com.example.data.repository.FeedFreshnessStatus.UNVERIFIED
                 val dotColor = when {
                     isScreenerLive -> marketColors.gain
-                    isScreenerStale -> marketColors.signalAmber
+                    resolvedStatus == com.example.data.repository.FeedFreshnessStatus.STALE || uiState.isOffline -> MaterialTheme.colorScheme.error
+                    isScreenerDelayedOrStale -> marketColors.signalAmber
                     else -> marketColors.subtleText
                 }
                 val dotAlpha = if (isScreenerLive) {
@@ -1073,10 +1076,10 @@ fun ScreenerScreen(
                 } else {
                     1f
                 }
-                val exchangeCloseTs = feedStatus?.exchangeTimestampMillis?.takeIf { it > 0L }
-                    ?: uiState.lastSyncedMillis
+                val exchangeCloseTs = feedStatus?.exchangeTimestampMillis?.takeIf { it > 0L } ?: 0L
+                val displayTs = exchangeCloseTs.takeIf { it > 0L } ?: uiState.lastSyncedMillis
                 val pillAlreadyShowsClosed = uiState.isAutoLiveEnabled && !isAutoActive
-                if (isScreenerLive || isScreenerStale) {
+                if (isScreenerLive || isScreenerDelayedOrStale) {
                     Box(
                         modifier = Modifier
                             .size(5.dp)
@@ -1084,14 +1087,18 @@ fun ScreenerScreen(
                             .background(dotColor.copy(alpha = dotAlpha))
                     )
                 }
-                val timeSuffix = if (exchangeCloseTs > 0L) {
-                    " • ${Formatters.formatUpdatedTime(exchangeCloseTs)}"
+                val timeSuffix = if (displayTs > 0L) {
+                    " • ${Formatters.formatUpdatedTime(displayTs)}"
                 } else {
                     ""
                 }
+                val statusPrefix = when {
+                    uiState.isOffline -> "STALE"
+                    else -> resolvedStatus.label
+                }
                 Text(
                     text = when {
-                        uiState.isOffline -> "DELAYED • ${uiState.filters.timeframe.label}"
+                        uiState.isOffline -> "STALE • ${uiState.filters.timeframe.label}$timeSuffix"
                         resolvedStatus == com.example.data.repository.FeedFreshnessStatus.CLOSED ->
                             if (pillAlreadyShowsClosed) {
                                 "• ${uiState.filters.timeframe.label}$timeSuffix"
@@ -1099,12 +1106,16 @@ fun ScreenerScreen(
                                 "CLOSED • ${uiState.filters.timeframe.label}$timeSuffix"
                             }
                         resolvedStatus == com.example.data.repository.FeedFreshnessStatus.LIVE ->
-                            "LIVE • ${uiState.filters.timeframe.label} • ${Formatters.formatUpdatedTime(feedStatus?.fetchedAtMillis?.takeIf { it > 0L } ?: uiState.lastSyncedMillis)}"
+                            "LIVE • ${uiState.filters.timeframe.label}${if (exchangeCloseTs > 0L) " • ${Formatters.formatUpdatedTime(exchangeCloseTs)}" else ""}"
                         else ->
-                            "DELAYED • ${uiState.filters.timeframe.label}"
+                            "$statusPrefix • ${uiState.filters.timeframe.label}$timeSuffix"
                     },
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
-                    color = if (isScreenerStale) marketColors.signalAmber else marketColors.subtleText,
+                    color = when {
+                        uiState.isOffline || resolvedStatus == com.example.data.repository.FeedFreshnessStatus.STALE -> MaterialTheme.colorScheme.error
+                        isScreenerDelayedOrStale -> marketColors.signalAmber
+                        else -> marketColors.subtleText
+                    },
                     maxLines = 1,
                     softWrap = false,
                     overflow = TextOverflow.Visible

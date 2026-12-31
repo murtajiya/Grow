@@ -102,8 +102,208 @@ data class LiveMarketTick(
 
 enum class FeedFreshnessStatus(val label: String) {
     LIVE("LIVE"),
-    DELAYED_STALE("DELAYED / STALE"),
+    DELAYED("DELAYED"),
+    STALE("STALE"),
+    UNVERIFIED("UNVERIFIED"),
     CLOSED("CLOSED")
+}
+
+enum class QuoteTimestampSource(val label: String) {
+    EXCHANGE("Exchange"),
+    FETCH_ONLY("Fetch Only"),
+    NONE("No Timestamp")
+}
+
+data class StockFreshnessAssessment(
+    val symbol: String,
+    val status: FeedFreshnessStatus,
+    val timestampSource: QuoteTimestampSource,
+    val exchangeTimestampMillis: Long,
+    val fetchedAtMillis: Long,
+    val lastUpdatedMillis: Long,
+    val ageMillis: Long?,
+    val isEligibleForPriceAlert: Boolean,
+    val isEligibleForScreenerAlert: Boolean,
+    val reason: String
+) {
+    fun shortAlertLabel(): String = when (status) {
+        FeedFreshnessStatus.LIVE -> "LIVE (${timestampSource.label} ts)"
+        FeedFreshnessStatus.DELAYED -> {
+            val mins = ((ageMillis ?: 0L) / 60_000L).coerceAtLeast(1L)
+            "DELAYED ${mins}m (${timestampSource.label} ts)"
+        }
+        FeedFreshnessStatus.STALE -> "STALE"
+        FeedFreshnessStatus.UNVERIFIED -> "UNVERIFIED (${timestampSource.label})"
+        FeedFreshnessStatus.CLOSED -> "CLOSED"
+    }
+}
+
+/**
+ * Single authoritative per-stock quote freshness evaluator shared across [QuoteHub],
+ * [com.example.service.LiveMarketForegroundService], and [com.example.notifications.ScreenerAlertWorker].
+ *
+ * Rules:
+ * - Evaluates every stock independently (never `stocks.any { fresh }`).
+ * - Prefers verified [IntradayStock.exchangeTimestampMillis]; retains [fetchedAtMillis] and
+ *   [lastUpdatedMillis] separately.
+ * - A recent fetch time alone NEVER proves a quote is real-time (`UNVERIFIED` when no verified
+ *   exchange timestamp is present).
+ * - Suppresses live price/technical/volume alerts for cached, stale, delayed, unverified, or invalid quotes.
+ * - Uses a separate, wider window (`LIVE` or `DELAYED`) for screener membership alerts.
+ */
+object QuoteFreshnessEvaluator {
+    const val DEFAULT_LIVE_FEED_MAX_AGE_MS = 20_000L
+    const val DEFAULT_LIVE_ALERT_MAX_AGE_MS = 60_000L
+    const val DEFAULT_DELAYED_MAX_AGE_MS = 15L * 60L * 1000L
+    const val FUTURE_SKEW_TOLERANCE_MS = 60_000L
+
+    fun evaluateStock(
+        stock: IntradayStock,
+        nowMillis: Long,
+        marketOpen: Boolean,
+        liveMaxAgeMs: Long = DEFAULT_LIVE_ALERT_MAX_AGE_MS,
+        delayedMaxAgeMs: Long = DEFAULT_DELAYED_MAX_AGE_MS
+    ): StockFreshnessAssessment {
+        val sym = stock.metadata.symbol.trim().uppercase(Locale.US)
+        val priceValid = stock.lastPrice.isFinite() && stock.lastPrice > 0.0
+        val hasExchangeTs = stock.exchangeTimestampMillis > 0L
+        val hasFetchTs = stock.fetchedAtMillis > 0L || stock.lastUpdatedMillis > 0L
+
+        if (!priceValid) {
+            return StockFreshnessAssessment(
+                symbol = sym,
+                status = FeedFreshnessStatus.STALE,
+                timestampSource = if (hasExchangeTs) QuoteTimestampSource.EXCHANGE else if (hasFetchTs) QuoteTimestampSource.FETCH_ONLY else QuoteTimestampSource.NONE,
+                exchangeTimestampMillis = stock.exchangeTimestampMillis,
+                fetchedAtMillis = stock.fetchedAtMillis,
+                lastUpdatedMillis = stock.lastUpdatedMillis,
+                ageMillis = null,
+                isEligibleForPriceAlert = false,
+                isEligibleForScreenerAlert = false,
+                reason = "Invalid or non-positive price"
+            )
+        }
+        if (stock.isFromCache) {
+            val age = if (hasExchangeTs) (nowMillis - stock.exchangeTimestampMillis).coerceAtLeast(0L) else null
+            return StockFreshnessAssessment(
+                symbol = sym,
+                status = FeedFreshnessStatus.STALE,
+                timestampSource = if (hasExchangeTs) QuoteTimestampSource.EXCHANGE else if (hasFetchTs) QuoteTimestampSource.FETCH_ONLY else QuoteTimestampSource.NONE,
+                exchangeTimestampMillis = stock.exchangeTimestampMillis,
+                fetchedAtMillis = stock.fetchedAtMillis,
+                lastUpdatedMillis = stock.lastUpdatedMillis,
+                ageMillis = age,
+                isEligibleForPriceAlert = false,
+                isEligibleForScreenerAlert = false,
+                reason = "Cached quote"
+            )
+        }
+        if (!marketOpen) {
+            val age = if (hasExchangeTs) (nowMillis - stock.exchangeTimestampMillis).coerceAtLeast(0L) else null
+            return StockFreshnessAssessment(
+                symbol = sym,
+                status = FeedFreshnessStatus.CLOSED,
+                timestampSource = if (hasExchangeTs) QuoteTimestampSource.EXCHANGE else if (hasFetchTs) QuoteTimestampSource.FETCH_ONLY else QuoteTimestampSource.NONE,
+                exchangeTimestampMillis = stock.exchangeTimestampMillis,
+                fetchedAtMillis = stock.fetchedAtMillis,
+                lastUpdatedMillis = stock.lastUpdatedMillis,
+                ageMillis = age,
+                isEligibleForPriceAlert = false,
+                isEligibleForScreenerAlert = false,
+                reason = "Market closed"
+            )
+        }
+        if (!hasExchangeTs) {
+            val fetchTs = maxOf(stock.fetchedAtMillis, stock.lastUpdatedMillis)
+            val fetchAge = if (fetchTs > 0L) (nowMillis - fetchTs).coerceAtLeast(0L) else null
+            return StockFreshnessAssessment(
+                symbol = sym,
+                status = FeedFreshnessStatus.UNVERIFIED,
+                timestampSource = if (hasFetchTs) QuoteTimestampSource.FETCH_ONLY else QuoteTimestampSource.NONE,
+                exchangeTimestampMillis = 0L,
+                fetchedAtMillis = stock.fetchedAtMillis,
+                lastUpdatedMillis = stock.lastUpdatedMillis,
+                ageMillis = fetchAge,
+                isEligibleForPriceAlert = false,
+                isEligibleForScreenerAlert = false,
+                reason = "Missing verified exchange timestamp (fetch time alone is insufficient)"
+            )
+        }
+
+        val rawAgeMs = nowMillis - stock.exchangeTimestampMillis
+        if (rawAgeMs < -FUTURE_SKEW_TOLERANCE_MS) {
+            return StockFreshnessAssessment(
+                symbol = sym,
+                status = FeedFreshnessStatus.UNVERIFIED,
+                timestampSource = QuoteTimestampSource.EXCHANGE,
+                exchangeTimestampMillis = stock.exchangeTimestampMillis,
+                fetchedAtMillis = stock.fetchedAtMillis,
+                lastUpdatedMillis = stock.lastUpdatedMillis,
+                ageMillis = rawAgeMs,
+                isEligibleForPriceAlert = false,
+                isEligibleForScreenerAlert = false,
+                reason = "Future-skewed exchange timestamp"
+            )
+        }
+
+        val ageMs = rawAgeMs.coerceAtLeast(0L)
+        return when {
+            ageMs <= liveMaxAgeMs -> StockFreshnessAssessment(
+                symbol = sym,
+                status = FeedFreshnessStatus.LIVE,
+                timestampSource = QuoteTimestampSource.EXCHANGE,
+                exchangeTimestampMillis = stock.exchangeTimestampMillis,
+                fetchedAtMillis = stock.fetchedAtMillis,
+                lastUpdatedMillis = stock.lastUpdatedMillis,
+                ageMillis = ageMs,
+                isEligibleForPriceAlert = true,
+                isEligibleForScreenerAlert = true,
+                reason = "Verified exchange timestamp within live window"
+            )
+            ageMs <= delayedMaxAgeMs -> StockFreshnessAssessment(
+                symbol = sym,
+                status = FeedFreshnessStatus.DELAYED,
+                timestampSource = QuoteTimestampSource.EXCHANGE,
+                exchangeTimestampMillis = stock.exchangeTimestampMillis,
+                fetchedAtMillis = stock.fetchedAtMillis,
+                lastUpdatedMillis = stock.lastUpdatedMillis,
+                ageMillis = ageMs,
+                isEligibleForPriceAlert = false,
+                isEligibleForScreenerAlert = true,
+                reason = "Exchange timestamp older than live threshold but within delayed window"
+            )
+            else -> StockFreshnessAssessment(
+                symbol = sym,
+                status = FeedFreshnessStatus.STALE,
+                timestampSource = QuoteTimestampSource.EXCHANGE,
+                exchangeTimestampMillis = stock.exchangeTimestampMillis,
+                fetchedAtMillis = stock.fetchedAtMillis,
+                lastUpdatedMillis = stock.lastUpdatedMillis,
+                ageMillis = ageMs,
+                isEligibleForPriceAlert = false,
+                isEligibleForScreenerAlert = false,
+                reason = "Exchange timestamp exceeded delayed freshness limit"
+            )
+        }
+    }
+
+    fun evaluateBatch(
+        stocks: Collection<IntradayStock>,
+        nowMillis: Long,
+        marketOpen: Boolean,
+        liveMaxAgeMs: Long = DEFAULT_LIVE_ALERT_MAX_AGE_MS,
+        delayedMaxAgeMs: Long = DEFAULT_DELAYED_MAX_AGE_MS
+    ): Map<String, StockFreshnessAssessment> {
+        if (stocks.isEmpty()) return emptyMap()
+        val out = LinkedHashMap<String, StockFreshnessAssessment>(stocks.size * 2)
+        for (stock in stocks) {
+            val assessment = evaluateStock(stock, nowMillis, marketOpen, liveMaxAgeMs, delayedMaxAgeMs)
+            if (assessment.symbol.isNotEmpty()) {
+                out[assessment.symbol] = assessment
+            }
+        }
+        return out
+    }
 }
 
 data class HubScreenerAlertEvent(
@@ -117,7 +317,12 @@ data class FeedStatusSnapshot(
     val status: FeedFreshnessStatus = FeedFreshnessStatus.CLOSED,
     val fetchedAtMillis: Long = 0L,
     val exchangeTimestampMillis: Long = 0L,
-    val hasFetchFailed: Boolean = false
+    val chartinkScanTimestampMillis: Long = 0L,
+    val hasFetchFailed: Boolean = false,
+    val liveCount: Int = 0,
+    val delayedCount: Int = 0,
+    val staleCount: Int = 0,
+    val unverifiedCount: Int = 0
 )
 
 /**
@@ -320,6 +525,13 @@ class QuoteHub(
     private val _lastExchangeTimestampMillis = MutableStateFlow(0L)
     val lastExchangeTimestampMillis: StateFlow<Long> = _lastExchangeTimestampMillis.asStateFlow()
 
+    // Track Chartink DOM scan timestamps strictly separate from independent live quote exchange timestamps.
+    private val _lastChartinkScanTimestampMillis = MutableStateFlow(0L)
+    val lastChartinkScanTimestampMillis: StateFlow<Long> = _lastChartinkScanTimestampMillis.asStateFlow()
+
+    private val _stockFreshnessBySymbol = MutableStateFlow<Map<String, StockFreshnessAssessment>>(emptyMap())
+    val stockFreshnessBySymbol: StateFlow<Map<String, StockFreshnessAssessment>> = _stockFreshnessBySymbol.asStateFlow()
+
     private val _lastFetchFailed = MutableStateFlow(false)
     val lastFetchFailed: StateFlow<Boolean> = _lastFetchFailed.asStateFlow()
 
@@ -361,12 +573,22 @@ class QuoteHub(
         val updated = marketRepository.ingestExternalLiveTicks(ticks, timeframe)
         if (updated > 0) {
             val now = System.currentTimeMillis()
-            val maxTickTs = ticks.maxOfOrNull { it.timestampMillis } ?: now
-            notifyExternalPollResult(
-                updatedCount = updated,
-                exchangeTimestampMillis = maxTickTs,
-                fetchedAtMillis = now
-            )
+            val isChartink = ticks.any { it.source.contains("chartink", ignoreCase = true) }
+            if (isChartink) {
+                // Keep Chartink scan time strictly separate from independent live quote exchange timestamps.
+                val scanTs = ticks.maxOfOrNull { it.timestampMillis }?.takeIf { it > 0L } ?: now
+                if (scanTs > _lastChartinkScanTimestampMillis.value) {
+                    _lastChartinkScanTimestampMillis.value = scanTs
+                }
+                refreshFeedStatus(now)
+            } else {
+                val maxTickTs = ticks.maxOfOrNull { it.timestampMillis }?.takeIf { it > 0L } ?: 0L
+                notifyExternalPollResult(
+                    updatedCount = updated,
+                    exchangeTimestampMillis = maxTickTs,
+                    fetchedAtMillis = now
+                )
+            }
         }
         return updated
     }
@@ -496,16 +718,26 @@ class QuoteHub(
                     if (_sharedLiveQuotes.value.isEmpty() && map.isNotEmpty()) {
                         seedLiveSnapshotsFromStocks(map.values)
                     }
+                    val nowEval = System.currentTimeMillis()
+                    val marketOpenEval = MarketHoursUtil.isIndianMarketOpen(nowEval)
+                    val freshnessMap = QuoteFreshnessEvaluator.evaluateBatch(
+                        stocks = map.values,
+                        nowMillis = nowEval,
+                        marketOpen = marketOpenEval
+                    )
+                    _stockFreshnessBySymbol.value = Collections.unmodifiableMap(freshnessMap)
                     if (maxExchangeTs > _lastExchangeTimestampMillis.value) {
                         _lastExchangeTimestampMillis.value = maxExchangeTs
                     }
-                    if (maxFetchedTs > _lastFetchedAtMillis.value && stocks.any { !it.isFromCache }) {
-                        // Only seed initial fetchedAt from cache if we haven't completed a live poll yet
-                        if (_lastFetchedAtMillis.value == 0L) {
+                    // Seed initial fetchedAt only when we haven't completed a live poll yet and at least one
+                    // quote carries a real non-cache fetch timestamp (never treats cached rows as live).
+                    if (_lastFetchedAtMillis.value == 0L && maxFetchedTs > 0L) {
+                        val hasNonCacheWithFetch = map.values.any { !it.isFromCache && it.fetchedAtMillis > 0L }
+                        if (hasNonCacheWithFetch) {
                             _lastFetchedAtMillis.value = maxFetchedTs
                         }
                     }
-                    refreshFeedStatus()
+                    refreshFeedStatus(nowEval)
                     if (wasEmpty) {
                         wasEmpty = false
                         if (_lastPollMillis.value == 0L) {
@@ -857,11 +1089,23 @@ class QuoteHub(
     private suspend fun evaluateArmedScreenersAndPriceAlerts(stocks: List<IntradayStock>) {
         if (stocks.isEmpty()) return
         val nowMillis = System.currentTimeMillis()
-        if (!MarketHoursUtil.isIndianMarketOpen(nowMillis)) return
-        val hasFreshLiveQuotes = stocks.any {
-            !it.isFromCache && (nowMillis - it.lastUpdatedMillis) < 15L * 60L * 1000L
+        val marketOpen = MarketHoursUtil.isIndianMarketOpen(nowMillis)
+        if (!marketOpen) return
+
+        // Evaluate freshness independently for EVERY stock; never gate the entire list on `stocks.any { fresh }`.
+        val freshnessBySym = QuoteFreshnessEvaluator.evaluateBatch(
+            stocks = stocks,
+            nowMillis = nowMillis,
+            marketOpen = true
+        )
+        _stockFreshnessBySymbol.value = Collections.unmodifiableMap(freshnessBySym)
+        val screenerEligibleStocks = stocks.filter { stock ->
+            freshnessBySym[stock.metadata.symbol.trim().uppercase(Locale.US)]?.isEligibleForScreenerAlert == true
         }
-        if (!hasFreshLiveQuotes) return
+        val priceAlertEligibleStocks = stocks.filter { stock ->
+            freshnessBySym[stock.metadata.symbol.trim().uppercase(Locale.US)]?.isEligibleForPriceAlert == true
+        }
+        if (screenerEligibleStocks.isEmpty() && priceAlertEligibleStocks.isEmpty()) return
 
         val alertIds = latestScreenerAlertIds
         if (alertIds.isEmpty()) {
@@ -939,10 +1183,12 @@ class QuoteHub(
                 val evalPool = when {
                     screenerId != com.example.domain.indicator.MASTER_QUALITY_SCREENER_ID &&
                         criteria.basePoolMode == com.example.domain.model.ScreenerBasePool.MASTER_QUALITY -> {
-                        masterQualityEvalPool
+                        masterQualityEvalPool.filter {
+                            freshnessBySym[it.metadata.symbol.trim().uppercase(Locale.US)]?.isEligibleForScreenerAlert == true
+                        }
                     }
-                    criteria.marketCapMin == MarketCapMinFilter.ALL -> stocks
-                    else -> universeStocks
+                    criteria.marketCapMin == MarketCapMinFilter.ALL -> screenerEligibleStocks
+                    else -> screenerEligibleStocks.filter { MarketRepository.isInScreenerUniverse(it) }
                 }
                 val matches = runCatching {
                     ScreenerEvaluator.filterAndSort(evalPool, criteria, alreadyDeduplicated = true)
@@ -1003,12 +1249,17 @@ class QuoteHub(
                                 detectedAtMillis = nowMillis
                             )
                         )
+                        val freshnessLabels = freshNotifiable.associate { s ->
+                            val symU = s.metadata.symbol.trim().uppercase(Locale.US)
+                            symU to (freshnessBySym[symU]?.shortAlertLabel() ?: "UNVERIFIED")
+                        }
                         ScreenerAlertNotifier.showNewStockAlerts(
                             context = appContext,
                             screenerId = screenerId,
                             screenerName = screenerName,
                             newStocks = freshNotifiable,
-                            detectedAtMillis = nowMillis
+                            detectedAtMillis = nowMillis,
+                            freshnessLabelsBySymbol = freshnessLabels
                         )
                     }
                 }
@@ -1036,8 +1287,9 @@ class QuoteHub(
                         it.symbol.trim().uppercase(Locale.US)
                     }
                     val bySymbol = HashMap<String, IntradayStock>(targetSymbols.size * 2)
-                    for (stock in stocks) {
-                        if (!stock.isFromCache && stock.metadata.symbol.uppercase(Locale.US) in targetSymbols) {
+                    for (stock in priceAlertEligibleStocks) {
+                        val symUpper = stock.metadata.symbol.trim().uppercase(Locale.US)
+                        if (symUpper in targetSymbols) {
                             bySymbol[stock.metadata.symbol] = stock
                         }
                     }
@@ -1063,10 +1315,12 @@ class QuoteHub(
                             }
                             if (PriceAlertNotifier.hasNotificationPermission(appContext)) {
                                 triggered.forEach { (alert, livePrice) ->
+                                    val label = freshnessBySym[alert.symbol.trim().uppercase(Locale.US)]?.shortAlertLabel()
                                     PriceAlertNotifier.showAlertTriggeredNotification(
                                         context = appContext,
                                         alert = alert,
-                                        livePrice = livePrice
+                                        livePrice = livePrice,
+                                        freshnessLabel = label
                                     )
                                 }
                             }
@@ -1075,11 +1329,11 @@ class QuoteHub(
                 }
             }
 
-            // 3. Volume Breakout Alerts — STRICTLY gated to stocks matching alert-enabled screeners (10s/30s lane)
-            if (eligibleSymbolsBuilder.isNotEmpty()) {
+            // 3. Volume Breakout Alerts — strictly per-stock verified LIVE quotes only
+            if (eligibleSymbolsBuilder.isNotEmpty() && priceAlertEligibleStocks.isNotEmpty()) {
                 val volEvents = BackgroundAlertMonitorStore.evaluateVolumeBreakouts(
                     context = appContext,
-                    stocks = stocks,
+                    stocks = priceAlertEligibleStocks,
                     eligibleScreenerNamesBySymbol = screenerNamesBySymBuilder,
                     nowMillis = nowMillis
                 )
@@ -1089,7 +1343,7 @@ class QuoteHub(
                 }
             }
 
-            // 4. Technical Level Alerts (VWAP & Daily Pivots) — STRICTLY gated to alert-enabled screeners (15s/30s lane)
+            // 4. Technical Level Alerts (VWAP & Daily Pivots) — strictly per-stock verified LIVE quotes only
             val techMinInterval = if (GrowApplication.isScreenInteractive() && !isPowerConstrainedBg) {
                 TECHNICAL_ALERT_SCREEN_ON_MS
             } else {
@@ -1099,8 +1353,8 @@ class QuoteHub(
                 (lastTechnicalAlertEvalMillis == 0L || (nowMillis - lastTechnicalAlertEvalMillis) >= techMinInterval)
             ) {
                 lastTechnicalAlertEvalMillis = nowMillis
-                val eligibleLiveStocks = stocks.filter {
-                    !it.isFromCache && it.metadata.symbol.trim().uppercase(Locale.US) in eligibleSymbolsBuilder
+                val eligibleLiveStocks = priceAlertEligibleStocks.filter {
+                    it.metadata.symbol.trim().uppercase(Locale.US) in eligibleSymbolsBuilder
                 }
                 if (eligibleLiveStocks.isNotEmpty()) {
                     val techEvents = TechnicalLevelAlertEngine.evaluateLiveCrossovers(
@@ -1175,19 +1429,46 @@ class QuoteHub(
         val fetchedAt = _lastFetchedAtMillis.value
         val exchangeTs = _lastExchangeTimestampMillis.value.takeIf { it > 0L }
             ?: marketRepository.getLatestExchangeTimestampMillis()
+        val chartinkScanTs = _lastChartinkScanTimestampMillis.value
         val failed = offlineFlag || _lastFetchFailed.value
-        val ageMs = if (fetchedAt > 0L) (nowMillis - fetchedAt).coerceAtLeast(0L) else Long.MAX_VALUE
+
+        var liveCount = 0
+        var delayedCount = 0
+        var staleCount = 0
+        var unverifiedCount = 0
+        val assessments = _stockFreshnessBySymbol.value.values
+        for (a in assessments) {
+            when (a.status) {
+                FeedFreshnessStatus.LIVE -> liveCount++
+                FeedFreshnessStatus.DELAYED -> delayedCount++
+                FeedFreshnessStatus.STALE -> staleCount++
+                FeedFreshnessStatus.UNVERIFIED -> unverifiedCount++
+                FeedFreshnessStatus.CLOSED -> Unit
+            }
+        }
+
+        // Never classify the feed as LIVE merely because HTTP succeeded or fetchedAt is recent;
+        // require a verified exchangeTimestampMillis within the live threshold (and no failure).
+        val exAgeMs = if (exchangeTs > 0L) nowMillis - exchangeTs else Long.MAX_VALUE
         val status = when {
             !marketOpen -> FeedFreshnessStatus.CLOSED
-            failed || fetchedAt <= 0L || ageMs > STALE_THRESHOLD_MS -> FeedFreshnessStatus.DELAYED_STALE
-            ageMs < LIVE_THRESHOLD_MS -> FeedFreshnessStatus.LIVE
-            else -> FeedFreshnessStatus.DELAYED_STALE
+            failed -> FeedFreshnessStatus.STALE
+            exchangeTs <= 0L -> FeedFreshnessStatus.UNVERIFIED
+            exAgeMs < -QuoteFreshnessEvaluator.FUTURE_SKEW_TOLERANCE_MS -> FeedFreshnessStatus.UNVERIFIED
+            exAgeMs <= LIVE_THRESHOLD_MS -> FeedFreshnessStatus.LIVE
+            exAgeMs <= QuoteFreshnessEvaluator.DEFAULT_DELAYED_MAX_AGE_MS -> FeedFreshnessStatus.DELAYED
+            else -> FeedFreshnessStatus.STALE
         }
         return FeedStatusSnapshot(
             status = status,
             fetchedAtMillis = fetchedAt,
             exchangeTimestampMillis = exchangeTs,
-            hasFetchFailed = failed
+            chartinkScanTimestampMillis = chartinkScanTs,
+            hasFetchFailed = failed,
+            liveCount = liveCount,
+            delayedCount = delayedCount,
+            staleCount = staleCount,
+            unverifiedCount = unverifiedCount
         )
     }
 

@@ -200,6 +200,9 @@ class PortfolioFeatureTest {
             override suspend fun upsertStock(item: StockSnapshotEntity) {}
             override suspend fun clearAllStocks() {}
             override fun observeAllIndices(): Flow<List<IndexSnapshotEntity>> = flowOf(emptyList())
+            override suspend fun getStocksBySymbols(symbols: List<String>): List<StockSnapshotEntity> = emptyList()
+            override suspend fun updatePerf3y(symbol: String, perf3y: Double) {}
+            override suspend fun clearAllCandleBlobs() {}
             override suspend fun upsertIndices(items: List<IndexSnapshotEntity>) {}
         }
         val marketRepo = MarketRepository(NetworkModule.yahooFinanceApi, dao)
@@ -521,6 +524,10 @@ class PortfolioFeatureTest {
                     HoldingSortField.SYMBOL ->
                         if (sortState.descending) initialHoldings.sortedByDescending { it.holding.symbol }
                         else initialHoldings.sortedBy { it.holding.symbol }
+                    HoldingSortField.DAY_CHANGE ->
+                        if (sortState.descending) initialHoldings.sortedByDescending { it.stock?.changePercent ?: 0.0 }
+                        else initialHoldings.sortedBy { it.stock?.changePercent ?: 0.0 }
+                    HoldingSortField.VG_SCORE, HoldingSortField.COMBINED_SCORE -> initialHoldings
                 }
             }
             IntradayPulseTheme(darkTheme = true) {

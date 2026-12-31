@@ -2992,7 +2992,7 @@ data class IntradayStock(
     val fundamentalSummary: FundamentalSummary,
     val lastUpdatedMillis: Long,
     val isFromCache: Boolean = false,
-    val exchangeTimestampMillis: Long = lastUpdatedMillis,
+    val exchangeTimestampMillis: Long = 0L,
     val fetchedAtMillis: Long = lastUpdatedMillis,
     val oneDayAgoVolume: Long = 0L,
     val dailyWeekAvgVolume: Long = weekAvgVolume,

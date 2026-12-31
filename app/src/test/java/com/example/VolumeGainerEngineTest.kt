@@ -282,11 +282,54 @@ class VolumeGainerEngineTest {
                         kotlinx.coroutines.delay(25L)
                     }
                 }
+                val sbinMetrics = com.example.domain.model.FundamentalMetrics(0.0, 0.0, 0.0, 0.0, peRatio = 12.0, roePct = 15.0)
                 val stock = com.example.domain.model.IntradayStock(
                     metadata = com.example.domain.model.StockMetadata(
                         symbol = "SBIN",
-                        name = "State Bank of India"
-                    )
+                        ticker = "SBIN",
+                        companyName = "State Bank of India",
+                        sector = "Banking",
+                        marketCapCategory = com.example.domain.model.MarketCapCategory.LARGE,
+                        marketCapCr = 500_000L,
+                        fundamentals = sbinMetrics
+                    ),
+                    lastPrice = 800.0,
+                    previousClose = 790.0,
+                    openPrice = 792.0,
+                    dayHigh = 805.0,
+                    dayLow = 788.0,
+                    week52High = 900.0,
+                    week52Low = 650.0,
+                    volume = 1500L,
+                    weekAvgVolume = 1000L,
+                    volumeVsWeekAvgPercent = 50.0,
+                    downFrom52WHighPercent = -11.1,
+                    upFrom52WLowPercent = 23.1,
+                    change = 10.0,
+                    changePercent = 1.27,
+                    candles = emptyList(),
+                    technicals = com.example.domain.model.TechnicalSummary(
+                        rsi14 = 55.0,
+                        macdLine = 0.0,
+                        macdSignal = 0.0,
+                        macdHistogram = 0.0,
+                        isMacdBullish = false,
+                        vwap = 800.0,
+                        vwapSeries = emptyList(),
+                        ema20Series = emptyList(),
+                        ema50Series = emptyList(),
+                        volumeRatio = 1.5,
+                        pivots = com.example.domain.model.PivotLevels(800.0, 810.0, 820.0, 790.0, 780.0),
+                        primarySignal = com.example.domain.model.IntradaySignal.CONSOLIDATING,
+                        technicalScore = 50,
+                        technicalRating = com.example.domain.model.ScoreRating.NEUTRAL
+                    ),
+                    fundamentalSummary = com.example.domain.model.FundamentalSummary(
+                        metrics = sbinMetrics,
+                        fundamentalScore = 50,
+                        fundamentalRating = com.example.domain.model.ScoreRating.NEUTRAL
+                    ),
+                    lastUpdatedMillis = 0L
                 )
                 // Exact +50.0% across Pre V %, SMA 5 %, SMA 20 %, SMA 50 %
                 assertTrue(
@@ -362,9 +405,9 @@ class VolumeGainerEngineTest {
         val poisonedTodaySec = mondayIst1336Millis / 1000L
 
         val bars = listOf(
-            DailyVolumeBar(timestampSec = thursdaySec, volume = 50_000L),
-            DailyVolumeBar(timestampSec = fridaySec, volume = 114_000L),
-            DailyVolumeBar(timestampSec = poisonedTodaySec, volume = 114_000L) // poisoned copy of yesterday
+            com.example.data.repository.DailyVolumeBar(timestampSec = thursdaySec, volume = 50_000L),
+            com.example.data.repository.DailyVolumeBar(timestampSec = fridaySec, volume = 114_000L),
+            com.example.data.repository.DailyVolumeBar(timestampSec = poisonedTodaySec, volume = 114_000L) // poisoned copy of yesterday
         )
 
         // Live cumulative volume today is 57,000 vs yesterday's 114,000 => -50.0% (NOT 0.0%)
@@ -381,8 +424,8 @@ class VolumeGainerEngineTest {
 
         // When live volume equals previous day's completed candle volume during live hours, Prev = 0.0%
         val barsCompletedOnly = listOf(
-            DailyVolumeBar(timestampSec = thursdaySec, volume = 50_000L),
-            DailyVolumeBar(timestampSec = fridaySec, volume = 114_000L)
+            com.example.data.repository.DailyVolumeBar(timestampSec = thursdaySec, volume = 50_000L),
+            com.example.data.repository.DailyVolumeBar(timestampSec = fridaySec, volume = 114_000L)
         )
         val resExact = VolumeGainerEngine.computeFromDailyVolumeBars(
             symbol = "TEST",

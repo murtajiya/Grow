@@ -25,8 +25,13 @@ class MasterQualitySafetyGuardTest {
             companyName = if (marketCapCr > 0L) "Co $symbol" else "",
             sector = if (marketCapCr > 0L) "IT" else "",
             exchange = if (symbol.endsWith(".BO")) "BSE" else "NSE",
+            marketCapCategory = com.example.domain.model.MarketCapCategory.MID,
             marketCapCr = marketCapCr,
             fundamentals = FundamentalMetrics(
+                qoqGrowthPct = 0.0,
+                qoqYoyGrowthPct = 0.0,
+                ttmGrowthPct = 0.0,
+                yoyGrowthPct = 0.0,
                 peRatio = pe,
                 roePct = roe
             )
@@ -45,7 +50,29 @@ class MasterQualitySafetyGuardTest {
         upFrom52WLowPercent = 25.0,
         change = 1.0,
         changePercent = 1.01,
-        candles = emptyList()
+        candles = emptyList(),
+        technicals = com.example.domain.model.TechnicalSummary(
+            rsi14 = 50.0,
+            macdLine = 0.0,
+            macdSignal = 0.0,
+            macdHistogram = 0.0,
+            isMacdBullish = false,
+            vwap = 100.0,
+            vwapSeries = emptyList(),
+            ema20Series = emptyList(),
+            ema50Series = emptyList(),
+            volumeRatio = 1.0,
+            pivots = com.example.domain.model.PivotLevels(100.0, 102.0, 104.0, 98.0, 96.0),
+            primarySignal = com.example.domain.model.IntradaySignal.CONSOLIDATING,
+            technicalScore = 50,
+            technicalRating = com.example.domain.model.ScoreRating.NEUTRAL
+        ),
+        fundamentalSummary = com.example.domain.model.FundamentalSummary(
+            metrics = FundamentalMetrics(0.0, 0.0, 0.0, 0.0, peRatio = pe, roePct = roe),
+            fundamentalScore = 50,
+            fundamentalRating = com.example.domain.model.ScoreRating.NEUTRAL
+        ),
+        lastUpdatedMillis = 0L
     )
 
     private fun cachedRow(

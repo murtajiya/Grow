@@ -38,7 +38,8 @@ data class TechnicalLevelCrossEvent(
     val currentPrice: Double,
     val changePercent: Double,
     val direction: TechnicalCrossDirection,
-    val detectedAtMillis: Long
+    val detectedAtMillis: Long,
+    val freshnessLabel: String = ""
 )
 
 /**
@@ -147,6 +148,12 @@ object TechnicalLevelAlertEngine {
 
         for (stock in monitoredStocks) {
             runCatching {
+                val assessment = com.example.data.repository.QuoteFreshnessEvaluator.evaluateStock(
+                    stock = stock,
+                    nowMillis = nowMillis,
+                    marketOpen = true
+                )
+                if (!assessment.isEligibleForPriceAlert) return@runCatching
                 val sym = stock.metadata.symbol.trim().uppercase(Locale.US)
                 if (sym.isEmpty()) return@runCatching
                 val currPrice = stock.lastPrice
@@ -184,7 +191,8 @@ object TechnicalLevelAlertEngine {
                                 currentPrice = currPrice,
                                 changePercent = safeChangePct,
                                 direction = direction,
-                                detectedAtMillis = nowMillis
+                                detectedAtMillis = nowMillis,
+                                freshnessLabel = assessment.shortAlertLabel()
                             )
                         )
                     }
@@ -262,7 +270,8 @@ object TechnicalLevelAlertEngine {
             val priceStr = "₹${Formatters.formatNumber(ev.currentPrice)}"
             val lvlStr = "₹${Formatters.formatNumber(ev.levelPrice)}"
             val pctStr = Formatters.formatSignedPercent(ev.changePercent)
-            val body = "LTP $priceStr ($pctStr) crossed ${ev.levelName} at $lvlStr • Tap to view Grow Chart"
+            val freshnessPart = ev.freshnessLabel.takeIf { it.isNotBlank() }?.let { " • $it" }.orEmpty()
+            val body = "LTP $priceStr ($pctStr) crossed ${ev.levelName} at $lvlStr$freshnessPart • Tap to view Chart"
 
             val builder = NotificationCompat.Builder(appContext, CHANNEL_ID)
                 .setSmallIcon(R.mipmap.ic_launcher)

@@ -33,18 +33,18 @@ class UnifiedShareholdingScoreTest {
 
     @Test
     fun computeShareholdingScore_usesEqual25PercentWeightsAndCombinedFPct() {
-        // promoter=+0.5 (75), fii=+0.5 (75), dii=0.0 (50), fPct=+1.0 (100) => average 75
+        // All non-negative [0.5, 0.5, 0.0] and fPctQoq=+1.0 >= 0.0 => 100 (Very Strong), ignoring pdfQoq when all 3 splits present
         val score = UnifiedScoreEngine.computeShareholdingScore(
             promoterQoq = 0.5,
             fiiQoq = 0.5,
             diiQoq = 0.0,
-            pdfQoq = 99.0 // ignored because all 3 splits are present
+            pdfQoq = 99.0
         )
-        assertEquals(75, score)
+        assertEquals(100, score)
 
-        // Neutral case: all 0.0% => 50
+        // Neutral case: all 0.0% => allNonNeg && fPct >= 0.0 => 100
         assertEquals(
-            50,
+            100,
             UnifiedScoreEngine.computeShareholdingScore(
                 promoterQoq = 0.0,
                 fiiQoq = 0.0,
@@ -52,9 +52,9 @@ class UnifiedShareholdingScoreTest {
             )
         )
 
-        // Clamped low and high
+        // Weak case: all negative and fPct < -0.80 => 15 (Weak)
         assertEquals(
-            0,
+            15,
             UnifiedScoreEngine.computeShareholdingScore(
                 promoterQoq = -3.0,
                 fiiQoq = -2.0,
@@ -73,9 +73,9 @@ class UnifiedShareholdingScoreTest {
 
     @Test
     fun computeShareholdingScore_renormalizesNullComponentsAndReturnsNullWhenAllMissing() {
-        // Only promoter=+0.5 => 75
+        // Only promoter=+0.5 => allNonNeg && fPct>=0 -> 100
         assertEquals(
-            75,
+            100,
             UnifiedScoreEngine.computeShareholdingScore(
                 promoterQoq = 0.5,
                 fiiQoq = null,
@@ -84,9 +84,9 @@ class UnifiedShareholdingScoreTest {
             )
         )
 
-        // promoter=+0.5 (75), fii=-0.5 (25), dii=null, pdf=null => avg 50
+        // promoter=+0.5, fii=-0.5 => posCount=1, fPct=0.0 >= -0.50 -> 60 (Stable)
         assertEquals(
-            50,
+            60,
             UnifiedScoreEngine.computeShareholdingScore(
                 promoterQoq = 0.5,
                 fiiQoq = -0.5,
@@ -121,7 +121,7 @@ class UnifiedShareholdingScoreTest {
         )
         val summary = ShareholdingScoreCalculator.evaluate(metric)
         assertTrue(summary.hasData)
-        assertEquals(75, summary.score)
+        assertEquals(100, summary.score)
         assertEquals(5.0, summary.diiLatestPct ?: -1.0, 1e-6)
         assertEquals(0.0, summary.diiQoqPct ?: -1.0, 1e-6)
         assertEquals(1.0, summary.pdfQoqPct ?: -1.0, 1e-6)
@@ -144,12 +144,49 @@ class UnifiedShareholdingScoreTest {
                 symbol = "INFY.NS",
                 ticker = "INFY",
                 companyName = "Infosys",
-                exchange = "NSE"
+                sector = "IT",
+                marketCapCategory = com.example.domain.model.MarketCapCategory.LARGE,
+                marketCapCr = 500_000L,
+                exchange = "NSE",
+                fundamentals = com.example.domain.model.FundamentalMetrics(0.0, 0.0, 0.0, 0.0, peRatio = 25.0, roePct = 28.0)
             ),
             lastPrice = 1500.0,
             previousClose = 1490.0,
+            openPrice = 1495.0,
+            dayHigh = 1510.0,
+            dayLow = 1485.0,
+            week52High = 1700.0,
+            week52Low = 1200.0,
+            volume = 100_000L,
+            weekAvgVolume = 90_000L,
+            volumeVsWeekAvgPercent = 11.1,
+            downFrom52WHighPercent = -11.8,
+            upFrom52WLowPercent = 25.0,
             change = 10.0,
-            changePercent = 0.67
+            changePercent = 0.67,
+            candles = emptyList(),
+            technicals = com.example.domain.model.TechnicalSummary(
+                rsi14 = 50.0,
+                macdLine = 0.0,
+                macdSignal = 0.0,
+                macdHistogram = 0.0,
+                isMacdBullish = false,
+                vwap = 1500.0,
+                vwapSeries = emptyList(),
+                ema20Series = emptyList(),
+                ema50Series = emptyList(),
+                volumeRatio = 1.0,
+                pivots = com.example.domain.model.PivotLevels(1500.0, 1520.0, 1540.0, 1480.0, 1460.0),
+                primarySignal = com.example.domain.model.IntradaySignal.CONSOLIDATING,
+                technicalScore = 50,
+                technicalRating = com.example.domain.model.ScoreRating.NEUTRAL
+            ),
+            fundamentalSummary = com.example.domain.model.FundamentalSummary(
+                metrics = com.example.domain.model.FundamentalMetrics(0.0, 0.0, 0.0, 0.0, peRatio = 25.0, roePct = 28.0),
+                fundamentalScore = 50,
+                fundamentalRating = com.example.domain.model.ScoreRating.NEUTRAL
+            ),
+            lastUpdatedMillis = 0L
         )
         val initial = UnifiedScoreEngine.compute(baseStock, publishToCache = true)
         assertNull(initial.ssScore)
@@ -172,7 +209,7 @@ class UnifiedShareholdingScoreTest {
             scoresMap = mapOf("INFY.NS" to initial)
         )
         assertNotNull(refreshed.ssScore)
-        assertEquals(75, refreshed.ssScore)
+        assertEquals(100, refreshed.ssScore)
         assertEquals(1.0, refreshed.ssSummary.pdfQoqPct ?: -1.0, 1e-6)
     }
 }

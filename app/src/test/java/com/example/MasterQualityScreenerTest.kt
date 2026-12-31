@@ -47,9 +47,10 @@ class MasterQualityScreenerTest {
         assertEquals(2, groups[1].minPassN)
 
         val ema = groups[1].conditions.first { it.type == ScreenerConditionType.PRICE_VS_MA }
-        assertEquals(8, ema.priceVsMaRules.size)
+        val rules = ema.priceVsMaRules.orEmpty()
+        assertEquals(8, rules.size)
         assertEquals(6, ema.priceVsMaMinMatchCount)
-        assertEquals(listOf(5, 10, 20, 30, 50, 100, 150, 200), ema.priceVsMaRules.map { it.period })
+        assertEquals(listOf(5, 10, 20, 30, 50, 100, 150, 200), rules.map { it.period })
     }
 
     @Test
@@ -199,6 +200,7 @@ class MasterQualityScreenerTest {
             ticker = ticker,
             companyName = ticker,
             sector = "IT",
+            marketCapCategory = com.example.domain.model.MarketCapCategory.LARGE,
             marketCapCr = 10_000L,
             fundamentals = FundamentalMetrics(
                 qoqGrowthPct = 0.0,
@@ -236,7 +238,7 @@ class MasterQualityScreenerTest {
             ema50Series = emptyList(),
             volumeRatio = 1.0,
             pivots = PivotLevels(price, price, price, price, price),
-            primarySignal = IntradaySignal.HOLD,
+            primarySignal = IntradaySignal.CONSOLIDATING,
             technicalScore = 50,
             technicalRating = ScoreRating.NEUTRAL
         ),

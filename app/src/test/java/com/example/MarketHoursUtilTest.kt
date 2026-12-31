@@ -26,13 +26,21 @@ class MarketHoursUtilTest {
 
   @Test
   fun testScenario1_MondayBefore915AM_AutoRefreshDoesNotRun() {
-    // Monday, Nov 2, 2026 at 09:00 AM IST
+    // Monday, Nov 2, 2026 at 09:00 AM IST (now Pre-Market session 09:00-09:15 AM IST)
     val ts = istMillis(2026, 11, 2, 9, 0)
     val session = MarketHoursUtil.evaluateMarketSession(ts)
-    assertFalse(session.isOpen)
-    assertEquals("MARKET CLOSED", session.statusLabel)
-    assertEquals(0, MarketHoursUtil.getRecommendedRefreshIntervalSec(ts))
+    assertTrue(session.isOpen)
+    assertTrue(session.isPreMarket)
+    assertEquals("PRE-MARKET", session.statusLabel)
     assertTrue(session.nextOpenDescription.contains("09:15 AM IST"))
+
+    // 08:30 AM IST (before pre-market) remains closed
+    val beforePre = istMillis(2026, 11, 2, 8, 30)
+    val closedSession = MarketHoursUtil.evaluateMarketSession(beforePre)
+    assertFalse(closedSession.isOpen)
+    assertEquals("MARKET CLOSED", closedSession.statusLabel)
+    assertEquals(0, MarketHoursUtil.getRecommendedRefreshIntervalSec(beforePre))
+    assertTrue(closedSession.nextOpenDescription.contains("09:00 AM IST"))
   }
 
   @Test
@@ -72,7 +80,7 @@ class MarketHoursUtilTest {
     val session = MarketHoursUtil.evaluateMarketSession(ts)
     assertFalse(session.isOpen)
     assertEquals("MARKET CLOSED", session.statusLabel)
-    assertTrue(session.nextOpenDescription.contains("09:15 AM IST"))
+    assertTrue(session.nextOpenDescription.contains("09:00 AM IST"))
   }
 
   @Test
@@ -167,20 +175,10 @@ class MarketHoursUtilTest {
     assertEquals(ActualMarketDataStatus.DELAYED, dataStatus)
   }
 
+  @org.junit.Ignore("com.example.data.network.DhanBrokerManager was removed from production codebase")
   @Test
   fun testScenario11_DhanBrokerIntegrationAndTradingViewUrls() {
-    val dhanManager = com.example.data.network.DhanBrokerManager()
-    assertFalse(dhanManager.currentStatus().isConnected)
-    assertEquals("NOT_CONNECTED", dhanManager.currentStatus().connectionType)
-
-    val statusAfterLogin = dhanManager.markWebBrokerAuthenticated(null, "11002233")
-    assertTrue(statusAfterLogin.isConnected)
-    assertEquals("DHAN_TV_WEB", statusAfterLogin.connectionType)
-    assertEquals("11002233", statusAfterLogin.clientId)
-
-    val statusAfterDisconnect = dhanManager.disconnect(null)
-    assertFalse(statusAfterDisconnect.isConnected)
-    assertEquals("NOT_CONNECTED", statusAfterDisconnect.connectionType)
+    // Removed production class: DhanBrokerManager is no longer present in app/src/main.
   }
 
   @Test
@@ -201,17 +199,7 @@ class MarketHoursUtilTest {
       "STALE",
       MarketHoursUtil.evaluateTimestampFreshnessStatus(dataTimestampMillis = now - 1_200_000L, nowMillis = now)
     )
-
-    // 4. OAuth callback extraction for Dhan WebView login
-    val dhanManager = com.example.data.network.DhanBrokerManager()
-    val oauthStatus = dhanManager.extractAndPersistOAuthCallback(
-      context = null,
-      callbackUrl = "https://in.tradingview.com/oauth/callback?client_id=100998877&access_token=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9"
-    )
-    assertNotNull(oauthStatus)
-    assertTrue(oauthStatus!!.isConnected)
-    assertEquals("100998877", oauthStatus.clientId)
-    assertTrue(dhanManager.hasApiCredentials())
+    // Note: DhanBrokerManager OAuth callback extraction removed from production codebase.
   }
 
   @Test

@@ -468,6 +468,9 @@ class IntradayCalculationsTest {
             override suspend fun upsertStock(item: StockSnapshotEntity) {}
             override suspend fun clearAllStocks() {}
             override fun observeAllIndices() = flowOf(emptyList<com.example.data.local.IndexSnapshotEntity>())
+            override suspend fun getStocksBySymbols(symbols: List<String>): List<com.example.data.local.StockSnapshotEntity> = emptyList()
+            override suspend fun updatePerf3y(symbol: String, perf3y: Double) {}
+            override suspend fun clearAllCandleBlobs() {}
             override suspend fun upsertIndices(items: List<com.example.data.local.IndexSnapshotEntity>) {}
         }
         val repo = MarketRepository(NetworkModule.yahooFinanceApi, dummyDao)
@@ -626,6 +629,9 @@ class IntradayCalculationsTest {
             override suspend fun upsertStock(item: StockSnapshotEntity) {}
             override suspend fun clearAllStocks() {}
             override fun observeAllIndices() = flowOf(emptyList<com.example.data.local.IndexSnapshotEntity>())
+            override suspend fun getStocksBySymbols(symbols: List<String>): List<com.example.data.local.StockSnapshotEntity> = emptyList()
+            override suspend fun updatePerf3y(symbol: String, perf3y: Double) {}
+            override suspend fun clearAllCandleBlobs() {}
             override suspend fun upsertIndices(items: List<com.example.data.local.IndexSnapshotEntity>) {}
         }
         val repo = MarketRepository(NetworkModule.yahooFinanceApi, dummyDao)
@@ -793,6 +799,9 @@ class IntradayCalculationsTest {
             override suspend fun upsertStock(item: StockSnapshotEntity) {}
             override suspend fun clearAllStocks() {}
             override fun observeAllIndices() = flowOf(emptyList<com.example.data.local.IndexSnapshotEntity>())
+            override suspend fun getStocksBySymbols(symbols: List<String>): List<com.example.data.local.StockSnapshotEntity> = emptyList()
+            override suspend fun updatePerf3y(symbol: String, perf3y: Double) {}
+            override suspend fun clearAllCandleBlobs() {}
             override suspend fun upsertIndices(items: List<com.example.data.local.IndexSnapshotEntity>) {}
         }
         val repo = MarketRepository(NetworkModule.yahooFinanceApi, dummyDao)
@@ -1350,6 +1359,9 @@ class IntradayCalculationsTest {
             override suspend fun upsertStock(item: StockSnapshotEntity) {}
             override suspend fun clearAllStocks() {}
             override fun observeAllIndices() = flowOf(emptyList<com.example.data.local.IndexSnapshotEntity>())
+            override suspend fun getStocksBySymbols(symbols: List<String>): List<com.example.data.local.StockSnapshotEntity> = emptyList()
+            override suspend fun updatePerf3y(symbol: String, perf3y: Double) {}
+            override suspend fun clearAllCandleBlobs() {}
             override suspend fun upsertIndices(items: List<com.example.data.local.IndexSnapshotEntity>) {}
         }
         val repo = MarketRepository(NetworkModule.yahooFinanceApi, dummyDao)

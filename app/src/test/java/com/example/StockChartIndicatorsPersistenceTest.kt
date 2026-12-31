@@ -159,6 +159,9 @@ class StockChartIndicatorsPersistenceTest {
         override suspend fun upsertStock(item: StockSnapshotEntity) {}
         override suspend fun clearAllStocks() {}
         override fun observeAllIndices(): Flow<List<IndexSnapshotEntity>> = MutableStateFlow(emptyList())
+        override suspend fun getStocksBySymbols(symbols: List<String>): List<StockSnapshotEntity> = emptyList()
+        override suspend fun updatePerf3y(symbol: String, perf3y: Double) {}
+        override suspend fun clearAllCandleBlobs() {}
         override suspend fun upsertIndices(items: List<IndexSnapshotEntity>) {}
     }
 

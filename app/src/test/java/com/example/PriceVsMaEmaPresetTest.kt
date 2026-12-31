@@ -41,6 +41,64 @@ class PriceVsMaEmaPresetTest {
         }
     }
 
+    private fun testStock(
+        symbol: String,
+        name: String,
+        price: Double,
+        candlesByTimeframe: Map<ChartTimeframe, List<OhlcCandle>> = emptyMap()
+    ): IntradayStock {
+        val metrics = com.example.domain.model.FundamentalMetrics(0.0, 0.0, 0.0, 0.0, peRatio = 20.0, roePct = 15.0)
+        return IntradayStock(
+            metadata = StockMetadata(
+                symbol = symbol,
+                ticker = symbol.substringBefore('.'),
+                companyName = name,
+                sector = "Equity",
+                marketCapCategory = com.example.domain.model.MarketCapCategory.LARGE,
+                marketCapCr = 50_000L,
+                fundamentals = metrics
+            ),
+            lastPrice = price,
+            previousClose = price,
+            openPrice = price,
+            dayHigh = price,
+            dayLow = price,
+            week52High = price,
+            week52Low = price,
+            volume = 100_000L,
+            weekAvgVolume = 100_000L,
+            volumeVsWeekAvgPercent = 0.0,
+            downFrom52WHighPercent = 0.0,
+            upFrom52WLowPercent = 0.0,
+            change = 0.0,
+            changePercent = 0.0,
+            candles = emptyList(),
+            technicals = com.example.domain.model.TechnicalSummary(
+                rsi14 = 50.0,
+                macdLine = 0.0,
+                macdSignal = 0.0,
+                macdHistogram = 0.0,
+                isMacdBullish = false,
+                vwap = price,
+                vwapSeries = emptyList(),
+                ema20Series = emptyList(),
+                ema50Series = emptyList(),
+                volumeRatio = 1.0,
+                pivots = com.example.domain.model.PivotLevels(price, price, price, price, price),
+                primarySignal = com.example.domain.model.IntradaySignal.CONSOLIDATING,
+                technicalScore = 50,
+                technicalRating = com.example.domain.model.ScoreRating.NEUTRAL
+            ),
+            fundamentalSummary = com.example.domain.model.FundamentalSummary(
+                metrics = metrics,
+                fundamentalScore = 50,
+                fundamentalRating = com.example.domain.model.ScoreRating.NEUTRAL
+            ),
+            lastUpdatedMillis = 0L,
+            candlesByTimeframe = candlesByTimeframe
+        )
+    }
+
     @Test
     fun `evaluates Close vs EMA using exact TechnicalScoreHub cached value and all 4 operators`() {
         TechnicalScoreHub.putEmaValuesForTest(
@@ -48,10 +106,7 @@ class PriceVsMaEmaPresetTest {
             timeframe = ChartTimeframe.D1,
             values = mapOf(20 to 2500.0, 50 to 2400.0)
         )
-        val stock = IntradayStock(
-            metadata = StockMetadata(symbol = "RELIANCE", name = "Reliance Industries"),
-            lastPrice = 2500.0
-        )
+        val stock = testStock(symbol = "RELIANCE", name = "Reliance Industries", price = 2500.0)
 
         val ruleGt = PriceVsMaConditionRule(
             id = "p1",
@@ -88,9 +143,10 @@ class PriceVsMaEmaPresetTest {
             ).keys
         )
 
-        val stock = IntradayStock(
-            metadata = StockMetadata(symbol = "NEWLIST", name = "New Listing"),
-            lastPrice = candles60.last().close,
+        val stock = testStock(
+            symbol = "NEWLIST",
+            name = "New Listing",
+            price = candles60.last().close,
             candlesByTimeframe = mapOf(ChartTimeframe.D1 to candles60)
         )
         val rule200 = PriceVsMaConditionRule(
@@ -109,10 +165,7 @@ class PriceVsMaEmaPresetTest {
 
     @Test
     fun `explicit preset rule with empty candles and no hub value returns false cleanly`() {
-        val stock = IntradayStock(
-            metadata = StockMetadata(symbol = "EMPTYCO", name = "Empty Candles"),
-            lastPrice = 100.0
-        )
+        val stock = testStock(symbol = "EMPTYCO", name = "Empty Candles", price = 100.0)
         val rule = PriceVsMaConditionRule(
             id = "p100",
             timeframe = ChartTimeframe.D1,

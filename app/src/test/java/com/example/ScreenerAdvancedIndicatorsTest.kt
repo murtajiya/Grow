@@ -6,22 +6,25 @@ import com.example.domain.model.AstIndicatorCatalog
 import com.example.domain.model.AstTimeframe
 import com.example.domain.model.ChartTimeframe
 import com.example.domain.model.CompareOp
+import com.example.domain.model.FundamentalMetrics
 import com.example.domain.model.FundamentalSummary
+import com.example.domain.model.IntradaySignal
 import com.example.domain.model.IntradayStock
+import com.example.domain.model.MarketCapCategory
 import com.example.domain.model.OhlcCandle
 import com.example.domain.model.Operand
+import com.example.domain.model.PivotLevels
 import com.example.domain.model.PriceComparisonOperator
 import com.example.domain.model.PriceIndicatorConditionRule
 import com.example.domain.model.PriceIndicatorOperand
 import com.example.domain.model.PriceIndicatorRangeMode
 import com.example.domain.model.PriceIndicatorSource
 import com.example.domain.model.PriceIndicatorTimeframe
-import com.example.domain.model.ReturnSummary
+import com.example.domain.model.ScoreRating
 import com.example.domain.model.ScreenerMetricCatalog
 import com.example.domain.model.ScreenerNode
-import com.example.domain.model.StockFundamentals
 import com.example.domain.model.StockMetadata
-import com.example.domain.model.TechnicalSnapshot
+import com.example.domain.model.TechnicalSummary
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -31,28 +34,62 @@ import org.junit.Test
 
 class ScreenerAdvancedIndicatorsTest {
 
-    private fun buildTestStock(symbol: String, candles: List<OhlcCandle>): IntradayStock = IntradayStock(
-        metadata = StockMetadata(
-            symbol = symbol,
-            companyName = "Test Corp",
-            exchange = "NSE",
-            sector = "IT",
-            marketCapCr = 5000L,
-            fundamentals = StockFundamentals(peRatio = 20.0, roePct = 18.0)
-        ),
-        lastPrice = candles.last().close,
-        previousClose = candles.getOrNull(candles.lastIndex - 1)?.close ?: candles.last().close,
-        openPrice = candles.last().open,
-        dayHigh = candles.last().high,
-        dayLow = candles.last().low,
-        volume = candles.last().volume,
-        candles = candles,
-        candlesByTimeframe = mapOf(ChartTimeframe.D1 to candles),
-        candlesByPriceTimeframe = mapOf(PriceIndicatorTimeframe.D1 to candles),
-        technicals = TechnicalSnapshot(),
-        fundamentalSummary = FundamentalSummary(),
-        returnSummary = ReturnSummary()
-    )
+    private fun buildTestStock(symbol: String, candles: List<OhlcCandle>): IntradayStock {
+        val lastClose = candles.last().close
+        val prevClose = candles.getOrNull(candles.lastIndex - 1)?.close ?: lastClose
+        val metrics = FundamentalMetrics(0.0, 0.0, 0.0, 0.0, peRatio = 20.0, roePct = 18.0)
+        return IntradayStock(
+            metadata = StockMetadata(
+                symbol = symbol,
+                ticker = symbol.substringBefore('.'),
+                companyName = "Test Corp",
+                exchange = "NSE",
+                sector = "IT",
+                marketCapCategory = MarketCapCategory.MID,
+                marketCapCr = 5000L,
+                fundamentals = metrics
+            ),
+            lastPrice = lastClose,
+            previousClose = prevClose,
+            openPrice = candles.last().open,
+            dayHigh = candles.last().high,
+            dayLow = candles.last().low,
+            week52High = lastClose,
+            week52Low = lastClose,
+            volume = candles.last().volume,
+            weekAvgVolume = candles.last().volume,
+            volumeVsWeekAvgPercent = 0.0,
+            downFrom52WHighPercent = 0.0,
+            upFrom52WLowPercent = 0.0,
+            change = lastClose - prevClose,
+            changePercent = if (prevClose > 0.0) ((lastClose - prevClose) / prevClose) * 100.0 else 0.0,
+            candles = candles,
+            candlesByTimeframe = mapOf(ChartTimeframe.D1 to candles),
+            candlesByPriceTimeframe = mapOf(PriceIndicatorTimeframe.D1 to candles),
+            technicals = TechnicalSummary(
+                rsi14 = 50.0,
+                macdLine = 0.0,
+                macdSignal = 0.0,
+                macdHistogram = 0.0,
+                isMacdBullish = false,
+                vwap = lastClose,
+                vwapSeries = emptyList(),
+                ema20Series = emptyList(),
+                ema50Series = emptyList(),
+                volumeRatio = 1.0,
+                pivots = PivotLevels(lastClose, lastClose, lastClose, lastClose, lastClose),
+                primarySignal = IntradaySignal.CONSOLIDATING,
+                technicalScore = 50,
+                technicalRating = ScoreRating.NEUTRAL
+            ),
+            fundamentalSummary = FundamentalSummary(
+                metrics = metrics,
+                fundamentalScore = 50,
+                fundamentalRating = ScoreRating.NEUTRAL
+            ),
+            lastUpdatedMillis = 0L
+        )
+    }
 
     private fun trendingCandles(count: Int, startPrice: Double = 100.0): List<OhlcCandle> {
         val baseTs = 1_700_000_000L
@@ -178,7 +215,12 @@ class ScreenerAdvancedIndicatorsTest {
                 rangeLength = 20
             )
         )
-        assertEquals(true, ScreenerAstEngine.evaluate(astRule, stock, liveCandleMode = true))
+        // In trendingCandles, close[last] = 158.5 while high[last-1] = 159.0, so close > max(high[1..20]) is false.
+        assertEquals(false, ScreenerAstEngine.evaluate(astRule, stock, liveCandleMode = true))
+
+        val breakoutCandles = candles.dropLast(1) + candles.last().copy(close = 165.0, high = 166.0)
+        val breakoutStock = buildTestStock("TEST_ROLL_BO", breakoutCandles)
+        assertEquals(true, ScreenerAstEngine.evaluate(astRule, breakoutStock, liveCandleMode = true))
     }
 
     @Test

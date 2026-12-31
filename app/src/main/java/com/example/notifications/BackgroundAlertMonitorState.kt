@@ -65,7 +65,8 @@ data class VolumeBreakoutAlertEvent(
     val volumeRatio: Double,
     val volumeVsWeekAvgPct: Double,
     val matchedScreenerNames: List<String>,
-    val detectedAtMillis: Long
+    val detectedAtMillis: Long,
+    val freshnessLabel: String = ""
 )
 
 /**
@@ -405,8 +406,12 @@ object BackgroundAlertMonitorStore {
 
         val events = ArrayList<VolumeBreakoutAlertEvent>()
         for (stock in stocks) {
-            if (stock.isFromCache) continue
-            if ((nowMillis - stock.lastUpdatedMillis) > 15L * 60L * 1000L) continue
+            val assessment = com.example.data.repository.QuoteFreshnessEvaluator.evaluateStock(
+                stock = stock,
+                nowMillis = nowMillis,
+                marketOpen = true
+            )
+            if (!assessment.isEligibleForPriceAlert) continue
             val symUpper = stock.metadata.symbol.trim().uppercase(Locale.US)
             val matchedScreeners = eligibleScreenerNamesBySymbol[symUpper] ?: continue
             if (matchedScreeners.isEmpty()) continue
@@ -438,7 +443,8 @@ object BackgroundAlertMonitorStore {
                         volumeRatio = ratio,
                         volumeVsWeekAvgPct = vsAvgPct,
                         matchedScreenerNames = matchedScreeners.distinct(),
-                        detectedAtMillis = nowMillis
+                        detectedAtMillis = nowMillis,
+                        freshnessLabel = assessment.shortAlertLabel()
                     )
                 )
             }
@@ -475,8 +481,9 @@ object BackgroundAlertMonitorStore {
                 String.format(Locale.US, "+%.0f%% vs wk avg", ev.volumeVsWeekAvgPct)
             }
             val scrLabel = ev.matchedScreenerNames.joinToString(", ")
+            val freshnessPart = ev.freshnessLabel.takeIf { it.isNotBlank() }?.let { " • $it" }.orEmpty()
             val title = "Volume Breakout: ${ev.ticker} ($spikeLabel)"
-            val body = "LTP ₹${Formatters.formatNumber(ev.lastPrice)} (${Formatters.formatSignedPercent(ev.changePercent)}) • Screener: $scrLabel"
+            val body = "LTP ₹${Formatters.formatNumber(ev.lastPrice)} (${Formatters.formatSignedPercent(ev.changePercent)}) • Screener: $scrLabel$freshnessPart"
 
             val builder = NotificationCompat.Builder(appContext, VOLUME_BREAKOUT_CHANNEL_ID)
                 .setSmallIcon(R.mipmap.ic_launcher)

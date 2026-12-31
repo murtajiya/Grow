@@ -234,7 +234,8 @@ object ScreenerAlertNotifier {
         screenerId: String,
         screenerName: String,
         newStocks: List<IntradayStock>,
-        detectedAtMillis: Long = System.currentTimeMillis()
+        detectedAtMillis: Long = System.currentTimeMillis(),
+        freshnessLabelsBySymbol: Map<String, String> = emptyMap()
     ): Int {
         if (newStocks.isEmpty()) return 0
         ensureChannel(context)
@@ -289,8 +290,12 @@ object ScreenerAlertNotifier {
                 ""
             }
 
+            val freshnessPart = freshnessLabelsBySymbol[symbol.trim().uppercase(java.util.Locale.US)]
+                ?.takeIf { it.isNotBlank() }
+                ?.let { " • $it" }
+                .orEmpty()
             val title = "New Alert • $ticker ($screenerName)"
-            val body = "$companyName ($symbol) entered $screenerName$pricePart • $detectedTimeText"
+            val body = "$companyName ($symbol) entered $screenerName$pricePart$freshnessPart • $detectedTimeText"
 
             val notifId = ("screener_new|$dayKey|$screenerId|$symbol").hashCode()
             val tapIntent = Intent(context, MainActivity::class.java).apply {

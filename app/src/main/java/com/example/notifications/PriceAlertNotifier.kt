@@ -75,7 +75,8 @@ object PriceAlertNotifier {
     fun showAlertTriggeredNotification(
         context: Context,
         alert: StockPriceAlert,
-        livePrice: Double
+        livePrice: Double,
+        freshnessLabel: String? = null
     ) {
         if (!hasNotificationPermission(context)) return
         ensureChannel(context)
@@ -84,13 +85,15 @@ object PriceAlertNotifier {
         val actionWord = if (alert.alertType == PriceAlertType.BUY) "BUY Target Hit" else "SELL Target Hit"
         val cmpSign = if (alert.alertType == PriceAlertType.BUY) "<=" else ">="
         val title = "$actionWord: ${alert.ticker}"
+        val freshnessSuffix = freshnessLabel?.takeIf { it.isNotBlank() }?.let { " • $it" }.orEmpty()
         val body = String.format(
             Locale.US,
-            "%s reached ₹%.2f (%s target ₹%.2f)",
+            "%s reached ₹%.2f (%s target ₹%.2f)%s",
             alert.companyName.ifBlank { alert.ticker },
             livePrice,
             cmpSign,
-            alert.targetPrice
+            alert.targetPrice,
+            freshnessSuffix
         )
 
         val tapIntent = Intent(context, MainActivity::class.java).apply {

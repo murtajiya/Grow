@@ -101,17 +101,28 @@ class ScreenerAlertWorker(
             val screenerNamesBySym = HashMap<String, MutableList<String>>()
             var dedupedStocks: List<IntradayStock> = emptyList()
 
-            marketRepository.refreshMarket(
-                timeframe = monitoredTargets.first().criteria.timeframe,
-                liveQuoteOnly = true
-            )
-            val rawStocks = marketRepository.observeStocks().first()
-            val hasFreshLiveQuotes = rawStocks.any {
-                !it.isFromCache && (nowMillis - it.lastUpdatedMillis) < 15L * 60L * 1000L
+            val rawStocks = com.example.data.remote.DataUsageTracker.withBackgroundAlertScope {
+                marketRepository.refreshMarket(
+                    timeframe = monitoredTargets.first().criteria.timeframe,
+                    liveQuoteOnly = true
+                )
+                marketRepository.observeStocks().first()
             }
-            if (rawStocks.isNotEmpty() && hasFreshLiveQuotes) {
+            val freshnessBySym = com.example.data.repository.QuoteFreshnessEvaluator.evaluateBatch(
+                stocks = rawStocks,
+                nowMillis = nowMillis,
+                marketOpen = true
+            )
+            val screenerEligible = rawStocks.filter {
+                freshnessBySym[it.metadata.symbol.trim().uppercase(java.util.Locale.US)]?.isEligibleForScreenerAlert == true
+            }
+            val priceAlertEligible = rawStocks.filter {
+                freshnessBySym[it.metadata.symbol.trim().uppercase(java.util.Locale.US)]?.isEligibleForPriceAlert == true
+            }
+            if (screenerEligible.isNotEmpty() || priceAlertEligible.isNotEmpty()) {
                 BackgroundAlertMonitorStore.recordSuccessfulFetch(applicationContext, nowMillis)
-                dedupedStocks = ExchangeDeduplicator.deduplicateDomainStocks(rawStocks)
+                dedupedStocks = ExchangeDeduplicator.deduplicateDomainStocks(screenerEligible)
+                val dedupedPriceEligible = ExchangeDeduplicator.deduplicateDomainStocks(priceAlertEligible)
                 val seenBaselines = prefs.screenerAlertSeenBaselines.first().toMutableMap()
                 var baselinesChanged = false
                 val allWatchlistAdditions = ArrayList<NewDetectedStockEntry>()
@@ -173,26 +184,31 @@ class ScreenerAlertWorker(
                                 )
                             )
                             if (canNotify) {
+                                val freshnessLabels = freshMatches.associate { s ->
+                                    val symU = s.metadata.symbol.trim().uppercase(java.util.Locale.US)
+                                    symU to (freshnessBySym[symU]?.shortAlertLabel() ?: "UNVERIFIED")
+                                }
                                 ScreenerAlertNotifier.showNewStockAlerts(
                                     context = applicationContext,
                                     screenerId = target.id,
                                     screenerName = target.name,
                                     newStocks = freshMatches,
-                                    detectedAtMillis = nowMillis
+                                    detectedAtMillis = nowMillis,
+                                    freshnessLabelsBySymbol = freshnessLabels
                                 )
                             }
                         }
                     }
                 }
 
-                // 2. Price, Volume Breakout & Technical alerts ONLY for stocks in eligibleSymbols
-                if (eligibleSymbols.isNotEmpty()) {
+                // 2. Price, Volume Breakout & Technical alerts ONLY for verified LIVE stocks in eligibleSymbols
+                if (eligibleSymbols.isNotEmpty() && dedupedPriceEligible.isNotEmpty()) {
                     val gatedPriceAlerts = activePriceAlerts.filter {
                         it.symbol.trim().uppercase(java.util.Locale.US) in eligibleSymbols
                     }
                     if (gatedPriceAlerts.isNotEmpty()) {
-                        val alertStocksBySymbol = dedupedStocks
-                            .filter { !it.isFromCache && it.metadata.symbol.trim().uppercase(java.util.Locale.US) in eligibleSymbols }
+                        val alertStocksBySymbol = dedupedPriceEligible
+                            .filter { it.metadata.symbol.trim().uppercase(java.util.Locale.US) in eligibleSymbols }
                             .associateBy { it.metadata.symbol }
                         if (alertStocksBySymbol.isNotEmpty()) {
                             val triggered = FinancialAnalysisCalculator.evaluateTriggeredAlerts(
@@ -211,10 +227,12 @@ class ScreenerAlertWorker(
                                 prefs.markAlertsTriggered(triggered = triggered, triggeredAtMillis = nowMillis)
                                 if (PriceAlertNotifier.hasNotificationPermission(applicationContext)) {
                                     triggered.forEach { (alert, livePrice) ->
+                                        val label = freshnessBySym[alert.symbol.trim().uppercase(java.util.Locale.US)]?.shortAlertLabel()
                                         PriceAlertNotifier.showAlertTriggeredNotification(
                                             context = applicationContext,
                                             alert = alert,
-                                            livePrice = livePrice
+                                            livePrice = livePrice,
+                                            freshnessLabel = label
                                         )
                                     }
                                 }
@@ -224,7 +242,7 @@ class ScreenerAlertWorker(
 
                     val volEvents = BackgroundAlertMonitorStore.evaluateVolumeBreakouts(
                         context = applicationContext,
-                        stocks = dedupedStocks,
+                        stocks = dedupedPriceEligible,
                         eligibleScreenerNamesBySymbol = screenerNamesBySym,
                         nowMillis = nowMillis
                     )
@@ -233,8 +251,8 @@ class ScreenerAlertWorker(
                         BackgroundAlertMonitorStore.dispatchVolumeBreakoutNotifications(applicationContext, volEvents)
                     }
 
-                    val eligibleLive = dedupedStocks.filter {
-                        !it.isFromCache && it.metadata.symbol.trim().uppercase(java.util.Locale.US) in eligibleSymbols
+                    val eligibleLive = dedupedPriceEligible.filter {
+                        it.metadata.symbol.trim().uppercase(java.util.Locale.US) in eligibleSymbols
                     }
                     val techEvents = TechnicalLevelAlertEngine.evaluateLiveCrossovers(
                         context = applicationContext,

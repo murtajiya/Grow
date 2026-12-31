@@ -466,13 +466,30 @@ class LiveMarketForegroundService : Service() {
         }
         if (monitoredTargets.isEmpty()) return
 
-        marketRepository.refreshMarket(timeframe = monitoredTargets.first().criteria.timeframe, liveQuoteOnly = true)
-        val universeStocks = marketRepository.observeStocks().first()
-        val hasFreshLive = universeStocks.any { !it.isFromCache && (nowMillis - it.lastUpdatedMillis) < 15L * 60L * 1000L }
-        if (!hasFreshLive) return
+        val universeStocks = com.example.data.remote.DataUsageTracker.withBackgroundAlertScope {
+            marketRepository.refreshMarket(timeframe = monitoredTargets.first().criteria.timeframe, liveQuoteOnly = true)
+            marketRepository.observeStocks().first()
+        }
+        val marketOpen = MarketHoursUtil.isIndianMarketOpen(nowMillis)
+        if (!marketOpen || universeStocks.isEmpty()) return
+
+        // Evaluate freshness independently for EVERY stock; never gate the list on `stocks.any { fresh }`.
+        val freshnessBySym = com.example.data.repository.QuoteFreshnessEvaluator.evaluateBatch(
+            stocks = universeStocks,
+            nowMillis = nowMillis,
+            marketOpen = true
+        )
+        val screenerEligible = universeStocks.filter {
+            freshnessBySym[it.metadata.symbol.trim().uppercase(Locale.US)]?.isEligibleForScreenerAlert == true
+        }
+        val priceAlertEligible = universeStocks.filter {
+            freshnessBySym[it.metadata.symbol.trim().uppercase(Locale.US)]?.isEligibleForPriceAlert == true
+        }
+        if (screenerEligible.isEmpty() && priceAlertEligible.isEmpty()) return
         BackgroundAlertMonitorStore.recordSuccessfulFetch(applicationContext, nowMillis)
 
-        val deduped = ExchangeDeduplicator.deduplicateDomainStocks(universeStocks)
+        val deduped = ExchangeDeduplicator.deduplicateDomainStocks(screenerEligible)
+        val dedupedPriceEligible = ExchangeDeduplicator.deduplicateDomainStocks(priceAlertEligible)
         val eligibleSymbols = LinkedHashSet<String>()
         val screenerNamesBySym = HashMap<String, MutableList<String>>()
         val historyAdditions = ArrayList<NewStockAlertNotificationItem>()
@@ -512,7 +529,18 @@ class LiveMarketForegroundService : Service() {
                     watchlistAdditions.addAll(ScreenerNewStockAlertTracker.toDetectedWatchlistEntries(target.id, target.name, fresh, nowMillis))
                     historyAdditions.addAll(ScreenerNewStockAlertTracker.toNotificationHistoryItems(target.id, target.name, fresh, nowMillis))
                     if (ScreenerAlertNotifier.hasNotificationPermission(applicationContext)) {
-                        ScreenerAlertNotifier.showNewStockAlerts(applicationContext, target.id, target.name, fresh, nowMillis)
+                        val freshnessLabels = fresh.associate { s ->
+                            val symU = s.metadata.symbol.trim().uppercase(Locale.US)
+                            symU to (freshnessBySym[symU]?.shortAlertLabel() ?: "UNVERIFIED")
+                        }
+                        ScreenerAlertNotifier.showNewStockAlerts(
+                            context = applicationContext,
+                            screenerId = target.id,
+                            screenerName = target.name,
+                            newStocks = fresh,
+                            detectedAtMillis = nowMillis,
+                            freshnessLabelsBySymbol = freshnessLabels
+                        )
                     }
                 }
             }
@@ -523,11 +551,11 @@ class LiveMarketForegroundService : Service() {
             prefs.saveScreenerAlertSeenBaselines(seenBaselines)
         }
 
-        // Strict gate: price, volume breakout, and technical alerts ONLY for stocks in eligibleSymbols
-        if (eligibleSymbols.isNotEmpty()) {
+        // Strict gate: price, volume breakout, and technical alerts ONLY for verified LIVE stocks in eligibleSymbols
+        if (eligibleSymbols.isNotEmpty() && dedupedPriceEligible.isNotEmpty()) {
             val gatedPriceAlerts = activePriceAlerts.filter { it.symbol.trim().uppercase(Locale.US) in eligibleSymbols }
             if (gatedPriceAlerts.isNotEmpty()) {
-                val bySym = deduped.filter { !it.isFromCache && it.metadata.symbol.trim().uppercase(Locale.US) in eligibleSymbols }
+                val bySym = dedupedPriceEligible.filter { it.metadata.symbol.trim().uppercase(Locale.US) in eligibleSymbols }
                     .associateBy { it.metadata.symbol }
                 val triggered = FinancialAnalysisCalculator.evaluateTriggeredAlerts(gatedPriceAlerts, bySym)
                     .filter { (alert, _) ->
@@ -542,18 +570,19 @@ class LiveMarketForegroundService : Service() {
                 if (triggered.isNotEmpty()) {
                     prefs.markAlertsTriggered(triggered, nowMillis)
                     triggered.forEach { (alert, price) ->
-                        PriceAlertNotifier.showAlertTriggeredNotification(applicationContext, alert, price)
+                        val label = freshnessBySym[alert.symbol.trim().uppercase(Locale.US)]?.shortAlertLabel()
+                        PriceAlertNotifier.showAlertTriggeredNotification(applicationContext, alert, price, freshnessLabel = label)
                     }
                 }
             }
 
-            val volEvents = BackgroundAlertMonitorStore.evaluateVolumeBreakouts(applicationContext, deduped, screenerNamesBySym, nowMillis)
+            val volEvents = BackgroundAlertMonitorStore.evaluateVolumeBreakouts(applicationContext, dedupedPriceEligible, screenerNamesBySym, nowMillis)
             if (volEvents.isNotEmpty()) {
                 historyAdditions.addAll(BackgroundAlertMonitorStore.volumeEventsToHistoryItems(volEvents))
                 BackgroundAlertMonitorStore.dispatchVolumeBreakoutNotifications(applicationContext, volEvents)
             }
 
-            val techStocks = deduped.filter { !it.isFromCache && it.metadata.symbol.trim().uppercase(Locale.US) in eligibleSymbols }
+            val techStocks = dedupedPriceEligible.filter { it.metadata.symbol.trim().uppercase(Locale.US) in eligibleSymbols }
             val techEvents = TechnicalLevelAlertEngine.evaluateLiveCrossovers(applicationContext, techStocks, nowMillis)
             if (techEvents.isNotEmpty()) {
                 historyAdditions.addAll(TechnicalLevelAlertEngine.toHistoryItems(techEvents))

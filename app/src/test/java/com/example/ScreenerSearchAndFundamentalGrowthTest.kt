@@ -385,7 +385,7 @@ class ScreenerSearchAndFundamentalGrowthTest {
                     onUpdateConditionConfig = {},
                     onSelectScreenerTab = {},
                     onSaveActiveScreener = {},
-                    onSaveAsNewScreener = {},
+                    onSaveAsNewScreener = { _, _ -> },
                     onApplySavedScreener = {},
                     onDeleteSavedScreener = {},
                     onToggleWatchlist = {},

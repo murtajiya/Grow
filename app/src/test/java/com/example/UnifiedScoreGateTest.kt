@@ -43,7 +43,11 @@ class UnifiedScoreGateTest {
             symbol = symbol,
             ticker = symbol.substringBefore('.'),
             companyName = "Test Co",
-            exchange = "NSE"
+            sector = "IT",
+            marketCapCategory = com.example.domain.model.MarketCapCategory.LARGE,
+            marketCapCr = 50_000L,
+            exchange = "NSE",
+            fundamentals = com.example.domain.model.FundamentalMetrics(0.0, 0.0, 0.0, 0.0, peRatio = 20.0, roePct = 18.0)
         ),
         lastPrice = 1000.0,
         previousClose = 990.0,
@@ -59,7 +63,29 @@ class UnifiedScoreGateTest {
         upFrom52WLowPercent = 25.0,
         change = 10.0,
         changePercent = 1.01,
-        candles = emptyList()
+        candles = emptyList(),
+        technicals = com.example.domain.model.TechnicalSummary(
+            rsi14 = 50.0,
+            macdLine = 0.0,
+            macdSignal = 0.0,
+            macdHistogram = 0.0,
+            isMacdBullish = false,
+            vwap = 1000.0,
+            vwapSeries = emptyList(),
+            ema20Series = emptyList(),
+            ema50Series = emptyList(),
+            volumeRatio = 1.0,
+            pivots = com.example.domain.model.PivotLevels(1000.0, 1020.0, 1040.0, 980.0, 960.0),
+            primarySignal = com.example.domain.model.IntradaySignal.CONSOLIDATING,
+            technicalScore = 50,
+            technicalRating = com.example.domain.model.ScoreRating.NEUTRAL
+        ),
+        fundamentalSummary = com.example.domain.model.FundamentalSummary(
+            metrics = com.example.domain.model.FundamentalMetrics(0.0, 0.0, 0.0, 0.0, peRatio = 20.0, roePct = 18.0),
+            fundamentalScore = 50,
+            fundamentalRating = com.example.domain.model.ScoreRating.NEUTRAL
+        ),
+        lastUpdatedMillis = 0L
     )
 
     private fun scoresMapFor(

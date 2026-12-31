@@ -39,7 +39,7 @@ class ExampleRobolectricTest {
   fun `read string from context`() {
     val context = ApplicationProvider.getApplicationContext<Context>()
     val appName = context.getString(R.string.app_name)
-    assertEquals("Grow", appName)
+    assertEquals("STOCKPULSE", appName)
   }
 
   @Test
@@ -126,7 +126,7 @@ class ExampleRobolectricTest {
           onUpdateConditionConfig = {},
           onSelectScreenerTab = {},
           onSaveActiveScreener = {},
-          onSaveAsNewScreener = {},
+          onSaveAsNewScreener = { _, _ -> },
           onApplySavedScreener = {},
           onDeleteSavedScreener = {},
           onToggleWatchlist = {},

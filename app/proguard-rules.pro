@@ -1,6 +1,5 @@
-# R8 / ProGuard optimization and narrow keep rules for Grow Android Equity Analysis App
+# R8 / ProGuard optimization and narrow keep rules for STOCKPULSE Android Equity Analysis App
 
--repackageclasses ''
 -allowaccessmodification
 
 -keepattributes Signature, InnerClasses, EnclosingMethod, RuntimeVisibleAnnotations, RuntimeVisibleParameterAnnotations, AnnotationDefault
@@ -11,7 +10,6 @@
 -dontwarn kotlinx.coroutines.**
 
 # ---- kotlinx.serialization (only @Serializable types & generated serializers) ----
--keepattributes *Annotation*, InnerClasses
 -dontnote kotlinx.serialization.AnnotationsKt
 -keepclassmembers class kotlinx.serialization.json.** {
     *** Companion;
@@ -96,7 +94,6 @@
 -keep class com.example.service.MarketBootAndUpdateReceiver { *; }
 
 # ---- Gson (safe keep rules for transitive SDKs / reflection models) ----
--keepattributes *Annotation*
 -keepclassmembers class * {
     @com.google.gson.annotations.SerializedName <fields>;
 }

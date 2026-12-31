@@ -2294,7 +2294,7 @@ class MarketRepository(
                     for ((sym, quote) in v7Quotes) {
                         val base = existingBySymbol[sym] ?: continue
                         val effectiveQuote = storeRealTimeQuoteIfNewer(sym, quote)
-                        recordVerifiedQuoteTimestamp(sym, max(now, effectiveQuote.exchangeTimestampMillis))
+                        recordVerifiedQuoteTimestamp(sym, now)
                         updatedBySymbol[sym] = applyFastLaneQuoteAndCandleTail(
                             entity = base,
                             quote = effectiveQuote,
@@ -2445,8 +2445,9 @@ class MarketRepository(
                 else -> existing.previousClose
             }
             val effVol = tick.volume?.takeIf { it > 0L }?.let { max(it, existing.volume) } ?: existing.volume
-            val exchangeTs = tick.timestampMillis.takeIf { it > 0L } ?: now
-            val tickTs = max(now, exchangeTs)
+            // External DOM ticks (e.g. Chartink) do not carry a guaranteed NSE exchange timestamp;
+            // retain 0L when absent rather than fabricating local fetch time as exchange time.
+            val exchangeTs = tick.timestampMillis.takeIf { it > 0L } ?: 0L
             val rtQuote = RealTimeEquityQuote(
                 lastPrice = ltp,
                 previousClose = prevClose,
@@ -2462,7 +2463,7 @@ class MarketRepository(
                 exchangeTimestampMillis = exchangeTs
             )
             val effectiveQuote = storeRealTimeQuoteIfNewer(resolvedSym, rtQuote)
-            recordVerifiedQuoteTimestamp(resolvedSym, max(now, effectiveQuote.exchangeTimestampMillis))
+            recordVerifiedQuoteTimestamp(resolvedSym, now)
             promoted.add(resolvedSym)
             val updatedEntity = applyFastLaneQuoteAndCandleTail(
                 entity = existing,
@@ -2480,7 +2481,7 @@ class MarketRepository(
                     symbol = resolvedSym,
                     livePrice = ltp,
                     liveVolume = effVol,
-                    nowMillis = tickTs
+                    nowMillis = max(now, exchangeTs)
                 )
             }
         }
@@ -3712,11 +3713,20 @@ class MarketRepository(
         }
         val inExTs = incoming.exchangeTimestampMillis
         val exExTs = existing.exchangeTimestampMillis
+        val inIsDelayed = incoming.source.contains("delayed", ignoreCase = true) ||
+            incoming.source.contains("tradingview", ignoreCase = true) ||
+            incoming.source.contains("scan", ignoreCase = true)
+        val exIsVerifiedLive = exExTs > 0L &&
+            !existing.source.contains("delayed", ignoreCase = true) &&
+            !existing.source.contains("tradingview", ignoreCase = true) &&
+            !existing.source.contains("scan", ignoreCase = true)
         val shouldReplace = when {
+            exIsVerifiedLive && inIsDelayed && (incoming.fetchedAtMillis - existing.fetchedAtMillis) <= REALTIME_QUOTE_PROTECT_MS * 2L -> false
+            exIsVerifiedLive && inIsDelayed && inExTs <= exExTs -> false
             inExTs > 0L && exExTs > 0L && inExTs != exExTs -> inExTs > exExTs
-            inExTs > 0L && exExTs <= 0L -> true
-            inExTs <= 0L && exExTs > 0L -> incoming.fetchedAtMillis > existing.fetchedAtMillis + REALTIME_PRIORITY_CACHE_TTL_MS
-            else -> incoming.fetchedAtMillis >= existing.fetchedAtMillis
+            inExTs > 0L && exExTs <= 0L -> !inIsDelayed || !exIsVerifiedLive
+            inExTs <= 0L && exExTs > 0L -> !inIsDelayed && incoming.fetchedAtMillis > existing.fetchedAtMillis + REALTIME_PRIORITY_CACHE_TTL_MS
+            else -> !inIsDelayed && incoming.fetchedAtMillis >= existing.fetchedAtMillis
         }
         return if (shouldReplace) {
             realTimeQuotesBySymbol[key] = incoming
@@ -6566,7 +6576,8 @@ class MarketRepository(
         }
 
         val rtQuote = realTimeQuotesBySymbol[symbol.uppercase(Locale.US)]
-        val resolvedExchangeTs = rtQuote?.exchangeTimestampMillis?.takeIf { it > 0L } ?: lastUpdatedMillis
+        // Keep genuine exchange timestamp strictly separate from local fetch / Room update time.
+        val resolvedExchangeTs = rtQuote?.exchangeTimestampMillis?.takeIf { it > 0L } ?: 0L
         val resolvedFetchedTs = maxOf(
             rtQuote?.fetchedAtMillis ?: 0L,
             verifiedQuotePollMillisBySymbol[symbol.uppercase(Locale.US)] ?: 0L,

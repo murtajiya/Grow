@@ -267,31 +267,45 @@ fun AppSettingsDialog(
                                     )
                                     Column {
                                         Text(
-                                            text = if (dataSaverEnabled) "Data saver (10s)" else "Scalp / Live (2.5s)",
+                                            text = if (dataSaverEnabled) "Data saver (8s)" else "Live polling (5s)",
                                             style = MaterialTheme.typography.bodyMedium,
                                             fontWeight = FontWeight.SemiBold
                                         )
                                         val mbLastHour = String.format(Locale.US, "%.2f MB/hr", dataUsage.totalMbLastHour)
                                         Text(
                                             text = if (dataSaverEnabled) {
-                                                "Saver ON • 10s quotes, 60s WebView, no sweeps ($mbLastHour)"
+                                                "Saver ON • 8s quotes, 60s WebView, no sweeps ($mbLastHour)"
                                             } else {
-                                                "Scalp / Live • 2.5s active pool quotes, 90s sweeps ($mbLastHour)"
+                                                "Live • 5s active pool quotes, 90s sweeps ($mbLastHour)"
                                             },
                                             style = MaterialTheme.typography.labelSmall,
                                             color = marketColors.subtleText
                                         )
-                                        if (BuildConfig.DEBUG && dataUsage.perTagBytesLastHour.isNotEmpty()) {
-                                            val breakdown = dataUsage.topFiveLastHour()
-                                                .joinToString(" · ") { (tag, bytes) ->
-                                                    String.format(Locale.US, "%s %.2f", tag, bytes / (1024.0 * 1024.0))
+                                        val breakdown = dataUsage.inspectableHourlyBreakdown()
+                                            .joinToString(" · ") { (tag, bytes) ->
+                                                val shortTag = when (tag) {
+                                                    DataUsageTracker.TAG_CHARTINK_WEBVIEW -> "chartink"
+                                                    DataUsageTracker.TAG_BACKGROUND_ALERTS -> "bg-alerts"
+                                                    else -> tag
                                                 }
-                                            Text(
-                                                text = "MB/hr: $breakdown",
-                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                                color = marketColors.subtleText
-                                            )
-                                        }
+                                                String.format(Locale.US, "%s %.2f", shortTag, bytes / (1024.0 * 1024.0))
+                                            }
+                                        Text(
+                                            text = "MB/hr: $breakdown",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                            color = marketColors.subtleText,
+                                            modifier = Modifier.testTag("settings_data_usage_breakdown")
+                                        )
+                                        Text(
+                                            text = String.format(
+                                                Locale.US,
+                                                "OkHttp measured body: %.2f MB · Est. headers: %.2f MB (WebView/SDK internal traffic untracked)",
+                                                dataUsage.measuredBodyMbLastHour,
+                                                dataUsage.estimatedHeaderMbLastHour
+                                            ),
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                                            color = marketColors.subtleText
+                                        )
                                     }
                                 }
                                 Spacer(modifier = Modifier.width(8.dp))
