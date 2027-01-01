@@ -189,16 +189,23 @@ object NetworkModule {
                 val response: Response = chain.proceed(request)
                 if (attempt == 0 && response.code in 502..504 && request.method.equals("GET", ignoreCase = true)) {
                     response.close()
-                    Thread.sleep(500L)
+                    Thread.sleep(250L)
                     continue
                 }
                 return@Interceptor response
             } catch (e: IOException) {
                 if (chain.call().isCanceled()) throw e
+                // Fail fast on offline/DNS/TLS errors so screens fall back immediately instead of stalling
+                if (e is java.net.UnknownHostException ||
+                    e is java.net.ConnectException ||
+                    e is javax.net.ssl.SSLException
+                ) {
+                    throw e
+                }
                 lastException = e
                 if (attempt == 0) {
                     try {
-                        Thread.sleep(500L)
+                        Thread.sleep(250L)
                     } catch (_: InterruptedException) {
                         Thread.currentThread().interrupt()
                         throw e

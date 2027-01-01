@@ -84,12 +84,14 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -469,6 +471,15 @@ class ScreenerViewModel(
         val isRefreshingQuality: Boolean
     )
 
+    @Volatile
+    private var lastSafeUiState: ScreenerUiState = initialScreenerUiState
+
+    private val throttledMarketVersionFlow: Flow<Long> = com.example.data.repository.AtomicMarketSnapshotHub.snapshot
+        .map { it.dataVersion }
+        .distinctUntilChanged()
+        .conflate()
+        .onEach { delay(750L) }
+
     val uiState: StateFlow<ScreenerUiState> = combine(
         marketAndPrefsFlow,
         atlasSelectionFlow,
@@ -477,9 +488,10 @@ class ScreenerViewModel(
         combine(
             viewModeFlow,
             activeSavedIdFlow,
-            com.example.data.repository.AtomicMarketSnapshotHub.snapshot
-        ) { vm, id, snap -> Triple(vm, id, snap.dataVersion) }
+            throttledMarketVersionFlow.onStart { emit(0L) }
+        ) { vm, id, version -> Triple(vm, id, version) }
     ) { bundle, aq, filters, syncMeta, (viewMode, activeSavedId, _) ->
+      try {
         val atlasSnapshot = aq.atlasSnapshot
         val isAtlasLiveSelected = aq.isAtlasLiveSelected
         val isAllScreenersSelected = aq.isAllScreenersSelected
@@ -797,11 +809,14 @@ class ScreenerViewModel(
             qualityUniverseLastScanDateIst = qualitySummary.lastRefreshedDate,
             isRefreshingQualityList = isRefreshingQuality,
             matchedGroupsBySymbol = matchedGroupsMap
-        )
+        ).also { lastSafeUiState = it }
+      } catch (e: CancellationException) {
+          throw e
+      } catch (e: Throwable) {
+          Log.w("ScreenerViewModel", "Screener uiState combine error: ${e.message}")
+          lastSafeUiState
+      }
     }.flowOn(Dispatchers.Default)
-        .catch { e ->
-            Log.w("ScreenerViewModel", "Screener uiState error: ${e.message}")
-        }
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5000),
@@ -894,6 +909,8 @@ class ScreenerViewModel(
                 Log.w("ScreenerViewModel", "Startup state restoration error: ${e.message}")
             }
             runCatching { prefsRepository.migrateLegacyNewStocksWatchlistIntoAlertHistory() }
+            // Let cached Room/DataStore frame paint before kicking off concurrent network sync
+            delay(150L)
             refreshMarket(timeframe = filterFlow.value.timeframe, silent = false)
         }
 
@@ -967,11 +984,14 @@ class ScreenerViewModel(
                     }
             }
             viewModelScope.launch(Dispatchers.IO) {
+                // Defer heavy universe scoring & daily backfill so cold launch renders cached UI first
+                delay(1_200L)
                 combine(
                     marketRepository.observeStocks(),
                     prefsRepository.savedScreeners.onStart { emit(emptyList()) },
                     enrichmentRepository?.shareholdingPdfBySymbol ?: flowOf(emptyMap())
                 ) { stocks, saved, pdfMap -> Triple(stocks, saved, pdfMap) }
+                    .conflate()
                     .catch { e -> Log.w("ScreenerViewModel", "Master Quality daily scan trigger error: ${e.message}") }
                     .collect { (rawStocks, saved, pdfMap) ->
                         if (rawStocks.isNotEmpty()) {

@@ -14,7 +14,10 @@ import com.example.data.repository.VolumeGainerEngine
 import com.example.data.repository.VolumeGainerMetric
 import com.example.data.repository.AnalystRatingHub
 import com.example.data.repository.AnalystRatingSnapshot
+import com.example.data.repository.MasterVolumeGainerHub
 import com.example.data.repository.VolumeGainerResult
+import com.example.domain.indicator.MvgTimeframe
+import com.example.domain.indicator.UnifiedScoreEngine
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -70,6 +73,7 @@ import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Newspaper
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.ShowChart
+import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material.icons.rounded.TableChart
 import androidx.compose.material.icons.rounded.ViewAgenda
 import androidx.compose.material.icons.rounded.Tune
@@ -102,6 +106,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -115,6 +120,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
@@ -4518,6 +4524,21 @@ private fun buildCachedChartSeries(
  * [Dispatchers.Default] with zero extra network calls. Daily/Weekly S/R levels are derived
  * strictly from already-cached `1D` Room/RAM candles (0 extra network bytes).
  */
+enum class ChartViewSortOption(val shortLabel: String, val menuLabel: String) {
+    DEFAULT("Default", "Default order"),
+    SYMBOL_ASC("A–Z", "Symbol (A–Z)"),
+    SYMBOL_DESC("Z–A", "Symbol (Z–A)"),
+    CHANGE_DESC("D% ↓", "Day % (High → Low)"),
+    CHANGE_ASC("D% ↑", "Day % (Low → High)"),
+    TS_DESC("TS ↓", "Tech Score (High → Low)"),
+    MVG_DESC("MVG ↓", "MVG Score (High → Low)"),
+    OSS_DESC("OSS ↓", "Overall Score (OSS)"),
+    FS_DESC("FS ↓", "Fundamental (FS)"),
+    RS_DESC("RS ↓", "Return Score (RS)"),
+    SS_DESC("SS ↓", "Shareholding (SS)"),
+    MS_DESC("MS ↓", "Momentum (MS)")
+}
+
 @Composable
 fun TradingViewWideChartsList(
     items: List<MultiModeStockItem>,
@@ -4546,9 +4567,77 @@ fun TradingViewWideChartsList(
     }
     var emaMode by rememberSaveable { mutableStateOf(MultiChartEmaOverlayMode.EMA_20_50) }
     var showSupportResistance by rememberSaveable("charts_sr_enabled") { mutableStateOf(true) }
+    var chartSearchQuery by rememberSaveable("charts_view_search_q") { mutableStateOf("") }
+    var isSearchExpanded by rememberSaveable("charts_view_search_open") { mutableStateOf(false) }
+    var selectedSort by rememberSaveable("charts_view_sort_opt") { mutableStateOf(ChartViewSortOption.DEFAULT) }
+    var showSortMenu by remember { mutableStateOf(false) }
 
     val hubScores by TechnicalScoreHub.scores.collectAsStateWithLifecycle()
     val liveQuotes by QuoteHub.sharedLiveQuotes.collectAsStateWithLifecycle()
+    val mvgSnapshots by MasterVolumeGainerHub.snapshots.collectAsStateWithLifecycle()
+    val activeMvgTf by MasterVolumeGainerHub.globalTimeframe.collectAsStateWithLifecycle()
+    val unifiedScores by UnifiedScoreEngine.scores.collectAsStateWithLifecycle()
+
+    val displayedItems by produceState(
+        initialValue = uniqueItems,
+        uniqueItems,
+        chartSearchQuery,
+        selectedSort,
+        selectedTf,
+        liveQuotes,
+        hubScores,
+        mvgSnapshots,
+        activeMvgTf,
+        unifiedScores
+    ) {
+        value = withContext(Dispatchers.Default) {
+            val trimmed = chartSearchQuery.trim()
+            val filtered = if (trimmed.isEmpty()) {
+                uniqueItems
+            } else {
+                val needle = trimmed.lowercase(Locale.US)
+                uniqueItems.filter { item ->
+                    item.symbol.lowercase(Locale.US).contains(needle) ||
+                        item.ticker.lowercase(Locale.US).contains(needle) ||
+                        item.companyName.lowercase(Locale.US).contains(needle)
+                }
+            }
+            when (selectedSort) {
+                ChartViewSortOption.DEFAULT -> filtered
+                ChartViewSortOption.SYMBOL_ASC -> filtered.sortedBy { it.ticker.uppercase(Locale.US) }
+                ChartViewSortOption.SYMBOL_DESC -> filtered.sortedByDescending { it.ticker.uppercase(Locale.US) }
+                ChartViewSortOption.CHANGE_DESC -> filtered.sortedByDescending { item ->
+                    QuoteHub.resolveLiveSnapshot(liveQuotes, item.symbol)?.changePct ?: item.changePct
+                }
+                ChartViewSortOption.CHANGE_ASC -> filtered.sortedBy { item ->
+                    QuoteHub.resolveLiveSnapshot(liveQuotes, item.symbol)?.changePct ?: item.changePct
+                }
+                ChartViewSortOption.TS_DESC -> filtered.sortedByDescending { item ->
+                    val liveTs = TechnicalScoreHub.resolve(hubScores, item.symbol, selectedTf.label)?.score
+                    liveTs ?: UnifiedScoreEngine.resolve(unifiedScores, item.symbol)?.tsScore ?: item.ts
+                }
+                ChartViewSortOption.MVG_DESC -> filtered.sortedByDescending { item ->
+                    val res = MasterVolumeGainerHub.resolve(mvgSnapshots, item.symbol, activeMvgTf)
+                    res?.score ?: -1
+                }
+                ChartViewSortOption.OSS_DESC -> filtered.sortedByDescending { item ->
+                    UnifiedScoreEngine.resolve(unifiedScores, item.symbol)?.ossScore ?: -1
+                }
+                ChartViewSortOption.FS_DESC -> filtered.sortedByDescending { item ->
+                    UnifiedScoreEngine.resolve(unifiedScores, item.symbol)?.fsScore ?: item.fs
+                }
+                ChartViewSortOption.RS_DESC -> filtered.sortedByDescending { item ->
+                    UnifiedScoreEngine.resolve(unifiedScores, item.symbol)?.rsScore ?: item.rs ?: -1
+                }
+                ChartViewSortOption.SS_DESC -> filtered.sortedByDescending { item ->
+                    UnifiedScoreEngine.resolve(unifiedScores, item.symbol)?.ssScore ?: -1
+                }
+                ChartViewSortOption.MS_DESC -> filtered.sortedByDescending { item ->
+                    UnifiedScoreEngine.resolve(unifiedScores, item.symbol)?.msScore ?: -1
+                }
+            }
+        }
+    }
 
     // Base single-fetch 5m (range=5d) cache per symbol + zero-network cached 1D candles for S/R
     val base5mCache = remember { mutableStateMapOf<String, List<OhlcCandle>>() }
@@ -4616,6 +4705,12 @@ fun TradingViewWideChartsList(
                     livePrice = item.ltp.takeIf { it > 0.0 },
                     includeVwap = true
                 )
+                MasterVolumeGainerHub.updateFromCandles(
+                    symbol = item.symbol,
+                    timeframe = MvgTimeframe.fromLabel(selectedTf.label) ?: MvgTimeframe.M5,
+                    candles = resampled,
+                    cascadeDerived = (selectedTf == MultiChartTimeframeOption.M5)
+                )
                 cacheKey to computed
             }.toMap()
         }
@@ -4626,14 +4721,14 @@ fun TradingViewWideChartsList(
 
     // Fetch real live 5m (range=5d) OHLCV candles AT MOST ONCE per symbol per IST session
     // strictly for visible viewport items (+ 2 prefetch buffer). Pause when app is backgrounded/screen off.
-    LaunchedEffect(uniqueItems, selectedTf, marketRepository, showEma50And200, cacheOnly) {
-        if (marketRepository == null || uniqueItems.isEmpty()) return@LaunchedEffect
+    LaunchedEffect(displayedItems, selectedTf, marketRepository, showEma50And200, cacheOnly) {
+        if (marketRepository == null || displayedItems.isEmpty()) return@LaunchedEffect
         snapshotFlow {
             val info = listState.layoutInfo
             val first = (info.visibleItemsInfo.firstOrNull()?.index ?: 0).coerceAtLeast(0)
-            val last = (info.visibleItemsInfo.lastOrNull()?.index ?: minOf(5, uniqueItems.lastIndex))
+            val last = (info.visibleItemsInfo.lastOrNull()?.index ?: minOf(5, displayedItems.lastIndex))
                 .plus(2)
-                .coerceAtMost(uniqueItems.lastIndex)
+                .coerceAtMost(displayedItems.lastIndex)
             first..last
         }
             .distinctUntilChanged()
@@ -4643,7 +4738,7 @@ fun TradingViewWideChartsList(
                 }
                 val toFetch = ArrayList<MultiModeStockItem>()
                 for (idx in range) {
-                    val item = uniqueItems.getOrNull(idx) ?: continue
+                    val item = displayedItems.getOrNull(idx) ?: continue
                     val cacheKey = "${item.symbol}|${selectedTf.label}|$showEma50And200"
                     if (!base5mCache.containsKey(item.symbol) || !candlesCache.containsKey(cacheKey)) {
                         toFetch.add(item)
@@ -4780,6 +4875,12 @@ fun TradingViewWideChartsList(
                                                 candles = resampled,
                                                 livePrice = item.ltp.takeIf { it > 0.0 },
                                                 includeVwap = true
+                                            )
+                                            MasterVolumeGainerHub.updateFromCandles(
+                                                symbol = item.symbol,
+                                                timeframe = MvgTimeframe.fromLabel(selectedTf.label) ?: MvgTimeframe.M5,
+                                                candles = resampled,
+                                                cascadeDerived = (selectedTf == MultiChartTimeframeOption.M5)
                                             )
                                             computed
                                         }
@@ -4961,6 +5062,214 @@ fun TradingViewWideChartsList(
             }
         }
 
+        // Toolbar row 3: Compact Symbol Search/Filter & Sort controls
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 2.dp)
+                .testTag("tv_chart_filter_sort_toolbar"),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (isSearchExpanded || chartSearchQuery.isNotEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                    border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 32.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = "Filter chart symbols",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Box(modifier = Modifier.weight(1f)) {
+                            if (chartSearchQuery.isEmpty()) {
+                                Text(
+                                    text = "Filter symbol or name...",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                    color = marketColors.subtleText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            BasicTextField(
+                                value = chartSearchQuery,
+                                onValueChange = { chartSearchQuery = it },
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                ),
+                                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("tv_chart_search_input")
+                            )
+                        }
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .size(22.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                                .clickable {
+                                    chartSearchQuery = ""
+                                    isSearchExpanded = false
+                                }
+                                .testTag("tv_chart_search_clear")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Clear search",
+                                tint = marketColors.subtleText,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                    }
+                }
+            } else {
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                    border = BorderStroke(0.75.dp, marketColors.cardBorder),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clickable { isSearchExpanded = true }
+                        .testTag("tv_chart_search_toggle")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = "Search symbols in Charts View",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(
+                            text = "Symbol (${displayedItems.size})",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.weight(1f))
+            }
+
+            Box {
+                val sortActive = selectedSort != ChartViewSortOption.DEFAULT
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = if (sortActive) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                    },
+                    border = BorderStroke(
+                        0.75.dp,
+                        if (sortActive) MaterialTheme.colorScheme.primary else marketColors.cardBorder
+                    ),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clickable { showSortMenu = true }
+                        .testTag("tv_chart_sort_button")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.SwapVert,
+                            contentDescription = "Sort charts",
+                            tint = if (sortActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(
+                            text = if (sortActive) selectedSort.shortLabel else "Sort",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 10.sp,
+                                fontWeight = if (sortActive) FontWeight.Bold else FontWeight.Medium
+                            ),
+                            color = if (sortActive) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.ArrowDropDown,
+                            contentDescription = null,
+                            tint = if (sortActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                }
+                DropdownMenu(
+                    expanded = showSortMenu,
+                    onDismissRequest = { showSortMenu = false },
+                    modifier = Modifier.testTag("tv_chart_sort_menu")
+                ) {
+                    ChartViewSortOption.entries.forEach { option ->
+                        val isSelected = selectedSort == option
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = option.menuLabel,
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                                    ),
+                                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                )
+                            },
+                            trailingIcon = if (isSelected) {
+                                {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = "Selected",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            } else null,
+                            onClick = {
+                                selectedSort = option
+                                showSortMenu = false
+                            },
+                            modifier = Modifier.testTag("tv_chart_sort_opt_${option.name.lowercase(Locale.US)}")
+                        )
+                    }
+                }
+            }
+        }
+
+        if (displayedItems.isEmpty() && chartSearchQuery.isNotBlank()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "No charts match \"$chartSearchQuery\"",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = marketColors.subtleText
+                )
+            }
+        } else {
         LazyColumn(
             state = listState,
             modifier = Modifier
@@ -4970,7 +5279,7 @@ fun TradingViewWideChartsList(
             contentPadding = PaddingValues(top = 2.dp, bottom = 14.dp)
         ) {
             items(
-                items = uniqueItems,
+                items = displayedItems,
                 key = { it.symbol },
                 contentType = { "tv_wide_chart_card" }
             ) { baseItem ->
@@ -5207,6 +5516,7 @@ fun TradingViewWideChartsList(
                     }
                 }
             }
+        }
         }
     }
 }

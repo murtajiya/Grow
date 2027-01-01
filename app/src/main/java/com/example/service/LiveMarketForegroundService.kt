@@ -582,11 +582,25 @@ class LiveMarketForegroundService : Service() {
                 BackgroundAlertMonitorStore.dispatchVolumeBreakoutNotifications(applicationContext, volEvents)
             }
 
-            val techStocks = dedupedPriceEligible.filter { it.metadata.symbol.trim().uppercase(Locale.US) in eligibleSymbols }
-            val techEvents = TechnicalLevelAlertEngine.evaluateLiveCrossovers(applicationContext, techStocks, nowMillis)
-            if (techEvents.isNotEmpty()) {
-                historyAdditions.addAll(TechnicalLevelAlertEngine.toHistoryItems(techEvents))
-                TechnicalLevelAlertEngine.dispatchNotifications(applicationContext, techEvents)
+            val portfolioNormSyms = runCatching {
+                prefs.portfolioHoldings.first()
+                    .map { com.example.data.repository.MasterVolumeGainerHub.normalizeSymbol(it.symbol) }
+                    .filter { it.isNotEmpty() }
+                    .toSet()
+            }.getOrDefault(emptySet())
+            val techStocks = if (portfolioNormSyms.isNotEmpty()) {
+                dedupedPriceEligible.filter {
+                    com.example.data.repository.MasterVolumeGainerHub.normalizeSymbol(it.metadata.symbol) in portfolioNormSyms
+                }
+            } else {
+                emptyList()
+            }
+            if (techStocks.isNotEmpty()) {
+                val techEvents = TechnicalLevelAlertEngine.evaluateLiveCrossovers(applicationContext, techStocks, nowMillis)
+                if (techEvents.isNotEmpty()) {
+                    historyAdditions.addAll(TechnicalLevelAlertEngine.toHistoryItems(techEvents))
+                    TechnicalLevelAlertEngine.dispatchNotifications(applicationContext, techEvents)
+                }
             }
         }
 

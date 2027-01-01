@@ -359,7 +359,7 @@ fun IntradayPulseApp(
                     cloudAlerts.forEach { mergedById[it.id] = it }
                     val merged = mergedById.values.sortedByDescending { it.createdAtMillis }
                     if (merged != localAlerts) {
-                        merged.forEach { prefsRepository.addPriceAlert(it) }
+                        prefsRepository.upsertPriceAlerts(merged)
                     }
                 }
             }
@@ -1222,6 +1222,11 @@ fun IntradayPulseApp(
             },
             onForcePushCloud = {
                 screenerViewModel.forcePushToCloud()
+            },
+            prefsRepository = prefsRepository,
+            onBackupRestored = {
+                screenerViewModel.forceSyncNow()
+                portfolioViewModel.retryCloudSync()
             }
         )
     }

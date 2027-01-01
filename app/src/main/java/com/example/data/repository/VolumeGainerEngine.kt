@@ -136,8 +136,12 @@ object VolumeGainerEngine {
     private const val WEIGHT_SMA_100 = 0.175
     private const val WEIGHT_SMA_200 = 0.175
 
-    private val computeScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val computeScope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Default + kotlinx.coroutines.CoroutineExceptionHandler { _, _ -> }
+    )
+    private val ioScope = CoroutineScope(
+        SupervisorJob() + Dispatchers.IO + kotlinx.coroutines.CoroutineExceptionHandler { _, _ -> }
+    )
     private val fetchSemaphore = Semaphore(MAX_CONCURRENT_FETCHES)
 
     private val _results = MutableStateFlow<Map<String, VolumeGainerResult>>(emptyMap())

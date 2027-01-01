@@ -968,7 +968,7 @@ private fun CompactAstRuleRow(
                             .testTag("ast_rule_op_${rule.id}")
                     ) {
                         Text(
-                            text = rule.operator.label,
+                            text = rule.operator.symbol,
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontSize = 10.5.sp,
                                 fontWeight = FontWeight.Bold

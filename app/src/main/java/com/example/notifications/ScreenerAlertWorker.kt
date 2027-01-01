@@ -251,17 +251,29 @@ class ScreenerAlertWorker(
                         BackgroundAlertMonitorStore.dispatchVolumeBreakoutNotifications(applicationContext, volEvents)
                     }
 
-                    val eligibleLive = dedupedPriceEligible.filter {
-                        it.metadata.symbol.trim().uppercase(java.util.Locale.US) in eligibleSymbols
+                    val portfolioNormSyms = runCatching {
+                        prefs.portfolioHoldings.first()
+                            .map { com.example.data.repository.MasterVolumeGainerHub.normalizeSymbol(it.symbol) }
+                            .filter { it.isNotEmpty() }
+                            .toSet()
+                    }.getOrDefault(emptySet())
+                    val portfolioLive = if (portfolioNormSyms.isNotEmpty()) {
+                        dedupedPriceEligible.filter {
+                            com.example.data.repository.MasterVolumeGainerHub.normalizeSymbol(it.metadata.symbol) in portfolioNormSyms
+                        }
+                    } else {
+                        emptyList()
                     }
-                    val techEvents = TechnicalLevelAlertEngine.evaluateLiveCrossovers(
-                        context = applicationContext,
-                        monitoredStocks = eligibleLive,
-                        nowMillis = nowMillis
-                    )
-                    if (techEvents.isNotEmpty()) {
-                        allHistoryAdditions.addAll(TechnicalLevelAlertEngine.toHistoryItems(techEvents))
-                        TechnicalLevelAlertEngine.dispatchNotifications(applicationContext, techEvents)
+                    if (portfolioLive.isNotEmpty()) {
+                        val techEvents = TechnicalLevelAlertEngine.evaluateLiveCrossovers(
+                            context = applicationContext,
+                            monitoredStocks = portfolioLive,
+                            nowMillis = nowMillis
+                        )
+                        if (techEvents.isNotEmpty()) {
+                            allHistoryAdditions.addAll(TechnicalLevelAlertEngine.toHistoryItems(techEvents))
+                            TechnicalLevelAlertEngine.dispatchNotifications(applicationContext, techEvents)
+                        }
                     }
                 }
 

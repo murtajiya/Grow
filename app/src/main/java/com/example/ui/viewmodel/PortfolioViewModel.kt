@@ -814,16 +814,32 @@ class PortfolioViewModel(
         }
     }
 
+    @Volatile
+    private var lastTabActivationSyncMillis: Long = 0L
+
+    @Volatile
+    private var lastTabActivationSymbolsHash: Int = 0
+
     fun onTabBecameActive() {
         val currentSymbols = latestHoldings.mapTo(LinkedHashSet(latestHoldings.size * 2)) {
             it.symbol.trim().uppercase()
         }
         if (currentSymbols.isEmpty()) return
-        val marketOpen = com.example.util.MarketHoursUtil.isIndianMarketOpen()
+        val now = System.currentTimeMillis()
+        val symHash = currentSymbols.hashCode()
+        val withinCooldown = symHash == lastTabActivationSymbolsHash &&
+            (now - lastTabActivationSyncMillis) < 25_000L
         if (quoteHub != null) {
             quoteHub.setActiveTab(QuoteHub.ActiveTab.PORTFOLIO, currentSymbols)
+            if (withinCooldown) return
+            lastTabActivationSyncMillis = now
+            lastTabActivationSymbolsHash = symHash
+            val marketOpen = com.example.util.MarketHoursUtil.isIndianMarketOpen(now)
             quoteHub.triggerImmediatePoll(extraSymbols = currentSymbols, forceRefresh = marketOpen)
         } else {
+            if (withinCooldown) return
+            lastTabActivationSyncMillis = now
+            lastTabActivationSymbolsHash = symHash
             viewModelScope.launch(Dispatchers.IO) {
                 revalidatePortfolioSymbols(currentSymbols, forceRefresh = true)
             }

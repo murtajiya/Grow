@@ -39,12 +39,12 @@ enum class AstMatchMode(val label: String, val shortLabel: String) {
 
 @Serializable
 enum class CompareOp(val symbol: String, val label: String) {
-    GT(">", "Greater than"),
-    GTE(">=", "Greater than or equal"),
-    LT("<", "Less than"),
-    LTE("<=", "Less than or equal"),
-    EQ("==", "Equals"),
-    NEQ("!=", "Not equals"),
+    GT(">", ">"),
+    GTE("≥", "≥"),
+    LT("<", "<"),
+    LTE("≤", "≤"),
+    EQ("=", "="),
+    NEQ("≠", "≠"),
     CROSSES_ABOVE("↗", "Crosses above"),
     CROSSES_BELOW("↘", "Crosses below")
 }
@@ -233,15 +233,51 @@ object AstIndicatorCatalog {
         AstIndicatorMeta("return_3y", "RS 3Y (%)", category = "Returns", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 20.0, aliases = listOf("3 year return")),
         AstIndicatorMeta("return_5y", "RS 5Y (%)", category = "Returns", defaultTimeframe = AstTimeframe.LATEST, supportsOffset = false, defaultThreshold = 30.0, aliases = listOf("5 year return")),
 
-        // ── Volume Gainer MTF (Single Configurable Indicator) ───────────────────────
+        // ── Master Volume Gainer (Single Configurable MTF Indicator) ───────────────
         AstIndicatorMeta(
-            key = UnifiedIndicatorRegistry.CANONICAL_VG_KEY,
-            label = UnifiedIndicatorRegistry.CANONICAL_VG_LABEL,
-            category = UnifiedIndicatorRegistry.CANONICAL_VG_CATEGORY,
+            key = UnifiedIndicatorRegistry.CANONICAL_MVG_KEY,
+            label = UnifiedIndicatorRegistry.CANONICAL_MVG_LABEL,
+            category = UnifiedIndicatorRegistry.CANONICAL_MVG_CATEGORY,
             defaultTimeframe = AstTimeframe.M15,
             supportsOffset = true,
             defaultThreshold = 60.0,
-            aliases = UnifiedIndicatorRegistry.VG_ALIASES
+            aliases = UnifiedIndicatorRegistry.MVG_ALIASES
+        ),
+        AstIndicatorMeta(
+            key = "mvg_bullish",
+            label = "MVG Bullish Score",
+            category = UnifiedIndicatorRegistry.CANONICAL_MVG_CATEGORY,
+            defaultTimeframe = AstTimeframe.M15,
+            supportsOffset = true,
+            defaultThreshold = 60.0,
+            aliases = listOf("mvg", "bullish", "buying surge", "volume gainer")
+        ),
+        AstIndicatorMeta(
+            key = "mvg_bearish",
+            label = "MVG Bearish Score",
+            category = UnifiedIndicatorRegistry.CANONICAL_MVG_CATEGORY,
+            defaultTimeframe = AstTimeframe.M15,
+            supportsOffset = true,
+            defaultThreshold = 60.0,
+            aliases = listOf("mvg", "bearish", "selling surge", "distribution")
+        ),
+        AstIndicatorMeta(
+            key = "mvg_pressure",
+            label = "MVG Pressure Status (-2..+2)",
+            category = UnifiedIndicatorRegistry.CANONICAL_MVG_CATEGORY,
+            defaultTimeframe = AstTimeframe.M15,
+            supportsOffset = true,
+            defaultThreshold = 1.0,
+            aliases = listOf("mvg", "pressure", "buying", "selling", "strong buying", "strong selling", "neutral")
+        ),
+        AstIndicatorMeta(
+            key = "mvg_confidence",
+            label = "MVG Data Confidence (1–3)",
+            category = UnifiedIndicatorRegistry.CANONICAL_MVG_CATEGORY,
+            defaultTimeframe = AstTimeframe.M15,
+            supportsOffset = true,
+            defaultThreshold = 2.0,
+            aliases = listOf("mvg", "confidence", "reliability", "data quality")
         ),
 
         // ── Price Sources (OHLC & Derived) ──────────────────────────────────────────

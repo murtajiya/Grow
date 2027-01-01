@@ -1177,6 +1177,9 @@ class UserPreferencesRepository(private val context: Context) {
         }
     }
 
+    fun exportTableAndUiPreferencesSnapshot(): Map<String, String> =
+        fastStore.exportTableAndUiPreferencesSnapshot()
+
     suspend fun applyFullBackupRestore(
         portfolioHoldings: List<PortfolioHolding>,
         watchlistSymbols: Set<String>,
@@ -1190,27 +1193,71 @@ class UserPreferencesRepository(private val context: Context) {
         growAutoRefreshAfterHours: Boolean,
         screenerAlertIds: Set<String>,
         activeScreenerNewStockAlertsEnabled: Boolean,
-        priceAlerts: List<StockPriceAlert>
+        priceAlerts: List<StockPriceAlert>,
+        newStocksWatchlist: List<NewDetectedStockEntry>? = null,
+        themeModeKey: String? = null,
+        dataSaverEnabled: Boolean? = null,
+        liveBackgroundSyncEnabled: Boolean? = null,
+        tableAndUiPrefsSnapshot: Map<String, String>? = null,
+        replaceTableAndUiPrefs: Boolean = true
     ) {
+        val sanitizedSaved = com.example.domain.indicator.pinAndNormalizeMasterScreener(
+            savedScreeners.map { it.sanitizedForActiveConditions() }
+        )
+        val sanitizedBuiltIns = builtInConfigs.mapValues { (_, v) -> v.sanitizedForActiveConditions() }
+        val resolvedThemeMode = com.example.ui.theme.AppThemeMode.fromStorageKey(
+            raw = themeModeKey,
+            fallbackDark = isDarkTheme
+        )
+        val filteredAlertIds = screenerAlertIds - com.example.domain.indicator.MASTER_QUALITY_SCREENER_ID
+
+        if (tableAndUiPrefsSnapshot != null) {
+            fastStore.importTableAndUiPreferencesSnapshot(
+                snapshot = tableAndUiPrefsSnapshot,
+                replaceAll = replaceTableAndUiPrefs
+            )
+        }
+        fastStore.savePortfolioHoldings(portfolioHoldings)
+        fastStore.saveWatchlistSymbols(watchlistSymbols)
+        fastStore.saveSavedScreeners(sanitizedSaved)
+        fastStore.saveBuiltInConfigs(sanitizedBuiltIns)
+        fastStore.saveThemeMode(resolvedThemeMode.storageKey)
+        fastStore.saveDarkTheme(resolvedThemeMode.isDark)
+        if (newStocksWatchlist != null) {
+            fastStore.saveNewStocksWatchlist(newStocksWatchlist)
+        }
+        if (dataSaverEnabled != null) {
+            fastStore.saveDataSaverEnabled(dataSaverEnabled)
+        }
+        if (liveBackgroundSyncEnabled != null) {
+            fastStore.saveLiveBackgroundSyncEnabled(liveBackgroundSyncEnabled)
+        }
+
         context.dataStore.edit { prefs ->
             prefs[Keys.PORTFOLIO_HOLDINGS_JSON] = json.encodeToString(portfolioHoldings)
             prefs[Keys.WATCHLIST_SYMBOLS] = watchlistSymbols
-            prefs[Keys.SAVED_SCREENERS_JSON] = json.encodeToString(
-                savedScreeners.map { it.sanitizedForActiveConditions() }
-            )
-            prefs[Keys.BUILT_IN_CONFIGS_JSON] = json.encodeToString(
-                builtInConfigs.values.map { it.sanitizedForActiveConditions() }
-            )
+            prefs[Keys.SAVED_SCREENERS_JSON] = json.encodeToString(sanitizedSaved)
+            prefs[Keys.BUILT_IN_CONFIGS_JSON] = json.encodeToString(sanitizedBuiltIns.values.toList())
             prefs[Keys.DELETED_BUILT_IN_TABS] = deletedBuiltInTabs.map { it.name }.toSet()
-            prefs[Keys.DARK_THEME] = isDarkTheme
+            prefs[Keys.DARK_THEME] = resolvedThemeMode.isDark
+            prefs[Keys.THEME_MODE] = resolvedThemeMode.storageKey
             prefs[Keys.CHART_INDICATOR_SETTINGS_JSON] = json.encodeToString(chartIndicatorSettings)
             prefs[Keys.CHART_STYLE] = chartIndicatorSettings.resolvedChartStyle().name
             prefs[Keys.GROW_AUTO_REFRESH_ENABLED] = growAutoRefreshEnabled
             prefs[Keys.GROW_AUTO_REFRESH_INTERVAL_SEC] = growAutoRefreshIntervalSec.coerceIn(2, 60)
             prefs[Keys.GROW_AUTO_REFRESH_AFTER_HOURS] = growAutoRefreshAfterHours
-            prefs[Keys.SCREENER_ALERT_IDS] = screenerAlertIds - com.example.domain.indicator.MASTER_QUALITY_SCREENER_ID
+            prefs[Keys.SCREENER_ALERT_IDS] = filteredAlertIds
             prefs[Keys.ACTIVE_SCREENER_NEW_STOCK_ALERTS] = activeScreenerNewStockAlertsEnabled
             prefs[Keys.PRICE_ALERTS_JSON] = json.encodeToString(priceAlerts)
+            if (newStocksWatchlist != null) {
+                prefs[Keys.NEW_STOCKS_WATCHLIST_JSON] = json.encodeToString(newStocksWatchlist)
+            }
+            if (dataSaverEnabled != null) {
+                prefs[Keys.DATA_SAVER_ENABLED] = dataSaverEnabled
+            }
+            if (liveBackgroundSyncEnabled != null) {
+                prefs[Keys.LIVE_BACKGROUND_SYNC_ENABLED] = liveBackgroundSyncEnabled
+            }
         }
     }
 
@@ -1220,6 +1267,17 @@ class UserPreferencesRepository(private val context: Context) {
             current.removeAll { it.id == alert.id }
             current.add(0, alert)
             prefs[Keys.PRICE_ALERTS_JSON] = json.encodeToString(current)
+        }
+    }
+
+    suspend fun upsertPriceAlerts(alerts: List<StockPriceAlert>) {
+        if (alerts.isEmpty()) return
+        context.dataStore.edit { prefs ->
+            val mergedById = LinkedHashMap<String, StockPriceAlert>()
+            decodePriceAlerts(prefs[Keys.PRICE_ALERTS_JSON]).forEach { mergedById[it.id] = it }
+            alerts.forEach { mergedById[it.id] = it }
+            val merged = mergedById.values.sortedByDescending { it.createdAtMillis }
+            prefs[Keys.PRICE_ALERTS_JSON] = json.encodeToString(merged)
         }
     }
 

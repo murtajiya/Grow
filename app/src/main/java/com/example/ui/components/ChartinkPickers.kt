@@ -655,17 +655,29 @@ fun ChartinkOperatorMenu(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = op.label,
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = if (op == currentOperator) FontWeight.Bold else FontWeight.Normal,
+                            text = op.symbol,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = if (op == currentOperator) FontWeight.ExtraBold else FontWeight.SemiBold,
                             color = if (op == currentOperator) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                         )
-                        Text(
-                            text = op.symbol,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = marketColors.subtleText,
-                            modifier = Modifier.padding(start = 10.dp)
-                        )
+                        val hintText = when (op) {
+                            CompareOp.GT -> "Greater"
+                            CompareOp.GTE -> "At least"
+                            CompareOp.LT -> "Less"
+                            CompareOp.LTE -> "At most"
+                            CompareOp.EQ -> "Equal"
+                            CompareOp.NEQ -> "Not equal"
+                            CompareOp.CROSSES_ABOVE -> "↗"
+                            CompareOp.CROSSES_BELOW -> "↘"
+                        }
+                        if (hintText != op.symbol) {
+                            Text(
+                                text = hintText,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = marketColors.subtleText,
+                                modifier = Modifier.padding(start = 10.dp)
+                            )
+                        }
                     }
                 },
                 onClick = {

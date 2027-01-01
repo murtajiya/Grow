@@ -352,7 +352,11 @@ class QuoteHub(
     private val appContext: Context,
     private val marketRepository: MarketRepository,
     private val prefsRepository: UserPreferencesRepository,
-    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope: CoroutineScope = CoroutineScope(
+        SupervisorJob() + Dispatchers.IO + kotlinx.coroutines.CoroutineExceptionHandler { _, t ->
+            Log.w(TAG, "QuoteHub scope error: ${t.message}")
+        }
+    )
 ) {
     enum class ActiveTab {
         SCREENER,
@@ -373,7 +377,11 @@ class QuoteHub(
     private val _newStockAlertEvents = MutableSharedFlow<HubScreenerAlertEvent>(extraBufferCapacity = 32)
     val newStockAlertEvents: SharedFlow<HubScreenerAlertEvent> = _newStockAlertEvents.asSharedFlow()
 
-    private val evalScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val evalScope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Default + kotlinx.coroutines.CoroutineExceptionHandler { _, t ->
+            Log.w(TAG, "QuoteHub eval error: ${t.message}")
+        }
+    )
     private val evalMutex = Mutex()
     private val priceAlertCooldownMap = ConcurrentHashMap<String, Long>()
 
@@ -783,7 +791,13 @@ class QuoteHub(
             quotes
                 .collect { quotesMap ->
                     if (quotesMap.isEmpty()) return@collect
-                    evaluateArmedScreenersAndPriceAlerts(quotesMap.values.toList())
+                    try {
+                        evaluateArmedScreenersAndPriceAlerts(quotesMap.values.toList())
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (t: Throwable) {
+                        Log.w(TAG, "Alert evaluation failed safely: ${t.message}")
+                    }
                 }
         }
 
@@ -1343,23 +1357,27 @@ class QuoteHub(
                 }
             }
 
-            // 4. Technical Level Alerts (VWAP & Daily Pivots) — strictly per-stock verified LIVE quotes only
+            // 4. Technical Level Alerts (VWAP, Support/Resistance, Daily Pivots) — strictly restricted to Portfolio holdings
+            val portfolioNormSyms = latestPortfolioSymbols
+                .map { MasterVolumeGainerHub.normalizeSymbol(it) }
+                .filter { it.isNotEmpty() }
+                .toSet()
             val techMinInterval = if (GrowApplication.isScreenInteractive() && !isPowerConstrainedBg) {
                 TECHNICAL_ALERT_SCREEN_ON_MS
             } else {
                 TECHNICAL_ALERT_SCREEN_OFF_MS
             }
-            if (eligibleSymbolsBuilder.isNotEmpty() &&
+            if (portfolioNormSyms.isNotEmpty() &&
                 (lastTechnicalAlertEvalMillis == 0L || (nowMillis - lastTechnicalAlertEvalMillis) >= techMinInterval)
             ) {
                 lastTechnicalAlertEvalMillis = nowMillis
-                val eligibleLiveStocks = priceAlertEligibleStocks.filter {
-                    it.metadata.symbol.trim().uppercase(Locale.US) in eligibleSymbolsBuilder
+                val portfolioLiveStocks = priceAlertEligibleStocks.filter {
+                    MasterVolumeGainerHub.normalizeSymbol(it.metadata.symbol) in portfolioNormSyms
                 }
-                if (eligibleLiveStocks.isNotEmpty()) {
+                if (portfolioLiveStocks.isNotEmpty()) {
                     val techEvents = TechnicalLevelAlertEngine.evaluateLiveCrossovers(
                         context = appContext,
-                        monitoredStocks = eligibleLiveStocks,
+                        monitoredStocks = portfolioLiveStocks,
                         nowMillis = nowMillis
                     )
                     if (techEvents.isNotEmpty()) {
@@ -1720,6 +1738,9 @@ class QuoteHub(
         runCatching {
             UnifiedVolumeGainerEngine.updateFromStocks(freshBatch)
         }
+        runCatching {
+            MasterVolumeGainerHub.updateFromStocksAsync(freshBatch)
+        }
         val activeGlobalVgTf = UnifiedVolumeGainerEngine.globalTimeframe.value
         val uvgSnapshotMap = UnifiedVolumeGainerEngine.snapshots.value
 
@@ -1741,6 +1762,7 @@ class QuoteHub(
             ChartTimeframe.D1 -> 86400L
             ChartTimeframe.W1 -> 604800L
         }
+        val range52WUpdates = ArrayList<Triple<String, Double, Double>>(freshBatch.size)
         for (stock in freshBatch) {
             val fullSym = stock.metadata.symbol.trim().uppercase(Locale.US)
             val baseTicker = fullSym.substringAfter(':').substringBefore('.')
@@ -1800,14 +1822,13 @@ class QuoteHub(
             )
             nextQuotes[fullSym] = updatedStock
             if (stock.week52High > 0.0 && stock.week52Low > 0.0) {
-                AtomicMarketSnapshotHub.record52WeekRange(
-                    symbol = fullSym,
-                    high52W = stock.week52High,
-                    low52W = stock.week52Low,
-                    updatedAtMillis = fetchedAtMillis
-                )
+                range52WUpdates.add(Triple(fullSym, stock.week52High, stock.week52Low))
             }
             UnifiedScoreEngine.invalidate(fullSym)
+        }
+
+        if (range52WUpdates.isNotEmpty()) {
+            AtomicMarketSnapshotHub.record52WeekRangesBatch(range52WUpdates, fetchedAtMillis)
         }
 
         // Single atomic emission for Price + TS + VG% + latest candle tail

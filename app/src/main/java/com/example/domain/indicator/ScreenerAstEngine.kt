@@ -251,8 +251,14 @@ object ScreenerAstEngine {
         val effectiveKey = if (legacyVgTf != null || k == "vg") {
             com.example.domain.model.UnifiedIndicatorRegistry.CANONICAL_VG_KEY
         } else k
+        val isMvgKey = effectiveKey == com.example.domain.model.UnifiedIndicatorRegistry.CANONICAL_MVG_KEY ||
+            effectiveKey == "mvg_score" || effectiveKey == "mvg_bullish" ||
+            effectiveKey == "mvg_bearish" || effectiveKey == "mvg_pressure" ||
+            effectiveKey == "mvg_confidence"
         val effectiveTimeframe = when {
             legacyVgTf != null -> legacyVgTf
+            isMvgKey && timeframe == AstTimeframe.LATEST ->
+                com.example.data.repository.MasterVolumeGainerHub.globalTimeframe.value.toChartTimeframe().toAstTimeframeSafe()
             effectiveKey == com.example.domain.model.UnifiedIndicatorRegistry.CANONICAL_VG_KEY && timeframe == AstTimeframe.LATEST ->
                 com.example.data.repository.UnifiedVolumeGainerEngine.globalTimeframe.value.toChartTimeframe().toAstTimeframeSafe()
             else -> timeframe

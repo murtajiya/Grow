@@ -54,7 +54,11 @@ class GrowApplication : Application(), ViewModelStoreOwner {
 
     override val viewModelStore: ViewModelStore = ViewModelStore()
 
-    private val appInitScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val appInitScope = CoroutineScope(
+        SupervisorJob() + Dispatchers.IO + kotlinx.coroutines.CoroutineExceptionHandler { _, t ->
+            android.util.Log.w("GrowApplication", "Background init error: ${t.message}")
+        }
+    )
     private val chartinkHostLock = Any()
 
     @Volatile
@@ -192,6 +196,7 @@ class GrowApplication : Application(), ViewModelStoreOwner {
             runCatching { FastLocalStateStore.clearLegacyGitHubGistPrefs(applicationContext) }
             runCatching { com.example.service.DailyMaintenanceScheduler.scheduleDaily(applicationContext) }
             runCatching { clearLegacyBrokerCredentials() }
+            kotlinx.coroutines.delay(2_000L)
             runCatching { masterQualityRepository.recalculateAllCachedScores(emptyList()) }
         }
     }

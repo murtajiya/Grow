@@ -5,6 +5,7 @@ import com.example.domain.indicator.MvgSymbolSnapshot
 import com.example.domain.indicator.StockScores
 import com.example.domain.indicator.UnifiedScoreEngine
 import com.example.domain.model.OhlcCandle
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -16,6 +17,7 @@ import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
@@ -50,9 +52,12 @@ data class Cached52WeekRange(
  */
 object AtomicMarketSnapshotHub {
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, _ -> }
+    )
 
     private val dataVersionFlow = MutableStateFlow(0L)
+    private val rangesLock = Any()
     private val ranges52WCache = ConcurrentHashMap<String, Cached52WeekRange>(512)
     private val _ranges52W = MutableStateFlow<Map<String, Cached52WeekRange>>(emptyMap())
     val ranges52W: StateFlow<Map<String, Cached52WeekRange>> = _ranges52W
@@ -78,13 +83,50 @@ object AtomicMarketSnapshotHub {
         low52W: Double,
         updatedAtMillis: Long = System.currentTimeMillis()
     ) {
+        if (merge52WeekRange(symbol, high52W, low52W, updatedAtMillis)) {
+            synchronized(rangesLock) {
+                _ranges52W.value = HashMap(ranges52WCache)
+            }
+            notifyDataUpdated()
+        }
+    }
+
+    /**
+     * Batch-merges 52W High/Low ranges and publishes at most ONE immutable map snapshot
+     * and ONE version increment instead of one per symbol.
+     */
+    fun record52WeekRangesBatch(
+        entries: List<Triple<String, Double, Double>>,
+        updatedAtMillis: Long = System.currentTimeMillis()
+    ) {
+        if (entries.isEmpty()) return
+        var anyChanged = false
+        for ((symbol, high52W, low52W) in entries) {
+            if (merge52WeekRange(symbol, high52W, low52W, updatedAtMillis)) {
+                anyChanged = true
+            }
+        }
+        if (anyChanged) {
+            synchronized(rangesLock) {
+                _ranges52W.value = HashMap(ranges52WCache)
+            }
+            notifyDataUpdated()
+        }
+    }
+
+    private fun merge52WeekRange(
+        symbol: String,
+        high52W: Double,
+        low52W: Double,
+        updatedAtMillis: Long
+    ): Boolean {
         val norm = normalize(symbol)
-        if (norm.isEmpty()) return
-        val validHigh = high52W.takeIf { it.isFinite() && it > 0.0 } ?: return
-        val validLow = low52W.takeIf { it.isFinite() && it > 0.0 && it <= validHigh } ?: return
+        if (norm.isEmpty()) return false
+        val validHigh = high52W.takeIf { it.isFinite() && it > 0.0 } ?: return false
+        val validLow = low52W.takeIf { it.isFinite() && it > 0.0 && it <= validHigh } ?: return false
         val existing = ranges52WCache[norm]
         if (existing != null && existing.high52W == validHigh && existing.low52W == validLow) {
-            return
+            return false
         }
         val mergedHigh = if (existing != null && updatedAtMillis - existing.updatedAtMillis < 12 * 3600_000L) {
             maxOf(existing.high52W, validHigh)
@@ -101,10 +143,9 @@ object AtomicMarketSnapshotHub {
             low52W = mergedLow,
             updatedAtMillis = updatedAtMillis
         )
-        if (existing == next) return
+        if (existing == next) return false
         ranges52WCache[norm] = next
-        _ranges52W.value = HashMap(ranges52WCache)
-        notifyDataUpdated()
+        return true
     }
 
     fun record52WeekRangeFromCandles(
@@ -149,7 +190,7 @@ object AtomicMarketSnapshotHub {
      * Triggers one atomic invalidation bump after QuoteHub / Room / candle caches update.
      */
     fun notifyDataUpdated() {
-        dataVersionFlow.value = dataVersionFlow.value + 1L
+        dataVersionFlow.update { it + 1L }
     }
 
     private data class CoreFlowTuple(

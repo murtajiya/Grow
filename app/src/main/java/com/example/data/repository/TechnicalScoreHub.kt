@@ -63,7 +63,9 @@ object TechnicalScoreHub {
     val TIMEFRAME_ORDER: List<String> = MultiTimeframeTechnicalCalculator.TIMEFRAME_ORDER
     val EMA_QUICK_PERIODS: IntArray = intArrayOf(5, 10, 20, 30, 50, 100, 200)
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Default + kotlinx.coroutines.CoroutineExceptionHandler { _, _ -> }
+    )
     private val _scores = MutableStateFlow<Map<String, TechnicalScoreResult>>(emptyMap())
     val scores: StateFlow<Map<String, TechnicalScoreResult>> = _scores.asStateFlow()
     val scoresFlow: StateFlow<Map<String, TechnicalScoreResult>> get() = scores
@@ -90,7 +92,8 @@ object TechnicalScoreHub {
             quotesFlow
                 .collect { quotesMap ->
                     if (quotesMap.isEmpty()) return@collect
-                    processStockBatch(quotesMap.values.toList())
+                    runCatching { processStockBatch(quotesMap.values.toList()) }
+                        .onFailure { if (it is CancellationException) throw it }
                     delay(QUOTE_REACT_THROTTLE_MS)
                 }
         }

@@ -345,6 +345,66 @@ class FastLocalStateStore(context: Context) {
         snapshotPrefs.edit().putString(KEY_ANALYST_RATINGS_JSON, rawJson).apply()
     }
 
+    /**
+     * Exports all table column orders, visibility sets, sub-metric selections, view modes,
+     * and UI settings stored in `themePrefs` as typed key/value strings (`s:`, `b:`, `i:`, `f:`, `l:`).
+     */
+    fun exportTableAndUiPreferencesSnapshot(): Map<String, String> {
+        val out = LinkedHashMap<String, String>()
+        for ((key, value) in themePrefs.all) {
+            if (value == null) continue
+            val encoded = when (value) {
+                is Boolean -> "b:$value"
+                is Int -> "i:$value"
+                is Long -> "l:$value"
+                is Float -> "f:$value"
+                is String -> "s:$value"
+                else -> continue
+            }
+            out[key] = encoded
+        }
+        return out
+    }
+
+    /**
+     * Restores table column orders, visibility sets, sub-metric selections, view modes,
+     * and UI settings into `themePrefs`.
+     * When [replaceAll] is true, existing table/UI keys are cleared before applying [snapshot].
+     * When [replaceAll] is false (merge), only keys present in [snapshot] are updated.
+     */
+    fun importTableAndUiPreferencesSnapshot(snapshot: Map<String, String>, replaceAll: Boolean) {
+        if (snapshot.isEmpty() && !replaceAll) return
+        val editor = themePrefs.edit()
+        if (replaceAll) {
+            editor.clear()
+        }
+        for ((key, encoded) in snapshot) {
+            if (key.isBlank()) continue
+            when {
+                encoded.startsWith("b:") -> {
+                    encoded.removePrefix("b:").toBooleanStrictOrNull()?.let { editor.putBoolean(key, it) }
+                }
+                encoded.startsWith("i:") -> {
+                    encoded.removePrefix("i:").toIntOrNull()?.let { editor.putInt(key, it) }
+                }
+                encoded.startsWith("l:") -> {
+                    encoded.removePrefix("l:").toLongOrNull()?.let { editor.putLong(key, it) }
+                }
+                encoded.startsWith("f:") -> {
+                    encoded.removePrefix("f:").toFloatOrNull()?.let { editor.putFloat(key, it) }
+                }
+                encoded.startsWith("s:") -> {
+                    editor.putString(key, encoded.removePrefix("s:"))
+                }
+                else -> {
+                    // Graceful plain-string fallback for legacy keys
+                    editor.putString(key, encoded)
+                }
+            }
+        }
+        editor.apply()
+    }
+
     companion object {
         private const val THEME_PREFS_NAME = "grow_theme_pref_v1"
         private const val SNAPSHOT_PREFS_NAME = "grow_last_market_snapshot_v1"

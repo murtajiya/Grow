@@ -119,7 +119,9 @@ object AnalystRatingHub {
     const val MAX_FRESHNESS_AGE_MS: Long = 90L * 24L * 60L * 60L * 1000L
     private const val MAX_PERSISTED_ITEMS = 3000
 
-    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val ioScope = CoroutineScope(
+        SupervisorJob() + Dispatchers.IO + kotlinx.coroutines.CoroutineExceptionHandler { _, _ -> }
+    )
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = false

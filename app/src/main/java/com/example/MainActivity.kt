@@ -64,13 +64,15 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         configureAppCheck(this, intent)
         val app = GrowApplication.from(applicationContext)
-        lifecycleScope.launch(Dispatchers.IO) {
-            runCatching { PriceAlertNotifier.ensureChannel(applicationContext) }
-            runCatching { ScreenerAlertNotifier.ensureChannel(applicationContext) }
-            runCatching { com.example.service.LiveMarketForegroundService.ensureChannel(applicationContext) }
-            runCatching { AtlasLiveAlertStore.initIfNeeded(applicationContext) }
-            runCatching { com.example.data.local.AiStockCacheStore.initIfNeeded(applicationContext) }
-            runCatching { FastLocalStateStore.clearLegacyGitHubGistPrefs(applicationContext) }
+        if (app == null) {
+            lifecycleScope.launch(Dispatchers.IO) {
+                runCatching { PriceAlertNotifier.ensureChannel(applicationContext) }
+                runCatching { ScreenerAlertNotifier.ensureChannel(applicationContext) }
+                runCatching { com.example.service.LiveMarketForegroundService.ensureChannel(applicationContext) }
+                runCatching { AtlasLiveAlertStore.initIfNeeded(applicationContext) }
+                runCatching { com.example.data.local.AiStockCacheStore.initIfNeeded(applicationContext) }
+                runCatching { FastLocalStateStore.clearLegacyGitHubGistPrefs(applicationContext) }
+            }
         }
         pendingAlertSymbolState.value = intent?.getStringExtra(PriceAlertNotifier.EXTRA_ALERT_SYMBOL)
         enableEdgeToEdge()

@@ -7,10 +7,18 @@ import com.example.domain.indicator.MvgSymbolSnapshot
 import com.example.domain.indicator.MvgTimeframe
 import com.example.domain.indicator.MvgWeights
 import com.example.domain.model.ChartTimeframe
+import com.example.domain.model.IntradayStock
 import com.example.domain.model.OhlcCandle
+import com.example.domain.model.PriceIndicatorTimeframe
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import java.util.Calendar
 import java.util.Locale
 import java.util.TimeZone
@@ -29,9 +37,19 @@ object MasterVolumeGainerHub {
     private const val IST_OFFSET_SEC = 19_800L
     private const val NSE_OPEN_SEC = 9 * 3600L + 15 * 60L
 
+    private val cacheLock = Any()
     private val cache = ConcurrentHashMap<String, MvgSymbolSnapshot>(256)
+    private val lastSeriesSignatureByKey = ConcurrentHashMap<String, String>(512)
     private val _snapshots = MutableStateFlow<Map<String, MvgSymbolSnapshot>>(emptyMap())
     val snapshots: StateFlow<Map<String, MvgSymbolSnapshot>> = _snapshots.asStateFlow()
+
+    private val computeScope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, _ -> }
+    )
+    private val asyncBatchRunning = AtomicBoolean(false)
+
+    @Volatile
+    private var pendingAsyncBatch: List<IntradayStock>? = null
 
     private val _globalTimeframe = MutableStateFlow(MvgTimeframe.M15)
     val globalTimeframe: StateFlow<MvgTimeframe> = _globalTimeframe.asStateFlow()
@@ -66,6 +84,7 @@ object MasterVolumeGainerHub {
 
     fun setWeights(weights: MvgWeights) {
         activeWeights = weights.normalized()
+        lastSeriesSignatureByKey.clear()
     }
 
     fun getWeights(): MvgWeights = activeWeights
@@ -88,6 +107,14 @@ object MasterVolumeGainerHub {
      * in the shared cache under `(normalizedSymbol, timeframe)`, and emits an updated snapshot.
      * Call on `Dispatchers.Default` for large batches.
      */
+    private fun seriesSignature(candles: List<OhlcCandle>): String {
+        val size = candles.size
+        if (size == 0) return "0"
+        val first = candles.first()
+        val last = candles.last()
+        return "$size|${first.timestampSec}|${last.timestampSec}|${last.close.toBits()}|${last.volume}|${activeWeights.hashCode()}"
+    }
+
     fun updateFromCandles(
         symbol: String,
         timeframe: MvgTimeframe,
@@ -98,6 +125,12 @@ object MasterVolumeGainerHub {
         val norm = normalizeSymbol(symbol)
         if (norm.isEmpty()) {
             return MvgResult.unavailable(symbol, timeframe, computedAtMillis = referenceTimeMillis)
+        }
+        val sigKey = "$norm|${timeframe.key}|${if (cascadeDerived) 1 else 0}"
+        val sig = seriesSignature(candles)
+        val existingCached = resolve(cache, norm, timeframe)
+        if (existingCached != null && lastSeriesSignatureByKey[sigKey] == sig) {
+            return existingCached
         }
         val result = MasterVolumeGainerEngine.compute(
             symbol = norm,
@@ -134,6 +167,7 @@ object MasterVolumeGainerHub {
             }
         }
         publishResults(norm, batch)
+        lastSeriesSignatureByKey[sigKey] = sig
         return result
     }
 
@@ -217,6 +251,197 @@ object MasterVolumeGainerHub {
         }
     }
 
+    /**
+     * Non-blocking conflated wrapper used by live quote pipelines ([QuoteHub]) so MVG
+     * calculations never stall live price emissions or UI frames.
+     */
+    fun updateFromStocksAsync(stocks: List<IntradayStock>) {
+        if (stocks.isEmpty()) return
+        pendingAsyncBatch = stocks
+        if (!asyncBatchRunning.compareAndSet(false, true)) return
+        computeScope.launch {
+            try {
+                while (true) {
+                    val next = pendingAsyncBatch ?: break
+                    pendingAsyncBatch = null
+                    runCatching {
+                        updateFromStocks(next)
+                    }.onFailure { err ->
+                        if (err is CancellationException) throw err
+                    }
+                }
+            } finally {
+                asyncBatchRunning.set(false)
+                if (pendingAsyncBatch != null) {
+                    val remaining = pendingAsyncBatch
+                    pendingAsyncBatch = null
+                    if (!remaining.isNullOrEmpty()) {
+                        updateFromStocksAsync(remaining)
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Batch-computes MVG for every stock in [stocks] using ONLY real cached OHLCV candle series
+     * already attached to each [IntradayStock] (`candlesByTimeframe`, `candlesByPriceTimeframe`,
+     * and `candles`), publishing a single atomic StateFlow update with **0 extra network calls**.
+     */
+    fun updateFromStocks(stocks: List<IntradayStock>) {
+        if (stocks.isEmpty()) return
+        var anyChanged = false
+        for (stock in stocks) {
+            try {
+                val norm = normalizeSymbol(stock.metadata.symbol)
+                if (norm.isEmpty()) continue
+                val batchSigKey = "$norm|BATCH"
+                val sig = buildString(96) {
+                    append(activeWeights.hashCode()).append(':')
+                    append(stock.candles.size).append('|').append(stock.candles.lastOrNull()?.timestampSec ?: 0L).append('|')
+                    append(stock.candles.lastOrNull()?.volume ?: 0L).append(':')
+                    for ((tf, list) in stock.candlesByTimeframe) {
+                        val last = list.lastOrNull()
+                        append(tf.name).append('=').append(list.size).append(',').append(last?.timestampSec ?: 0L).append(',').append(last?.volume ?: 0L).append(';')
+                    }
+                    for ((tf, list) in stock.candlesByPriceTimeframe) {
+                        val last = list.lastOrNull()
+                        append('P').append(tf.name).append('=').append(list.size).append(',').append(last?.timestampSec ?: 0L).append(',').append(last?.volume ?: 0L).append(';')
+                    }
+                }
+                if (cache.containsKey(norm) && lastSeriesSignatureByKey[batchSigKey] == sig) {
+                    continue
+                }
+                val refMillis = stock.lastUpdatedMillis.takeIf { it > 0L } ?: System.currentTimeMillis()
+                val batch = LinkedHashMap<String, MvgResult>(8)
+
+            val bars1m = stock.candlesByTimeframe[ChartTimeframe.M1].orEmpty()
+                .ifEmpty { stock.candlesByPriceTimeframe[PriceIndicatorTimeframe.M1].orEmpty() }
+            if (bars1m.size >= MasterVolumeGainerEngine.MIN_CANDLES_REQUIRED) {
+                batch[MvgTimeframe.M1.key] = MasterVolumeGainerEngine.compute(
+                    symbol = norm,
+                    timeframe = MvgTimeframe.M1,
+                    candles = bars1m,
+                    weights = activeWeights,
+                    referenceTimeMillis = refMillis
+                )
+            }
+
+            val bars5m = stock.candlesByTimeframe[ChartTimeframe.M5].orEmpty()
+                .ifEmpty { stock.candlesByPriceTimeframe[PriceIndicatorTimeframe.M5].orEmpty() }
+            val base5m = when {
+                bars5m.size >= 2 -> bars5m
+                bars1m.size >= 2 -> resampleIntraday(bars1m, 300L)
+                else -> emptyList()
+            }
+            if (base5m.size >= 2) {
+                if (base5m.size >= MasterVolumeGainerEngine.MIN_CANDLES_REQUIRED) {
+                    batch[MvgTimeframe.M5.key] = MasterVolumeGainerEngine.compute(
+                        symbol = norm,
+                        timeframe = MvgTimeframe.M5,
+                        candles = base5m,
+                        weights = activeWeights,
+                        referenceTimeMillis = refMillis
+                    )
+                }
+                populateDerivedIntraday(norm, base5m, refMillis, batch)
+            }
+
+            // Compute directly from any other explicitly cached intraday timeframe series
+            for ((chartTf, series) in stock.candlesByTimeframe) {
+                if (series.size < MasterVolumeGainerEngine.MIN_CANDLES_REQUIRED) continue
+                val mvgTf = MvgTimeframe.fromChartTimeframe(chartTf)
+                if (mvgTf == MvgTimeframe.M1 || mvgTf == MvgTimeframe.D1 || mvgTf == MvgTimeframe.W1) continue
+                val existingDerived = batch[mvgTf.key]
+                if (existingDerived == null || series.size > existingDerived.candleCount) {
+                    batch[mvgTf.key] = MasterVolumeGainerEngine.compute(
+                        symbol = norm,
+                        timeframe = mvgTf,
+                        candles = series,
+                        weights = activeWeights,
+                        referenceTimeMillis = refMillis
+                    )
+                }
+            }
+
+            // Daily & Weekly strictly from real OHLCV candles (never fabricated from volume-only bars)
+            val dailyBars = stock.candlesByPriceTimeframe[PriceIndicatorTimeframe.D1]
+                ?.takeIf { it.size >= MasterVolumeGainerEngine.MIN_CANDLES_REQUIRED }
+                ?: stock.candlesByTimeframe[ChartTimeframe.D1]
+                    ?.takeIf { it.size >= MasterVolumeGainerEngine.MIN_CANDLES_REQUIRED }
+                ?: emptyList()
+            if (dailyBars.isNotEmpty()) {
+                batch[MvgTimeframe.D1.key] = MasterVolumeGainerEngine.compute(
+                    symbol = norm,
+                    timeframe = MvgTimeframe.D1,
+                    candles = dailyBars,
+                    weights = activeWeights,
+                    referenceTimeMillis = refMillis
+                )
+                val weekly = resampleDailyToWeekly(dailyBars)
+                if (weekly.size >= MasterVolumeGainerEngine.MIN_CANDLES_REQUIRED) {
+                    batch[MvgTimeframe.W1.key] = MasterVolumeGainerEngine.compute(
+                        symbol = norm,
+                        timeframe = MvgTimeframe.W1,
+                        candles = weekly,
+                        weights = activeWeights,
+                        referenceTimeMillis = refMillis
+                    )
+                }
+            }
+
+            val explicitWeekly = stock.candlesByPriceTimeframe[PriceIndicatorTimeframe.W1]
+                ?.takeIf { it.size >= MasterVolumeGainerEngine.MIN_CANDLES_REQUIRED }
+                ?: stock.candlesByTimeframe[ChartTimeframe.W1]
+                    ?.takeIf { it.size >= MasterVolumeGainerEngine.MIN_CANDLES_REQUIRED }
+            if (explicitWeekly != null) {
+                val existingW = batch[MvgTimeframe.W1.key]
+                if (existingW == null || explicitWeekly.size >= existingW.candleCount) {
+                    batch[MvgTimeframe.W1.key] = MasterVolumeGainerEngine.compute(
+                        symbol = norm,
+                        timeframe = MvgTimeframe.W1,
+                        candles = explicitWeekly,
+                        weights = activeWeights,
+                        referenceTimeMillis = refMillis
+                    )
+                }
+            }
+
+            // Fallback: default stock.candles when it has real intraday OHLCV bars and no M5/M15 entry was produced
+            if (batch.isEmpty() && stock.candles.size >= MasterVolumeGainerEngine.MIN_CANDLES_REQUIRED) {
+                val isDailyLike = stock.candles.size >= 2 &&
+                    (stock.candles.last().timestampSec - stock.candles.first().timestampSec) >
+                    stock.candles.size * 36_000L
+                val fallbackTf = if (isDailyLike) MvgTimeframe.D1 else MvgTimeframe.M5
+                batch[fallbackTf.key] = MasterVolumeGainerEngine.compute(
+                    symbol = norm,
+                    timeframe = fallbackTf,
+                    candles = stock.candles,
+                    weights = activeWeights,
+                    referenceTimeMillis = refMillis
+                )
+                if (!isDailyLike) {
+                    populateDerivedIntraday(norm, stock.candles, refMillis, batch)
+                }
+            }
+
+                if (batch.isNotEmpty() && mergeIntoCache(norm, batch)) {
+                    anyChanged = true
+                }
+                lastSeriesSignatureByKey[batchSigKey] = sig
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // Skip malformed symbol series without breaking the batch or crashing the app
+            }
+        }
+        if (anyChanged) {
+            synchronized(cacheLock) {
+                _snapshots.value = HashMap(cache)
+            }
+        }
+    }
+
     private fun populateDerivedIntraday(
         normSym: String,
         base5m: List<OhlcCandle>,
@@ -245,7 +470,16 @@ object MasterVolumeGainerHub {
     }
 
     private fun publishResults(normSym: String, results: Map<String, MvgResult>) {
-        if (results.isEmpty()) return
+        synchronized(cacheLock) {
+            if (mergeIntoCache(normSym, results)) {
+                _snapshots.value = HashMap(cache)
+            }
+        }
+    }
+
+    private fun mergeIntoCache(normSym: String, results: Map<String, MvgResult>): Boolean {
+        if (results.isEmpty()) return false
+        synchronized(cacheLock) {
         val prev = cache[normSym]
         val nextMap = LinkedHashMap<String, MvgResult>(prev?.byTimeframe.orEmpty())
         var changed = false
@@ -278,14 +512,15 @@ object MasterVolumeGainerHub {
             }
         }
 
-        if (!changed) return
+        if (!changed) return false
         val nextSnap = MvgSymbolSnapshot(
             symbol = normSym,
             byTimeframe = nextMap,
             updatedAtMillis = maxUpdatedAt
         )
         cache[normSym] = nextSnap
-        _snapshots.value = HashMap(cache)
+        return true
+        }
     }
 
     fun resolve(
@@ -457,10 +692,14 @@ object MasterVolumeGainerHub {
     }
 
     fun clearForTesting() {
-        cache.clear()
-        _snapshots.value = emptyMap()
-        _globalTimeframe.value = MvgTimeframe.M15
-        globalTfHydrated.set(false)
-        activeWeights = MvgWeights.DEFAULT
+        synchronized(cacheLock) {
+            cache.clear()
+            lastSeriesSignatureByKey.clear()
+            pendingAsyncBatch = null
+            _snapshots.value = emptyMap()
+            _globalTimeframe.value = MvgTimeframe.M15
+            globalTfHydrated.set(false)
+            activeWeights = MvgWeights.DEFAULT
+        }
     }
 }

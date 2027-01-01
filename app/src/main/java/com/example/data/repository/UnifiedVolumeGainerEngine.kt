@@ -225,8 +225,12 @@ object UnifiedVolumeGainerEngine {
         encodeDefaults = false
     }
 
-    private val computeScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val computeScope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Default + kotlinx.coroutines.CoroutineExceptionHandler { _, _ -> }
+    )
+    private val ioScope = CoroutineScope(
+        SupervisorJob() + Dispatchers.IO + kotlinx.coroutines.CoroutineExceptionHandler { _, _ -> }
+    )
 
     private val _snapshots = MutableStateFlow<Map<String, UnifiedVolumeGainerSnapshot>>(emptyMap())
     val snapshots: StateFlow<Map<String, UnifiedVolumeGainerSnapshot>> = _snapshots.asStateFlow()

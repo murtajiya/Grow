@@ -45,11 +45,32 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material.icons.rounded.FileDownload
+import androidx.compose.material.icons.rounded.FileUpload
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
 import com.example.BuildConfig
+import com.example.data.backup.AppBackupManager
+import com.example.data.backup.AppBackupPayload
+import com.example.data.backup.BackupRestoreMode
+import com.example.data.local.UserPreferencesRepository
 import com.example.data.remote.DataUsageTracker
 import com.example.data.repository.SyncDiagnosticsStore
 import com.example.ui.theme.AppThemeMode
 import com.example.ui.theme.LocalMarketColors
+import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 
 @Composable
@@ -72,11 +93,67 @@ fun AppSettingsDialog(
     onRetryCloudSync: (() -> Unit)? = null,
     onForceSyncNow: (() -> Unit)? = null,
     onForcePullCloud: (() -> Unit)? = null,
-    onForcePushCloud: (() -> Unit)? = null
+    onForcePushCloud: (() -> Unit)? = null,
+    prefsRepository: UserPreferencesRepository? = null,
+    onBackupRestored: (() -> Unit)? = null
 ) {
     val marketColors = LocalMarketColors.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val dataUsage by DataUsageTracker.snapshot.collectAsStateWithLifecycle()
     val syncDiagnostics by SyncDiagnosticsStore.snapshot.collectAsStateWithLifecycle()
+
+    var backupBusy by remember { mutableStateOf(false) }
+    var backupStatusMessage by remember { mutableStateOf<String?>(null) }
+    var backupStatusIsError by remember { mutableStateOf(false) }
+    var pendingSaveJson by remember { mutableStateOf<String?>(null) }
+    var pendingImportPayload by remember { mutableStateOf<AppBackupPayload?>(null) }
+
+    val saveDocumentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri: Uri? ->
+        val jsonContent = pendingSaveJson
+        pendingSaveJson = null
+        if (uri == null || jsonContent == null) return@rememberLauncherForActivityResult
+        backupBusy = true
+        backupStatusMessage = null
+        scope.launch {
+            val res = AppBackupManager.writeBackupToUri(context, uri, jsonContent)
+            backupBusy = false
+            res.onSuccess {
+                backupStatusIsError = false
+                backupStatusMessage = "Backup saved successfully."
+            }.onFailure { err ->
+                backupStatusIsError = true
+                backupStatusMessage = err.message ?: "Failed to save backup."
+            }
+        }
+    }
+
+    val openDocumentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        backupBusy = true
+        backupStatusMessage = null
+        scope.launch {
+            val readRes = AppBackupManager.readJsonFromUri(context, uri)
+            backupBusy = false
+            readRes.onFailure { err ->
+                backupStatusIsError = true
+                backupStatusMessage = err.message ?: "Could not read backup file."
+            }.onSuccess { raw ->
+                AppBackupManager.parseAndValidate(raw)
+                    .onSuccess { payload ->
+                        pendingImportPayload = payload
+                    }
+                    .onFailure { err ->
+                        backupStatusIsError = true
+                        backupStatusMessage = err.message ?: "Invalid backup JSON file."
+                    }
+            }
+        }
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -518,6 +595,172 @@ fun AppSettingsDialog(
                         }
                     }
 
+                    if (prefsRepository != null) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                            border = BorderStroke(1.dp, marketColors.cardBorder),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("settings_backup_restore_card")
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Backup & Restore (.json)",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = "Screeners, Portfolio, Watchlists, Table columns & settings",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                            color = marketColors.subtleText
+                                        )
+                                    }
+                                    if (backupBusy) {
+                                        CircularProgressIndicator(
+                                            strokeWidth = 2.dp,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedButton(
+                                        enabled = !backupBusy,
+                                        onClick = {
+                                            backupBusy = true
+                                            backupStatusMessage = null
+                                            scope.launch {
+                                                val jsonRes = runCatching {
+                                                    AppBackupManager.exportJson(prefsRepository)
+                                                }
+                                                val shareRes = jsonRes.mapCatching { content ->
+                                                    AppBackupManager.shareBackupFile(context, content).getOrThrow()
+                                                }
+                                                backupBusy = false
+                                                shareRes.onSuccess { fileName ->
+                                                    backupStatusIsError = false
+                                                    backupStatusMessage = "Ready to share $fileName"
+                                                }.onFailure { err ->
+                                                    backupStatusIsError = true
+                                                    backupStatusMessage = err.message ?: "Failed to export backup."
+                                                }
+                                            }
+                                        },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("settings_backup_share_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Share,
+                                            contentDescription = "Share backup JSON",
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(5.dp))
+                                        Text(
+                                            text = "Share",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+
+                                    OutlinedButton(
+                                        enabled = !backupBusy,
+                                        onClick = {
+                                            backupBusy = true
+                                            backupStatusMessage = null
+                                            scope.launch {
+                                                val jsonRes = runCatching {
+                                                    AppBackupManager.exportJson(prefsRepository)
+                                                }
+                                                backupBusy = false
+                                                jsonRes.onSuccess { content ->
+                                                    pendingSaveJson = content
+                                                    saveDocumentLauncher.launch(AppBackupManager.suggestedFileName())
+                                                }.onFailure { err ->
+                                                    backupStatusIsError = true
+                                                    backupStatusMessage = err.message ?: "Failed to prepare backup."
+                                                }
+                                            }
+                                        },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("settings_backup_save_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.FileDownload,
+                                            contentDescription = "Save backup JSON",
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(5.dp))
+                                        Text(
+                                            text = "Save .json",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
+
+                                OutlinedButton(
+                                    enabled = !backupBusy,
+                                    onClick = {
+                                        backupStatusMessage = null
+                                        openDocumentLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("settings_backup_import_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.FileUpload,
+                                        contentDescription = "Import backup JSON",
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "Import Backup (.json)",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+
+                                backupStatusMessage?.let { msg ->
+                                    Text(
+                                        text = msg,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                        color = if (backupStatusIsError) {
+                                            MaterialTheme.colorScheme.error
+                                        } else {
+                                            marketColors.gain
+                                        },
+                                        modifier = Modifier.testTag("settings_backup_status_text")
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     if (onSignOut != null) {
                         Spacer(modifier = Modifier.height(2.dp))
                         OutlinedButton(
@@ -566,5 +809,120 @@ fun AppSettingsDialog(
                 }
             }
         }
+    }
+
+    val confirmPayload = pendingImportPayload
+    if (confirmPayload != null && prefsRepository != null) {
+        val exportedLabel = remember(confirmPayload.exportedAtMillis) {
+            runCatching {
+                SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.US)
+                    .format(Date(confirmPayload.exportedAtMillis))
+            }.getOrDefault("Unknown date")
+        }
+        AlertDialog(
+            onDismissRequest = { if (!backupBusy) pendingImportPayload = null },
+            title = {
+                Text(
+                    text = "Restore Backup?",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Exported: $exportedLabel (v${confirmPayload.appVersionName})",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = marketColors.subtleText
+                    )
+                    Text(
+                        text = confirmPayload.summaryText(),
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Text(
+                        text = "Choose Merge to keep your current data and add/update items, or Replace All to overwrite everything with this backup.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = marketColors.subtleText
+                    )
+                }
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        enabled = !backupBusy,
+                        onClick = {
+                            val payload = confirmPayload
+                            pendingImportPayload = null
+                            backupBusy = true
+                            scope.launch {
+                                val res = AppBackupManager.restore(
+                                    incoming = payload,
+                                    mode = BackupRestoreMode.REPLACE_ALL,
+                                    prefs = prefsRepository
+                                )
+                                backupBusy = false
+                                res.onSuccess { restored ->
+                                    backupStatusIsError = false
+                                    backupStatusMessage = "Replaced all: ${restored.summaryText()}"
+                                    onBackupRestored?.invoke()
+                                }.onFailure { err ->
+                                    backupStatusIsError = true
+                                    backupStatusMessage = err.message ?: "Restore failed."
+                                }
+                            }
+                        },
+                        modifier = Modifier.testTag("backup_restore_replace_button")
+                    ) {
+                        Text(
+                            text = "Replace All",
+                            color = MaterialTheme.colorScheme.error,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                    Button(
+                        enabled = !backupBusy,
+                        onClick = {
+                            val payload = confirmPayload
+                            pendingImportPayload = null
+                            backupBusy = true
+                            scope.launch {
+                                val res = AppBackupManager.restore(
+                                    incoming = payload,
+                                    mode = BackupRestoreMode.MERGE,
+                                    prefs = prefsRepository
+                                )
+                                backupBusy = false
+                                res.onSuccess { restored ->
+                                    backupStatusIsError = false
+                                    backupStatusMessage = "Merged: ${restored.summaryText()}"
+                                    onBackupRestored?.invoke()
+                                }.onFailure { err ->
+                                    backupStatusIsError = true
+                                    backupStatusMessage = err.message ?: "Merge restore failed."
+                                }
+                            }
+                        },
+                        modifier = Modifier.testTag("backup_restore_merge_button")
+                    ) {
+                        Text(
+                            text = "Merge",
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !backupBusy,
+                    onClick = { pendingImportPayload = null },
+                    modifier = Modifier.testTag("backup_restore_cancel_button")
+                ) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 }

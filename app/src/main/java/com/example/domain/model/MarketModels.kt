@@ -1110,13 +1110,13 @@ enum class PriceIndicatorTimeframe(
 
 @Serializable
 enum class PriceComparisonOperator(val label: String, val symbol: String) {
-    GREATER_THAN("Greater Than", ">"),
-    LESS_THAN("Less Than", "<"),
-    GREATER_THAN_OR_EQUAL("Greater or Equal", ">="),
-    LESS_THAN_OR_EQUAL("Less or Equal", "<="),
-    CROSSES_ABOVE("Crosses Above", "Crosses Above"),
-    CROSSES_BELOW("Crosses Below", "Crosses Below"),
-    EQUAL_TO("Equal To", "=="),
+    GREATER_THAN(">", ">"),
+    LESS_THAN("<", "<"),
+    GREATER_THAN_OR_EQUAL("≥", "≥"),
+    LESS_THAN_OR_EQUAL("≤", "≤"),
+    CROSSES_ABOVE("Crosses Above", "↗"),
+    CROSSES_BELOW("Crosses Below", "↘"),
+    EQUAL_TO("=", "="),
     MAX("Max", "Max"),
     MIN("Min", "Min");
 

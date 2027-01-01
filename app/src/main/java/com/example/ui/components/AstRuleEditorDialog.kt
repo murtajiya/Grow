@@ -264,7 +264,7 @@ fun AstRuleEditorDialog(
                         FilterChip(
                             selected = operator == op,
                             onClick = { operator = op },
-                            label = { Text(op.label, fontSize = 10.sp) }
+                            label = { Text(op.symbol, fontSize = 11.sp, fontWeight = FontWeight.Bold) }
                         )
                     }
                 }
