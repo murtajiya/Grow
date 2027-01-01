@@ -363,6 +363,7 @@ object ScreenerAstEngine {
     private val delegatedToCalculatorKeys: Set<String> = setOf(
         "hl2", "hlc3", "ohlc4", "weighted_close", "hlcc4", "wclose",
         "sma", "ema", "wma", "vwma", "vwap",
+        "mvg", "mvg_score", "mvg_bullish", "mvg_bearish", "mvg_pressure", "mvg_confidence",
         "vg_mtf",
         "supertrend", "supertrend_dir",
         "upper_bb", "middle_bb", "lower_bb", "bb_width",
@@ -420,6 +421,11 @@ object ScreenerAstEngine {
         "obv" -> com.example.domain.model.PriceIndicatorSource.OBV
         "mfi" -> com.example.domain.model.PriceIndicatorSource.MFI
         "roc" -> com.example.domain.model.PriceIndicatorSource.ROC
+        "mvg", "mvg_score" -> com.example.domain.model.PriceIndicatorSource.MVG_SCORE
+        "mvg_bullish" -> com.example.domain.model.PriceIndicatorSource.MVG_BULLISH
+        "mvg_bearish" -> com.example.domain.model.PriceIndicatorSource.MVG_BEARISH
+        "mvg_pressure" -> com.example.domain.model.PriceIndicatorSource.MVG_PRESSURE
+        "mvg_confidence" -> com.example.domain.model.PriceIndicatorSource.MVG_CONFIDENCE
         "vg_mtf", "vg" -> com.example.domain.model.PriceIndicatorSource.VG_MTF
         else -> null
     }

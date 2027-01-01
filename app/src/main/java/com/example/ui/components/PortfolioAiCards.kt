@@ -800,6 +800,10 @@ fun PortfolioHoldingCard(
                 val uvgSnapshot = remember(uvgMap, holding.symbol) {
                     com.example.data.repository.UnifiedVolumeGainerEngine.resolve(uvgMap, holding.symbol)
                 }
+                val mvgMap = vgAtomicSnapshot.mvgResults
+                val mvgSnapshot = remember(mvgMap, holding.symbol) {
+                    com.example.data.repository.MasterVolumeGainerHub.resolve(mvgMap, holding.symbol)
+                }
                 val vg = remember(vgMap, holding.symbol, stock) {
                     val resolved = VolumeGainerEngine.resolve(vgMap, holding.symbol)
                     if (resolved != null && (stock.volume <= 0L || resolved.currentVolume == stock.volume)) {
@@ -808,9 +812,9 @@ fun PortfolioHoldingCard(
                         VolumeGainerEngine.computeImmediate(stock)
                     }
                 }
-                VgMtfStrip(
+                MvgMtfStrip(
                     ticker = ticker,
-                    snapshot = uvgSnapshot,
+                    snapshot = mvgSnapshot,
                     modifier = Modifier.padding(bottom = 5.dp)
                 )
                 val uvgDailySnap = remember(uvgSnapshot) {

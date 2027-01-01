@@ -138,6 +138,7 @@ fun PeerComparisonCard(
     val liveQuotes = atomicSnapshot.liveQuotes
     val ranges52W = atomicSnapshot.ranges52W
     val liveUvgMap by com.example.data.repository.UnifiedVolumeGainerEngine.snapshots.collectAsStateWithLifecycle()
+    val mvgMap = atomicSnapshot.mvgResults
     val uvgMap = remember(liveUvgMap, atomicSnapshot.unifiedVgResults) {
         when {
             liveUvgMap.isEmpty() -> atomicSnapshot.unifiedVgResults
@@ -209,6 +210,7 @@ fun PeerComparisonCard(
         liveQuotes,
         ranges52W,
         uvgMap,
+        mvgMap,
         sortPeerCol,
         sortPeerAsc,
         selectedTsTimeframe,
@@ -264,8 +266,12 @@ fun PeerComparisonCard(
                 return when (sortPeerCol) {
                     CompactTableSortCol.CHG -> row.changePct?.takeIf { it.isFinite() }
                     CompactTableSortCol.TS -> row.technicalScore.toDouble()
-                    CompactTableSortCol.VG -> com.example.data.repository.UnifiedVolumeGainerEngine
-                        .resolve(uvgMap, row.symbol)?.scoreFor(selectedVgTimeframe)?.toDouble()
+                    CompactTableSortCol.VG -> com.example.data.repository.MasterVolumeGainerHub.resolve(
+                        mvgMap,
+                        row.symbol,
+                        com.example.domain.indicator.MvgTimeframe.fromLabel(selectedVgTimeframe.key)
+                            ?: com.example.domain.indicator.MvgTimeframe.M15
+                    )?.score?.toDouble()
                     CompactTableSortCol.VOL_PCT -> com.example.data.repository.VolumeGainerEngine
                         .resolve(vgResults, row.symbol)?.changePercentFor(com.example.data.repository.VolumeGainerMetric.PREV)
                         ?.takeIf { it.isFinite() } ?: row.volumeChangePct?.takeIf { it.isFinite() }
@@ -638,7 +644,7 @@ fun PeerComparisonCard(
                                                                 .testTag("peer_vg_tf_header")
                                                         ) {
                                                             Text(
-                                                                text = "VG(${selectedVgTimeframe.dropdownLabel})",
+                                                                text = "MVG(${selectedVgTimeframe.dropdownLabel})",
                                                                 style = MaterialTheme.typography.labelSmall.copy(
                                                                     fontSize = 10.sp,
                                                                     fontWeight = FontWeight.Bold
@@ -649,7 +655,7 @@ fun PeerComparisonCard(
                                                             )
                                                             Icon(
                                                                 imageVector = Icons.Rounded.ArrowDropDown,
-                                                                contentDescription = "Select VG timeframe",
+                                                                contentDescription = "Select MVG timeframe",
                                                                 tint = colTint,
                                                                 modifier = Modifier.size(13.dp)
                                                             )
@@ -661,7 +667,7 @@ fun PeerComparisonCard(
                                                             DropdownMenuItem(
                                                                 text = {
                                                                     Text(
-                                                                        text = "Sort by VG (${selectedVgTimeframe.dropdownLabel}) ${if (sortPeerCol == CompactTableSortCol.VG && sortPeerAsc) "↑" else "↓"}",
+                                                                        text = "Sort by MVG (${selectedVgTimeframe.dropdownLabel}) ${if (sortPeerCol == CompactTableSortCol.VG && sortPeerAsc) "↑" else "↓"}",
                                                                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                                                                         color = if (sortPeerCol == CompactTableSortCol.VG) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                                                                     )
@@ -685,7 +691,7 @@ fun PeerComparisonCard(
                                                                 DropdownMenuItem(
                                                                     text = {
                                                                         Text(
-                                                                            text = "VG (${tf.dropdownLabel})",
+                                                                            text = "MVG (${tf.dropdownLabel})",
                                                                             style = MaterialTheme.typography.bodySmall.copy(
                                                                                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
                                                                             ),
@@ -704,6 +710,9 @@ fun PeerComparisonCard(
                                                                     } else null,
                                                                     onClick = {
                                                                         com.example.data.repository.UnifiedVolumeGainerEngine.setGlobalTimeframe(tf, store)
+                                                                        com.example.domain.indicator.MvgTimeframe.fromLabel(tf.key)?.let { mvgTf ->
+                                                                            com.example.data.repository.MasterVolumeGainerHub.setGlobalTimeframe(mvgTf, store)
+                                                                        }
                                                                         store.saveTableVgTimeframe(tableKey, tf.name)
                                                                         sortPeerCol = CompactTableSortCol.VG
                                                                         sortPeerAsc = false
@@ -1164,9 +1173,12 @@ fun PeerComparisonCard(
                                                         modifier = Modifier.width(62.dp)
                                                     )
                                                     CompactTableColumn.VG -> {
-                                                        val sc = com.example.data.repository.UnifiedVolumeGainerEngine
-                                                            .resolve(uvgMap, row.symbol)?.scoreFor(selectedVgTimeframe)
-                                                        val (fg, bg) = vgMtfHeatmapColors(sc, marketColors, isDarkTheme)
+                                                        val mvgTf = com.example.domain.indicator.MvgTimeframe.fromLabel(selectedVgTimeframe.key)
+                                                            ?: com.example.domain.indicator.MvgTimeframe.M15
+                                                        val mvgRes = com.example.data.repository.MasterVolumeGainerHub
+                                                            .resolve(mvgMap, row.symbol, mvgTf)
+                                                        val sc = mvgRes?.score
+                                                        val (fg, bg) = mvgPressureColors(mvgRes?.pressureStatus, marketColors, isDarkTheme)
                                                         Box(
                                                             contentAlignment = Alignment.CenterEnd,
                                                             modifier = Modifier
@@ -1175,7 +1187,7 @@ fun PeerComparisonCard(
                                                         ) {
                                                             Surface(shape = RoundedCornerShape(4.dp), color = bg) {
                                                                 Text(
-                                                                    text = com.example.data.repository.UnifiedVolumeGainerEngine.formatScore(sc),
+                                                                    text = com.example.data.repository.MasterVolumeGainerHub.formatScore(sc),
                                                                     style = TabularPriceStyle.copy(fontSize = 10.5.sp, fontWeight = FontWeight.Bold),
                                                                     color = fg,
                                                                     maxLines = 1,
@@ -1431,7 +1443,7 @@ fun PeerComparisonCard(
                         val sortDirText = if (sortPeerAsc) "low → high" else "high → low"
                         val sortColLabel = when (sortPeerCol) {
                             CompactTableSortCol.TS -> "TS (${selectedTsTimeframe.compactTableLabel()})"
-                            CompactTableSortCol.VG -> "VG (${selectedVgTimeframe.dropdownLabel})"
+                            CompactTableSortCol.VG -> "MVG (${selectedVgTimeframe.dropdownLabel})"
                             CompactTableSortCol.FS -> selectedFsMetric.menuLabel
                             CompactTableSortCol.MS -> selectedMsMetric.menuLabel
                             CompactTableSortCol.RS -> selectedRsMetric.menuLabel

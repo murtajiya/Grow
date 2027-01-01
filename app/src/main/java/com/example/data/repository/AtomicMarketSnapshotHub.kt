@@ -1,6 +1,7 @@
 package com.example.data.repository
 
 import androidx.compose.runtime.Immutable
+import com.example.domain.indicator.MvgSymbolSnapshot
 import com.example.domain.indicator.StockScores
 import com.example.domain.indicator.UnifiedScoreEngine
 import com.example.domain.model.OhlcCandle
@@ -21,7 +22,7 @@ import java.util.concurrent.ConcurrentHashMap
 /**
  * Single atomic immutable snapshot consumed simultaneously across ALL Table Views
  * (Screener, Master Quality Screener, Dynamic Setups, Portfolio, Watchlist,
- * New Stocks Watchlist, Peer Comparison) so prices, TS, VG %, Unified Scores,
+ * New Stocks Watchlist, Peer Comparison) so prices, TS, MVG, Unified Scores,
  * and cached 52W High/Low ranges update together on the exact same frame.
  */
 @Immutable
@@ -30,6 +31,7 @@ data class AtomicMarketSnapshot(
     val hubScores: Map<String, TechnicalScoreResult> = emptyMap(),
     val vgResults: Map<String, VolumeGainerResult> = emptyMap(),
     val unifiedVgResults: Map<String, UnifiedVolumeGainerSnapshot> = emptyMap(),
+    val mvgResults: Map<String, MvgSymbolSnapshot> = emptyMap(),
     val unifiedScores: Map<String, StockScores> = emptyMap(),
     val ranges52W: Map<String, Cached52WeekRange> = emptyMap(),
     val dataVersion: Long = 0L
@@ -154,7 +156,8 @@ object AtomicMarketSnapshotHub {
         val liveQuotes: Map<String, LiveQuoteSnapshot>,
         val hubScores: Map<String, TechnicalScoreResult>,
         val vgResults: Map<String, VolumeGainerResult>,
-        val unifiedVgResults: Map<String, UnifiedVolumeGainerSnapshot>
+        val unifiedVgResults: Map<String, UnifiedVolumeGainerSnapshot>,
+        val mvgResults: Map<String, MvgSymbolSnapshot>
     )
 
     val snapshot: StateFlow<AtomicMarketSnapshot> = combine(
@@ -162,8 +165,9 @@ object AtomicMarketSnapshotHub {
             QuoteHub.sharedLiveQuotes,
             TechnicalScoreHub.scores,
             VolumeGainerEngine.results,
-            UnifiedVolumeGainerEngine.snapshots
-        ) { live, hub, vg, uvg -> CoreFlowTuple(live, hub, vg, uvg) },
+            UnifiedVolumeGainerEngine.snapshots,
+            MasterVolumeGainerHub.snapshots
+        ) { live, hub, vg, uvg, mvg -> CoreFlowTuple(live, hub, vg, uvg, mvg) },
         UnifiedScoreEngine.scores,
         _ranges52W,
         dataVersionFlow
@@ -173,6 +177,7 @@ object AtomicMarketSnapshotHub {
             hubScores = core.hubScores,
             vgResults = core.vgResults,
             unifiedVgResults = core.unifiedVgResults,
+            mvgResults = core.mvgResults,
             unifiedScores = unified,
             ranges52W = ranges,
             dataVersion = version
@@ -189,6 +194,7 @@ object AtomicMarketSnapshotHub {
                 hubScores = TechnicalScoreHub.scores.value,
                 vgResults = VolumeGainerEngine.results.value,
                 unifiedVgResults = UnifiedVolumeGainerEngine.snapshots.value,
+                mvgResults = MasterVolumeGainerHub.snapshots.value,
                 unifiedScores = UnifiedScoreEngine.scores.value,
                 ranges52W = _ranges52W.value,
                 dataVersion = dataVersionFlow.value

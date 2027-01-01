@@ -117,6 +117,7 @@ fun TradingViewUnifiedCardsList(
     val hubScores = atomicSnapshot.hubScores
     val vgMap = atomicSnapshot.vgResults
     val uvgMap = atomicSnapshot.unifiedVgResults
+    val mvgMap = atomicSnapshot.mvgResults
     val unifiedMap = atomicSnapshot.unifiedScores
     val liveQuotes = atomicSnapshot.liveQuotes
     val ranges52W = atomicSnapshot.ranges52W
@@ -247,6 +248,7 @@ fun TradingViewUnifiedCardsList(
         selectedVgMetric,
         vgMap,
         uvgMap,
+        mvgMap,
         unifiedMap,
         attributeTagsBySymbol
     ) {
@@ -262,6 +264,7 @@ fun TradingViewUnifiedCardsList(
                 vgMap = vgMap,
                 unifiedMap = unifiedMap,
                 uvgMap = uvgMap,
+                mvgMap = mvgMap,
                 vgTimeframe = selectedVgTimeframe,
                 returnPeriod = selectedReturnPeriod,
                 fsMetric = selectedFsMetric,
@@ -461,8 +464,11 @@ fun TradingViewUnifiedCardsList(
                 val retYtd = item.returnPctFor(TableReturnPeriod.YTD, unified)
                 val ret3Y = unified?.rsSummary?.return3Y?.takeIf { it.isFinite() } ?: item.return3Y
                 val ret5Y = unified?.rsSummary?.return5Y?.takeIf { it.isFinite() } ?: item.return5Y
-                val vgSnap = UnifiedVolumeGainerEngine.resolve(uvgMap, item.symbol)
-                val vgScore = vgSnap?.scoreFor(selectedVgTimeframe)
+                val mvgTf = com.example.domain.indicator.MvgTimeframe.fromLabel(selectedVgTimeframe.key)
+                    ?: com.example.domain.indicator.MvgTimeframe.M15
+                val mvgSnap = com.example.data.repository.MasterVolumeGainerHub.resolve(mvgMap, item.symbol)
+                val mvgRes = mvgSnap?.forTimeframe(mvgTf)
+                val vgScore = mvgRes?.score
                 val volPct = item.vgChangePctFor(selectedVgMetric, vgMap) ?: item.volumeChangePct
                 val isWatchlisted = normSym in normalizedWatchlist
                 val isPositive = item.changePct >= 0.0
@@ -864,12 +870,11 @@ fun TradingViewUnifiedCardsList(
                             item.upFrom52WLowPct >= 5.0 -> marketColors.signalAmber
                             else -> marketColors.loss
                         }
-                        val vgColor = when {
-                            vgScore == null -> marketColors.subtleText
-                            vgScore >= 60 -> marketColors.gain
-                            vgScore >= 40 -> marketColors.signalAmber
-                            else -> marketColors.loss
-                        }
+                        val (vgColor, _) = mvgPressureColors(
+                            status = mvgRes?.pressureStatus,
+                            marketColors = marketColors,
+                            isDark = isDarkRow
+                        )
                         val ossColor = when {
                             ossScore == null -> marketColors.subtleText
                             ossScore >= 65 -> marketColors.gain
@@ -926,11 +931,11 @@ fun TradingViewUnifiedCardsList(
                                     }
                                 }
                             }
-                            // 3. VG (MTF) tappable
+                            // 3. MVG (MTF) tappable — color strictly follows Pressure Status
                             Box {
                                 SequentialCardMetricPill(
-                                    label = "VG ${selectedVgTimeframe.dropdownLabel}▾",
-                                    value = UnifiedVolumeGainerEngine.formatScore(vgScore),
+                                    label = "MVG ${selectedVgTimeframe.dropdownLabel}▾",
+                                    value = com.example.data.repository.MasterVolumeGainerHub.formatScore(vgScore),
                                     fg = vgColor,
                                     onClick = { vgMenuSymbol = item.symbol }
                                 )
@@ -939,11 +944,15 @@ fun TradingViewUnifiedCardsList(
                                     onDismissRequest = { vgMenuSymbol = null }
                                 ) {
                                     VgTimeframe.entries.forEach { tf ->
-                                        val tfVg = vgSnap?.scoreFor(tf)
+                                        val rowMvgTf = com.example.domain.indicator.MvgTimeframe.fromLabel(tf.key)
+                                            ?: com.example.domain.indicator.MvgTimeframe.M15
+                                        val tfRes = mvgSnap?.forTimeframe(rowMvgTf)
+                                        val (tfColor, _) = mvgPressureColors(tfRes?.pressureStatus, marketColors, isDarkRow)
                                         DropdownMenuItem(
                                             text = {
                                                 Text(
-                                                    text = "${tf.dropdownLabel}  •  VG ${UnifiedVolumeGainerEngine.formatScore(tfVg)}",
+                                                    text = "${tf.dropdownLabel}  •  MVG ${com.example.data.repository.MasterVolumeGainerHub.formatScore(tfRes?.score)}",
+                                                    color = tfColor,
                                                     style = TabularPriceStyle.copy(
                                                         fontSize = 11.sp,
                                                         fontWeight = if (tf == selectedVgTimeframe) FontWeight.Bold else FontWeight.Normal

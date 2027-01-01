@@ -40,6 +40,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -319,7 +320,7 @@ fun IntradayStockCard(
             // Prominent OSS + Coverage% + Leadership | Fixed order: FS | MS | RS | SS | TS | MAS | TS MTF▾ | VG MTF▾
             val hubScores by TechnicalScoreHub.scores.collectAsStateWithLifecycle()
             val unifiedScores by com.example.domain.indicator.UnifiedScoreEngine.scores.collectAsStateWithLifecycle()
-            val uvgMap by com.example.data.repository.UnifiedVolumeGainerEngine.snapshots.collectAsStateWithLifecycle()
+            val mvgMap by com.example.data.repository.MasterVolumeGainerHub.snapshots.collectAsStateWithLifecycle()
             val uScores = com.example.domain.indicator.UnifiedScoreEngine.resolve(unifiedScores, stock.metadata.symbol)
             var cardTsTf by remember { mutableStateOf(com.example.domain.model.ChartTimeframe.M15) }
             var showCardTsMenu by remember { mutableStateOf(false) }
@@ -354,8 +355,6 @@ fun IntradayStockCard(
                 stock.metadata.symbol,
                 stock.metadata.sector
             )
-            val vgSelectedScore = com.example.data.repository.UnifiedVolumeGainerEngine
-                .resolve(uvgMap, stock.metadata.symbol)?.scoreFor(cardVgTf)
 
             val neutralScoreBg = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
             fun cardScoreTone(v: Int?): Pair<Color, Color> {
@@ -477,20 +476,25 @@ fun IntradayStockCard(
                         }
                     }
                 }
-                // Compact VG MTF dropdown (precomputed cache only)
+                // Compact MVG dropdown (precomputed shared cache only; color follows Pressure Status)
+                val mvgTf = com.example.domain.indicator.MvgTimeframe.fromLabel(cardVgTf.key)
+                    ?: com.example.domain.indicator.MvgTimeframe.M15
+                val mvgRes = com.example.data.repository.MasterVolumeGainerHub.resolve(mvgMap, stock.metadata.symbol, mvgTf)
+                val isDarkCard = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+                val (mvgFg, mvgBg) = mvgPressureColors(mvgRes?.pressureStatus, marketColors, isDarkCard)
                 Box {
                     Surface(
                         shape = RoundedCornerShape(5.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                        color = mvgBg,
                         modifier = Modifier
                             .clip(RoundedCornerShape(5.dp))
                             .clickable { showCardVgMenu = true }
-                            .testTag("card_vg_mtf_${stock.metadata.ticker}")
+                            .testTag("card_mvg_${stock.metadata.ticker}")
                     ) {
                         Text(
-                            text = "VG ${cardVgTf.dropdownLabel}: ${com.example.data.repository.UnifiedVolumeGainerEngine.formatScore(vgSelectedScore)} ▾",
+                            text = "MVG ${cardVgTf.dropdownLabel}: ${com.example.data.repository.MasterVolumeGainerHub.formatScore(mvgRes?.score)} ▾",
                             style = TabularPriceStyle.copy(fontSize = 8.5.sp, fontWeight = FontWeight.SemiBold),
-                            color = marketColors.gain,
+                            color = mvgFg,
                             maxLines = 1,
                             softWrap = false,
                             modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
@@ -499,7 +503,7 @@ fun IntradayStockCard(
                     DropdownMenu(expanded = showCardVgMenu, onDismissRequest = { showCardVgMenu = false }) {
                         com.example.data.repository.VgTimeframe.entries.forEach { tf ->
                             DropdownMenuItem(
-                                text = { Text("VG (${tf.dropdownLabel})", fontSize = 12.sp) },
+                                text = { Text("MVG (${tf.dropdownLabel})", fontSize = 12.sp) },
                                 onClick = { cardVgTf = tf; showCardVgMenu = false }
                             )
                         }

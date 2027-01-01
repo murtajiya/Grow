@@ -178,12 +178,12 @@ fun PortfolioAlertConfigSheet(
             AlertToggleRow("Support / Resistance Break", "Breaks S1 / S2 or R1 / R2 pivots", rule.supportResistanceEnabled) {
                 rule = rule.copy(supportResistanceEnabled = it)
             }
-            AlertToggleRow("Volume Surge (Bullish VG-MTF)", "Price-confirmed VG score threshold", rule.volumeSurgeEnabled) {
+            AlertToggleRow("Volume Surge (Bullish MVG)", "Pressure-confirmed MVG score threshold", rule.volumeSurgeEnabled) {
                 rule = rule.copy(volumeSurgeEnabled = it)
             }
             if (rule.volumeSurgeEnabled) {
                 ThresholdChipRow(
-                    label = "VG ≥",
+                    label = "MVG ≥",
                     options = listOf(60, 70, 80, 90),
                     selected = rule.volumeSurgeThreshold,
                     onSelect = { rule = rule.copy(volumeSurgeThreshold = it) }

@@ -396,23 +396,25 @@ object PortfolioAlertEngine {
                 }
             }
 
-            // 6. Revised Price-Confirmed Bullish VG-MTF Volume Surge
+            // 6. Centralized Bullish MVG Volume Surge (requires bullish pressure status)
             if (rule.volumeSurgeEnabled) {
-                val uvg = UnifiedVolumeGainerEngine.get(stock.metadata.symbol)
-                val activeTf = UnifiedVolumeGainerEngine.globalTimeframe.value
-                val tfSnap = uvg?.forTimeframe(activeTf)?.takeIf { it.hasData }
-                    ?: uvg?.forTimeframe(VgTimeframe.D1)?.takeIf { it.hasData }
-                val score = tfSnap?.score
-                val isBearishDist = tfSnap?.priceDirection == "BEARISH"
-                if (score != null && !isBearishDist && score >= rule.volumeSurgeThreshold) {
-                    if (canFireWithCooldown(context, "vg|$normSym|${tfSnap.timeframeKey}", cooldownMs, nowMillis)) {
+                val activeMvgTf = com.example.data.repository.MasterVolumeGainerHub.globalTimeframe.value
+                val mvgRes = com.example.data.repository.MasterVolumeGainerHub.resolve(stock.metadata.symbol, activeMvgTf)
+                    ?.takeIf { it.hasData }
+                    ?: com.example.data.repository.MasterVolumeGainerHub.resolve(
+                        stock.metadata.symbol,
+                        com.example.domain.indicator.MvgTimeframe.D1
+                    )?.takeIf { it.hasData }
+                val bullScore = mvgRes?.bullishScore
+                if (mvgRes != null && mvgRes.isBullish && bullScore != null && bullScore >= rule.volumeSurgeThreshold) {
+                    if (canFireWithCooldown(context, "mvg|$normSym|${mvgRes.timeframe.key}", cooldownMs, nowMillis)) {
                         events.add(
                             PortfolioTriggeredAlert(
                                 symbol = stock.metadata.symbol,
                                 ticker = ticker,
                                 companyName = stock.metadata.companyName,
                                 triggerType = "VOLUME_SURGE",
-                                reason = "Bullish VG (${tfSnap.timeframeKey}) surged to $score/100 at ${Formatters.formatInr(price)}",
+                                reason = "${mvgRes.pressureStatus.label} MVG (${mvgRes.timeframe.shortLabel}) surged to $bullScore/100 at ${Formatters.formatInr(price)}",
                                 currentPrice = price,
                                 detectedAtMillis = nowMillis
                             )

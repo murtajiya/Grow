@@ -12,6 +12,24 @@ import java.util.Locale
  */
 object UnifiedIndicatorRegistry {
 
+    const val CANONICAL_MVG_KEY: String = "mvg"
+    const val CANONICAL_MVG_LABEL: String = "MVG (Master Volume Gainer)"
+    const val CANONICAL_MVG_SHORT_LABEL: String = "MVG"
+    const val CANONICAL_MVG_CATEGORY: String = "Volume Gainer"
+
+    val MVG_ALIASES: List<String> = listOf(
+        "mvg",
+        "mvg score",
+        "master volume gainer",
+        "volume gainer",
+        "buying pressure",
+        "selling pressure",
+        "pressure",
+        "confidence",
+        "vg",
+        "vg mtf"
+    )
+
     const val CANONICAL_VG_KEY: String = "vg_mtf"
     const val CANONICAL_VG_LABEL: String = "VG (Volume Gainer MTF)"
     const val CANONICAL_VG_SHORT_LABEL: String = "VG"
@@ -99,7 +117,13 @@ object UnifiedIndicatorRegistry {
     }
 
     fun supportsTimeframeAndOffset(source: PriceIndicatorSource): Boolean =
-        source == PriceIndicatorSource.VG_MTF || (!source.isScoreOrGlobal && source != PriceIndicatorSource.SINGLE)
+        source == PriceIndicatorSource.MVG_SCORE ||
+            source == PriceIndicatorSource.MVG_BULLISH ||
+            source == PriceIndicatorSource.MVG_BEARISH ||
+            source == PriceIndicatorSource.MVG_PRESSURE ||
+            source == PriceIndicatorSource.MVG_CONFIDENCE ||
+            source == PriceIndicatorSource.VG_MTF ||
+            (!source.isScoreOrGlobal && source != PriceIndicatorSource.SINGLE)
 
     fun matchesSearchTokens(rawQuery: String, vararg fields: String): Boolean {
         val tokens = rawQuery.trim().lowercase(Locale.US)

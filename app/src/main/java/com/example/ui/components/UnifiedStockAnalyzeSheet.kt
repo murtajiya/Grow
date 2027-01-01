@@ -92,7 +92,7 @@ internal fun formatAnalysisTimestamp(millis: Long): String {
 private enum class AnalyzeSheetTab(val label: String) {
     OVERVIEW("Overview"),
     TECHNICAL("Technical"),
-    VG_MTF("VG-MTF"),
+    VG_MTF("MVG"),
     RELATIVE("Relative"),
     VALUATION("Valuation"),
     PEERS("Peers"),
@@ -495,16 +495,13 @@ fun UnifiedStockAnalyzeSheet(
                 }
 
                 AnalyzeSheetTab.VG_MTF -> {
-                    val uvgSnap = com.example.data.repository.UnifiedVolumeGainerEngine.resolve(
-                        atomicSnapshot.unifiedVgResults,
+                    val mvgSnap = com.example.data.repository.MasterVolumeGainerHub.resolve(
+                        atomicSnapshot.mvgResults,
                         row.symbol
                     )
-                    VgMtfDetailCard(
+                    MvgDetailCard(
                         symbol = row.symbol,
-                        ticker = row.ticker,
-                        snapshot = uvgSnap,
-                        activeTimeframeLabel = globalVgTf.key,
-                        initiallyExpanded = true
+                        snapshot = mvgSnap
                     )
                 }
 

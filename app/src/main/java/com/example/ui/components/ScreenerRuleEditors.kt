@@ -3324,16 +3324,29 @@ internal val deduplicatedPriceIndicatorTemplates: List<PriceIndicatorTemplateOpt
         )
     },
     PriceIndicatorTemplateOption(
-        id = "tpl_vg_mtf_gt_70",
-        label = "VG-MTF > 70",
-        hint = "Volume Gainer • High Multi-TF Volume Score",
-        normalizedKey = normalizeTemplateKey("vg_mtf>70")
+        id = "tpl_mvg_gt_65",
+        label = "MVG > 65",
+        hint = "Master Volume Gainer • Strong Multi-TF Conviction",
+        normalizedKey = normalizeTemplateKey("mvg>65")
     ) {
         PriceIndicatorConditionRule(
             id = nextRuleId("pi"),
-            left = PriceIndicatorOperand(source = PriceIndicatorSource.VG_MTF, timeframe = PriceIndicatorTimeframe.D1, candleOffset = 0),
+            left = PriceIndicatorOperand(source = PriceIndicatorSource.MVG_SCORE, timeframe = PriceIndicatorTimeframe.M15, candleOffset = 0),
             operator = PriceComparisonOperator.GREATER_THAN,
-            right = PriceIndicatorOperand(source = PriceIndicatorSource.SINGLE, timeframe = PriceIndicatorTimeframe.D1, candleOffset = 0, constantValue = 70.0)
+            right = PriceIndicatorOperand(source = PriceIndicatorSource.SINGLE, timeframe = PriceIndicatorTimeframe.M15, candleOffset = 0, constantValue = 65.0)
+        )
+    },
+    PriceIndicatorTemplateOption(
+        id = "tpl_mvg_strong_buy",
+        label = "MVG Strong Buying",
+        hint = "Master Volume Gainer • Pressure Status = +2 (Strong Buying)",
+        normalizedKey = normalizeTemplateKey("mvg_pressure>=2")
+    ) {
+        PriceIndicatorConditionRule(
+            id = nextRuleId("pi"),
+            left = PriceIndicatorOperand(source = PriceIndicatorSource.MVG_PRESSURE, timeframe = PriceIndicatorTimeframe.M15, candleOffset = 0),
+            operator = PriceComparisonOperator.GREATER_THAN_OR_EQUAL,
+            right = PriceIndicatorOperand(source = PriceIndicatorSource.SINGLE, timeframe = PriceIndicatorTimeframe.M15, candleOffset = 0, constantValue = 2.0)
         )
     }
 ).distinctBy { it.normalizedKey }
@@ -3966,8 +3979,14 @@ private fun SimpleMetricThresholdRow(
             }
         }
 
-        // Reusable [TF▾] dropdown pill when VG (Volume Gainer MTF) is selected
-        if (selectedEntry.source == PriceIndicatorSource.VG_MTF) {
+        // Reusable [TF▾] dropdown pill when MVG (or legacy VG_MTF) is selected
+        if (selectedEntry.source == PriceIndicatorSource.MVG_SCORE ||
+            selectedEntry.source == PriceIndicatorSource.MVG_BULLISH ||
+            selectedEntry.source == PriceIndicatorSource.MVG_BEARISH ||
+            selectedEntry.source == PriceIndicatorSource.MVG_PRESSURE ||
+            selectedEntry.source == PriceIndicatorSource.MVG_CONFIDENCE ||
+            selectedEntry.source == PriceIndicatorSource.VG_MTF
+        ) {
             CompactDropdownPill(
                 selectedLabel = rule.left.timeframe.compactLabel(),
                 options = com.example.domain.model.UnifiedIndicatorRegistry.VG_SELECTABLE_TIMEFRAMES
@@ -3981,7 +4000,7 @@ private fun SimpleMetricThresholdRow(
                     )
                 },
                 accent = true,
-                testTag = "${testTagPrefix}_vg_tf"
+                testTag = "${testTagPrefix}_mvg_tf"
             )
         }
 
@@ -4131,7 +4150,12 @@ private fun CompactOperandTokenGroup(
         horizontalArrangement = Arrangement.spacedBy(3.dp)
     ) {
         val supportsTfAndOffset = com.example.domain.model.UnifiedIndicatorRegistry.supportsTimeframeAndOffset(operand.source)
-        val isVg = operand.source == PriceIndicatorSource.VG_MTF
+        val isVg = operand.source == PriceIndicatorSource.MVG_SCORE ||
+            operand.source == PriceIndicatorSource.MVG_BULLISH ||
+            operand.source == PriceIndicatorSource.MVG_BEARISH ||
+            operand.source == PriceIndicatorSource.MVG_PRESSURE ||
+            operand.source == PriceIndicatorSource.MVG_CONFIDENCE ||
+            operand.source == PriceIndicatorSource.VG_MTF
         if (supportsTfAndOffset) {
             // 1. [(n)▾] compact numeric candle offset: (0), (-1), (-2), (-3)...
             CompactDropdownPill(

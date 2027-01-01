@@ -5309,21 +5309,33 @@ class MarketRepository(
                     liveVolume = liveVol,
                     referenceTimeMillis = effectiveRefTs
                 )
+                MasterVolumeGainerHub.updateFromMultiTimeframeCandles(
+                    symbol = sym,
+                    bars1m = bars1m,
+                    bars5m = bars5m,
+                    dailyBars = dailyBars,
+                    referenceTimeMillis = effectiveRefTs
+                )
             }
             if (bars10m.size >= 2) {
                 UnifiedVolumeGainerEngine.updateForCandles(sym, VgTimeframe.M10, bars10m, liveVol, effectiveRefTs)
+                MasterVolumeGainerHub.updateFromCandles(sym, com.example.domain.indicator.MvgTimeframe.M10, bars10m, effectiveRefTs)
             }
             if (bars15m.size >= 2) {
                 UnifiedVolumeGainerEngine.updateForCandles(sym, VgTimeframe.M15, bars15m, liveVol, effectiveRefTs)
+                MasterVolumeGainerHub.updateFromCandles(sym, com.example.domain.indicator.MvgTimeframe.M15, bars15m, effectiveRefTs)
             }
             if (bars30m.size >= 2) {
                 UnifiedVolumeGainerEngine.updateForCandles(sym, VgTimeframe.M30, bars30m, liveVol, effectiveRefTs)
+                MasterVolumeGainerHub.updateFromCandles(sym, com.example.domain.indicator.MvgTimeframe.M30, bars30m, effectiveRefTs)
             }
             if (bars1h.size >= 2) {
                 UnifiedVolumeGainerEngine.updateForCandles(sym, VgTimeframe.H1, bars1h, liveVol, effectiveRefTs)
+                MasterVolumeGainerHub.updateFromCandles(sym, com.example.domain.indicator.MvgTimeframe.H1, bars1h, effectiveRefTs)
             }
             if (barsW1.size >= 2) {
                 UnifiedVolumeGainerEngine.updateForCandles(sym, VgTimeframe.W1, barsW1, liveVol, effectiveRefTs)
+                MasterVolumeGainerHub.updateFromCandles(sym, com.example.domain.indicator.MvgTimeframe.W1, barsW1, effectiveRefTs)
             }
         }
     }

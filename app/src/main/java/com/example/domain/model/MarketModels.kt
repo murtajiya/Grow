@@ -475,15 +475,15 @@ enum class SortOption(val label: String) {
     CHANGE_DESC("% Change (High-Low)"),
     CHANGE_ASC("% Change (Low-High)"),
     VOL_WEEK_AVG_DESC("Vol 1W% (High-Low)"),
-    VG_SCORE_DESC("VG Score (High-Low)"),
-    VG_1M_DESC("VG 1m (High-Low)"),
-    VG_5M_DESC("VG 5m (High-Low)"),
-    VG_10M_DESC("VG 10m (High-Low)"),
-    VG_15M_DESC("VG 15m (High-Low)"),
-    VG_30M_DESC("VG 30m (High-Low)"),
-    VG_1H_DESC("VG 1H (High-Low)"),
-    VG_D_DESC("VG Daily (High-Low)"),
-    VG_W_DESC("VG Weekly (High-Low)"),
+    VG_SCORE_DESC("MVG Score (High-Low)"),
+    VG_1M_DESC("MVG 1m (High-Low)"),
+    VG_5M_DESC("MVG 5m (High-Low)"),
+    VG_10M_DESC("MVG 10m (High-Low)"),
+    VG_15M_DESC("MVG 15m (High-Low)"),
+    VG_30M_DESC("MVG 30m (High-Low)"),
+    VG_1H_DESC("MVG 1h (High-Low)"),
+    VG_D_DESC("MVG Daily (High-Low)"),
+    VG_W_DESC("MVG Weekly (High-Low)"),
     TRADED_VALUE_DESC("Traded Value (High-Low)"),
     POPULARITY_DESC("Most Bought Rank"),
     DOWN_52W_HIGH_DESC("H% (Closest to 52W High)"),
@@ -969,7 +969,13 @@ enum class PriceIndicatorSource(
     OBV("OBV", "On-Balance Volume", isPriceOhlc = false),
     MFI("MFI(N)", "Money Flow Index (N)", isPriceOhlc = false),
     ROC("ROC(N)", "Rate of Change % (N)", isPriceOhlc = false),
-    BB_WIDTH("BB Width %", "Bollinger Band Width % (20,2)", isPriceOhlc = false);
+    BB_WIDTH("BB Width %", "Bollinger Band Width % (20,2)", isPriceOhlc = false),
+    // Append-only Master Volume Gainer (MVG) sources — legacy VG_MTF retained for saved screeners
+    MVG_SCORE("MVG", "Master Volume Gainer Score (0–100)", isPriceOhlc = false),
+    MVG_BULLISH("MVG Bull", "MVG Bullish Score (0–100)", isPriceOhlc = false),
+    MVG_BEARISH("MVG Bear", "MVG Bearish Score (0–100)", isPriceOhlc = false),
+    MVG_PRESSURE("MVG Pressure", "MVG Pressure (-2 Strong Sell to +2 Strong Buy)", isPriceOhlc = false),
+    MVG_CONFIDENCE("MVG Conf", "MVG Data Confidence (1 Low, 2 Med, 3 High)", isPriceOhlc = false);
 
     val defaultPeriod: Int
         get() = when (this) {
@@ -993,7 +999,9 @@ enum class PriceIndicatorSource(
     val isScoreOrGlobal: Boolean
         get() = this == SCORE_TS || this == SCORE_FS || this == SCORE_RS ||
             this == SCORE_SS || this == SCORE_MS || this == SCORE_MAS ||
-            this == SCORE_TOT || this == VG_MTF || this == F_PCT ||
+            this == SCORE_TOT || this == VG_MTF ||
+            this == MVG_SCORE || this == MVG_BULLISH || this == MVG_BEARISH ||
+            this == MVG_PRESSURE || this == MVG_CONFIDENCE || this == F_PCT ||
             this == CHANGE_PCT || this == DOWN_52W_HIGH || this == UP_52W_LOW ||
             this == RETURN_1D || this == RETURN_1W || this == RETURN_1M ||
             this == RETURN_3M || this == RETURN_6M || this == RETURN_1Y ||
@@ -1015,7 +1023,7 @@ enum class PriceIndicatorSource(
             ATR, ADX, PLUS_DI, MINUS_DI, CCI,
             STOCH_K, STOCH_D, WILLIAMS_R, OBV, MFI, ROC,
             SCORE_TOT, SCORE_TS, SCORE_MAS, SCORE_FS, SCORE_MS, SCORE_RS, SCORE_SS,
-            F_PCT, VG_MTF,
+            F_PCT, MVG_SCORE, MVG_BULLISH, MVG_BEARISH, MVG_PRESSURE, MVG_CONFIDENCE,
             RETURN_1D, RETURN_1W, RETURN_1M, RETURN_3M, RETURN_6M, RETURN_1Y, RETURN_3Y, RETURN_5Y,
             CHANGE_PCT, DOWN_52W_HIGH, UP_52W_LOW,
             MARKET_CAP, PE_RATIO, OPM_PCT, NPM_PCT, EBITDA_PCT
@@ -1067,7 +1075,11 @@ enum class PriceIndicatorSource(
             SCORE_MS,
             SCORE_MAS,
             SCORE_TOT,
-            VG_MTF
+            MVG_SCORE,
+            MVG_BULLISH,
+            MVG_BEARISH,
+            MVG_PRESSURE,
+            MVG_CONFIDENCE
         ).distinct()
     }
 }

@@ -155,6 +155,11 @@ object PriceIndicatorCalculator {
                 PriceIndicatorSource.SCORE_MAS,
                 PriceIndicatorSource.SCORE_TOT,
                 PriceIndicatorSource.VG_MTF,
+                PriceIndicatorSource.MVG_SCORE,
+                PriceIndicatorSource.MVG_BULLISH,
+                PriceIndicatorSource.MVG_BEARISH,
+                PriceIndicatorSource.MVG_PRESSURE,
+                PriceIndicatorSource.MVG_CONFIDENCE,
                 PriceIndicatorSource.F_PCT,
                 PriceIndicatorSource.CHANGE_PCT,
                 PriceIndicatorSource.DOWN_52W_HIGH,
@@ -338,6 +343,49 @@ object PriceIndicatorCalculator {
         // Cached UnifiedScoreEngine, VG-MTF, returns, 52W & fundamental fields (0 network calls)
         if (operand.source.isScoreOrGlobal) {
             val cachedScore: Double? = when (operand.source) {
+                PriceIndicatorSource.MVG_SCORE,
+                PriceIndicatorSource.MVG_BULLISH,
+                PriceIndicatorSource.MVG_BEARISH,
+                PriceIndicatorSource.MVG_PRESSURE,
+                PriceIndicatorSource.MVG_CONFIDENCE -> {
+                    val mvgTf = MvgTimeframe.fromPriceIndicatorTimeframe(operand.timeframe)
+                    val effOffset = (operand.effectiveCandleOffset() ?: 0).coerceAtLeast(0)
+                    val mvgCandles = precomputedCandles ?: if (effOffset > 0 || mvgTf.isIntraday ||
+                        com.example.data.repository.MasterVolumeGainerHub.resolve(stock.metadata.symbol, mvgTf)?.hasData != true
+                    ) {
+                        candlesForTimeframe(
+                            stock = stock,
+                            timeframe = operand.timeframe,
+                            useIncompleteCandle = useIncompleteCandle,
+                            referenceTimeSec = referenceTimeSec
+                        )
+                    } else emptyList()
+                    fun extractValue(res: MvgResult?): Double? = when {
+                        res == null || !res.hasData -> null
+                        operand.source == PriceIndicatorSource.MVG_SCORE -> res.score?.toDouble()
+                        operand.source == PriceIndicatorSource.MVG_BULLISH -> res.bullishScore?.toDouble()
+                        operand.source == PriceIndicatorSource.MVG_BEARISH -> res.bearishScore?.toDouble()
+                        operand.source == PriceIndicatorSource.MVG_PRESSURE -> res.pressureStatus.numericCode.toDouble()
+                        operand.source == PriceIndicatorSource.MVG_CONFIDENCE -> res.confidence.numericCode.toDouble()
+                        else -> null
+                    }
+                    val currRes = com.example.data.repository.MasterVolumeGainerHub.resolveAtOffset(
+                        symbol = stock.metadata.symbol,
+                        timeframe = mvgTf,
+                        offset = effOffset,
+                        candles = mvgCandles,
+                        referenceTimeMillis = referenceTimeSec * 1000L
+                    )
+                    val currentVal = extractValue(currRes) ?: return null
+                    val prevRes = com.example.data.repository.MasterVolumeGainerHub.resolveAtOffset(
+                        symbol = stock.metadata.symbol,
+                        timeframe = mvgTf,
+                        offset = effOffset + 1,
+                        candles = mvgCandles,
+                        referenceTimeMillis = referenceTimeSec * 1000L
+                    )
+                    return IndicatorPairReading(previous = extractValue(prevRes), current = currentVal)
+                }
                 PriceIndicatorSource.VG_MTF -> {
                     val vgTf = when (operand.timeframe) {
                         PriceIndicatorTimeframe.M1 -> com.example.data.repository.VgTimeframe.M1

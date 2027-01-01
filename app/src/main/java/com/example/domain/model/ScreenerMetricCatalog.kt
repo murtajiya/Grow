@@ -247,19 +247,72 @@ object ScreenerMetricCatalog {
             hint = "5-year return (%)"
         ),
 
-        // ── Volume Gainer MTF (Single Configurable Indicator) ───────────────────────
+        // ── Master Volume Gainer (Single Configurable MTF Indicator) ───────────────
         ScreenerMetricEntry(
-            key = UnifiedIndicatorRegistry.CANONICAL_VG_KEY,
-            label = UnifiedIndicatorRegistry.CANONICAL_VG_LABEL,
-            shortLabel = UnifiedIndicatorRegistry.CANONICAL_VG_SHORT_LABEL,
-            category = UnifiedIndicatorRegistry.CANONICAL_VG_CATEGORY,
-            source = PriceIndicatorSource.VG_MTF,
+            key = UnifiedIndicatorRegistry.CANONICAL_MVG_KEY,
+            label = UnifiedIndicatorRegistry.CANONICAL_MVG_LABEL,
+            shortLabel = UnifiedIndicatorRegistry.CANONICAL_MVG_SHORT_LABEL,
+            category = UnifiedIndicatorRegistry.CANONICAL_MVG_CATEGORY,
+            source = PriceIndicatorSource.MVG_SCORE,
             timeframe = PriceIndicatorTimeframe.M15,
             defaultThreshold = 60.0,
             minValue = 0.0,
             maxValue = 100.0,
-            hint = "Volume Gainer score (0–100) across 1m/5m/10m/15m/30m/1H/1D/1W with candle offset",
-            aliases = UnifiedIndicatorRegistry.VG_ALIASES
+            hint = "Master Volume Gainer score (0–100) across 1m/5m/10m/15m/30m/1h/1D/1W with candle offset",
+            aliases = UnifiedIndicatorRegistry.MVG_ALIASES
+        ),
+        ScreenerMetricEntry(
+            key = "mvg_bullish",
+            label = "MVG Bullish Score",
+            shortLabel = "MVG Bull",
+            category = UnifiedIndicatorRegistry.CANONICAL_MVG_CATEGORY,
+            source = PriceIndicatorSource.MVG_BULLISH,
+            timeframe = PriceIndicatorTimeframe.M15,
+            defaultThreshold = 60.0,
+            minValue = 0.0,
+            maxValue = 100.0,
+            hint = "Directional Bullish MVG score (0–100) — high during volume-backed buying surges",
+            aliases = listOf("mvg", "bullish", "buying surge", "volume gainer")
+        ),
+        ScreenerMetricEntry(
+            key = "mvg_bearish",
+            label = "MVG Bearish Score",
+            shortLabel = "MVG Bear",
+            category = UnifiedIndicatorRegistry.CANONICAL_MVG_CATEGORY,
+            source = PriceIndicatorSource.MVG_BEARISH,
+            timeframe = PriceIndicatorTimeframe.M15,
+            defaultThreshold = 60.0,
+            minValue = 0.0,
+            maxValue = 100.0,
+            hint = "Directional Bearish MVG score (0–100) — high during volume-backed selloffs",
+            aliases = listOf("mvg", "bearish", "selling surge", "distribution")
+        ),
+        ScreenerMetricEntry(
+            key = "mvg_pressure",
+            label = "MVG Pressure Status",
+            shortLabel = "MVG Press",
+            category = UnifiedIndicatorRegistry.CANONICAL_MVG_CATEGORY,
+            source = PriceIndicatorSource.MVG_PRESSURE,
+            timeframe = PriceIndicatorTimeframe.M15,
+            defaultThreshold = 1.0,
+            allowNegative = true,
+            minValue = -2.0,
+            maxValue = 2.0,
+            hint = "+2 Strong Buying, +1 Buying, 0 Neutral, -1 Selling, -2 Strong Selling",
+            aliases = listOf("mvg", "pressure", "buying", "selling", "strong buying", "strong selling", "neutral")
+        ),
+        ScreenerMetricEntry(
+            key = "mvg_confidence",
+            label = "MVG Data Confidence",
+            shortLabel = "MVG Conf",
+            category = UnifiedIndicatorRegistry.CANONICAL_MVG_CATEGORY,
+            source = PriceIndicatorSource.MVG_CONFIDENCE,
+            timeframe = PriceIndicatorTimeframe.M15,
+            defaultThreshold = 2.0,
+            minValue = 1.0,
+            maxValue = 3.0,
+            hint = "3 = High confidence, 2 = Medium confidence, 1 = Low confidence",
+            aliases = listOf("mvg", "confidence", "reliability", "data quality")
         ),
 
         // ── Indicators & Price Metrics ──────────────────────────────────────────────
@@ -954,8 +1007,18 @@ object ScreenerMetricCatalog {
 
     fun resolveDisplayLabel(operand: PriceIndicatorOperand): String {
         if (operand.source == PriceIndicatorSource.SINGLE) return operand.displayLabel()
+        if (operand.source == PriceIndicatorSource.MVG_SCORE) {
+            return "${UnifiedIndicatorRegistry.CANONICAL_MVG_SHORT_LABEL} (${operand.timeframe.shortLabel})"
+        }
+        if (operand.source == PriceIndicatorSource.MVG_BULLISH ||
+            operand.source == PriceIndicatorSource.MVG_BEARISH ||
+            operand.source == PriceIndicatorSource.MVG_PRESSURE ||
+            operand.source == PriceIndicatorSource.MVG_CONFIDENCE
+        ) {
+            return "${operand.source.shortBaseName} (${operand.timeframe.shortLabel})"
+        }
         if (operand.source == PriceIndicatorSource.VG_MTF) {
-            return "${UnifiedIndicatorRegistry.CANONICAL_VG_SHORT_LABEL} (${operand.timeframe.shortLabel})"
+            return "VG-Legacy (${operand.timeframe.shortLabel})"
         }
         return findForOperand(operand)?.shortLabel ?: operand.displayLabel()
     }

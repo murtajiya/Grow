@@ -417,9 +417,9 @@ fun StockDetailScreen(
             )
         }
         val hubScores by TechnicalScoreHub.scores.collectAsStateWithLifecycle()
-        val uvgSnapshots by com.example.data.repository.UnifiedVolumeGainerEngine.snapshots.collectAsStateWithLifecycle()
-        val uvgSnapshot = remember(uvgSnapshots, activeSymbol) {
-            com.example.data.repository.UnifiedVolumeGainerEngine.resolve(uvgSnapshots, activeSymbol)
+        val mvgSnapshots by com.example.data.repository.MasterVolumeGainerHub.snapshots.collectAsStateWithLifecycle()
+        val mvgSnapshot = remember(mvgSnapshots, activeSymbol) {
+            com.example.data.repository.MasterVolumeGainerHub.resolve(mvgSnapshots, activeSymbol)
         }
         LaunchedEffect(activeSymbol, activeTfLabel, uiState.candles, priceVal) {
             if (uiState.candles.size >= 2) {
@@ -439,6 +439,15 @@ fun StockDetailScreen(
                         timeframe = vgTf,
                         candles = uiState.candles,
                         liveVolume = stock?.volume ?: 0L
+                    )
+                }
+                val mvgTf = com.example.domain.indicator.MvgTimeframe.fromLabel(activeTfLabel)
+                if (mvgTf != null) {
+                    com.example.data.repository.MasterVolumeGainerHub.updateFromCandles(
+                        symbol = activeSymbol,
+                        timeframe = mvgTf,
+                        candles = uiState.candles,
+                        cascadeDerived = true
                     )
                 }
             }
@@ -1483,16 +1492,15 @@ fun StockDetailScreen(
                     )
                 }
 
-                // 1b. Centralized Unified Volume Gainer Engine (VG-MTF) 8-TF grid & ratio breakdown
+                // 1b. Centralized Master Volume Gainer (MVG) 8-TF grid, Pressure Status & Data Confidence
                 Spacer(modifier = Modifier.height(8.dp))
-                com.example.ui.components.VgMtfDetailCard(
+                com.example.ui.components.MvgDetailCard(
                     symbol = activeSymbol,
-                    ticker = tickerLabel,
-                    snapshot = uvgSnapshot,
-                    activeTimeframeLabel = activeTfLabel,
-                    initiallyExpanded = true,
-                    isLoading = uiState.isLoadingMultiTimeframeTs,
-                    onSelectTimeframe = onEnsureVgTimeframe
+                    snapshot = mvgSnapshot,
+                    onTimeframeSelected = { mvgTf ->
+                        val legacyTf = com.example.data.repository.VgTimeframe.fromLabel(mvgTf.key)
+                        if (legacyTf != null) onEnsureVgTimeframe(legacyTf)
+                    }
                 )
 
                 // 2. Fundamental Score (FS)

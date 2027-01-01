@@ -579,12 +579,16 @@ internal fun rememberPersistedTableVgTimeframe(
     val store = remember(context) { FastLocalStateStore(context.applicationContext) }
     androidx.compose.runtime.LaunchedEffect(store) {
         com.example.data.repository.UnifiedVolumeGainerEngine.attachPreferencesStore(store)
+        com.example.data.repository.MasterVolumeGainerHub.attachPreferencesStore(store)
     }
     val globalTf by com.example.data.repository.UnifiedVolumeGainerEngine.globalTimeframe
         .collectAsStateWithLifecycle()
     val onSelect: (VgTimeframe) -> Unit = remember(tabKey, store) {
         { next ->
             com.example.data.repository.UnifiedVolumeGainerEngine.setGlobalTimeframe(next, store)
+            com.example.domain.indicator.MvgTimeframe.fromLabel(next.key)?.let { mvgTf ->
+                com.example.data.repository.MasterVolumeGainerHub.setGlobalTimeframe(mvgTf, store)
+            }
             store.saveTableVgTimeframe(tabKey, next.name)
         }
     }
@@ -952,7 +956,7 @@ internal enum class CompactTableSortCol(val label: String) {
     MS("MS"),
     MAS("MAS"),
     TOTAL("OSS"),
-    VG("VG"),
+    VG("MVG"),
     AR("AR")
 }
 
@@ -972,7 +976,7 @@ enum class CompactTableColumn(
     // Symbol | D% | TS (MTF▾) | VG (MTF▾) | VG% | H% | L% | OSS | FS▾ | MS▾ | RS▾ | SS▾ | AR | SSA
     CHG_1D("D%", peerAllowed = true),
     TS("TS MTF", peerAllowed = true),
-    VG("VG MTF", peerAllowed = true),
+    VG("MVG", peerAllowed = true),
     VOL_PCT("VG%", peerAllowed = true),
     HIGH_52W("H%", peerAllowed = true),
     LOW_52W("L%", peerAllowed = true),
@@ -1047,7 +1051,7 @@ val CompactTableColumn.shortDescription: String
     get() = when (this) {
         CompactTableColumn.CHG_1D -> "Daily % change"
         CompactTableColumn.TS -> "Multi-timeframe Technical Score"
-        CompactTableColumn.VG -> "Price-aware Volume Gainer score"
+        CompactTableColumn.VG -> "Master Volume Gainer (0–100, colored by Pressure Status)"
         CompactTableColumn.VOL_PCT -> "Raw volume % vs previous / SMA"
         CompactTableColumn.HIGH_52W -> "% below 52-week high"
         CompactTableColumn.LOW_52W -> "% above 52-week low"
@@ -1403,6 +1407,7 @@ internal fun sortCompactTableItems(
     vgMap: Map<String, VolumeGainerResult> = emptyMap(),
     unifiedMap: Map<String, com.example.domain.indicator.StockScores> = emptyMap(),
     uvgMap: Map<String, UnifiedVolumeGainerSnapshot> = emptyMap(),
+    mvgMap: Map<String, com.example.domain.indicator.MvgSymbolSnapshot> = emptyMap(),
     vgTimeframe: VgTimeframe = VgTimeframe.M15,
     returnPeriod: TableReturnPeriod = TableReturnPeriod.Y3,
     fsMetric: FsSubMetric = FsSubMetric.SCORE,
@@ -1597,14 +1602,18 @@ internal fun sortCompactTableItems(
                     else compareByDescending { totalOf(it) ?: 0 }
                 )
         )
-        CompactTableSortCol.VG -> unique.sortedWith(
-            compareBy<MultiModeStockItem> {
-                UnifiedVolumeGainerEngine.resolve(uvgMap, it.symbol)?.scoreFor(vgTimeframe) == null
-            }.thenComparing(
-                if (sortAsc) compareBy { UnifiedVolumeGainerEngine.resolve(uvgMap, it.symbol)?.scoreFor(vgTimeframe) ?: 0 }
-                else compareByDescending { UnifiedVolumeGainerEngine.resolve(uvgMap, it.symbol)?.scoreFor(vgTimeframe) ?: 0 }
+        CompactTableSortCol.VG -> {
+            val mvgTf = com.example.domain.indicator.MvgTimeframe.fromLabel(vgTimeframe.key)
+                ?: com.example.domain.indicator.MvgTimeframe.M15
+            unique.sortedWith(
+                compareBy<MultiModeStockItem> {
+                    com.example.data.repository.MasterVolumeGainerHub.resolve(mvgMap, it.symbol, mvgTf)?.score == null
+                }.thenComparing(
+                    if (sortAsc) compareBy { com.example.data.repository.MasterVolumeGainerHub.resolve(mvgMap, it.symbol, mvgTf)?.score ?: 0 }
+                    else compareByDescending { com.example.data.repository.MasterVolumeGainerHub.resolve(mvgMap, it.symbol, mvgTf)?.score ?: 0 }
+                )
             )
-        )
+        }
         CompactTableSortCol.AR -> {
             val nowMs = System.currentTimeMillis()
             unique.sortedWith(
@@ -1755,6 +1764,7 @@ fun TradingViewCompactTable(
     val hubScores = atomicSnapshot.hubScores
     val vgMap = atomicSnapshot.vgResults
     val uvgMap = atomicSnapshot.unifiedVgResults
+    val mvgMap = atomicSnapshot.mvgResults
     val unifiedMap = atomicSnapshot.unifiedScores
     val liveQuotes = atomicSnapshot.liveQuotes
     val ranges52W = atomicSnapshot.ranges52W
@@ -1838,6 +1848,7 @@ fun TradingViewCompactTable(
         selectedVgMetric,
         vgMap,
         uvgMap,
+        mvgMap,
         unifiedMap,
         attributeTagsBySymbol,
         analystRatings
@@ -1864,6 +1875,7 @@ fun TradingViewCompactTable(
                 vgMap = vgMap,
                 unifiedMap = unifiedMap,
                 uvgMap = uvgMap,
+                mvgMap = mvgMap,
                 vgTimeframe = selectedVgTimeframe,
                 returnPeriod = selectedReturnPeriod,
                 fsMetric = selectedFsMetric,
@@ -2505,7 +2517,7 @@ fun TradingViewCompactTable(
                                             .testTag("tv_table_vg_tf_header")
                                     ) {
                                         Text(
-                                            text = "VG(${selectedVgTimeframe.dropdownLabel})",
+                                            text = "MVG(${selectedVgTimeframe.dropdownLabel})",
                                             style = MaterialTheme.typography.labelSmall.copy(
                                                 fontSize = 10.sp,
                                                 fontWeight = FontWeight.Bold
@@ -2517,7 +2529,7 @@ fun TradingViewCompactTable(
                                         )
                                         Icon(
                                             imageVector = Icons.Rounded.ArrowDropDown,
-                                            contentDescription = "Select VG timeframe",
+                                            contentDescription = "Select MVG timeframe",
                                             tint = headerTint,
                                             modifier = Modifier.size(14.dp)
                                         )
@@ -2530,7 +2542,7 @@ fun TradingViewCompactTable(
                                         DropdownMenuItem(
                                             text = {
                                                 Text(
-                                                    text = "Sort by VG (${selectedVgTimeframe.dropdownLabel}) ${if (effectiveSortCol == CompactTableSortCol.VG && sortAsc) "↑" else "↓"}",
+                                                    text = "Sort by MVG (${selectedVgTimeframe.dropdownLabel}) ${if (effectiveSortCol == CompactTableSortCol.VG && sortAsc) "↑" else "↓"}",
                                                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                                                     color = if (effectiveSortCol == CompactTableSortCol.VG) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                                                 )
@@ -2558,7 +2570,7 @@ fun TradingViewCompactTable(
                                             DropdownMenuItem(
                                                 text = {
                                                     Text(
-                                                        text = "VG (${tf.dropdownLabel})",
+                                                        text = "MVG (${tf.dropdownLabel})",
                                                         style = MaterialTheme.typography.bodySmall.copy(
                                                             fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
                                                         ),
@@ -3461,9 +3473,12 @@ fun TradingViewCompactTable(
                                     )
                                 }
                                 CompactTableColumn.VG -> {
-                                    val sc = UnifiedVolumeGainerEngine.resolve(uvgMap, item.symbol)?.scoreFor(selectedVgTimeframe)
+                                    val mvgTf = com.example.domain.indicator.MvgTimeframe.fromLabel(selectedVgTimeframe.key)
+                                        ?: com.example.domain.indicator.MvgTimeframe.M15
+                                    val mvgRes = com.example.data.repository.MasterVolumeGainerHub.resolve(mvgMap, item.symbol, mvgTf)
+                                    val sc = mvgRes?.score
                                     val isDarkRow = MaterialTheme.colorScheme.background.luminance() < 0.5f
-                                    val (fg, bg) = vgMtfHeatmapColors(sc, marketColors, isDarkRow)
+                                    val (fg, bg) = mvgPressureColors(mvgRes?.pressureStatus, marketColors, isDarkRow)
                                     Box(
                                         contentAlignment = Alignment.CenterEnd,
                                         modifier = Modifier
@@ -3476,7 +3491,7 @@ fun TradingViewCompactTable(
                                             color = bg
                                         ) {
                                             Text(
-                                                text = UnifiedVolumeGainerEngine.formatScore(sc),
+                                                text = com.example.data.repository.MasterVolumeGainerHub.formatScore(sc),
                                                 style = TabularPriceStyle.copy(
                                                     fontSize = 10.5.sp,
                                                     fontWeight = if (sc != null) FontWeight.Bold else FontWeight.Normal,
@@ -3646,7 +3661,7 @@ private fun VgMtfFilterDialog(
         containerColor = MaterialTheme.colorScheme.surface,
         title = {
             Text(
-                text = "VG-MTF Score Filter",
+                text = "MVG Score Filter",
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                 color = MaterialTheme.colorScheme.onSurface
             )
@@ -3936,7 +3951,7 @@ fun CustomizeColumnsBottomSheet(
                     onClick = onOpenVgFilter,
                     label = {
                         Text(
-                            text = vgFilterSummary ?: "Filter by VG-MTF Score (1m–W)",
+                            text = vgFilterSummary ?: "Filter by MVG Score (1m–W)",
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold)
                         )
                     },

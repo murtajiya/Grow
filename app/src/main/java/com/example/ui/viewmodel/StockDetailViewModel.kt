@@ -703,6 +703,19 @@ class StockDetailViewModel(
                                         dailyBars = controlsFlow.value.periodCandles[ChartPeriodTimeframe.Y1].orEmpty(),
                                         liveVolume = liveVol
                                     )
+                                    com.example.data.repository.MasterVolumeGainerHub.updateFromMultiTimeframeCandles(
+                                        symbol = symbol,
+                                        bars5m = if (customInterval == ChartCandleInterval.M5) data.candles else emptyList(),
+                                        dailyBars = controlsFlow.value.periodCandles[ChartPeriodTimeframe.Y1].orEmpty()
+                                    )
+                                    if (customInterval == ChartCandleInterval.M1) {
+                                        com.example.data.repository.MasterVolumeGainerHub.updateFromCandles(
+                                            symbol = symbol,
+                                            timeframe = com.example.domain.indicator.MvgTimeframe.M1,
+                                            candles = data.candles,
+                                            cascadeDerived = true
+                                        )
+                                    }
                                 }
                             }
                     }
@@ -798,8 +811,14 @@ class StockDetailViewModel(
                 dailyBars = dailyBars,
                 liveVolume = liveVolumeNow
             )
+            com.example.data.repository.MasterVolumeGainerHub.updateFromMultiTimeframeCandles(
+                symbol = symbol,
+                bars1m = fetchedByLabel["1m"]?.second.orEmpty(),
+                bars5m = bars5m,
+                dailyBars = dailyBars
+            )
             // Ensure 1m candle volume benchmarks also populate for the currently viewed stock (OkHttp/memory cached)
-            if (com.example.data.repository.UnifiedVolumeGainerEngine.getScore(symbol, com.example.data.repository.VgTimeframe.M1) == null) {
+            if (com.example.data.repository.MasterVolumeGainerHub.resolve(symbol, com.example.domain.indicator.MvgTimeframe.M1)?.hasData != true) {
                 ensureVgTimeframeLoaded(com.example.data.repository.VgTimeframe.M1)
             }
             withContext(Dispatchers.Default) {
@@ -911,6 +930,15 @@ class StockDetailViewModel(
                     candles = candles,
                     liveVolume = liveVol
                 )
+                val mvgTf = com.example.domain.indicator.MvgTimeframe.fromLabel(baseTf.key)
+                if (mvgTf != null) {
+                    com.example.data.repository.MasterVolumeGainerHub.updateFromCandles(
+                        symbol = symbol,
+                        timeframe = mvgTf,
+                        candles = candles,
+                        cascadeDerived = true
+                    )
+                }
             }
         }
     }

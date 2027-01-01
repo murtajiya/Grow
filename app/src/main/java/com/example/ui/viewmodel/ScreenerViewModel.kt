@@ -623,12 +623,13 @@ class ScreenerViewModel(
                         compareByDescending<IntradayStock> { it.volumeVsWeekAvgPercent }.thenBy(atlasSymKey)
                     )
                     SortOption.VG_SCORE_DESC -> {
-                        val vgMap = com.example.data.repository.VolumeGainerEngine.results.value
+                        val mvgMap = com.example.data.repository.MasterVolumeGainerHub.snapshots.value
+                        val mvgTf = com.example.data.repository.MasterVolumeGainerHub.globalTimeframe.value
                         atlasStocks.sortedWith(
                             compareBy<IntradayStock> {
-                                com.example.data.repository.VolumeGainerEngine.resolve(vgMap, it.metadata.symbol)?.hasData != true
+                                com.example.data.repository.MasterVolumeGainerHub.resolve(mvgMap, it.metadata.symbol, mvgTf)?.score == null
                             }.thenByDescending {
-                                com.example.data.repository.VolumeGainerEngine.resolve(vgMap, it.metadata.symbol)?.vgScore ?: -1
+                                com.example.data.repository.MasterVolumeGainerHub.resolve(mvgMap, it.metadata.symbol, mvgTf)?.score ?: -1
                             }.thenByDescending { it.volumeVsWeekAvgPercent }.thenBy(atlasSymKey)
                         )
                     }
@@ -640,22 +641,22 @@ class ScreenerViewModel(
                     SortOption.VG_1H_DESC,
                     SortOption.VG_D_DESC,
                     SortOption.VG_W_DESC -> {
-                        val vgTf = when (filters.sortOption) {
-                            SortOption.VG_1M_DESC -> com.example.data.repository.VgTimeframe.M1
-                            SortOption.VG_5M_DESC -> com.example.data.repository.VgTimeframe.M5
-                            SortOption.VG_10M_DESC -> com.example.data.repository.VgTimeframe.M10
-                            SortOption.VG_15M_DESC -> com.example.data.repository.VgTimeframe.M15
-                            SortOption.VG_30M_DESC -> com.example.data.repository.VgTimeframe.M30
-                            SortOption.VG_1H_DESC -> com.example.data.repository.VgTimeframe.H1
-                            SortOption.VG_D_DESC -> com.example.data.repository.VgTimeframe.D1
-                            else -> com.example.data.repository.VgTimeframe.W1
+                        val mvgTf = when (filters.sortOption) {
+                            SortOption.VG_1M_DESC -> com.example.domain.indicator.MvgTimeframe.M1
+                            SortOption.VG_5M_DESC -> com.example.domain.indicator.MvgTimeframe.M5
+                            SortOption.VG_10M_DESC -> com.example.domain.indicator.MvgTimeframe.M10
+                            SortOption.VG_15M_DESC -> com.example.domain.indicator.MvgTimeframe.M15
+                            SortOption.VG_30M_DESC -> com.example.domain.indicator.MvgTimeframe.M30
+                            SortOption.VG_1H_DESC -> com.example.domain.indicator.MvgTimeframe.H1
+                            SortOption.VG_D_DESC -> com.example.domain.indicator.MvgTimeframe.D1
+                            else -> com.example.domain.indicator.MvgTimeframe.W1
                         }
-                        val uvgMap = com.example.data.repository.UnifiedVolumeGainerEngine.snapshots.value
+                        val mvgMap = com.example.data.repository.MasterVolumeGainerHub.snapshots.value
                         atlasStocks.sortedWith(
                             compareBy<IntradayStock> {
-                                com.example.data.repository.UnifiedVolumeGainerEngine.resolve(uvgMap, it.metadata.symbol)?.scoreFor(vgTf) == null
+                                com.example.data.repository.MasterVolumeGainerHub.resolve(mvgMap, it.metadata.symbol, mvgTf)?.score == null
                             }.thenByDescending {
-                                com.example.data.repository.UnifiedVolumeGainerEngine.resolve(uvgMap, it.metadata.symbol)?.scoreFor(vgTf) ?: -1
+                                com.example.data.repository.MasterVolumeGainerHub.resolve(mvgMap, it.metadata.symbol, mvgTf)?.score ?: -1
                             }.thenByDescending { it.volumeVsWeekAvgPercent }.thenBy(atlasSymKey)
                         )
                     }
