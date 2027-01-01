@@ -228,6 +228,7 @@ function validConditionConfig() {
     volumeSmaRules: [
       { id: "vol_sma_1", timeframe: "D1", smaPeriod: 20, operator: "GREATER_THAN", thresholdVolume: 50000.0, joinOperator: "AND", enabled: true },
     ],
+    groupJoinMode: "AND",
     filterGroups: [
       { groupId: "grp_1", title: "Base Mandatory Filter", matchMode: "ALL", minPassN: 1, conditionsJson: "[]" },
     ],
@@ -900,7 +901,7 @@ test("Alert history: owner deduplicated upsert, mark read, bounds checks, and cr
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
   const unauthDb = testEnv.unauthenticatedContext().firestore();
-  const key = "builtin_intraday__RELIANCE.NS";
+  const key = "builtin_intraday__RELIANCE_NS";
   const histRef = aliceDb.collection("users").doc(ALICE_UID).collection("alert_history").doc(key);
 
   await assertSucceeds(
@@ -1003,11 +1004,50 @@ test("Screeners and tabs allow rootNodeJson, groupJoinMode, and deletion tombsto
     )
   );
 
-  // Invalid groupJoinMode rejected
+  // Invalid top-level groupJoinMode rejected
   await assertFails(
     scrCol.doc("scr_ast_sync").set(
       { groupJoinMode: "XOR", updatedAt: recentTimestamp(200) },
       { merge: true }
+    )
+  );
+
+  // Master Quality Screener payload with nested conditionConfig.groupJoinMode must succeed
+  const mqCfg = validConditionConfig();
+  mqCfg.groupJoinMode = "AND";
+  await assertSucceeds(
+    scrCol.doc("system_master_quality_screener").set(
+      validScreenerPayload(ALICE_UID, {
+        id: "system_master_quality_screener",
+        name: "Master Quality Screener",
+        isBuiltIn: false,
+        screenerTab: "INTRADAY",
+        timeframe: "D1",
+        conditionLogic: "AND",
+        conditionMatchMode: "ALL",
+        minMatchCount: 1,
+        marketCapMin: "ALL",
+        sortOption: "FUND_SCORE_DESC",
+        conditionConfig: mqCfg,
+        groupJoinMode: "AND",
+        sortOrder: 9999,
+        isDeleted: false,
+        isSystemMaster: true,
+        canDelete: false,
+        basePool: "FULL_UNIVERSE",
+        basePoolMode: "FULL_UNIVERSE",
+        alertEnabled: false,
+        deletedAtMillis: 0,
+      })
+    )
+  );
+
+  // Invalid nested conditionConfig.groupJoinMode must fail
+  const badJoinCfg = validConditionConfig();
+  badJoinCfg.groupJoinMode = "XOR";
+  await assertFails(
+    scrCol.doc("scr_bad_nested_join").set(
+      validScreenerPayload(ALICE_UID, { conditionConfig: badJoinCfg })
     )
   );
 
@@ -1021,4 +1061,5 @@ test("Screeners and tabs allow rootNodeJson, groupJoinMode, and deletion tombsto
 
   await assertSucceeds(scrCol.doc("scr_ast_sync").delete());
   await assertSucceeds(scrCol.doc("scr_deleted_offline").delete());
+  await assertSucceeds(scrCol.doc("system_master_quality_screener").delete());
 });

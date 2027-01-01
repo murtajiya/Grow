@@ -185,136 +185,57 @@ service cloud.firestore {
                'returnPeriodEnabled', 'returnPeriodJoin', 'returnPeriodMatchMode', 'returnPeriodMinMatchCount', 'returnPeriodRules',
                'marginScoreEnabled', 'marginScoreJoin', 'marginScoreMatchMode', 'marginScoreMinMatchCount', 'marginScoreRules',
                'volumeSmaEnabled', 'volumeSmaJoin', 'volumeSmaMatchMode', 'volumeSmaMinMatchCount', 'volumeSmaRules',
-               'filterGroups'
+               'groupJoinMode', 'filterGroups'
              ]) &&
-             [
-               cfg.isCustomized, cfg.marketCapEnabled, cfg.volumeEnabled,
-               cfg.technicalScoreEnabled, cfg.fundamentalScoreEnabled,
-               cfg.downFrom52WHighEnabled, cfg.upFrom52WLowEnabled,
-               cfg.get('priceIndicatorsEnabled', false),
-               cfg.get('priceIndicatorsIncludeIncomplete', false),
-               cfg.get('shareholdingPdfEnabled', false),
-               cfg.get('returnPeriodEnabled', false),
-               cfg.get('marginScoreEnabled', false),
-               cfg.get('volumeSmaEnabled', false)
-             ].toSet().hasOnly([true, false]) &&
-             [
-               cfg.marketCapJoin, cfg.volumeJoin, cfg.technicalScoreJoin,
-               cfg.fundamentalScoreJoin, cfg.fundamentalInnerJoin,
-               cfg.downFrom52WHighJoin, cfg.upFrom52WLowJoin,
-               cfg.get('priceVsMaJoin', 'AND'),
-               cfg.get('maCrossJoin', 'AND'),
-               cfg.get('priceIndicatorsJoin', 'AND'),
-               cfg.get('shareholdingPdfJoin', 'AND'),
-               cfg.get('returnPeriodJoin', 'AND'),
-               cfg.get('marginScoreJoin', 'AND'),
-               cfg.get('volumeSmaJoin', 'AND')
-             ].toSet().hasOnly(['AND', 'OR']) &&
-             [
-               cfg.downFrom52WHighTimeframe,
-               cfg.upFrom52WLowTimeframe,
-               cfg.get('rsiTimeframe', 'M15'),
-               cfg.get('macdTimeframe', 'M15')
-             ].toSet().hasOnly(['M1', 'M5', 'M10', 'M15', 'M30', 'H1', 'D1', 'W1']) &&
-             [
-               cfg.get('overallMatchMode', 'ALL'),
-               cfg.get('priceVsMaMatchMode', 'ANY'),
-               cfg.get('maCrossMatchMode', 'ANY'),
-               cfg.get('volumeSurgeMatchMode', 'ANY'),
-               cfg.get('volumeRulesMatchMode', 'ANY'),
-               cfg.get('technicalScoreMatchMode', 'ANY'),
-               cfg.get('fundamentalMatchMode', 'ANY'),
-               cfg.get('priceIndicatorsMatchMode', 'ANY'),
-               cfg.get('fundamentalGrowthMatchMode', 'ALL'),
-               cfg.get('marketCapMatchMode', 'ALL'),
-               cfg.get('downFrom52WHighMatchMode', 'ALL'),
-               cfg.get('upFrom52WLowMatchMode', 'ALL'),
-               cfg.get('shareholdingQoqMatchMode', 'ALL'),
-               cfg.get('returnPeriodMatchMode', 'ALL'),
-               cfg.get('marginScoreMatchMode', 'ALL'),
-               cfg.get('volumeSmaMatchMode', 'ALL')
-             ].toSet().hasOnly(['ALL', 'ANY', 'AT_LEAST_N', 'NONE']) &&
-             [
-               cfg.get('overallMinMatchCount', 1),
-               cfg.get('priceVsMaMinMatchCount', 1),
-               cfg.get('maCrossMinMatchCount', 1),
-               cfg.get('volumeRulesMinMatchCount', 1),
-               cfg.get('technicalScoreMinMatchCount', 1),
-               cfg.get('priceIndicatorsMinMatchCount', 1),
-               cfg.get('fundamentalGrowthMinMatchCount', 1),
-               cfg.get('marketCapMinMatchCount', 1),
-               cfg.get('downFrom52WHighMinMatchCount', 1),
-               cfg.get('upFrom52WLowMinMatchCount', 1),
-               cfg.get('shareholdingQoqMinMatchCount', 1),
-               cfg.get('returnPeriodMinMatchCount', 1),
-               cfg.get('marginScoreMinMatchCount', 1),
-               cfg.get('volumeSmaMinMatchCount', 1)
-             ].toSet().hasOnly([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]) &&
-             [
-               cfg.get('volumeSurgeMinMatchCount', 1),
-               cfg.get('fundamentalMinMatchCount', 1)
-             ].toSet().hasOnly([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]) &&
-             cfg.get('shareholdingPdfOperator', 'GREATER_THAN_OR_EQUAL') in ['GREATER_THAN_OR_EQUAL', 'GREATER_THAN', 'LESS_THAN_OR_EQUAL', 'LESS_THAN'] &&
-             cfg.get('shareholdingPdfThresholdPct', 0) is number &&
-             listWithin(cfg.volumeRules, 20) &&
-             listWithin(cfg.technicalScoreRules, 20) &&
-             listWithin(cfg.fundamentalTiers, 10) &&
+             cfg.isCustomized is bool &&
+             cfg.downFrom52WHighTimeframe in ['M1', 'M5', 'M10', 'M15', 'M30', 'H1', 'D1', 'W1'] &&
+             cfg.upFrom52WLowTimeframe in ['M1', 'M5', 'M10', 'M15', 'M30', 'H1', 'D1', 'W1'] &&
+             cfg.get('overallMatchMode', 'ALL') in ['ALL', 'ANY', 'AT_LEAST_N', 'NONE'] &&
+             cfg.get('overallMinMatchCount', 1) is int &&
+             cfg.get('overallMinMatchCount', 1) >= 1 &&
+             cfg.get('overallMinMatchCount', 1) <= 20 &&
+             cfg.get('groupJoinMode', 'AND') in ['AND', 'OR'] &&
              cfg.get('priceRangeMin', 0) >= 0 &&
              cfg.get('priceRangeMax', 0) >= 0 &&
-             listWithin(cfg.get('sectors', []), 50) &&
-             listWithin(cfg.get('priceIndicatorRules', []), 20) &&
-             listWithin(cfg.get('filterGroups', []), 25);
+             cfg.get('shareholdingPdfOperator', 'GREATER_THAN_OR_EQUAL') in ['GREATER_THAN_OR_EQUAL', 'GREATER_THAN', 'LESS_THAN_OR_EQUAL', 'LESS_THAN'] &&
+             cfg.volumeRules.size() <= 20 &&
+             cfg.technicalScoreRules.size() <= 20 &&
+             cfg.fundamentalTiers.size() <= 10 &&
+             cfg.get('sectors', []).size() <= 50 &&
+             cfg.get('priceIndicatorRules', []).size() <= 20 &&
+             cfg.get('filterGroups', []).size() <= 25;
     }
 
     function isValidScreener(data, userId) {
       return data.userId == userId &&
-             data.name is string &&
-             data.name.size() >= 1 &&
-             data.name.size() <= 80 &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
              data.isBuiltIn is bool &&
              data.screenerTab in ['INTRADAY', 'MOST_BOUGHT', 'MTF_MOST_TRADED', 'VOLUME_SHOCKERS'] &&
-             isValidTimeframe(data.timeframe) &&
-             isValidLogic(data.conditionLogic) &&
-             isValidMatchMode(data.get('conditionMatchMode', 'ALL')) &&
-             isCount1To20(data.get('minMatchCount', 1)) &&
-             data.marketCapMin is string &&
-             data.marketCapMin.size() <= 64 &&
+             data.timeframe in ['M1', 'M5', 'M10', 'M15', 'M30', 'H1', 'D1', 'W1'] &&
+             data.conditionLogic in ['AND', 'OR'] &&
+             data.get('conditionMatchMode', 'ALL') in ['ALL', 'ANY', 'AT_LEAST_N'] &&
+             data.get('minMatchCount', 1) is int && data.get('minMatchCount', 1) >= 1 && data.get('minMatchCount', 1) <= 20 &&
+             data.marketCapMin is string && data.marketCapMin.size() <= 64 &&
              data.selectedPresets is list && data.selectedPresets.size() <= 30 &&
              data.selectedCaps is list && data.selectedCaps.size() <= 10 &&
              data.selectedSectors is list && data.selectedSectors.size() <= 50 &&
-             data.get('selectedPriceRanges', []) is list &&
-             data.selectedRsiZones is list &&
-             data.selectedMacdFilters is list &&
-             data.selectedChanges is list &&
-             data.selectedVolWeekAvgs is list &&
-             data.selected52WHighs is list &&
-             data.selected52WLows is list &&
-             data.selectedTsRatings is list &&
-             data.selectedFsRatings is list &&
-             data.sortOption is string &&
-             data.sortOption.size() <= 64 &&
+             data.sortOption is string && data.sortOption.size() <= 64 &&
              isValidConditionConfigMap(data.conditionConfig) &&
-             data.createdAtMillis is int &&
-             data.createdAtMillis >= 0 &&
-             (!('id' in data) || (data.id is string && data.id.size() >= 1 && data.id.size() <= 96)) &&
-             (!('updatedAtMillis' in data) || (data.updatedAtMillis is int && data.updatedAtMillis >= 0)) &&
-             (!('sortOrder' in data) || (data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 10000)) &&
-             (!('isDeleted' in data) || data.isDeleted is bool) &&
-             (!('isSystemMaster' in data) || data.isSystemMaster is bool) &&
-             (!('canDelete' in data) || data.canDelete is bool) &&
-             (!('basePool' in data) || data.basePool in ['MASTER_QUALITY', 'FULL_UNIVERSE']) &&
-             (!('basePoolMode' in data) || data.basePoolMode in ['MASTER_QUALITY', 'FULL_UNIVERSE']) &&
-             (!('conditionGroupsJson' in data) || (data.conditionGroupsJson is string && data.conditionGroupsJson.size() <= 200000)) &&
-             (!('rootNodeJson' in data) || (data.rootNodeJson is string && data.rootNodeJson.size() <= 200000)) &&
-             (!('groupJoinMode' in data) || data.groupJoinMode in ['AND', 'OR']) &&
-             (!('groupCount' in data) || (data.groupCount is int && data.groupCount >= 0 && data.groupCount <= 50)) &&
-             (!('activeRuleCount' in data) || (data.activeRuleCount is int && data.activeRuleCount >= 0 && data.activeRuleCount <= 500)) &&
-             (!('tsTimeframe' in data) || (data.tsTimeframe is string && data.tsTimeframe.size() <= 16)) &&
-             (!('deletedAtMillis' in data) || (data.deletedAtMillis is int && data.deletedAtMillis >= 0)) &&
-             (!('deletedAt' in data) || (data.deletedAt is timestamp && data.deletedAt <= request.time)) &&
-             (!('alertEnabled' in data) || data.alertEnabled is bool) &&
+             data.createdAtMillis is int && data.createdAtMillis >= 0 &&
+             data.get('updatedAtMillis', 0) is int && data.get('updatedAtMillis', 0) >= 0 &&
+             data.get('deletedAtMillis', 0) is int && data.get('deletedAtMillis', 0) >= 0 &&
+             data.get('isDeleted', false) is bool &&
+             data.get('isSystemMaster', false) is bool &&
+             data.get('canDelete', true) is bool &&
+             data.get('alertEnabled', false) is bool &&
+             data.get('basePool', 'MASTER_QUALITY') in ['MASTER_QUALITY', 'FULL_UNIVERSE'] &&
+             data.get('basePoolMode', 'MASTER_QUALITY') in ['MASTER_QUALITY', 'FULL_UNIVERSE'] &&
+             data.get('groupJoinMode', 'AND') in ['AND', 'OR'] &&
+             data.get('rootNodeJson', '') is string && data.get('rootNodeJson', '').size() <= 200000 &&
+             data.get('conditionGroupsJson', '') is string && data.get('conditionGroupsJson', '').size() <= 200000 &&
              data.createdAt is timestamp &&
-             (!('updatedAt' in data) || (data.updatedAt is timestamp && data.updatedAt <= request.time));
+             data.get('updatedAt', request.time) is timestamp && data.get('updatedAt', request.time) <= request.time &&
+             data.get('deletedAt', request.time) is timestamp && data.get('deletedAt', request.time) <= request.time;
     }
 
     function isValidScreenerTombstone(data, userId) {
@@ -322,12 +243,19 @@ service cloud.firestore {
              data.isDeleted == true &&
              data.isBuiltIn is bool &&
              data.screenerTab in ['INTRADAY', 'MOST_BOUGHT', 'MTF_MOST_TRADED', 'VOLUME_SHOCKERS'] &&
-             (!('id' in data) || (data.id is string && data.id.size() >= 1 && data.id.size() <= 96)) &&
-             (!('deletedAtMillis' in data) || (data.deletedAtMillis is int && data.deletedAtMillis >= 0)) &&
-             (!('deletedAt' in data) || (data.deletedAt is timestamp && data.deletedAt <= request.time)) &&
-             (!('updatedAtMillis' in data) || (data.updatedAtMillis is int && data.updatedAtMillis >= 0)) &&
+             data.get('deletedAtMillis', 0) is int && data.get('deletedAtMillis', 0) >= 0 &&
+             data.get('updatedAtMillis', 0) is int && data.get('updatedAtMillis', 0) >= 0 &&
+             data.get('groupJoinMode', 'AND') in ['AND', 'OR'] &&
              data.createdAt is timestamp &&
-             (!('updatedAt' in data) || (data.updatedAt is timestamp && data.updatedAt <= request.time));
+             data.get('deletedAt', request.time) is timestamp && data.get('deletedAt', request.time) <= request.time &&
+             data.get('updatedAt', request.time) is timestamp && data.get('updatedAt', request.time) <= request.time;
+    }
+
+    function isValidScreenerWrite(data, userId) {
+      return hasOnlyScreenerKeys(data) &&
+             (data.get('isDeleted', false) == true
+               ? isValidScreenerTombstone(data, userId)
+               : isValidScreener(data, userId));
     }
 
     match /users/{userId} {
@@ -609,16 +537,14 @@ service cloud.firestore {
 
       allow create: if isOwner(userId) &&
                        isValidId(screenerId) &&
-                       hasOnlyScreenerKeys(incoming()) &&
                        incoming().createdAt <= request.time &&
-                       (isValidScreener(incoming(), userId) || isValidScreenerTombstone(incoming(), userId));
+                       isValidScreenerWrite(incoming(), userId);
 
       allow update: if isOwner(userId) &&
                        isValidId(screenerId) &&
                        incoming().userId == existing().userId &&
                        incoming().createdAt == existing().createdAt &&
-                       hasOnlyScreenerKeys(incoming()) &&
-                       (isValidScreener(incoming(), userId) || isValidScreenerTombstone(incoming(), userId));
+                       isValidScreenerWrite(incoming(), userId);
 
       allow delete: if isOwner(userId) && isValidId(screenerId);
     }
@@ -629,16 +555,14 @@ service cloud.firestore {
 
       allow create: if isOwner(userId) &&
                        isValidId(tabId) &&
-                       hasOnlyScreenerKeys(incoming()) &&
                        incoming().createdAt <= request.time &&
-                       (isValidScreener(incoming(), userId) || isValidScreenerTombstone(incoming(), userId));
+                       isValidScreenerWrite(incoming(), userId);
 
       allow update: if isOwner(userId) &&
                        isValidId(tabId) &&
                        incoming().userId == existing().userId &&
                        incoming().createdAt == existing().createdAt &&
-                       hasOnlyScreenerKeys(incoming()) &&
-                       (isValidScreener(incoming(), userId) || isValidScreenerTombstone(incoming(), userId));
+                       isValidScreenerWrite(incoming(), userId);
 
       allow delete: if isOwner(userId) && isValidId(tabId);
     }
