@@ -601,6 +601,15 @@ class LiveMarketForegroundService : Service() {
                     historyAdditions.addAll(TechnicalLevelAlertEngine.toHistoryItems(techEvents))
                     TechnicalLevelAlertEngine.dispatchNotifications(applicationContext, techEvents)
                 }
+                val pfEvents = com.example.notifications.PortfolioAlertEngine.evaluateLiveStocks(
+                    context = applicationContext,
+                    portfolioSymbols = portfolioNormSyms,
+                    stocks = techStocks,
+                    nowMillis = nowMillis
+                )
+                if (pfEvents.isNotEmpty()) {
+                    com.example.notifications.PortfolioAlertEngine.dispatchNotifications(applicationContext, pfEvents)
+                }
             }
         }
 
@@ -740,8 +749,8 @@ class LiveMarketForegroundService : Service() {
         const val ACTION_STOP = "com.example.service.ACTION_STOP_LIVE_MARKET_SYNC"
         const val ACTION_PAUSE = "com.example.service.ACTION_PAUSE_LIVE_MARKET_SYNC"
         private const val NOTIFICATION_MIN_UPDATE_INTERVAL_MS = 60_000L
-        private const val WIDGET_PUSH_MIN_INTERVAL_MS = 20_000L
-        private const val WIDGET_UNCHANGED_SKIP_MS = 60_000L
+        private const val WIDGET_PUSH_MIN_INTERVAL_MS = 10_000L
+        private const val WIDGET_UNCHANGED_SKIP_MS = 45_000L
 
         private val isRunningFlag = AtomicBoolean(false)
 

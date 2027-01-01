@@ -53,3 +53,29 @@ interface MarketPulseEventDao {
     @Query("DELETE FROM market_pulse_events WHERE eventDateMillis < :cutoffMillis AND fetchedAtMillis < :staleBeforeMillis")
     suspend fun pruneOld(cutoffMillis: Long, staleBeforeMillis: Long)
 }
+
+@Entity(
+    tableName = "notified_news_articles",
+    indices = [
+        Index(value = ["notifiedAtMillis"])
+    ]
+)
+data class NotifiedNewsArticleEntity(
+    @PrimaryKey val dedupKey: String,
+    val symbol: String,
+    val articleUrl: String? = null,
+    val notifiedAtMillis: Long = 0L
+)
+
+@Dao
+interface NotifiedNewsArticleDao {
+    @Query("SELECT EXISTS(SELECT 1 FROM notified_news_articles WHERE dedupKey = :dedupKey LIMIT 1)")
+    suspend fun exists(dedupKey: String): Boolean
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertIgnore(entry: NotifiedNewsArticleEntity): Long
+
+    @Query("DELETE FROM notified_news_articles WHERE notifiedAtMillis < :cutoffMillis")
+    suspend fun pruneOlderThan(cutoffMillis: Long)
+}
+

@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import com.example.data.repository.AtomicMarketSnapshotHub
 import com.example.data.repository.Cached52WeekRange
 import com.example.data.repository.LiveQuoteSnapshot
@@ -921,6 +922,9 @@ fun TradingViewMultiModeContainer(
                     marketRepository = marketRepository,
                     onStockClick = onStockClick,
                     showEma50And200 = true,
+                    isPriorityLive = isPortfolio ||
+                        tabKey.equals("portfolio", ignoreCase = true) ||
+                        tabKey.equals("watchlist", ignoreCase = true),
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -4547,6 +4551,7 @@ fun TradingViewWideChartsList(
     showEma50And200: Boolean = true,
     showSupportResistanceToggle: Boolean = true,
     cacheOnly: Boolean = false,
+    isPriorityLive: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val marketColors = LocalMarketColors.current
@@ -4896,6 +4901,90 @@ fun TradingViewWideChartsList(
                     }
                 }
             }
+    }
+
+    // Lifecycle-aware live candle refresh during NSE/BSE market hours:
+    // Portfolio & Watchlist (isPriorityLive = true) bypass cacheOnly/Saver throttling (12s interval);
+    // other visible tabs refresh every 25s when live. Stops cleanly when leaving screen or backgrounding.
+    val chartsLifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    LaunchedEffect(chartsLifecycleOwner, displayedItems, selectedTf, marketRepository, showEma50And200, isPriorityLive, cacheOnly) {
+        if (marketRepository == null || displayedItems.isEmpty()) return@LaunchedEffect
+        if (cacheOnly && !isPriorityLive) return@LaunchedEffect
+        chartsLifecycleOwner.lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+            val pollIntervalMs = if (isPriorityLive) 12_000L else 25_000L
+            while (true) {
+                kotlinx.coroutines.delay(pollIntervalMs)
+                if (!com.example.util.MarketHoursUtil.isIndianMarketOpen()) continue
+                if (!isPriorityLive && !GrowApplication.isActivePollingAllowed()) continue
+                val info = listState.layoutInfo
+                val first = (info.visibleItemsInfo.firstOrNull()?.index ?: 0).coerceAtLeast(0)
+                val last = (info.visibleItemsInfo.lastOrNull()?.index ?: minOf(4, displayedItems.lastIndex))
+                    .coerceAtMost(displayedItems.lastIndex)
+                if (first > last) continue
+                val visibleTargets = (first..last).mapNotNull { displayedItems.getOrNull(it) }.take(6)
+                withContext(Dispatchers.IO) {
+                    coroutineScope {
+                        visibleTargets.map { item ->
+                            async {
+                                fetchSemaphore.withPermit {
+                                    val querySymbol = when {
+                                        item.symbol.contains('.') -> item.symbol
+                                        item.exchange.equals("BSE", ignoreCase = true) -> "${item.symbol}.BO"
+                                        else -> "${item.symbol}.NS"
+                                    }
+                                    val fresh = runCatching {
+                                        marketRepository.fetchChartForPeriod(
+                                            symbol = querySymbol,
+                                            period = ChartPeriodTimeframe.D1,
+                                            forceRefresh = true
+                                        )
+                                    }.onFailure { err ->
+                                        if (err is kotlinx.coroutines.CancellationException) throw err
+                                    }.getOrNull()?.getOrNull()?.candles.orEmpty()
+                                    if (fresh.size < 2) return@withPermit
+                                    val resampled = if (selectedTf == MultiChartTimeframeOption.M5) {
+                                        fresh
+                                    } else {
+                                        TechnicalIndicators.resampleIntradayCandles(fresh, selectedTf.bucketSeconds)
+                                    }
+                                    if (resampled.size < 2) return@withPermit
+                                    val cacheKey = "${item.symbol}|${selectedTf.label}|$showEma50And200"
+                                    val computed = withContext(Dispatchers.Default) {
+                                        val c = buildCachedChartSeries(
+                                            rawCandles = resampled,
+                                            includeEmaOverlays = showEma50And200,
+                                            visibleCount = visibleBarCount,
+                                            symbol = item.symbol,
+                                            timeframeLabel = selectedTf.label,
+                                            referencePrice = item.ltp.takeIf { it > 0.0 },
+                                            dailyCandlesForSr = dailySrCache[item.symbol].orEmpty()
+                                        )
+                                        TechnicalScoreHub.updateForCandles(
+                                            symbol = item.symbol,
+                                            timeframeLabel = selectedTf.label,
+                                            candles = resampled,
+                                            livePrice = item.ltp.takeIf { it > 0.0 },
+                                            includeVwap = true
+                                        )
+                                        MasterVolumeGainerHub.updateFromCandles(
+                                            symbol = item.symbol,
+                                            timeframe = MvgTimeframe.fromLabel(selectedTf.label) ?: MvgTimeframe.M5,
+                                            candles = resampled,
+                                            cascadeDerived = (selectedTf == MultiChartTimeframeOption.M5)
+                                        )
+                                        c
+                                    }
+                                    withContext(Dispatchers.Main) {
+                                        base5mCache[item.symbol] = fresh
+                                        candlesCache[cacheKey] = computed
+                                    }
+                                }
+                            }
+                        }.awaitAll()
+                    }
+                }
+            }
+        }
     }
 
     val showEma20 = showEma50And200 && (emaMode == MultiChartEmaOverlayMode.EMA_20_50 || emaMode == MultiChartEmaOverlayMode.BOTH)

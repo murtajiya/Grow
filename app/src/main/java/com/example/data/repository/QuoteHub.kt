@@ -1034,7 +1034,8 @@ class QuoteHub(
                                 screenInteractive = GrowApplication.isScreenInteractive(),
                                 dataSaverEnabled = dataSaverEnabled,
                                 powerConstrained = isPowerConstrainedBg,
-                                consecutiveFailures = consecutivePollFailures
+                                consecutiveFailures = consecutivePollFailures,
+                                isPortfolioTabActive = activeTab == ActiveTab.PORTFOLIO
                             )
                         }
                         withTimeoutOrNull(nextDelayMs) {
@@ -1935,9 +1936,9 @@ class QuoteHub(
                 append(';')
             }
         }
-        // Throttle widget pushes to protect battery while keeping prices & Synced timestamp fresh
+        // Near real-time widget push for Portfolio holdings (10s min interval on price change)
         val elapsedSincePush = now - lastPush
-        if (priceSig == lastWidgetPriceSignature && elapsedSincePush < 60_000L) {
+        if (priceSig == lastWidgetPriceSignature && elapsedSincePush < WIDGET_UNCHANGED_SKIP_MS) {
             return
         }
         if (elapsedSincePush < WIDGET_PUSH_MIN_INTERVAL_MS && lastPush > 0L) {
@@ -2003,7 +2004,8 @@ class QuoteHub(
         const val CLOSED_MARKET_FRESHNESS_TICK_MS = 5 * 60_000L
         const val INDICES_OPEN_POLL_MS = 10_000L
         const val INDICES_CLOSED_POLL_MS = 60_000L
-        const val WIDGET_PUSH_MIN_INTERVAL_MS = 30_000L
+        const val WIDGET_PUSH_MIN_INTERVAL_MS = 10_000L
+        const val WIDGET_UNCHANGED_SKIP_MS = 45_000L
         const val LIVE_THRESHOLD_MS = 20_000L
         const val STALE_THRESHOLD_MS = 45_000L
         const val TAB_RESUME_REFRESH_THRESHOLD_MS = 15_000L
@@ -2018,7 +2020,8 @@ class QuoteHub(
             screenInteractive: Boolean = true,
             dataSaverEnabled: Boolean = true,
             powerConstrained: Boolean = false,
-            consecutiveFailures: Int = 0
+            consecutiveFailures: Int = 0,
+            isPortfolioTabActive: Boolean = false
         ): Long = when {
             !marketOpen && !afterHoursEnabled -> CLOSED_MARKET_POLL_MS
             isBackgroundOnly -> {
@@ -2035,6 +2038,8 @@ class QuoteHub(
                     else -> 60_000L
                 }
             }
+            // Portfolio tab always receives unthrottled live data even when Saver mode is enabled
+            isPortfolioTabActive -> FOREGROUND_OPEN_POLL_MS
             dataSaverEnabled -> DATA_SAVER_OPEN_POLL_MS
             else -> FOREGROUND_OPEN_POLL_MS
         }

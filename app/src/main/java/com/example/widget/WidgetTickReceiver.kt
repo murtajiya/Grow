@@ -72,7 +72,7 @@ class WidgetTickReceiver : BroadcastReceiver() {
 object WidgetAlarmScheduler {
     private const val TAG = "WidgetAlarmScheduler"
     private const val TICK_REQUEST_CODE = 42061
-    const val WIDGET_INTERACTIVE_TICK_INTERVAL_MS = 60_000L
+    const val WIDGET_INTERACTIVE_TICK_INTERVAL_MS = 45_000L
 
     fun scheduleNextTick(
         context: Context,

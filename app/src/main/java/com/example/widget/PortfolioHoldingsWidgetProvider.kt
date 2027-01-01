@@ -205,7 +205,7 @@ class PortfolioHoldingsWidgetProvider : AppWidgetProvider() {
                 isSyncing -> "Syncing…"
                 !marketOpen -> {
                     if (snapshot.updatedAtMillis > 0L) {
-                        val fmt = SimpleDateFormat("HH:mm:ss", Locale.US).apply {
+                        val fmt = SimpleDateFormat("HH:mm", Locale.US).apply {
                             timeZone = MarketHoursUtil.IST_TIME_ZONE
                         }
                         if (justSynced) "Synced ${fmt.format(Date(snapshot.updatedAtMillis))}"
@@ -215,7 +215,7 @@ class PortfolioHoldingsWidgetProvider : AppWidgetProvider() {
                     }
                 }
                 snapshot.updatedAtMillis > 0L -> {
-                    val fmt = SimpleDateFormat("HH:mm:ss", Locale.US).apply {
+                    val fmt = SimpleDateFormat("HH:mm", Locale.US).apply {
                         timeZone = MarketHoursUtil.IST_TIME_ZONE
                     }
                     if (justSynced) "Synced ${fmt.format(Date(snapshot.updatedAtMillis))}"

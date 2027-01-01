@@ -847,6 +847,7 @@ fun PortfolioScreen(
                         onStockClick = onOpenStockChart,
                         showEma50And200 = true,
                         showSupportResistanceToggle = true,
+                        isPriorityLive = true,
                         modifier = Modifier.weight(1f)
                     )
                 }

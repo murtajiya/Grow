@@ -21,9 +21,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         MarketPulseEventEntity::class,
         UnifiedVolumeGainerEntity::class,
         PortfolioAlertRuleEntity::class,
-        AnalystRatingEntity::class
+        AnalystRatingEntity::class,
+        NotifiedNewsArticleEntity::class
     ],
-    version = 23,
+    version = 24,
     exportSchema = false
 )
 abstract class MarketDatabase : RoomDatabase() {
@@ -37,6 +38,7 @@ abstract class MarketDatabase : RoomDatabase() {
     abstract fun unifiedVolumeGainerDao(): UnifiedVolumeGainerDao
     abstract fun portfolioAlertRuleDao(): PortfolioAlertRuleDao
     abstract fun analystRatingDao(): AnalystRatingDao
+    abstract fun notifiedNewsArticleDao(): NotifiedNewsArticleDao
 
     companion object {
         @Volatile
@@ -324,6 +326,25 @@ abstract class MarketDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_23_24 = object : Migration(23, 24) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `notified_news_articles` (
+                        `dedupKey` TEXT NOT NULL,
+                        `symbol` TEXT NOT NULL,
+                        `articleUrl` TEXT,
+                        `notifiedAtMillis` INTEGER NOT NULL DEFAULT 0,
+                        PRIMARY KEY(`dedupKey`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_notified_news_articles_notifiedAtMillis` ON `notified_news_articles` (`notifiedAtMillis`)"
+                )
+            }
+        }
+
         fun getInstance(context: Context): MarketDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -346,7 +367,8 @@ abstract class MarketDatabase : RoomDatabase() {
                         MIGRATION_19_20,
                         MIGRATION_20_21,
                         MIGRATION_21_22,
-                        MIGRATION_22_23
+                        MIGRATION_22_23,
+                        MIGRATION_23_24
                     )
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()

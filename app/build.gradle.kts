@@ -18,8 +18,8 @@ android {
     applicationId = "com.aistudio.grow.kqvxwm"
     minSdk = 24
     targetSdk = 36
-    versionCode = 75
-    versionName = "1.2.51"
+    versionCode = 76
+    versionName = "1.2.52"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

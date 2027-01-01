@@ -754,17 +754,16 @@ class PortfolioViewModel(
                                 marketRepository.hydrateUvgeFromCachedCandles(symbols.toList())
                             }
                         }
-                        if (!prefsRepository.getCachedDataSaverEnabledSync()) {
-                            launch {
-                                runCatching {
-                                    enrichmentRepository.hydrateShareholdingPdfBatch(
-                                        symbols = symbols.toList(),
-                                        maxConcurrency = 3,
-                                        maxBatchSize = 10
-                                    )
-                                }.onFailure { e ->
-                                    if (e is CancellationException) throw e
-                                }
+                        // Portfolio always fetches unthrottled live data even if Saver mode is ON for other tabs
+                        launch {
+                            runCatching {
+                                enrichmentRepository.hydrateShareholdingPdfBatch(
+                                    symbols = symbols.toList(),
+                                    maxConcurrency = 3,
+                                    maxBatchSize = 10
+                                )
+                            }.onFailure { e ->
+                                if (e is CancellationException) throw e
                             }
                         }
                         if (quoteHub != null) {
@@ -772,11 +771,10 @@ class PortfolioViewModel(
                             quoteHub.triggerImmediatePoll(extraSymbols = symbols, forceRefresh = marketOpen)
                             launch {
                                 while (true) {
-                                    kotlinx.coroutines.delay(12_000L)
+                                    kotlinx.coroutines.delay(10_000L)
                                     if (!com.example.GrowApplication.isActivePollingAllowed()) continue
                                     if (!com.example.util.MarketHoursUtil.isIndianMarketOpen()) continue
-                                    if (prefsRepository.getCachedDataSaverEnabledSync()) continue
-                                    quoteHub.triggerImmediatePoll(extraSymbols = symbols, forceRefresh = false)
+                                    quoteHub.triggerImmediatePoll(extraSymbols = symbols, forceRefresh = marketOpen)
                                 }
                             }
                             val targetTickers = symbols.mapTo(HashSet(symbols.size * 2)) {

@@ -184,7 +184,8 @@ class GrowApplication : Application(), ViewModelStoreOwner {
             runCatching {
                 com.example.notifications.PortfolioAlertEngine.attachDaos(
                     portfolioAlertRuleDao = database.portfolioAlertRuleDao(),
-                    marketPulseEventDao = database.marketPulseEventDao()
+                    marketPulseEventDao = database.marketPulseEventDao(),
+                    notifiedNewsArticleDao = database.notifiedNewsArticleDao()
                 )
             }
             runCatching { com.example.notifications.BackgroundAlertMonitorStore.hydrateIfNeeded(applicationContext) }

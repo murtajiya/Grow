@@ -274,6 +274,15 @@ class ScreenerAlertWorker(
                             allHistoryAdditions.addAll(TechnicalLevelAlertEngine.toHistoryItems(techEvents))
                             TechnicalLevelAlertEngine.dispatchNotifications(applicationContext, techEvents)
                         }
+                        val pfEvents = com.example.notifications.PortfolioAlertEngine.evaluateLiveStocks(
+                            context = applicationContext,
+                            portfolioSymbols = portfolioNormSyms,
+                            stocks = portfolioLive,
+                            nowMillis = nowMillis
+                        )
+                        if (pfEvents.isNotEmpty()) {
+                            com.example.notifications.PortfolioAlertEngine.dispatchNotifications(applicationContext, pfEvents)
+                        }
                     }
                 }
 
